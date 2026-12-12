@@ -249,7 +249,9 @@ sizes on this page were all measured.
 
 ## Getting started
 
-1. Install Sidelight and open it. On Windows without iTunes, press **Set up** on the main page first.
+1. Install Sidelight and open it. On Windows without iTunes, press **Set up** on the main page first. The Windows
+   downloads aren't code-signed yet, so Windows may say "Windows protected your PC" the first time: click
+   **More info**, then **Run anyway** ([Code signing policy](../docs/code-signing.md)).
 2. Plug in your iPhone or iPad and tap **Trust** on it.
 3. Drop an `.ipa` on the window (or click it to choose one), and sign in with your Apple ID when asked.
 4. Leave **Auto Refresh** on and press **Install**.
@@ -310,6 +312,7 @@ phone names.
 
 - [Documentation](../docs/README.md): how every feature works, its limits and how it was tested
 - [Troubleshooting](../docs/troubleshooting.md): problems you might run into, and what to do
+- [Code signing policy](../docs/code-signing.md): how the downloads are signed, and by whom
 - [Changelog](../CHANGELOG.md): every change
 - [Building](../BUILDING.md): building on macOS and Windows, the tests and the test switches
 - **Translating:** every language is a file in [`locales/`](../locales). To add one, copy `en.toml` to

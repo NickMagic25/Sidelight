@@ -7212,6 +7212,7 @@ dependencies = [
  "sidelight_store",
  "sidelight_utils",
  "tokio",
+ "winresource",
  "zip 8.6.0",
 ]
 

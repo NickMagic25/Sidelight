@@ -10,3 +10,6 @@
 state.plist
 .zsign_cache
 .DS_Store
+# Made by the release workflow from windows-version.rc
+/tools/sidelight-tailnet/version.rc
+*.syso

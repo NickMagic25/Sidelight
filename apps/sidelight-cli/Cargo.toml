@@ -21,6 +21,9 @@ anyhow = "1.0"
 clap = { version = "4.5", default-features = false, features = ["std", "derive"] }
 dialoguer = "0.12"
 
+[build-dependencies]
+winresource = "0.1"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 sidelight_gestalt = { path = "../../crates/sidelight_gestalt" }
 

@@ -1,0 +1,21 @@
+// The helper's details in Windows (product name and version, which code signing needs), filled in and compiled by
+// the release workflow; Go links the result (rsrc_windows_<arch>.syso) into the program.
+1 VERSIONINFO
+FILEVERSION @NUMBERS@
+PRODUCTVERSION @NUMBERS@
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "ProductName", "Sidelight"
+      VALUE "ProductVersion", "@VERSION@"
+      VALUE "FileVersion", "@VERSION@"
+      VALUE "FileDescription", "Sidelight's helper for refresh from anywhere"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

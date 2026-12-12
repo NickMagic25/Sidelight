@@ -17,3 +17,4 @@ How each part of Sidelight works: what it does, how to use it, the design behind
 | [apple-tv.md](apple-tv.md) | Pairing with an Apple TV over Wi-Fi, installing there, and renewing its apps |
 | [windows-device-service.md](windows-device-service.md) | Finding phones again when the service restarts, and setting it up without iTunes |
 | [troubleshooting.md](troubleshooting.md) | Problems you may meet, and what to do |
+| [code-signing.md](code-signing.md) | Code signing policy: how the downloads are signed, and by whom |

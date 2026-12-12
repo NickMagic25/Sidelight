@@ -39,6 +39,14 @@ InstallDirRegKey HKLM "${UNINSTALL_KEY}" "InstallLocation"
 !insertmacro MUI_UNPAGE_FINISH
 !insertmacro MUI_LANGUAGE "English"
 
+; The file's details: code signing needs the product name and version on the installer too.
+VIProductVersion "${APPVERSION}.0"
+VIFileVersion "${APPVERSION}.0"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductName" "${NAME}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductVersion" "${APPVERSION}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "FileVersion" "${APPVERSION}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "FileDescription" "${NAME} installer"
+
 Function .onInit
     ${GetParameters} $0
     ClearErrors
