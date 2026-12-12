@@ -272,6 +272,8 @@ Sidelight again, with your settings and apps as they were.
 | Windows 11 (x64), no install | `Sidelight-windows-x86_64-portable.zip`: unpack the whole zip, as the two programs inside have to stay together |
 | Command line | `sidelight-cli` for each, on the same page |
 
+Windows code signing is planned through SignPath Foundation. See the [Code signing policy](../docs/code-signing.md).
+
 The Mac app and both Windows downloads update themselves. Copies built from the source don't look for updates.
 
 </details>

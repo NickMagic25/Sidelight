@@ -4,7 +4,7 @@ How Sidelight's downloads are signed, who can sign them, and what a signature pr
 
 ## Windows
 
-Sidelight has applied to [SignPath Foundation](https://signpath.org/) for free code signing for open-source
+Sidelight plans to apply to [SignPath Foundation](https://signpath.org/) for free code signing for open-source
 projects. Until that is granted, the Windows downloads are not code-signed, so the first time one is opened Windows
 may show "Windows protected your PC": click **More info**, then **Run anyway**.
 
