@@ -21,6 +21,7 @@ use crate::tray::{Tray, TrayAction};
 use crate::{appearance, defaults, subscriptions};
 use windows::login_window;
 
+pub(crate) mod certificates;
 mod code_entry;
 mod device_service;
 pub(crate) mod general;
@@ -182,6 +183,7 @@ pub enum Message {
     },
     Main(general::Message),
     Settings(settings::Message),
+    Certificates(certificates::Message),
     Install(package::Message),
     Progress(progress::Message),
     /// The update box's buttons.
@@ -274,6 +276,10 @@ pub struct Sidelight {
     store: Option<AccountStore>,
     /// Your own certificates, as kept in the data folder.
     certificates: Vec<sidelight_utils::own_certificate::OwnCertificate>,
+    /// The Add Certificate box, while it shows.
+    add_certificate: Option<certificates::AddBox>,
+    /// The certificates Apple is being asked about now, by fingerprint.
+    checking: std::collections::BTreeSet<String>,
     login_windows: HashMap<window::Id, login_window::LoginWindow>,
     /// An install waits for the sign-in window to finish.
     install_after_sign_in: bool,
@@ -346,6 +352,8 @@ impl Sidelight {
             certificates: sidelight_utils::own_certificate::load_all(
                 &crate::defaults::get_data_path(),
             ),
+            add_certificate: None,
+            checking: Default::default(),
             login_windows: HashMap::new(),
             install_after_sign_in: false,
             questions: VecDeque::new(),
@@ -612,6 +620,7 @@ impl Sidelight {
             Message::TabPressed { shift: false } => focus_next(),
             Message::Main(message) => self.on_main(message),
             Message::Settings(message) => self.on_settings(message),
+            Message::Certificates(message) => self.on_certificates(message),
             Message::Install(message) => self.on_install(message),
             Message::Progress(message) => self.on_progress(message),
             Message::Update(message) => self.on_update(message),
@@ -817,6 +826,7 @@ impl Sidelight {
             Task::done(Message::Settings(settings::Message::PollRemote)),
             page.refresh_apps().map(Message::Settings),
             page.fetch_teams(self.store.as_ref()).map(Message::Settings),
+            self.check_due(),
         ]);
         let left = std::mem::replace(&mut self.screen, Screen::Settings(page));
         if !matches!(left, Screen::Progress(_)) {
@@ -889,8 +899,9 @@ impl Sidelight {
             Some(_) => Subscription::none(),
             None => Subscription::batch([subscriptions::devices(), subscriptions::apple_tvs()]),
         };
-        let dropped_files = match self.screen {
-            Screen::Main(_) => subscriptions::dropped_files(),
+        let dropped_files = match (&self.add_certificate, &self.screen) {
+            (Some(_), _) => subscriptions::dropped_into_box(),
+            (None, Screen::Main(_)) => subscriptions::dropped_files(),
             _ => Subscription::none(),
         };
         let install_steps = match &self.screen {
@@ -990,6 +1001,12 @@ impl Sidelight {
             .into();
         // An install to a phone finishes first.
         let installing = matches!(&self.screen, Screen::Progress(p) if p.installing);
+        if self.questions.is_empty()
+            && let Some(add) = &self.add_certificate
+        {
+            let add = add.view(self.look(), &self.certificates);
+            return stack![base, add.map(Message::Certificates)].into();
+        }
         match (self.questions.front(), &self.tv_pairing, &self.update) {
             (Some(question), _, _) => stack![base, self.view_question(question)].into(),
             (None, Some(pairing), _) => {
@@ -1015,7 +1032,13 @@ impl Sidelight {
             Screen::Main(page) => page.view(look, self.scale).map(Message::Main),
             Screen::Settings(page) => {
                 return page
-                    .view(look, &self.store, &self.locale, &self.wifi)
+                    .view(
+                        look,
+                        &self.store,
+                        &self.certificates,
+                        &self.locale,
+                        &self.wifi,
+                    )
                     .map(Message::Settings);
             }
             Screen::Progress(page) => page.view(look).map(Message::Progress),

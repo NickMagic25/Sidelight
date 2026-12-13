@@ -111,6 +111,11 @@ impl MobileProvision {
         self.all_devices || self.devices.iter().any(|d| d.eq_ignore_ascii_case(udid))
     }
 
+    /// How many devices it lists (none for one that allows all).
+    pub fn device_count(&self) -> usize {
+        self.devices.len()
+    }
+
     /// False for an App Store profile, which lists no devices and doesn't allow all.
     pub fn installs_on_devices(&self) -> bool {
         self.all_devices || !self.devices.is_empty()

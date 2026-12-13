@@ -3,14 +3,14 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::parts::{
-    group, headed, in_group, line, menu, menu_item, menu_row, page_list, select, setting, small,
-    words,
+    group, headed, in_group, item_then_remove, line, menu, menu_row, page_list, select, setting,
+    small, words,
 };
 use super::remote::RemoteSection;
 use super::utilities::{self, UtilitiesScreen};
 use super::wifi::Wifi;
 use crate::appearance::{
-    self, Align, HACK, Look, MENU_GAP_NEAR, Symbol, popover, radio, ringed, style, switch, symbol,
+    self, Align, HACK, Look, MENU_GAP_NEAR, Symbol, popover, radio, ringed, style, switch,
 };
 use crate::remote::{PhoneState, Snapshot};
 use iced::Alignment::Center;
@@ -20,6 +20,7 @@ use iced::{Color, Element, Task, padding};
 use rust_i18n::t;
 use sidelight_store::AccountStore;
 use sidelight_utils::Device;
+use sidelight_utils::own_certificate::OwnCertificate;
 
 /// The Settings page's scroll area (the preview scrolls it to the end).
 pub const SCROLL: &str = "settings";
@@ -38,6 +39,8 @@ pub struct Team {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Menu {
     Account(usize),
+    /// A certificate's, by its place in the list.
+    Certificate(usize),
     Team,
     Language,
 }
@@ -55,6 +58,8 @@ pub enum Message {
     TeamsLoaded(String, Vec<Team>),
     TeamsFailed(String),
     SelectTeam(String, String),
+    /// Your own certificates (screen/certificates.rs).
+    Certificates(super::certificates::Message),
     // General
     ToggleAutoStart(bool),
     ToggleUpdates(bool),
@@ -152,6 +157,7 @@ impl SettingsScreen {
                 | Message::SelectTeam(..)
                 | Message::SelectLocale(_)
                 | Message::SelectAccount(_)
+                | Message::Certificates(_)
         ) {
             self.menu = None;
         }
@@ -244,6 +250,7 @@ impl SettingsScreen {
         &'a self,
         look: Look,
         store: &'a Option<AccountStore>,
+        certificates: &'a [OwnCertificate],
         locale: &'a Option<String>,
         wifi: &BTreeMap<String, Wifi>,
     ) -> Element<'a, Message> {
@@ -253,6 +260,7 @@ impl SettingsScreen {
         let any_auto_refresh = store.refreshes().values().any(|d| !d.apps.is_empty());
         let mut page = column![
             self.accounts(look, store),
+            self.certificates(look, certificates),
             self.general(look, locale, any_auto_refresh, store.check_updates()),
             self.remote.view(look, store),
             self.this_device(look, wifi),
@@ -355,6 +363,24 @@ impl SettingsScreen {
             .push(line(look))
             .push(container(add).padding(in_group(9.0, 12.0)));
         group(look, t!("apple_id"), body)
+    }
+
+    /// Your own certificates; a certificate's "…" menu opens as the Apple IDs' do.
+    fn certificates<'a>(
+        &self,
+        look: Look,
+        certificates: &'a [OwnCertificate],
+    ) -> Element<'a, Message> {
+        let open = match self.menu {
+            Some(Menu::Certificate(place)) => Some(place),
+            _ => None,
+        };
+        super::certificates::view(look, certificates, open).map(|message| match message {
+            super::certificates::Message::Menu(place) => {
+                Message::Menu(place.map(Menu::Certificate))
+            }
+            message => Message::Certificates(message),
+        })
     }
 
     fn team_picker(
@@ -582,30 +608,13 @@ fn note_row(words_: String, color: Color) -> Element<'static, Message> {
 
 /// An Apple ID's menu: Export P12…, then Remove Account in red.
 fn account_menu(look: Look, index: usize) -> Element<'static, Message> {
-    let item = |mark: Symbol, label: String, ink: Color, message: Message| {
-        let inside = row![symbol(mark, 14.0, ink), words(label, appearance::TEXT, ink)]
-            .spacing(8)
-            .align_y(Center);
-        menu_item(look, false, inside, message)
-    };
-    menu(
+    let export = t!("settings_export_p12").into();
+    let remove = t!("settings_remove_account").into();
+    item_then_remove(
         look,
         ACCOUNT_MENU_W,
-        [
-            item(
-                Symbol::Share,
-                t!("settings_export_p12").into(),
-                look.text,
-                Message::ExportP12(index),
-            ),
-            container(line(look)).padding([2, 6]).into(),
-            item(
-                Symbol::Minus,
-                t!("settings_remove_account").into(),
-                look.red,
-                Message::RemoveAccount(index),
-            ),
-        ],
+        (Symbol::Share, export, Message::ExportP12(index)),
+        (remove, Message::RemoveAccount(index)),
     )
 }
 

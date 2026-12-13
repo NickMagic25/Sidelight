@@ -216,6 +216,16 @@ pub(crate) fn dropped_files() -> Subscription<Message> {
     })
 }
 
+/// Files let go on the window while the Add Certificate box shows: to its fields.
+pub(crate) fn dropped_into_box() -> Subscription<Message> {
+    window::events().filter_map(|(_, event)| match event {
+        window::Event::FileDropped(path) => Some(Message::Certificates(
+            crate::screen::certificates::Message::Dropped(vec![path]),
+        )),
+        _ => None,
+    })
+}
+
 /// An install's steps as it sends them, until it ends or the window stops listening.
 pub(crate) fn install_progress(progress: Progress) -> Subscription<(String, i32)> {
     /// The same install keeps the same listener: told apart by the channel itself.

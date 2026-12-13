@@ -217,7 +217,7 @@ async fn sign_with_certificate(
 }
 
 /// A date in the app's language, with its year.
-fn long_date(at: std::time::SystemTime) -> String {
+pub(crate) fn long_date(at: std::time::SystemTime) -> String {
     crate::screen::remote::date_with_year(at.into(), &rust_i18n::locale())
 }
 
