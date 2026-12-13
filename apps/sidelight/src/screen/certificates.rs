@@ -90,7 +90,7 @@ impl AddBox {
                 .extension()
                 .map(|e| e.to_string_lossy().to_ascii_lowercase());
             match ending.as_deref() {
-                Some("p12") if self.adding_to.is_none() => self.p12 = Some(file),
+                Some("p12" | "pfx") if self.adding_to.is_none() => self.p12 = Some(file),
                 Some("mobileprovision") if !self.profiles.contains(&file) => {
                     self.profiles.push(file)
                 }
@@ -411,7 +411,7 @@ async fn pick(p12: bool) -> Vec<PathBuf> {
     let picker = rfd::AsyncFileDialog::new();
     let picked = match p12 {
         true => picker
-            .add_filter("p12", &["p12"])
+            .add_filter("p12", &["p12", "pfx"])
             .pick_file()
             .await
             .into_iter()
@@ -643,6 +643,9 @@ mod tests {
         // The same profile dropped again isn't listed twice.
         add.take(vec![PathBuf::from("/a.mobileprovision")]);
         assert_eq!(add.profiles.len(), 1);
+        // Windows names the same kind of file .pfx.
+        add.take(vec![PathBuf::from("/y.PFX")]);
+        assert_eq!(add.p12, Some(PathBuf::from("/y.PFX")));
     }
 
     #[test]

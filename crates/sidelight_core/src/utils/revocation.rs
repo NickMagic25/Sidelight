@@ -150,14 +150,18 @@ fn single<S: Source>(
 
 /// Asks the certificate's OCSP server about it, waiting at most `wait`; anything but a clear answer is `Unknown`.
 pub async fn check(cert_der: &[u8], wait: Duration) -> Revocation {
+    let unknown = |why: &str| {
+        log::info!("Revocation check: {why}");
+        Revocation::Unknown
+    };
     let (Some(url), Some(issuer)) = (ocsp_url(cert_der), apple_issuer(cert_der)) else {
-        return Revocation::Unknown;
+        return unknown("no OCSP address, or an issuer not among Apple's");
     };
     let (Ok(request), Ok(cert)) = (
         ocsp_request(cert_der, &issuer),
         X509Certificate::from_der(cert_der),
     ) else {
-        return Revocation::Unknown;
+        return unknown("the request couldn't be made");
     };
     check_at(&url, request, cert.serial_number_asn1().as_slice(), wait).await
 }
@@ -175,7 +179,10 @@ async fn check_at(url: &str, request: Vec<u8>, serial: &[u8], wait: Duration) ->
             .await
     };
     let found = match tokio::time::timeout(wait, ask).await {
-        Ok(Ok(answer)) => read_ocsp_answer(&answer, serial).map_err(|e| e.to_string()),
+        Ok(Ok(answer)) => match read_ocsp_answer(&answer, serial) {
+            Ok(Revocation::Unknown) => Err("the answer gave no status for this certificate".into()),
+            found => found.map_err(|e| e.to_string()),
+        },
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => Err(format!("no answer within {wait:?}")),
     };
