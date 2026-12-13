@@ -745,6 +745,32 @@ async fn register(
         .map_err(|e| format!("Failed to register bundle: {}", e))
 }
 
+/// The apps `gone` picks taken off device `udid`'s Auto Refresh list (and the device with it when none are left),
+/// saved; their kept copies and reminders are the caller's to remove.
+pub(crate) fn take_off(
+    store: &mut AccountStore,
+    udid: &str,
+    gone: impl Fn(&RefreshApp) -> bool,
+) -> Vec<RefreshApp> {
+    let Some(mut phone) = store.get_refresh_device(udid).cloned() else {
+        return Vec::new();
+    };
+    let (gone, kept): (Vec<_>, Vec<_>) =
+        std::mem::take(&mut phone.apps).into_iter().partition(gone);
+    if gone.is_empty() {
+        return gone;
+    }
+    phone.apps = kept;
+    let saved = match phone.apps.is_empty() {
+        true => store.remove_refresh_device_sync(udid),
+        false => store.add_or_update_refresh_device_sync(phone),
+    };
+    if let Err(e) = saved {
+        log::error!("Auto Refresh list not saved: {e}");
+    }
+    gone
+}
+
 pub(crate) fn app_name(app: &RefreshApp) -> &str {
     app.name.as_deref().unwrap_or("???")
 }

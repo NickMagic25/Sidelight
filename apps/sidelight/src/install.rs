@@ -276,7 +276,8 @@ async fn leave_auto_refresh(store: &mut AccountStore, device: &Device, bundle_id
     if let Ok(saved) = AccountStore::load_sync(&store.path()) {
         *store = saved;
     }
-    let Some(gone) = off_auto_refresh(store, &device.udid, bundle_id) else {
+    let ours = |a: &RefreshApp| a.bundle_id.as_deref() == Some(bundle_id);
+    let Some(gone) = crate::refresh::take_off(store, &device.udid, ours).pop() else {
         return;
     };
     #[cfg(target_os = "macos")]
@@ -284,24 +285,6 @@ async fn leave_auto_refresh(store: &mut AccountStore, device: &Device, bundle_id
     if gone.path.starts_with(get_data_path().join("refresh_store")) {
         tokio::fs::remove_dir_all(&gone.path).await.ok();
     }
-}
-
-/// The app `bundle_id` taken off device `udid`'s Auto Refresh list (and the device with it when none are left).
-fn off_auto_refresh(store: &mut AccountStore, udid: &str, bundle_id: &str) -> Option<RefreshApp> {
-    let mut phone = store.get_refresh_device(udid).cloned()?;
-    let at = phone
-        .apps
-        .iter()
-        .position(|a| a.bundle_id.as_deref() == Some(bundle_id))?;
-    let gone = phone.apps.remove(at);
-    let saved = match phone.apps.is_empty() {
-        true => store.remove_refresh_device_sync(udid),
-        false => store.add_or_update_refresh_device_sync(phone),
-    };
-    if let Err(e) = saved {
-        log::error!("Auto Refresh list not saved: {e}");
-    }
-    Some(gone)
 }
 
 /// `device` ready to install to: an Apple TV is reached over the network first (`apple_tv.rs`).
@@ -585,6 +568,10 @@ mod tests {
             store.add_or_update_refresh_device_sync(device).unwrap();
         }
         store
+    }
+
+    fn off_auto_refresh(store: &mut AccountStore, udid: &str, id: &str) -> Option<RefreshApp> {
+        crate::refresh::take_off(store, udid, |a| a.bundle_id.as_deref() == Some(id)).pop()
     }
 
     #[test]

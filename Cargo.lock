@@ -7205,6 +7205,7 @@ dependencies = [
  "log",
  "plist",
  "regex",
+ "rust-i18n",
  "rustls",
  "sha1 0.10.6",
  "sha2 0.11.0",

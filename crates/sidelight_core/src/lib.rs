@@ -68,11 +68,11 @@ pub enum Error {
     CertificatePemMissing,
     #[error("Certificate error: {0}")]
     Certificate(String),
-    #[error("Wrong password, or not a .p12 file")]
+    #[error("PKCS#12 not opened")]
     P12Password,
-    #[error("No signing certificate with its key in this file")]
+    #[error("PKCS#12 has no code-signing identity")]
     P12NoSigningKey,
-    #[error("The key in this file isn't this certificate's")]
+    #[error("PKCS#12 key not the certificate's")]
     P12KeyMismatch,
     #[error("Codesign error: {0}")]
     Codesign(#[from] apple_codesign::AppleCodesignError),

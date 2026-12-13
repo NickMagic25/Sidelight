@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Result, anyhow};
 use clap::Args;
 use dialoguer::{Password, Select};
+use rust_i18n::t;
 use sidelight_core::developer::qh::certs::Cert;
 use sidelight_core::revocation::{self, Revocation};
 use sidelight_core::{AtTheLimit, CertificateIdentity, MobileProvision};
@@ -274,38 +275,36 @@ async fn sign_own(
 fn import_words(refusal: &ImportRefusal) -> String {
     let date = |at: &SystemTime| day(*at);
     match refusal {
-        ImportRefusal::WrongPassword => "Wrong password, or not a .p12 file".into(),
-        ImportRefusal::NoSigningKey => "No signing certificate with its key in this file".into(),
-        ImportRefusal::KeyMismatch => "The key in this file isn't this certificate's".into(),
-        ImportRefusal::RanOut(at) => format!("This certificate ran out on {}", date(at)),
-        ImportRefusal::NotAProfile(file) => format!("{file} isn't a profile"),
-        ImportRefusal::ProfileRanOut(file, at) => format!("{file} ran out on {}", date(at)),
-        ImportRefusal::OtherCertificate(file) => format!("{file} is for another certificate"),
-        ImportRefusal::AppStore(file) => {
-            format!("{file} is an App Store profile: it can't install apps on devices")
+        ImportRefusal::WrongPassword => t!("certificate_wrong_password"),
+        ImportRefusal::NoSigningKey => t!("certificate_no_key"),
+        ImportRefusal::KeyMismatch => t!("certificate_key_mismatch"),
+        ImportRefusal::RanOut(at) => t!("certificate_ran_out_on", date = date(at)),
+        ImportRefusal::NotAProfile(file) => t!("certificate_not_profile", file = file),
+        ImportRefusal::ProfileRanOut(file, at) => {
+            t!("certificate_profile_ran_out", file = file, date = date(at))
         }
-        ImportRefusal::Unwritable(why) => format!("Couldn't keep it while signing: {why}"),
+        ImportRefusal::OtherCertificate(file) => t!("certificate_other_certificate", file = file),
+        ImportRefusal::AppStore(file) => t!("certificate_app_store", file = file),
+        ImportRefusal::Unwritable(why) => t!("certificate_unwritable", why = why),
     }
+    .to_string()
 }
 
 /// Why the certificate can't sign for this device and app, in the app's words.
 fn refusal_words(refusal: &Refusal, device: Option<&Device>) -> String {
     match refusal {
-        Refusal::Revoked => "Apple has revoked this certificate".into(),
-        Refusal::CertificateRanOut(at) => format!("This certificate ran out on {}", day(*at)),
-        Refusal::ProfilesRanOut(at) => format!("Its profiles ran out on {}", day(*at)),
-        Refusal::NoProfileFor(DeviceKind::AppleTv) => {
-            "This certificate has no Apple TV profile".into()
-        }
-        Refusal::NoProfileFor(_) => "This certificate has no iPhone and iPad profile".into(),
+        Refusal::Revoked => t!("sign_with_revoked"),
+        Refusal::CertificateRanOut(at) => t!("sign_with_ran_out", date = day(*at)),
+        Refusal::ProfilesRanOut(at) => t!("sign_with_profiles_ran_out", date = day(*at)),
+        Refusal::NoProfileFor(DeviceKind::AppleTv) => t!("sign_with_no_tv_profile"),
+        Refusal::NoProfileFor(_) => t!("sign_with_no_ios_profile"),
         Refusal::NotListed => {
             let name = device.map_or("This device", |d| d.name.as_str());
-            format!("{name} isn't on this certificate's profiles")
+            t!("sign_with_not_listed", device = name)
         }
-        Refusal::OtherApps(app) => {
-            format!("This certificate's profiles are for other apps. Its profiles are for {app}.")
-        }
+        Refusal::OtherApps(app) => format!("{} ({app})", t!("sign_with_other_apps")).into(),
     }
+    .to_string()
 }
 
 /// A date as year, month and day.
@@ -407,6 +406,22 @@ mod tests {
     use sidelight_core::developer::qh::certs::CertsResponse;
 
     use super::*;
+
+    #[test]
+    fn refusals_in_the_apps_words() {
+        assert_eq!(
+            import_words(&ImportRefusal::WrongPassword),
+            "Wrong password, or not a .p12 file"
+        );
+        assert_eq!(
+            refusal_words(&Refusal::NoProfileFor(DeviceKind::AppleTv), None),
+            "This certificate has no Apple TV profile"
+        );
+        assert_eq!(
+            refusal_words(&Refusal::NotListed, None),
+            "This device isn't on this certificate's profiles"
+        );
+    }
 
     /// The recorded list's two certificates, made by "iloader" and by a tool Apple keeps no name for.
     fn certificates() -> Vec<Cert> {

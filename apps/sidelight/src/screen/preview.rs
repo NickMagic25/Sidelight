@@ -412,7 +412,7 @@ fn certificate_preview() -> Option<String> {
 /// app with `otherapps`; revoked by Apple with `revoked`).
 fn made_up_certificate(shown: &str) -> sidelight_utils::own_certificate::OwnCertificate {
     use plist::Value;
-    use sidelight_core::{CertKind, CertSummary, MobileProvision, test_profile};
+    use sidelight_core::{CertKind, CertSummary, MobileProvision};
     let until = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_804_075_200);
     let tv = match shown {
         "missing" => "00008110-0000000000000099",
@@ -430,14 +430,18 @@ fn made_up_certificate(shown: &str) -> sidelight_utils::own_certificate::OwnCert
             "com.apple.developer.team-identifier".into(),
             "ABCDE12345".into(),
         );
-        let fields = [
-            ("Entitlements", Value::Dictionary(entitlements)),
-            ("Name", Value::from(name)),
-            ("Platform", Value::Array(vec![platform.into()])),
-            ("ProvisionedDevices", Value::Array(devices)),
-            ("ExpirationDate", Value::Date(until.into())),
-        ];
-        MobileProvision::load_with_bytes(test_profile(&fields)).expect("made-up profile")
+        let mut fields = plist::Dictionary::new();
+        fields.insert("Entitlements".into(), Value::Dictionary(entitlements));
+        fields.insert("Name".into(), name.into());
+        fields.insert("UUID".into(), format!("preview-{platform}").into());
+        fields.insert("Platform".into(), Value::Array(vec![platform.into()]));
+        fields.insert("ProvisionedDevices".into(), Value::Array(devices));
+        fields.insert("ExpirationDate".into(), Value::Date(until.into()));
+        let mut bytes = Vec::new();
+        Value::Dictionary(fields)
+            .to_writer_xml(&mut bytes)
+            .expect("made-up profile");
+        MobileProvision::load_with_bytes(bytes).expect("made-up profile")
     };
     let phones = devices().iter().map(|d| d.udid.clone()).collect::<Vec<_>>();
     let mut four: Vec<&str> = phones.iter().map(String::as_str).collect();

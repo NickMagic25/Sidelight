@@ -81,32 +81,23 @@ impl Sidelight {
         let Some(store) = super::as_saved(&mut self.store) else {
             return Task::done(Message::UpdateTray);
         };
-        let Some(mut phone) = store.get_refresh_device(udid).cloned() else {
+        let Some(name) = store.get_refresh_device(udid).map(|p| p.name.clone()) else {
             return Task::done(Message::UpdateTray);
         };
-        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut phone.apps)
-            .into_iter()
-            .partition(|kept| kept.path.to_string_lossy() == app);
+        let gone = crate::refresh::take_off(store, udid, |kept| kept.path.to_string_lossy() == app);
         for kept in gone {
             let folder = kept.path.clone();
             #[cfg(target_os = "macos")]
             {
-                let name = phone.name.clone();
+                let name = name.clone();
                 let _ = run(Threads::One, move || async move {
                     crate::reminders::remove_reminders(&name, &[kept]).await
                 });
             }
             std::thread::spawn(move || remove_folder(&folder));
         }
-        phone.apps = kept;
-        let saved = if phone.apps.is_empty() {
-            store.remove_refresh_device_sync(udid)
-        } else {
-            store.add_or_update_refresh_device_sync(phone)
-        };
-        if let Err(e) = saved {
-            log::error!("Forget not saved: {e}");
-        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = name;
         self.store = Some(saved_settings());
         Task::done(Message::UpdateTray)
     }

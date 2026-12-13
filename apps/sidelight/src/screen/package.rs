@@ -977,8 +977,7 @@ async fn pick(kind: Pick) -> Vec<PathBuf> {
     }
 }
 
-/// Tick boxes, one to a row, with a line between rows.
-/// Tick boxes, each with its flag; one with none is greyed.
+/// Tick boxes, one to a row with a line between rows, each with its flag; one with none is greyed.
 fn ticked<const N: usize>(
     look: Look,
     ticks: [(std::borrow::Cow<'static, str>, bool, Option<Flag>); N],

@@ -7,8 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-# test-helpers: the made-up profiles of test builds' pictures (screen/preview.rs)
-sidelight_core = { path = "../../crates/sidelight_core", features = ["tweaks", "test-helpers"] }
+sidelight_core = { path = "../../crates/sidelight_core", features = ["tweaks"] }
 sidelight_store = { path = "../../crates/sidelight_store" }
 sidelight_utils = { path = "../../crates/sidelight_utils" }
 idevice.workspace = true
