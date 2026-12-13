@@ -6,6 +6,7 @@ pub mod developer;
 pub mod results;
 pub mod routes;
 mod utils;
+pub use utils::revocation;
 
 use std::time::Duration;
 

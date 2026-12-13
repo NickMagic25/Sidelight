@@ -7224,6 +7224,7 @@ dependencies = [
  "aes-gcm",
  "apple-codesign",
  "base64 0.22.1",
+ "bcder",
  "cbc 0.2.0",
  "goblin",
  "hex",

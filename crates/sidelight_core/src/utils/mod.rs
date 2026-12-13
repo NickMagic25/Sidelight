@@ -3,6 +3,7 @@
 mod certificate;
 mod macho;
 mod provision;
+pub mod revocation;
 
 pub use certificate::{
     AtTheLimit, CertKind, CertSummary, CertificateIdentity, P12, read_p12, summary, write_private,

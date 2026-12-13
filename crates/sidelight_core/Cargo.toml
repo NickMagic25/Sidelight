@@ -14,7 +14,7 @@ tweaks = []
 test-helpers = []
 
 [dependencies]
-tokio.workspace = true
+tokio = { workspace = true, features = ["time"] }
 reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true
@@ -45,6 +45,8 @@ x509-certificate = "0.24"
 pem = "3.0"
 p12-keystore = "0.2"
 sha1 = "0.10"
+# The revocation check's OCSP question and answer (the version x509-certificate uses).
+bcder = "0.7"
 
 # On Windows, requests go through the system's own TLS: rustls-platform-verifier refused Apple's root certificate
 # there.
