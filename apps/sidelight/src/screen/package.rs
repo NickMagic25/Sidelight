@@ -446,7 +446,13 @@ impl PackageScreen {
         ]
         .spacing(10)
         .align_x(Center);
+        let refusal = sign_with
+            .certificate
+            .as_ref()
+            .and_then(|c| Some((c.refusal.as_ref()?, c.device.as_str())));
         let first = match &sign_with.certificate {
+            // It can't sign here, so no date to promise: the reason shows under Sign with instead.
+            Some(_) if refusal.is_some() => None,
             Some(certificate) => {
                 let (said, warns) = works_until(certificate.until, SystemTime::now());
                 let ink = if warns { look.amber_text } else { look.text };
@@ -456,23 +462,28 @@ impl PackageScreen {
                     ink,
                 );
                 let help_ink = if warns { look.amber_text } else { look.dim };
-                setting_with(look, t!("works_until"), Some((said, help_ink)), date)
+                Some(setting_with(
+                    look,
+                    t!("works_until"),
+                    Some((said, help_ink)),
+                    date,
+                ))
             }
-            None => setting(
+            None => Some(setting(
                 look,
                 t!("options_auto_refresh"),
                 Some(t!("options_auto_refresh_help").into()),
                 switch(look, self.options.refresh, |on| {
                     Message::Set(Flag::AutoRefresh, on)
                 }),
-            ),
+            )),
         };
-        let mut rows = column![first, line(look), self.sign_with_row(look, sign_with)];
-        if let Some((refusal, device)) = sign_with
-            .certificate
-            .as_ref()
-            .and_then(|c| Some((c.refusal.as_ref()?, c.device.as_str())))
-        {
+        let mut rows = Column::new();
+        if let Some(first) = first {
+            rows = rows.push(first).push(line(look));
+        }
+        rows = rows.push(self.sign_with_row(look, sign_with));
+        if let Some((refusal, device)) = refusal {
             rows = rows
                 .push(line(look))
                 .push(refusal_view(look, refusal, device));

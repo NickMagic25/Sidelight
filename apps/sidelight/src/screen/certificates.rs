@@ -53,7 +53,7 @@ pub enum Message {
 
 /// The typed password, never shown in a log.
 #[derive(Clone)]
-pub struct Secret(String);
+pub struct Secret(pub(super) String);
 
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -84,7 +84,7 @@ pub struct AddBox {
 
 impl AddBox {
     /// Files chosen or dropped, each to its field by its ending; others left out.
-    fn take(&mut self, files: Vec<PathBuf>) {
+    pub(super) fn take(&mut self, files: Vec<PathBuf>) {
         for file in files {
             let ending = file
                 .extension()
