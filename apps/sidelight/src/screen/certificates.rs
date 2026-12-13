@@ -262,15 +262,17 @@ fn days_left(until: SystemTime, now: SystemTime) -> Option<u64> {
         .map(|left| left.as_secs() / DAY.as_secs())
 }
 
-/// `usual`, or how soon it runs out (amber) within a week, or when it ran out (amber).
-fn dated(usual: String, until: SystemTime, now: SystemTime) -> (String, bool) {
+/// Runs out within a week, or ran out (amber).
+pub(super) fn soon(until: SystemTime, now: SystemTime) -> Option<String> {
     match days_left(until, now) {
-        None => (
-            t!("certificate_ran_out", date = long_date(until)).to_string(),
-            true,
-        ),
-        Some(days) => runs_out(days).map_or((usual, false), |soon| (soon, true)),
+        None => Some(t!("certificate_ran_out", date = long_date(until)).to_string()),
+        Some(days) => runs_out(days),
     }
+}
+
+/// `usual`, unless `soon` has words.
+fn dated(usual: String, until: SystemTime, now: SystemTime) -> (String, bool) {
+    soon(until, now).map_or((usual, false), |soon| (soon, true))
 }
 
 /// The line under a certificate's name, and whether it warns.

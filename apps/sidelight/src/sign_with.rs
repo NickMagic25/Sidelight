@@ -20,6 +20,17 @@ pub(crate) enum Chosen {
     Certificate(String),
 }
 
+/// Saves what `device` signs with.
+pub(crate) fn remember(store: &mut AccountStore, device: Option<&Device>, chosen: &Chosen) {
+    let saved = match chosen {
+        Chosen::AppleId => APPLE_ID.to_string(),
+        Chosen::Certificate(fingerprint) => format!("{CERTIFICATE}{fingerprint}"),
+    };
+    if let Err(e) = store.set_sign_with_sync(key(device), Some(&saved)) {
+        log::error!("Sign with not saved: {e}");
+    }
+}
+
 /// The key a device's choice is saved under.
 pub(crate) fn key(device: Option<&Device>) -> &str {
     device.map_or(NO_DEVICE, |d| d.udid.as_str())
@@ -160,6 +171,19 @@ mod tests {
             chosen,
             Chosen::Certificate(cert.summary.fingerprint.clone())
         );
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn remembered_choice_is_resolved() {
+        let (data, cert) = certificate("remembered");
+        let mut store = signed_in();
+        let chosen = Chosen::Certificate(cert.summary.fingerprint.clone());
+        remember(&mut store, Some(&phone(PHONE)), &chosen);
+        let certs = std::slice::from_ref(&cert);
+        assert_eq!(resolve(&store, certs, Some(&phone(PHONE))), chosen);
+        remember(&mut store, Some(&phone(PHONE)), &Chosen::AppleId);
+        assert_eq!(resolve(&store, certs, Some(&phone(PHONE))), Chosen::AppleId);
         let _ = std::fs::remove_dir_all(data);
     }
 

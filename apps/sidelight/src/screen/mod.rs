@@ -1024,10 +1024,9 @@ impl Sidelight {
         let page = match &self.screen {
             // Runs its list into the scroll handle's gutter itself.
             Screen::Install(page) => {
-                let account = self.store.as_ref().and_then(|s| s.selected_account());
-                let email = account.map(|a| a.email().as_str());
                 let device = self.selected_device.is_some();
-                return page.view(look, device, email).map(Message::Install);
+                let row = self.sign_with_row(page);
+                return page.view(look, device, &row).map(Message::Install);
             }
             Screen::Main(page) => page.view(look, self.scale).map(Message::Main),
             Screen::Settings(page) => {

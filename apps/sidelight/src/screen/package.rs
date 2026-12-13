@@ -1,7 +1,7 @@
 //! The install screen: the app's own view first, then More options with every option in groups; the
 //! label between them swaps the two (`motion.rs`).
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use iced::Alignment::{Center, End};
 use iced::Length::Fill;
@@ -9,16 +9,17 @@ use iced::widget::text::LineHeight;
 use iced::widget::{Column, button, column, container, hover, image, row, stack, text, text_input};
 use iced::{Border, Color, Element, Radians, Rotation, Shadow, Task, Vector, padding};
 use rust_i18n::t;
+use sidelight_utils::own_certificate::Refusal;
 use sidelight_utils::{Package, PlistInfoTrait, SignerInstallMode, SignerMode, SignerOptions};
 use tiny_skia::{FillRule, Mask, PathBuilder, Transform};
 
 use super::parts::{
-    group, gutter, in_group, labelled, line, main_button, menu, menu_row, note, page_list, select,
-    setting, small, text_field, words,
+    group, gutter, help, in_group, labelled, line, main_button, menu, menu_item, menu_row, note,
+    page_list, select, setting, setting_with, small, text_field, words,
 };
 use crate::appearance::{
-    self, GAP, INTER_SEMIBOLD, Look, Symbol, nudge, shift, standby, style, switch, symbol,
-    symbol_stroke, tick,
+    self, Align, GAP, INTER_SEMIBOLD, Look, MENU_GAP_NEAR, Symbol, nudge, popover, ringed, shift,
+    standby, style, switch, symbol, symbol_stroke, tick,
 };
 use crate::motion::{self, Direction, Parts};
 
@@ -46,8 +47,15 @@ pub enum Message {
     MoreOptions,
     Frame(Instant),
     Menu(Option<Choice>),
-    /// The Apple ID row's button: Settings' accounts, or the sign-in window when there's none.
+    /// The Sign with row's button with nothing to sign with: the sign-in window.
     ChangeAccount,
+    /// Sign with's menu: an Apple ID by its email, a certificate by its fingerprint, or a way to add either.
+    PickAppleId(String),
+    PickCertificate(String),
+    AddCertificate,
+    AddAppleId,
+    /// The device's ID, for whoever makes the profile.
+    CopyId,
     Back,
     RequestInstallation,
 }
@@ -80,6 +88,38 @@ pub enum Pick {
 pub enum Choice {
     Mode,
     Signing,
+    SignWith,
+}
+
+/// The install page's "Sign with" row, as the window works it out (install_flow.rs).
+#[derive(Clone, Debug, Default)]
+pub struct SignWithRow {
+    /// The Apple ID's email or the certificate's name; empty when nothing signs.
+    pub shown: String,
+    /// With a certificate chosen.
+    pub certificate: Option<CertificateRow>,
+    /// Its menu's rows: the Apple IDs, then the certificates.
+    pub choices: Vec<MenuChoice>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CertificateRow {
+    /// When apps signed with it stop opening.
+    pub until: SystemTime,
+    /// Why it can't sign for this device and app.
+    pub refusal: Option<Refusal>,
+    /// The ID a one-app profile fixes.
+    pub fixed_id: Option<String>,
+    /// The device as the device menu names it.
+    pub device: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct MenuChoice {
+    pub name: String,
+    pub help: String,
+    pub chosen: bool,
+    pub pick: Message,
 }
 
 /// The views swapping: `t` seconds in, as of the last frame; `from`, the scroll handle's strength when a close began.
@@ -219,6 +259,11 @@ impl PackageScreen {
             Message::Menu(choice) => self.menu = choice,
             // The window answers these (install_flow.rs).
             Message::ChangeAccount | Message::Back | Message::RequestInstallation => {}
+            Message::PickAppleId(_)
+            | Message::PickCertificate(_)
+            | Message::AddCertificate
+            | Message::AddAppleId
+            | Message::CopyId => self.menu = None,
         }
         Task::none()
     }
@@ -275,13 +320,13 @@ impl PackageScreen {
         self.chosen_icon.clone().or_else(|| self.own_icon.clone())
     }
 
-    /// `account`: the Apple ID it signs with, if one is signed in.
-    pub fn view(
-        &self,
+    /// `sign_with`: what it signs with, as the window works it out.
+    pub fn view<'a>(
+        &'a self,
         look: Look,
         has_device: bool,
-        account: Option<&str>,
-    ) -> Element<'_, Message> {
+        sign_with: &SignWithRow,
+    ) -> Element<'a, Message> {
         let Some(pkg) = &self.selected_package else {
             return column![
                 text(t!("options_no_package"))
@@ -298,14 +343,18 @@ impl PackageScreen {
             !self.advanced,
             shift(
                 parts.basic.1,
-                gutter(self.basic(look, parts.basic.0, pkg, account)),
+                gutter(self.basic(look, parts.basic.0, pkg, sign_with)),
             ),
         );
-        let options = standby(self.advanced, self.options(look, parts, pkg));
+        let certificate = sign_with.certificate.as_ref();
+        let options = standby(self.advanced, self.options(look, parts, pkg, certificate));
+        // Your own certificate that can't sign for this device or app keeps Install greyed.
+        let blocked = self.options.mode == SignerMode::Pem
+            && certificate.is_some_and(|c| c.refusal.is_some());
         column![
             stack![basic, options].width(Fill).height(Fill),
             gutter(more_label(look, parts)),
-            gutter(self.buttons(look, has_device)),
+            gutter(self.buttons(look, has_device, blocked)),
         ]
         .spacing(GAP)
         .into()
@@ -363,14 +412,14 @@ impl PackageScreen {
             .into()
     }
 
-    /// The basic view: the icon, the name, Auto Refresh and the Apple ID, in the middle of the page.
-    fn basic(
-        &self,
+    /// The basic view: the icon, the name, Auto Refresh (or Works until) and Sign with, in the middle of the page.
+    fn basic<'a>(
+        &'a self,
         look: Look,
         alpha: f32,
         pkg: &Package,
-        account: Option<&str>,
-    ) -> Element<'_, Message> {
+        sign_with: &SignWithRow,
+    ) -> Element<'a, Message> {
         let look = look.fade(alpha);
         let [name, id, version] = self.fields(pkg);
         let icon = icon_shadow(
@@ -397,29 +446,37 @@ impl PackageScreen {
         ]
         .spacing(10)
         .align_x(Center);
-        let (shown, ink, change) = match account {
-            Some(email) => (email.to_string(), look.text, t!("change")),
-            None => (t!("not_signed_in").into(), look.dim, t!("sign_in")),
-        };
-        let who = row![
-            words(shown, appearance::TEXT, ink),
-            small(look, change.into(), None, Some(Message::ChangeAccount))
-        ]
-        .spacing(10)
-        .align_y(Center);
-        let rows = column![
-            setting(
+        let first = match &sign_with.certificate {
+            Some(certificate) => {
+                let (said, warns) = works_until(certificate.until, SystemTime::now());
+                let ink = if warns { look.amber_text } else { look.text };
+                let date = words(
+                    crate::install::long_date(certificate.until),
+                    appearance::TEXT,
+                    ink,
+                );
+                let help_ink = if warns { look.amber_text } else { look.dim };
+                setting_with(look, t!("works_until"), Some((said, help_ink)), date)
+            }
+            None => setting(
                 look,
                 t!("options_auto_refresh"),
                 Some(t!("options_auto_refresh_help").into()),
-                switch(look, self.options.refresh, |on| Message::Set(
-                    Flag::AutoRefresh,
-                    on
-                ))
+                switch(look, self.options.refresh, |on| {
+                    Message::Set(Flag::AutoRefresh, on)
+                }),
             ),
-            line(look),
-            setting(look, t!("apple_id"), None, who),
-        ];
+        };
+        let mut rows = column![first, line(look), self.sign_with_row(look, sign_with)];
+        if let Some((refusal, device)) = sign_with
+            .certificate
+            .as_ref()
+            .and_then(|c| Some((c.refusal.as_ref()?, c.device.as_str())))
+        {
+            rows = rows
+                .push(line(look))
+                .push(refusal_view(look, refusal, device));
+        }
         let rows = container(rows)
             .width(440)
             .padding(1)
@@ -429,19 +486,59 @@ impl PackageScreen {
             .into()
     }
 
+    /// Sign with: the Apple ID or certificate, and Change with its menu; with nothing to sign with, Sign in.
+    fn sign_with_row(&self, look: Look, sign_with: &SignWithRow) -> Element<'static, Message> {
+        if sign_with.choices.is_empty() {
+            let shown = words(t!("not_signed_in"), appearance::TEXT, look.dim);
+            let sign_in = small(
+                look,
+                t!("sign_in").into(),
+                None,
+                Some(Message::ChangeAccount),
+            );
+            let who = row![shown, sign_in].spacing(10).align_y(Center);
+            return setting(look, t!("sign_with"), None, who);
+        }
+        let (shown, ink) = match sign_with.shown.as_str() {
+            "" => (t!("not_signed_in").to_string(), look.dim),
+            name => (name.to_string(), look.text),
+        };
+        let open = self.menu == Some(Choice::SignWith);
+        let toggle = Message::Menu((!open).then_some(Choice::SignWith));
+        let change = small(look, t!("change").into(), None, Some(toggle));
+        let change = popover(
+            ringed(open, look, appearance::RADIUS_SMALL, change),
+            open.then(|| sign_with_menu(look, &sign_with.choices)),
+            Align::Right,
+            MENU_GAP_NEAR,
+            Message::Menu(None),
+        );
+        let who = row![words(shown, appearance::TEXT, ink), change]
+            .spacing(10)
+            .align_y(Center);
+        setting(look, t!("sign_with"), None, who)
+    }
+
     /// More options: every option, in two columns of groups that rise into place a row at a time.
-    fn options(&self, look: Look, parts: Parts, pkg: &Package) -> Element<'_, Message> {
+    fn options(
+        &self,
+        look: Look,
+        parts: Parts,
+        pkg: &Package,
+        certificate: Option<&CertificateRow>,
+    ) -> Element<'_, Message> {
         let place = |k: usize, group: Element<'static, Message>| shift(parts.groups[k].1, group);
         let fade = |k: usize| look.fade(parts.groups[k].0);
+        let fixed_id = certificate.and_then(|c| c.fixed_id.clone());
         let left = column![
-            place(0, self.app_group(fade(0), parts.groups[0].0, pkg)),
+            place(0, self.app_group(fade(0), parts.groups[0].0, pkg, fixed_id)),
             place(1, self.entitlements_group(fade(1))),
             place(2, self.tweaks_group(fade(2))),
         ];
         let right = column![
             place(0, self.general_group(fade(0))),
-            place(1, self.advanced_group(fade(1))),
-            place(2, self.install_group(fade(2))),
+            place(1, self.advanced_group(fade(1), certificate.is_some())),
+            place(2, self.install_group(fade(2), certificate.is_some())),
         ];
         let columns = row![
             left.spacing(GAP).width(Fill),
@@ -463,8 +560,19 @@ impl PackageScreen {
         .map(|(typed, own)| typed.clone().or(own).unwrap_or_default())
     }
 
-    fn app_group(&self, look: Look, alpha: f32, pkg: &Package) -> Element<'static, Message> {
+    /// `fixed_id`: the ID a one-app profile fixes, shown greyed in place of the field.
+    fn app_group(
+        &self,
+        look: Look,
+        alpha: f32,
+        pkg: &Package,
+        fixed_id: Option<String>,
+    ) -> Element<'static, Message> {
         let [name, id, version] = self.fields(pkg);
+        let identifier = match fixed_id {
+            Some(fixed) => appearance::field_ring(look, text_field(look, "", &fixed)),
+            None => field(look, id, Message::BundleId),
+        };
         let top = row![
             self.icon(look, alpha, 52.0, 20.0, Vector::new(5.0, 5.0)),
             labelled(look, t!("options_name"), field(look, name, Message::Name)),
@@ -474,12 +582,7 @@ impl PackageScreen {
         .padding(in_group(12.0, 0.0));
         let body = column![
             top,
-            labelled(
-                look,
-                t!("options_identifier"),
-                field(look, id, Message::BundleId)
-            )
-            .padding(in_group(8.0, 0.0)),
+            labelled(look, t!("options_identifier"), identifier).padding(in_group(8.0, 0.0)),
             labelled(
                 look,
                 t!("options_version"),
@@ -606,33 +709,39 @@ impl PackageScreen {
                 Flag::ProMotion,
             ),
         ];
+        let ticks = ticks.map(|(name, on, flag)| (name, on, Some(flag)));
         group(look, t!("options_general"), ticked(look, ticks))
     }
 
-    fn advanced_group(&self, look: Look) -> Element<'static, Message> {
+    /// `certificate`: your own certificate signs, so Auto Refresh is off and greyed (it renews only with Apple IDs).
+    fn advanced_group(&self, look: Look, certificate: bool) -> Element<'static, Message> {
         let o = &self.options;
         let ticks = [
             (
                 t!("options_register_main_bundle"),
                 o.embedding.single_profile,
-                Flag::OneProfile,
+                Some(Flag::OneProfile),
             ),
             (
                 t!("options_liquid_glass"),
                 o.features.support_liquid_glass,
-                Flag::LiquidGlass,
+                Some(Flag::LiquidGlass),
             ),
             (
                 t!("options_ellekit"),
                 o.features.support_ellekit,
-                Flag::ElleKit,
+                Some(Flag::ElleKit),
             ),
-            (t!("options_auto_refresh"), o.refresh, Flag::AutoRefresh),
+            (
+                t!("options_auto_refresh"),
+                o.refresh && !certificate,
+                (!certificate).then_some(Flag::AutoRefresh),
+            ),
         ];
         group(look, t!("options_advanced"), ticked(look, ticks))
     }
 
-    fn install_group(&self, look: Look) -> Element<'static, Message> {
+    fn install_group(&self, look: Look, certificate: bool) -> Element<'static, Message> {
         let mode = |m: SignerInstallMode| match m {
             SignerInstallMode::Install => t!("install"),
             SignerInstallMode::Export => t!("export"),
@@ -649,12 +758,9 @@ impl PackageScreen {
                 )
             })
         };
+        let (signed, signed_help) = signing_label(certificate);
         let signings = [
-            (
-                SignerMode::Pem,
-                t!("signing_apple_id"),
-                t!("signing_apple_id_help"),
-            ),
+            (SignerMode::Pem, signed.into(), signed_help.into()),
             (
                 SignerMode::Adhoc,
                 t!("signing_none"),
@@ -721,11 +827,13 @@ impl PackageScreen {
         )
     }
 
-    fn buttons(&self, look: Look, has_device: bool) -> Element<'static, Message> {
+    /// `blocked`: your own certificate can't sign for this device or app.
+    fn buttons(&self, look: Look, has_device: bool, blocked: bool) -> Element<'static, Message> {
         let (ready, label, mark) = match self.options.install_mode {
             SignerInstallMode::Install => (has_device, t!("install"), Symbol::Import),
             SignerInstallMode::Export => (true, t!("export"), Symbol::Share),
         };
+        let ready = ready && !blocked;
         let back = main_button(
             look,
             Symbol::Back,
@@ -744,6 +852,83 @@ impl PackageScreen {
             .spacing(10)
             .into()
     }
+}
+
+/// Sign with's menu: the Apple IDs and certificates, the current one ticked, then a way to add either.
+fn sign_with_menu(look: Look, choices: &[MenuChoice]) -> Element<'static, Message> {
+    let add = |label: String, message: Message| {
+        let inside = row![
+            symbol(Symbol::Plus, 14.0, look.text),
+            words(label, appearance::TEXT, look.text)
+        ]
+        .spacing(8)
+        .align_y(Center);
+        menu_item(look, false, inside, message)
+    };
+    let rows = choices.iter().map(|c| {
+        menu_row(
+            look,
+            c.name.clone(),
+            Some(c.help.clone()),
+            c.chosen,
+            c.pick.clone(),
+        )
+    });
+    let adds = [
+        container(line(look)).padding([2, 6]).into(),
+        add(
+            t!("sign_with_add_certificate").into(),
+            Message::AddCertificate,
+        ),
+        add(t!("sign_with_add_apple_id").into(), Message::AddAppleId),
+    ];
+    menu(look, MENU_W, rows.chain(adds))
+}
+
+/// Why your own certificate can't sign here, in amber, with what to do (and Copy ID when it's the device's ID).
+fn refusal_view(look: Look, refusal: &Refusal, device: &str) -> Element<'static, Message> {
+    let (said, what_to_do, copy) = refusal_row(refusal, device);
+    let said = column![
+        words(said, appearance::TEXT, look.amber_text),
+        help(what_to_do, look.dim),
+    ]
+    .spacing(2)
+    .width(Fill);
+    let copy = copy.then(|| {
+        small(
+            look,
+            t!("sign_with_copy_id").into(),
+            Some(Symbol::Copy),
+            Some(Message::CopyId),
+        )
+    });
+    let alert = container(symbol(Symbol::Alert, 15.0, look.amber_dot)).padding(padding::top(2));
+    container(row![alert, said].push(copy).spacing(10).align_y(Center))
+        .padding([9, 12])
+        .into()
+}
+
+/// A refusal's line, what to do, and whether the device's ID helps.
+fn refusal_row(refusal: &Refusal, device: &str) -> (String, String, bool) {
+    let (said, what_to_do) = crate::install::refusal_words(refusal, device);
+    (said, what_to_do, *refusal == Refusal::NotListed)
+}
+
+/// Works until's line: no refreshing needed, or how soon it runs out (amber) within a week.
+fn works_until(until: SystemTime, now: SystemTime) -> (String, bool) {
+    super::certificates::soon(until, now).map_or_else(
+        || (t!("works_until_help").to_string(), false),
+        |soon| (soon, true),
+    )
+}
+
+/// More options' first signing choice: the Apple ID's, or your own certificate's.
+fn signing_label(certificate: bool) -> (String, String) {
+    let (name, help) = match certificate {
+        true => (t!("signing_certificate"), t!("signing_certificate_help")),
+        false => (t!("signing_apple_id"), t!("signing_apple_id_help")),
+    };
+    (name.into(), help.into())
 }
 
 /// What was typed, or nothing when it's the app's own.
@@ -782,16 +967,18 @@ async fn pick(kind: Pick) -> Vec<PathBuf> {
 }
 
 /// Tick boxes, one to a row, with a line between rows.
+/// Tick boxes, each with its flag; one with none is greyed.
 fn ticked<const N: usize>(
     look: Look,
-    ticks: [(std::borrow::Cow<'static, str>, bool, Flag); N],
+    ticks: [(std::borrow::Cow<'static, str>, bool, Option<Flag>); N],
 ) -> Element<'static, Message> {
     let mut rows = Column::new();
     for (i, (name, on, flag)) in ticks.into_iter().enumerate() {
         if i > 0 {
             rows = rows.push(line(look));
         }
-        let row = row![tick(look, on), words(name, appearance::TEXT, look.text)]
+        let ink = if flag.is_some() { look.text } else { look.dim };
+        let row = row![tick(look, on), words(name, appearance::TEXT, ink)]
             .spacing(9)
             .align_y(Center);
         rows = rows.push(
@@ -800,7 +987,7 @@ fn ticked<const N: usize>(
                 .width(Fill)
                 .padding([if i > 0 { 6.5 } else { 7.0 }, 12.0])
                 .style(move |_, status| style::bare(look, status))
-                .on_press(Message::Set(flag, !on)),
+                .on_press_maybe(flag.map(|flag| Message::Set(flag, !on))),
         );
     }
     rows.into()
@@ -979,6 +1166,50 @@ mod tests {
 
     fn screen() -> PackageScreen {
         PackageScreen::new(None, SignerOptions::default())
+    }
+
+    #[test]
+    fn refusal_rows() {
+        use sidelight_utils::own_certificate::{DeviceKind, Refusal};
+        rust_i18n::set_locale("en");
+        let (said, help, copy) = refusal_row(&Refusal::NotListed, "Living Room");
+        assert_eq!(said, "Living Room isn't on this certificate's profiles");
+        assert!(help.starts_with("Give its ID to whoever made the profile"));
+        assert!(copy);
+        let (said, help, copy) = refusal_row(&Refusal::NoProfileFor(DeviceKind::AppleTv), "TV");
+        assert_eq!(said, "This certificate has no Apple TV profile");
+        assert_eq!(help, "Add one made for Apple TV in Settings.");
+        assert!(!copy);
+        let (said, help, _) = refusal_row(&Refusal::OtherApps("com.example.app".into()), "Phone");
+        assert_eq!(said, "This certificate's profiles are for other apps");
+        assert!(help.starts_with("Its profiles are for com.example.app."));
+        let (said, _, copy) = refusal_row(&Refusal::Revoked, "Phone");
+        assert_eq!(said, "Apple has revoked this certificate");
+        assert!(!copy);
+    }
+
+    #[test]
+    fn works_until_amber() {
+        rust_i18n::set_locale("en");
+        let now = std::time::SystemTime::now();
+        let day = std::time::Duration::from_secs(24 * 3600);
+        let soon = works_until(now + day * 6 + day / 2, now);
+        assert_eq!(
+            soon,
+            (t!("certificate_runs_out_in", days = 6).to_string(), true)
+        );
+        let later = works_until(now + day * 30, now);
+        assert_eq!(
+            later,
+            ("No refreshing needed until then".to_string(), false)
+        );
+    }
+
+    #[test]
+    fn signing_label_follows() {
+        rust_i18n::set_locale("en");
+        assert_eq!(signing_label(true).0, "Your Certificate");
+        assert_eq!(signing_label(false).0, "Apple ID");
     }
 
     #[test]

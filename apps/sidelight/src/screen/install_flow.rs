@@ -9,6 +9,9 @@ use sidelight_utils::{SignerInstallMode, SignerMode};
 use super::{Message, Screen, Sidelight, package, progress};
 use crate::background::{Threads, run};
 use crate::sign_with::Chosen;
+use sidelight_core::developer::Platform;
+use sidelight_utils::PlistInfoTrait;
+use sidelight_utils::own_certificate::{self, DeviceKind, Target};
 
 impl Sidelight {
     pub(super) fn on_install(&mut self, message: package::Message) -> Task<Message> {
@@ -22,10 +25,36 @@ impl Sidelight {
         });
         match message {
             package::Message::Back => Task::done(Message::Back),
-            package::Message::ChangeAccount if signed_in.is_some() => {
-                Task::done(Message::OpenSettings)
+            package::Message::ChangeAccount | package::Message::AddAppleId => {
+                let _ = page.update(package::Message::Menu(None));
+                self.open_login()
             }
-            package::Message::ChangeAccount => self.open_login(),
+            package::Message::PickAppleId(email) => {
+                let _ = page.update(package::Message::Menu(None));
+                if let Some(store) = super::as_saved(&mut self.store) {
+                    let _ = store.account_select_sync(&email);
+                    crate::sign_with::remember(store, device, &Chosen::AppleId);
+                }
+                Task::none()
+            }
+            package::Message::PickCertificate(fingerprint) => {
+                let _ = page.update(package::Message::Menu(None));
+                if let Some(store) = super::as_saved(&mut self.store) {
+                    crate::sign_with::remember(store, device, &Chosen::Certificate(fingerprint));
+                }
+                Task::none()
+            }
+            // Settings, with the Add Certificate box over it; Back comes here again.
+            package::Message::AddCertificate => {
+                let _ = page.update(package::Message::Menu(None));
+                let opening = self.open_settings();
+                self.add_certificate = Some(Default::default());
+                opening
+            }
+            package::Message::CopyId => match device {
+                Some(device) => iced::clipboard::write(device.udid.clone()),
+                None => Task::none(),
+            },
             package::Message::RequestInstallation if page.selected_package.is_none() => {
                 Task::none()
             }
@@ -64,6 +93,81 @@ impl Sidelight {
             return Task::batch([next, Task::done(Message::UpdateTray)]);
         }
         next
+    }
+
+    /// The install page's Sign with row: what signs for the chosen device, its menu, and with a certificate, until when
+    /// and why it can't sign here.
+    pub(super) fn sign_with_row(&self, page: &package::PackageScreen) -> package::SignWithRow {
+        let Some(store) = &self.store else {
+            return Default::default();
+        };
+        let device = self.selected_device.as_ref();
+        let chosen = crate::sign_with::resolve(store, &self.certificates, device);
+        let selected = store.selected_account().map(|a| a.email().as_str());
+        let mut emails: Vec<_> = store.accounts().keys().collect();
+        emails.sort();
+        let apple_ids = emails.into_iter().map(|email| package::MenuChoice {
+            name: email.clone(),
+            help: t!("apple_id").to_string(),
+            chosen: chosen == Chosen::AppleId && selected == Some(email.as_str()),
+            pick: package::Message::PickAppleId(email.clone()),
+        });
+        let certificates = self.certificates.iter().map(|cert| {
+            let fingerprint = cert.summary.fingerprint.clone();
+            let until = crate::install::long_date(cert.summary.not_after);
+            package::MenuChoice {
+                name: cert.summary.name.clone(),
+                help: t!("sign_with_certificate_help", date = until).to_string(),
+                chosen: chosen == Chosen::Certificate(fingerprint.clone()),
+                pick: package::Message::PickCertificate(fingerprint),
+            }
+        });
+        let choices = apple_ids.chain(certificates).collect();
+        let Chosen::Certificate(fingerprint) = chosen else {
+            let shown = selected.unwrap_or_default().to_string();
+            return package::SignWithRow {
+                shown,
+                certificate: None,
+                choices,
+            };
+        };
+        let Some(cert) = self
+            .certificates
+            .iter()
+            .find(|c| c.summary.fingerprint == fingerprint)
+        else {
+            return Default::default();
+        };
+        let options = page.install_options();
+        let app = page.selected_package.as_ref();
+        let own_id = app
+            .and_then(|a| a.get_bundle_identifier())
+            .unwrap_or_default();
+        let tv_app = app.is_some_and(|a| a.platform() == Platform::Tvos);
+        let target = Target {
+            device: device.map(|d| (d.udid.as_str(), DeviceKind::of(d))),
+            apple_tv_app: tv_app,
+            own_id: &own_id,
+            custom_id: options.custom_identifier.as_deref(),
+            export: options.install_mode == SignerInstallMode::Export,
+        };
+        let chose = own_certificate::choose(cert, &target, std::time::SystemTime::now());
+        let certificate = package::CertificateRow {
+            until: chose.as_ref().map_or(cert.summary.not_after, |c| c.until),
+            fixed_id: chose
+                .as_ref()
+                .ok()
+                .filter(|c| c.fixed_id)
+                .map(|c| c.app_id.clone()),
+            refusal: chose.err(),
+            device: device.map(super::top_bar::name).unwrap_or_default(),
+        };
+        let shown = cert.summary.name.clone();
+        package::SignWithRow {
+            shown,
+            certificate: Some(certificate),
+            choices,
+        }
     }
 
     /// The progress page in place of the install page (kept for Back), and the install on threads of its own.
