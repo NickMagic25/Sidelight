@@ -161,9 +161,12 @@ impl CertificateIdentity {
         let mut identity = Self::empty();
         let certs = service.list(team_id).await?;
         let saved = match key_path.exists() {
-            true => Some(RsaPrivateKey::from_pkcs8_pem(&fs::read_to_string(
-                &key_path,
-            )?)?),
+            true => {
+                make_private(&key_path)?;
+                Some(RsaPrivateKey::from_pkcs8_pem(&fs::read_to_string(
+                    &key_path,
+                )?)?)
+            }
             false => None,
         };
         let found = match &saved {
@@ -469,13 +472,26 @@ pub fn summary(cert_der: &[u8]) -> Result<CertSummary, Error> {
     })
 }
 
-/// Writes a file only its owner can read (on Windows, as any file in the user's own folders).
+/// Writes a file only its owner can read, tightening one already there (on Windows, as any file in the user's
+/// own folders).
 pub fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    if path.exists() {
+        make_private(path)?;
+    }
     std::io::Write::write_all(&mut options.open(path)?, data)
+}
+
+/// Makes an existing file readable by its owner only.
+fn make_private(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 /// The key and certificate in one PKCS#12 file under the name "plume", the key identified by its SHA-1's first 8
@@ -1310,6 +1326,12 @@ mod p12_tests {
             0o600
         );
         assert_eq!(fs::read(&path).unwrap(), b"secret");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, b"again").unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 }
