@@ -7282,6 +7282,7 @@ dependencies = [
  "image",
  "log",
  "mdns-sd",
+ "pem",
  "plist",
  "regex",
  "reqwest 0.13.3",

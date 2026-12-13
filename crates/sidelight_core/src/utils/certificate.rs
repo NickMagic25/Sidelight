@@ -489,6 +489,24 @@ fn pkcs12(cert_der: &[u8], key_der: &[u8], password: &str) -> Option<Vec<u8>> {
     store.writer(password).write().ok()
 }
 
+/// The made-up test identity (team ABCDE12345, signing tests' `identity.pem`) as a .p12 locked with `password`, and
+/// its certificate.
+#[cfg(any(test, feature = "test-helpers"))]
+pub fn test_p12(password: &str) -> (Vec<u8>, Vec<u8>) {
+    let file = include_str!("../../../../apps/sidelight-cli/tests/fixtures/signing/identity.pem");
+    let parts = pem::parse_many(file).unwrap();
+    let find = |tag| {
+        parts
+            .iter()
+            .find(|p| p.tag() == tag)
+            .unwrap()
+            .contents()
+            .to_vec()
+    };
+    let (cert, key) = (find("CERTIFICATE"), find("PRIVATE KEY"));
+    (pkcs12(&cert, &key, password).unwrap(), cert)
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;

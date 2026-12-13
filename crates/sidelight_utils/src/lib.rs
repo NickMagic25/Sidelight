@@ -10,6 +10,7 @@ mod device_watch;
 pub mod link;
 pub mod log_mask;
 mod options;
+pub mod own_certificate;
 mod package;
 pub mod remote;
 pub mod self_update;

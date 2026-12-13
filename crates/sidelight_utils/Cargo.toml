@@ -31,6 +31,7 @@ thiserror.workspace = true
 gethostname = "1.1" # the computer's name, to keep it out of the log
 mdns-sd = { version = "0.22", default-features = false, features = ["async"] } # finding Apple TVs on the network
 serde.workspace = true
+pem = "3.0" # keeping your own certificate and key as files
 
 # Apple's device service: whether it's installed, Apple's signature on its download, and running its installer.
 [target.'cfg(windows)'.dependencies]
@@ -52,3 +53,4 @@ windows-sys = { version = "0.59", features = [
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "io-util", "net"] }
 tar = "0.4" # fake tweaks in the tests
+sidelight_core = { path = "../sidelight_core", features = ["tweaks", "test-helpers"] }

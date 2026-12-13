@@ -12,12 +12,12 @@ use std::time::Duration;
 
 pub use apple_codesign::{AppleCodesignError, SettingsScope, SigningSettings, UnifiedSigner};
 pub use omnisette::AnisetteConfiguration;
-#[cfg(any(test, feature = "test-helpers"))]
-pub use utils::test_profile;
 pub use utils::{
     AtTheLimit, CertKind, CertSummary, CertificateIdentity, MachO, MachOExt, MobileProvision, P12,
     read_p12, summary, write_private,
 };
+#[cfg(any(test, feature = "test-helpers"))]
+pub use utils::{test_p12, test_profile};
 
 /// Everything that can go wrong in this crate. The words are what the app and sidelight-cli show.
 #[derive(Debug, thiserror::Error)]
