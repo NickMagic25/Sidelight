@@ -546,20 +546,20 @@ impl Sidelight {
         let title = t!("certificate_remove_title", name = cert.summary.name).to_string();
         let until = long_date(cert.summary.not_after);
         let question = t!("certificate_remove_message", date = until).to_string();
-        let (folder, name) = (cert.folder.clone(), cert.summary.name.clone());
+        let folder = cert.folder.clone();
         task(
             Threads::One,
             move || async move {
                 if !crate::certificate_reset::ask(&title, &question) {
                     return;
                 }
+                #[cfg(target_os = "macos")]
+                let reminders = crate::reminders::certificate_reminder_ids(&folder);
                 if let Err(e) = crate::remote::to_bin(&folder) {
                     return log::error!("Certificate not removed: {e}");
                 }
                 #[cfg(target_os = "macos")]
-                crate::reminders::remove_certificate_reminders(&name).await;
-                #[cfg(not(target_os = "macos"))]
-                let _ = name;
+                crate::reminders::remove_certificate_reminders(reminders).await;
             },
             |()| App::Certificates(Message::Removed),
         )

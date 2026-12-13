@@ -136,7 +136,13 @@ pub(crate) async fn run_installation(
         #[cfg(target_os = "macos")]
         if store.remind_on_phone() {
             let name = &cert.summary.name;
-            crate::reminders::set_certificate_reminder(name, &device.name, until.into()).await;
+            crate::reminders::set_certificate_reminder(
+                &cert.folder,
+                name,
+                &device.name,
+                until.into(),
+            )
+            .await;
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (cert, until);

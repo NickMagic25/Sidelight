@@ -1,6 +1,8 @@
 //! The reminder on the phone (Mac only): one reminder per app per phone in the iCloud Reminders
 //! list "Sidelight", going off two days before the app stops opening (docs/refresh-from-anywhere.md).
 
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -160,6 +162,10 @@ fn title_of(reminder: &EKReminder) -> String {
     unsafe { reminder.title() }.to_string()
 }
 
+fn id_of(reminder: &EKReminder) -> String {
+    unsafe { reminder.calendarItemIdentifier() }.to_string()
+}
+
 static ACCESS_LOST: AtomicBool = AtomicBool::new(false);
 
 /// Says once on the computer that Reminders can't be reached; true while access is there.
@@ -224,7 +230,7 @@ pub async fn set_reminder(
     Ok(())
 }
 
-/// Writes the reminder (`existing`, or a new one) into the list, going off at `alert`.
+/// Writes the reminder (`existing`, or a new one) into the list, going off at `alert`; gives its ID.
 fn save(
     store: &EKEventStore,
     list: &EKCalendar,
@@ -232,7 +238,7 @@ fn save(
     title: &str,
     notes: &str,
     alert: DateTime<Local>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     unsafe {
         let reminder = existing.unwrap_or_else(|| EKReminder::reminderWithEventStore(store));
         reminder.setCalendar(Some(list));
@@ -252,7 +258,8 @@ fn save(
         ));
         store
             .saveReminder_commit_error(&reminder, true)
-            .map_err(|e| e.localizedDescription().to_string())
+            .map_err(|e| e.localizedDescription().to_string())?;
+        Ok(reminder.calendarItemIdentifier().to_string())
     }
 }
 
@@ -270,39 +277,44 @@ pub fn certificate_title(certificate: &str, device: &str) -> String {
     .to_string()
 }
 
-/// Whether a reminder is this certificate's for this device, its title in any of Sidelight's languages.
-pub fn is_for_certificate(found: &str, certificate: &str, device: &str) -> bool {
-    rust_i18n::available_locales!().iter().any(|l| {
-        let title = rust_i18n::t!(
-            "certificate_reminder_title",
-            locale = l,
-            certificate = certificate,
-            device = device
-        );
-        title == found
-    })
+/// Each certificate's reminders, by device name, kept in its own folder: certificates can share a name.
+const REMINDER_IDS: &str = "reminders.json";
+
+fn reminder_ids(folder: &Path) -> BTreeMap<String, String> {
+    std::fs::read(folder.join(REMINDER_IDS))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
 }
 
-/// Whether a reminder is this certificate's for any device: its title's words around the device's name.
-fn is_for_certificate_anywhere(found: &str, certificate: &str) -> bool {
-    rust_i18n::available_locales!().iter().any(|l| {
-        let title = rust_i18n::t!(
-            "certificate_reminder_title",
-            locale = l,
-            certificate = certificate,
-            device = "\u{0}"
-        );
-        title.split_once('\u{0}').is_some_and(|(start, end)| {
-            found.len() > start.len() + end.len()
-                && found.starts_with(start)
-                && found.ends_with(end)
-        })
-    })
+fn kept_reminder_id(folder: &Path, device: &str) -> Option<String> {
+    reminder_ids(folder).remove(device)
+}
+
+fn keep_reminder_id(folder: &Path, device: &str, id: &str) {
+    let mut ids = reminder_ids(folder);
+    ids.insert(device.into(), id.into());
+    if let Err(e) = serde_json::to_vec(&ids)
+        .map_err(std::io::Error::other)
+        .and_then(|json| std::fs::write(folder.join(REMINDER_IDS), json))
+    {
+        log::warn!("Couldn't note the reminder: {e}");
+    }
+}
+
+/// The certificate's reminders, read before its folder goes to the Bin.
+pub fn certificate_reminder_ids(folder: &Path) -> Vec<String> {
+    reminder_ids(folder).into_values().collect()
 }
 
 /// Your own certificate's reminder for the device it just installed to, made or moved. Someone is at the computer,
 /// so macOS may ask for access.
-pub async fn set_certificate_reminder(certificate: &str, device: &str, runs_out: DateTime<Local>) {
+pub async fn set_certificate_reminder(
+    folder: &Path,
+    certificate: &str,
+    device: &str,
+    runs_out: DateTime<Local>,
+) {
     if unsafe { EKEventStore::authorizationStatusForEntityType(EKEntityType::Reminder) }
         == EKAuthorizationStatus::NotDetermined
     {
@@ -317,22 +329,26 @@ pub async fn set_certificate_reminder(certificate: &str, device: &str, runs_out:
         Ok(None) => return,
         Err(e) => return log::warn!("Reminder for {certificate} not made: {e}"),
     };
+    let kept = kept_reminder_id(folder, device);
     let existing = reminders(&store, &list)
         .await
         .into_iter()
-        .find(|r| is_for_certificate(&title_of(r), certificate, device));
+        .find(|r| kept.as_deref() == Some(id_of(r).as_str()));
     let alert = certificate_alert(runs_out);
     let date = crate::install::long_date(runs_out.into());
     let notes = rust_i18n::t!("certificate_reminder_notes", date = date).to_string();
     let title = certificate_title(certificate, device);
     match save(&store, &list, existing, &title, &notes, alert) {
-        Ok(()) => log::info!("Reminder for {certificate} on {device} set for {alert}"),
+        Ok(id) => {
+            keep_reminder_id(folder, device, &id);
+            log::info!("Reminder for {certificate} on {device} set for {alert}");
+        }
         Err(e) => log::warn!("Reminder for {certificate} not made: {e}"),
     }
 }
 
-/// Removes your own certificate's reminders, for every device.
-pub async fn remove_certificate_reminders(certificate: &str) {
+/// Removes your own certificate's reminders, for every device (`certificate_reminder_ids`).
+pub async fn remove_certificate_reminders(ids: Vec<String>) {
     if access() != Access::Granted {
         return;
     }
@@ -341,7 +357,7 @@ pub async fn remove_certificate_reminders(certificate: &str) {
         return;
     };
     for reminder in reminders(&store, &list).await {
-        if is_for_certificate_anywhere(&title_of(&reminder), certificate)
+        if ids.contains(&id_of(&reminder))
             && let Err(e) = unsafe { store.removeReminder_commit_error(&reminder, true) }
         {
             log::warn!("Couldn't remove a reminder: {}", e.localizedDescription());
@@ -402,31 +418,28 @@ mod tests {
     }
 
     #[test]
-    fn is_for_certificate_any_language() {
-        let french = rust_i18n::t!(
-            "certificate_reminder_title",
-            locale = "fr",
-            certificate = "Example Studio",
-            device = "Salon"
+    fn certificate_reminders_kept_per_certificate() {
+        let dir = std::env::temp_dir().join(format!("sidelight-remind-{}", std::process::id()));
+        let (development, distribution) = (dir.join("dev"), dir.join("dist"));
+        for folder in [&development, &distribution] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        keep_reminder_id(&development, "Living Room", "id-dev");
+        keep_reminder_id(&distribution, "Living Room", "id-dist");
+        keep_reminder_id(&distribution, "My iPhone", "id-phone");
+        assert_eq!(
+            kept_reminder_id(&development, "Living Room").as_deref(),
+            Some("id-dev")
         );
-        assert!(is_for_certificate(&french, "Example Studio", "Salon"));
-        assert!(!is_for_certificate(
-            "Renew Other for Salon",
-            "Example Studio",
-            "Salon"
-        ));
-    }
-
-    #[test]
-    fn certificate_reminders_found_for_any_device() {
-        rust_i18n::set_locale("en");
-        let found = certificate_title("Example Studio", "Living Room");
-        assert!(is_for_certificate_anywhere(&found, "Example Studio"));
-        assert!(!is_for_certificate_anywhere(&found, "Other"));
-        assert!(!is_for_certificate_anywhere(
-            "Refresh Notes on My iPad",
-            "Example Studio"
-        ));
+        assert_eq!(
+            kept_reminder_id(&distribution, "Living Room").as_deref(),
+            Some("id-dist")
+        );
+        let mut ids = certificate_reminder_ids(&distribution);
+        ids.sort();
+        assert_eq!(ids, ["id-dist", "id-phone"]);
+        assert!(certificate_reminder_ids(&dir.join("none")).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
