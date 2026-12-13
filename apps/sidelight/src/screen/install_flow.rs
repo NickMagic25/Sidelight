@@ -75,6 +75,7 @@ impl Sidelight {
             .as_ref()
             .and_then(|s| s.selected_account().cloned());
         let mut store = self.store.clone();
+        let sign_with = account.clone().map(crate::install::SignWith::AppleId);
 
         let (steps, step_by_step) = mpsc::channel();
         let shown = Arc::new(Mutex::new(step_by_step));
@@ -93,7 +94,7 @@ impl Sidelight {
                 &app_file,
                 device.as_ref(),
                 &options,
-                account.as_ref(),
+                sign_with.as_ref(),
                 store.as_mut(),
                 &steps,
             );
@@ -111,7 +112,12 @@ impl Sidelight {
                 );
             }
             let last = match installed {
-                Ok(()) => (t!("progress_complete").to_string(), 100),
+                Ok(notes) => {
+                    for note in notes {
+                        let _ = steps.send((note, progress::NOTE));
+                    }
+                    (t!("progress_complete").to_string(), 100)
+                }
                 Err(e) => (format!("Error: {e}"), -1),
             };
             let _ = steps.send(last);

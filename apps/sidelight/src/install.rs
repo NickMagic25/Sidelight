@@ -9,6 +9,9 @@ use sidelight_core::developer::DeveloperSession;
 use sidelight_core::developer::qh::teams::Team;
 use sidelight_core::{AnisetteConfiguration, CertificateIdentity};
 use sidelight_store::{AccountStore, GsaAccount, RefreshApp, RefreshDevice};
+use sidelight_utils::own_certificate::{
+    self, Checked, DeviceKind, OwnCertificate, Refusal, Target,
+};
 use sidelight_utils::{
     Bundle, Device, Package, PlistInfoTrait, Signer, SignerInstallMode, SignerMode, SignerOptions,
 };
@@ -37,15 +40,23 @@ fn team_to_use<'a>(teams: &'a [Team], chosen: &'a String) -> Result<&'a String, 
     }
 }
 
-/// Signs, installs or saves the app, sending each step to `steps` as its words and how far it has got.
+/// What an install signs with: the Apple ID chosen in Settings, or your own certificate.
+#[derive(Clone)]
+pub(crate) enum SignWith {
+    AppleId(GsaAccount),
+    Certificate(OwnCertificate),
+}
+
+/// Signs, installs or saves the app, sending each step to `steps` as its words and how far it has got. Gives the
+/// finished page's notes (add-ons left out, a step on the device before the app opens).
 pub(crate) async fn run_installation(
     package: &Package,
     device: Option<&Device>,
     options: &SignerOptions,
-    account: Option<&GsaAccount>,
-    store: Option<&mut AccountStore>,
+    sign_with: Option<&SignWith>,
+    mut store: Option<&mut AccountStore>,
     steps: &Sender<(String, i32)>,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let step = |key: &str, done: i32| {
         let _ = steps.send((t!(key).to_string(), done));
     };
@@ -60,7 +71,22 @@ pub(crate) async fn run_installation(
     };
     let device = reached.as_ref();
 
+    let account = match sign_with {
+        Some(SignWith::AppleId(account)) => Some(account),
+        _ => None,
+    };
+    let certificate = match sign_with {
+        Some(SignWith::Certificate(cert)) if options.mode == SignerMode::Pem => Some(cert),
+        _ => None,
+    };
+    let mut notes = Vec::new();
     let (app, options) = match options.mode {
+        SignerMode::Pem if let Some(cert) = certificate => {
+            let (app, options, left) =
+                sign_with_certificate(package, device, options, cert, steps).await?;
+            notes = left;
+            (app, options)
+        }
         SignerMode::Pem => {
             let account = account.ok_or_else(|| t!("error_sign_in_first").to_string())?;
             sign_with_apple_id(package, device, options, account, steps).await?
@@ -98,13 +124,168 @@ pub(crate) async fn run_installation(
         }
     }
 
-    if options.refresh && options.mode == SignerMode::Pem {
+    if let (Some(_), Some(device), Some(store), Some(id)) = (
+        certificate.filter(|_| options.install_mode == SignerInstallMode::Install),
+        device,
+        store.as_deref_mut(),
+        app.get_bundle_identifier(),
+    ) {
+        leave_auto_refresh(store, device, &id).await;
+    }
+    if options.refresh && options.mode == SignerMode::Pem && certificate.is_none() {
         step("progress_saving", 75);
         keep_for_auto_refresh(&app, device, account, store).await?;
     }
 
     step("progress_finished", 100);
-    Ok(())
+    Ok(notes)
+}
+
+/// Signs with your own certificate: Apple asked whether it's revoked (an answer within 5 s, else it goes ahead), the
+/// profile chosen for the device, add-ons without one left out. Gives the finished page's notes.
+async fn sign_with_certificate(
+    package: &Package,
+    device: Option<&Device>,
+    options: &SignerOptions,
+    cert: &OwnCertificate,
+    steps: &Sender<(String, i32)>,
+) -> Result<(Bundle, SignerOptions, Vec<String>), String> {
+    let step = |key: &str, done: i32| {
+        let _ = steps.send((t!(key).to_string(), done));
+    };
+    let mut cert = cert.clone();
+    let wait = std::time::Duration::from_secs(5);
+    match sidelight_core::revocation::check(&cert.cert_der, wait).await {
+        sidelight_core::revocation::Revocation::Unknown => {}
+        answer => {
+            let revoked = answer == sidelight_core::revocation::Revocation::Revoked;
+            if let Err(e) = own_certificate::note_check(&cert, revoked) {
+                log::warn!("Revocation answer not kept: {e}");
+            }
+            let at = std::time::SystemTime::now();
+            cert.checked = Some(Checked { revoked, at });
+        }
+    }
+
+    step("progress_extracting", 50);
+    let app = package.get_package_bundle().map_err(|e| e.to_string())?;
+    let own_id = app.get_bundle_identifier().unwrap_or_default();
+    let export = options.install_mode == SignerInstallMode::Export;
+    let target = Target {
+        device: device.map(|d| (d.udid.as_str(), DeviceKind::of(d))),
+        apple_tv_app: app.platform() == sidelight_core::developer::Platform::Tvos,
+        own_id: &own_id,
+        custom_id: options.custom_identifier.as_deref(),
+        export,
+    };
+    let device_name = device.map(|d| d.name.clone()).unwrap_or_default();
+    let choice = own_certificate::choose(&cert, &target, std::time::SystemTime::now())
+        .map_err(|refusal| refusal_words(&refusal, &device_name).0)?;
+
+    step("progress_signing", 70);
+    let mut options = options.clone();
+    options.custom_identifier = Some(choice.app_id.clone());
+    let identity = cert.identity().await.map_err(|e| e.to_string())?;
+    let mut signer = Signer::new(Some(identity), options);
+    signer
+        .modify_bundle(&app, &cert.summary.team)
+        .await
+        .map_err(|e| e.to_string())?;
+    let left = signer
+        .use_own_profiles(&app, &choice)
+        .map_err(|e| e.to_string())?;
+    signer.sign_bundle(&app).await.map_err(|e| e.to_string())?;
+
+    let mut notes = Vec::new();
+    if !left.is_empty() {
+        notes.push(t!("certificate_left_out", names = left.join(", ")).to_string());
+    }
+    // In-house apps open only once the person trusts their developer (iPhone and iPad; the Apple TV's path differs).
+    let phone = device.filter(|d| DeviceKind::of(d) == DeviceKind::PhoneOrTablet && !export);
+    if let Some(phone) = phone.filter(|_| choice.profile.all_devices()) {
+        let developer = &cert.summary.name;
+        notes.push(
+            t!(
+                "certificate_trust",
+                device = phone.name,
+                developer = developer
+            )
+            .to_string(),
+        );
+    }
+    Ok((app, signer.options, notes))
+}
+
+/// A date in the app's language, with its year.
+fn long_date(at: std::time::SystemTime) -> String {
+    crate::screen::remote::date_with_year(at.into(), &rust_i18n::locale())
+}
+
+/// What a refusal says, and what to do about it.
+pub(crate) fn refusal_words(refusal: &Refusal, device: &str) -> (String, String) {
+    let (line, help) = match refusal {
+        Refusal::Revoked => (t!("sign_with_revoked"), t!("sign_with_revoked_help")),
+        Refusal::CertificateRanOut(at) => (
+            t!("sign_with_ran_out", date = long_date(*at)),
+            t!("sign_with_ran_out_help"),
+        ),
+        Refusal::ProfilesRanOut(at) => (
+            t!("sign_with_profiles_ran_out", date = long_date(*at)),
+            t!("sign_with_ran_out_help"),
+        ),
+        Refusal::NoProfileFor(DeviceKind::AppleTv) => (
+            t!("sign_with_no_tv_profile"),
+            t!("sign_with_no_tv_profile_help"),
+        ),
+        Refusal::NoProfileFor(_) => (
+            t!("sign_with_no_ios_profile"),
+            t!("sign_with_no_ios_profile_help"),
+        ),
+        Refusal::NotListed => (
+            t!("sign_with_not_listed", device = device),
+            t!("sign_with_not_listed_help"),
+        ),
+        Refusal::OtherApps(app) => (
+            t!("sign_with_other_apps"),
+            t!("sign_with_other_apps_help", app = app),
+        ),
+    };
+    (line.to_string(), help.to_string())
+}
+
+/// Takes the app off the device's Auto Refresh list, with its kept copy and reminder, so Auto Refresh never signs it
+/// again with the Apple ID over an install made with your own certificate.
+async fn leave_auto_refresh(store: &mut AccountStore, device: &Device, bundle_id: &str) {
+    // As saved now, so a switch turned in Settings during the install stays as it was set.
+    if let Ok(saved) = AccountStore::load_sync(&store.path()) {
+        *store = saved;
+    }
+    let Some(gone) = off_auto_refresh(store, &device.udid, bundle_id) else {
+        return;
+    };
+    #[cfg(target_os = "macos")]
+    crate::reminders::remove_reminders(&device.name, std::slice::from_ref(&gone)).await;
+    if gone.path.starts_with(get_data_path().join("refresh_store")) {
+        tokio::fs::remove_dir_all(&gone.path).await.ok();
+    }
+}
+
+/// The app `bundle_id` taken off device `udid`'s Auto Refresh list (and the device with it when none are left).
+fn off_auto_refresh(store: &mut AccountStore, udid: &str, bundle_id: &str) -> Option<RefreshApp> {
+    let mut phone = store.get_refresh_device(udid).cloned()?;
+    let at = phone
+        .apps
+        .iter()
+        .position(|a| a.bundle_id.as_deref() == Some(bundle_id))?;
+    let gone = phone.apps.remove(at);
+    let saved = match phone.apps.is_empty() {
+        true => store.remove_refresh_device_sync(udid),
+        false => store.add_or_update_refresh_device_sync(phone),
+    };
+    if let Err(e) = saved {
+        log::error!("Auto Refresh list not saved: {e}");
+    }
+    Some(gone)
 }
 
 /// `device` ready to install to: an Apple TV is reached over the network first (`apple_tv.rs`).
@@ -357,4 +538,62 @@ pub(crate) async fn fetch_teams(
             id: team.team_id,
         });
     Ok(teams.collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kept(id: &str) -> RefreshApp {
+        RefreshApp {
+            path: PathBuf::from(format!("/kept/{id}.app")),
+            name: Some(id.into()),
+            bundle_id: Some(id.into()),
+            scheduled_refresh: chrono::Utc::now(),
+            resign_owed: false,
+        }
+    }
+
+    fn store(devices: &[(&str, &[&str])]) -> AccountStore {
+        let mut store = AccountStore::default();
+        for (udid, apps) in devices {
+            let device = RefreshDevice {
+                udid: udid.to_string(),
+                name: format!("Phone {udid}"),
+                account: "someone@example.com".into(),
+                apps: apps.iter().map(|id| kept(id)).collect(),
+                is_mac: false,
+                remote: Default::default(),
+                apple_tv: false,
+            };
+            store.add_or_update_refresh_device_sync(device).unwrap();
+        }
+        store
+    }
+
+    #[test]
+    fn off_auto_refresh_takes_app_off() {
+        let mut store = store(&[("A", &["a.one", "a.two"])]);
+        let gone = off_auto_refresh(&mut store, "A", "a.one").unwrap();
+        assert_eq!(gone.bundle_id.as_deref(), Some("a.one"));
+        let left = &store.get_refresh_device("A").unwrap().apps;
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].bundle_id.as_deref(), Some("a.two"));
+    }
+
+    #[test]
+    fn off_auto_refresh_removes_empty_device() {
+        let mut store = store(&[("A", &["a.one"])]);
+        assert!(off_auto_refresh(&mut store, "A", "a.one").is_some());
+        assert!(store.get_refresh_device("A").is_none());
+    }
+
+    #[test]
+    fn off_auto_refresh_leaves_others_alone() {
+        let mut store = store(&[("A", &["a.one"]), ("B", &["a.one"])]);
+        assert!(off_auto_refresh(&mut store, "A", "a.other").is_none());
+        assert!(off_auto_refresh(&mut store, "C", "a.one").is_none());
+        off_auto_refresh(&mut store, "A", "a.one");
+        assert_eq!(store.get_refresh_device("B").unwrap().apps.len(), 1);
+    }
 }
