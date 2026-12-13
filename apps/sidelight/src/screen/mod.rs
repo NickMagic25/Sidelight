@@ -272,6 +272,8 @@ pub struct Sidelight {
     /// None while Sidelight waits in the tray.
     main_window: Option<window::Id>,
     store: Option<AccountStore>,
+    /// Your own certificates, as kept in the data folder.
+    certificates: Vec<sidelight_utils::own_certificate::OwnCertificate>,
     login_windows: HashMap<window::Id, login_window::LoginWindow>,
     /// An install waits for the sign-in window to finish.
     install_after_sign_in: bool,
@@ -341,6 +343,9 @@ impl Sidelight {
             tray: Some(tray),
             main_window,
             store: Some(store),
+            certificates: sidelight_utils::own_certificate::load_all(
+                &crate::defaults::get_data_path(),
+            ),
             login_windows: HashMap::new(),
             install_after_sign_in: false,
             questions: VecDeque::new(),

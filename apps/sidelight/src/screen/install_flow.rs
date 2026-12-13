@@ -8,6 +8,7 @@ use sidelight_utils::{SignerInstallMode, SignerMode};
 
 use super::{Message, Screen, Sidelight, package, progress};
 use crate::background::{Threads, run};
+use crate::sign_with::Chosen;
 
 impl Sidelight {
     pub(super) fn on_install(&mut self, message: package::Message) -> Task<Message> {
@@ -15,6 +16,10 @@ impl Sidelight {
             return Task::none();
         };
         let signed_in = self.store.as_ref().and_then(|s| s.selected_account());
+        let device = self.selected_device.as_ref();
+        let by_certificate = self.store.as_ref().is_some_and(|store| {
+            crate::sign_with::resolve(store, &self.certificates, device) != Chosen::AppleId
+        });
         match message {
             package::Message::Back => Task::done(Message::Back),
             package::Message::ChangeAccount if signed_in.is_some() => {
@@ -26,7 +31,9 @@ impl Sidelight {
             }
             // Signing with an Apple ID needs one: the sign-in window first, then the install.
             package::Message::RequestInstallation
-                if page.options.mode == SignerMode::Pem && signed_in.is_none() =>
+                if page.options.mode == SignerMode::Pem
+                    && !by_certificate
+                    && signed_in.is_none() =>
             {
                 self.install_after_sign_in = true;
                 self.open_login()
@@ -70,12 +77,15 @@ impl Sidelight {
         let options = page.install_options();
         let (name, icon) = page.face();
         let device = self.selected_device.clone();
-        let account = self
-            .store
-            .as_ref()
-            .and_then(|s| s.selected_account().cloned());
         let mut store = self.store.clone();
-        let sign_with = account.clone().map(crate::install::SignWith::AppleId);
+        let sign_with = self.store.as_ref().and_then(|store| {
+            crate::sign_with::sign_with(store, &self.certificates, device.as_ref())
+        });
+        // The Apple ID only when it signs: Apple's block on an Apple ID can't come from your own certificate.
+        let account = match &sign_with {
+            Some(crate::install::SignWith::AppleId(account)) => Some(account.clone()),
+            _ => None,
+        };
 
         let (steps, step_by_step) = mpsc::channel();
         let shown = Arc::new(Mutex::new(step_by_step));

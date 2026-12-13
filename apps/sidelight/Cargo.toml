@@ -62,4 +62,5 @@ gtk = "0.18" # the tray
 winresource = "0.1"
 
 [dev-dependencies]
+sidelight_core = { path = "../../crates/sidelight_core", features = ["tweaks", "test-helpers"] }
 unicode-width = "0.2" # how wide each translation of the device-service line is

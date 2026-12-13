@@ -1,7 +1,7 @@
 //! `accounts.json` as a whole. Every change is written straight back to the file it came from. The async calls are
 //! for code on a tokio runtime, the `_sync` ones for everywhere else.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,10 @@ pub struct AccountStore {
     /// Apple IDs whose apps Auto Refresh leaves alone: Apple stopped them signing apps (written only when there are some).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     signing_blocked: BTreeSet<String>,
+    /// What each device signs with, by UDID ("no-device" for a file saved with none): "apple-id" or
+    /// "certificate:<fingerprint>" (written only when there are some).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sign_with: BTreeMap<String, String>,
     /// Where it was read from and is saved to; none for one that is never saved.
     #[serde(skip)]
     path: Option<PathBuf>,
@@ -64,6 +68,7 @@ impl Default for AccountStore {
             newer_pairing_files: false,
             check_updates: switched_on(),
             signing_blocked: BTreeSet::new(),
+            sign_with: BTreeMap::new(),
             path: None,
         }
     }
@@ -309,6 +314,19 @@ impl AccountStore {
         self.save_sync()
     }
 
+    pub fn sign_with(&self, key: &str) -> Option<&str> {
+        self.sign_with.get(key).map(String::as_str)
+    }
+
+    /// Remembers what `key` (a UDID, or "no-device") signs with; none forgets it.
+    pub fn set_sign_with_sync(&mut self, key: &str, choice: Option<&str>) -> Result<(), Error> {
+        match choice {
+            Some(choice) => self.sign_with.insert(key.to_string(), choice.to_string()),
+            None => self.sign_with.remove(key),
+        };
+        self.save_sync()
+    }
+
     pub fn newer_pairing_files(&self) -> bool {
         self.newer_pairing_files
     }
@@ -344,6 +362,38 @@ mod tests {
             "sidelight_store_test_{}_{name}.json",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn sign_with_saved_and_read() {
+        let file = scratch("sign_with");
+        let mut store = AccountStore::load_sync(&Some(file.clone())).unwrap();
+        store
+            .set_sign_with_sync("UDID1", Some("certificate:ab"))
+            .unwrap();
+        let read = AccountStore::load_sync(&Some(file.clone())).unwrap();
+        assert_eq!(read.sign_with("UDID1"), Some("certificate:ab"));
+        let mut read = read;
+        read.set_sign_with_sync("UDID1", None).unwrap();
+        assert_eq!(
+            AccountStore::load_sync(&Some(file.clone()))
+                .unwrap()
+                .sign_with("UDID1"),
+            None
+        );
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn sign_with_absent_not_written() {
+        let text = serde_json::to_string(&AccountStore::default()).unwrap();
+        assert!(!text.contains("sign_with"));
+    }
+
+    #[test]
+    fn old_file_has_no_sign_with() {
+        let store: AccountStore = serde_json::from_str(OLD_FILE).unwrap();
+        assert_eq!(store.sign_with("U1"), None);
     }
 
     #[test]
