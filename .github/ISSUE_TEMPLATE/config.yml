@@ -1,1 +1,8 @@
 blank_issues_enabled: false
+contact_links:
+  - name: Got a question?
+    url: https://github.com/second-light/Sidelight/discussions/categories/q-a
+    about: Ask in Discussions. You'll usually get an answer quicker, and the next person can find it too.
+  - name: Just want to chat or show off your setup?
+    url: https://github.com/second-light/Sidelight/discussions
+    about: Head over to Discussions.

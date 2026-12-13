@@ -314,6 +314,7 @@ phone names.
 
 - [Documentation](../docs/README.md): how every feature works, its limits and how it was tested
 - [Troubleshooting](../docs/troubleshooting.md): problems you might run into, and what to do
+- [Discussions](https://github.com/second-light/Sidelight/discussions): ask questions, throw ideas around, or show off your setup
 - [Code signing policy](../docs/code-signing.md): how the downloads are signed, and by whom
 - [Changelog](../CHANGELOG.md): every change
 - [Building](../BUILDING.md): building on macOS and Windows, the tests and the test switches
