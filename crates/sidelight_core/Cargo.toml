@@ -10,6 +10,8 @@ repository.workspace = true
 [features]
 default = []
 tweaks = []
+# The profile maker the tests use, for other crates' tests.
+test-helpers = []
 
 [dependencies]
 tokio.workspace = true

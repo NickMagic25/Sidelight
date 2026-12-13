@@ -14,6 +14,13 @@ pub struct MobileProvision {
     pub data: Vec<u8>,
     entitlements: Dictionary,
     expiration_date: Date,
+    name: String,
+    uuid: String,
+    team: Option<String>,
+    platforms: Vec<String>,
+    devices: Vec<String>,
+    all_devices: bool,
+    certificates: Vec<Vec<u8>>,
 }
 
 impl MobileProvision {
@@ -29,9 +36,36 @@ impl MobileProvision {
         let (Some(entitlements), Some(expiration_date)) = (entitlements, expiration_date) else {
             return Err(Error::ProvisioningEntitlementsUnknown);
         };
+        let text = |key| {
+            field(key)
+                .and_then(Value::as_string)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let texts = |key| -> Vec<String> {
+            let items = field(key).and_then(Value::as_array).map(Vec::as_slice);
+            let items = items
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Value::as_string);
+            items.map(str::to_owned).collect()
+        };
+        let certificates = field("DeveloperCertificates").and_then(Value::as_array);
+        let certificates = certificates.map(Vec::as_slice).unwrap_or_default();
         Ok(Self {
             entitlements: entitlements.clone(),
             expiration_date,
+            name: text("Name"),
+            uuid: text("UUID"),
+            team: texts("TeamIdentifier").into_iter().next(),
+            platforms: texts("Platform"),
+            devices: texts("ProvisionedDevices"),
+            all_devices: field("ProvisionsAllDevices").and_then(Value::as_boolean) == Some(true),
+            certificates: certificates
+                .iter()
+                .filter_map(Value::as_data)
+                .map(<[u8]>::to_vec)
+                .collect(),
             data,
         })
     }
@@ -42,6 +76,68 @@ impl MobileProvision {
 
     pub fn expiration_date(&self) -> &Date {
         &self.expiration_date
+    }
+
+    pub fn expires(&self) -> std::time::SystemTime {
+        self.expiration_date.into()
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn uuid(&self) -> &str {
+        &self.uuid
+    }
+
+    pub fn team(&self) -> Option<&str> {
+        self.team.as_deref()
+    }
+
+    pub fn for_ios(&self) -> bool {
+        self.platforms.iter().any(|p| p == "iOS")
+    }
+
+    pub fn for_apple_tv(&self) -> bool {
+        self.platforms.iter().any(|p| p == "tvOS")
+    }
+
+    pub fn all_devices(&self) -> bool {
+        self.all_devices
+    }
+
+    /// Whether the device `udid` may run apps signed with it (UDIDs compared whatever their case).
+    pub fn lists(&self, udid: &str) -> bool {
+        self.all_devices || self.devices.iter().any(|d| d.eq_ignore_ascii_case(udid))
+    }
+
+    /// False for an App Store profile, which lists no devices and doesn't allow all.
+    pub fn installs_on_devices(&self) -> bool {
+        self.all_devices || !self.devices.is_empty()
+    }
+
+    /// The certificates it was made for (DER).
+    pub fn certificates(&self) -> &[Vec<u8>] {
+        &self.certificates
+    }
+
+    /// Whether an app with the bundle ID `app_id` fits its App ID: the same, or after a wildcard's start.
+    pub fn fits(&self, app_id: &str) -> bool {
+        match self.bundle_id() {
+            Some(own) => match own.strip_suffix('*') {
+                Some(start) => app_id.len() > start.len() && app_id.starts_with(start),
+                None => own == app_id,
+            },
+            None => false,
+        }
+    }
+
+    /// How narrowly its App ID fits: highest for one app, else the length of a wildcard's start.
+    pub fn specificity(&self) -> usize {
+        match self.bundle_id() {
+            Some(own) => own.strip_suffix('*').map_or(usize::MAX, str::len),
+            None => 0,
+        }
     }
 
     pub fn entitlements_as_bytes(&self) -> Result<Vec<u8>, Error> {
@@ -155,5 +251,122 @@ fn fill_wildcards(value: &mut Value, app_id: &str) {
         Value::Array(items) => items.iter_mut().for_each(|v| fill_wildcards(v, app_id)),
         Value::Dictionary(dict) => dict.values_mut().for_each(|v| fill_wildcards(v, app_id)),
         _ => {}
+    }
+}
+
+/// A profile as bare plist bytes, for tests: an iOS development profile for any app of team ABCDE12345, running out
+/// a year from now, with `fields` replacing or adding top-level keys.
+#[cfg(any(test, feature = "test-helpers"))]
+pub fn test_profile(fields: &[(&str, Value)]) -> Vec<u8> {
+    let year = std::time::SystemTime::now() + std::time::Duration::from_secs(365 * 24 * 3600);
+    let mut entitlements = Dictionary::new();
+    entitlements.insert("application-identifier".into(), "ABCDE12345.*".into());
+    entitlements.insert(TEAM_ID.into(), "ABCDE12345".into());
+    let mut profile = Dictionary::new();
+    profile.insert("Name".into(), "Test".into());
+    profile.insert("UUID".into(), "11111111-2222-3333-4444-555555555555".into());
+    profile.insert(
+        "TeamIdentifier".into(),
+        Value::Array(vec!["ABCDE12345".into()]),
+    );
+    profile.insert("Platform".into(), Value::Array(vec!["iOS".into()]));
+    profile.insert("ExpirationDate".into(), Value::Date(year.into()));
+    profile.insert("Entitlements".into(), Value::Dictionary(entitlements));
+    for (key, value) in fields {
+        profile.insert((*key).into(), value.clone());
+    }
+    let mut out = Vec::new();
+    Value::Dictionary(profile).to_writer_xml(&mut out).unwrap();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(fields: &[(&str, Value)]) -> MobileProvision {
+        MobileProvision::load_with_bytes(test_profile(fields)).unwrap()
+    }
+
+    fn app_id(id: &str) -> Value {
+        let mut entitlements = Dictionary::new();
+        entitlements.insert("application-identifier".into(), id.into());
+        Value::Dictionary(entitlements)
+    }
+
+    fn strings(items: &[&str]) -> Value {
+        Value::Array(items.iter().map(|s| Value::from(*s)).collect())
+    }
+
+    #[test]
+    fn reads_name_uuid_team_platform() {
+        let p = load(&[]);
+        assert_eq!(p.name(), "Test");
+        assert_eq!(p.uuid(), "11111111-2222-3333-4444-555555555555");
+        assert_eq!(p.team(), Some("ABCDE12345"));
+        assert!(p.for_ios());
+        assert!(!p.for_apple_tv());
+    }
+
+    #[test]
+    fn tvos_profile_is_for_apple_tv() {
+        let p = load(&[("Platform", strings(&["tvOS"]))]);
+        assert!(p.for_apple_tv());
+        assert!(!p.for_ios());
+    }
+
+    #[test]
+    fn lists_device_whatever_the_case() {
+        let p = load(&[(
+            "ProvisionedDevices",
+            strings(&["00008030-001A2B3C4D5E802E"]),
+        )]);
+        assert!(p.lists("00008030-001a2b3c4d5e802e"));
+        assert!(!p.lists("00008030-001A2B3C4D5E8000"));
+        assert!(p.installs_on_devices());
+    }
+
+    #[test]
+    fn all_devices_lists_any() {
+        let p = load(&[("ProvisionsAllDevices", true.into())]);
+        assert!(p.all_devices());
+        assert!(p.lists("anything"));
+        assert!(p.installs_on_devices());
+    }
+
+    #[test]
+    fn app_store_profile_installs_nowhere() {
+        assert!(!load(&[]).installs_on_devices());
+    }
+
+    #[test]
+    fn wildcards_fit() {
+        assert!(load(&[]).fits("a.b"));
+        let partial = load(&[("Entitlements", app_id("ABCDE12345.com.seller.*"))]);
+        assert!(partial.fits("com.seller.x"));
+        assert!(!partial.fits("com.sellerx"));
+        assert!(!partial.fits("com.seller"));
+        let exact = load(&[("Entitlements", app_id("ABCDE12345.com.seller.app"))]);
+        assert!(exact.fits("com.seller.app"));
+        assert!(!exact.fits("com.seller.app.ext"));
+    }
+
+    #[test]
+    fn exact_is_most_specific() {
+        let exact = load(&[("Entitlements", app_id("ABCDE12345.com.seller.app"))]);
+        let partial = load(&[("Entitlements", app_id("ABCDE12345.com.seller.*"))]);
+        assert_eq!(exact.specificity(), usize::MAX);
+        assert_eq!(partial.specificity(), 11);
+        assert_eq!(load(&[]).specificity(), 0);
+    }
+
+    #[test]
+    fn certificates_and_expiry_read() {
+        let p = load(&[(
+            "DeveloperCertificates",
+            Value::Array(vec![Value::Data(vec![1, 2, 3])]),
+        )]);
+        assert_eq!(p.certificates(), &[vec![1u8, 2, 3]]);
+        assert!(p.expires() > std::time::SystemTime::now());
     }
 }
