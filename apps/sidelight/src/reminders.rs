@@ -219,11 +219,25 @@ pub async fn set_reminder(
     let alert = alert_time(runs_out);
     let title = title(&name, phone);
     let notes = rust_i18n::t!("reminder_notes").to_string();
+    save(&store, &list, existing, &title, &notes, alert)?;
+    log::info!("Reminder for {name} on {phone} set for {alert}");
+    Ok(())
+}
+
+/// Writes the reminder (`existing`, or a new one) into the list, going off at `alert`.
+fn save(
+    store: &EKEventStore,
+    list: &EKCalendar,
+    existing: Option<Retained<EKReminder>>,
+    title: &str,
+    notes: &str,
+    alert: DateTime<Local>,
+) -> Result<(), String> {
     unsafe {
-        let reminder = existing.unwrap_or_else(|| EKReminder::reminderWithEventStore(&store));
-        reminder.setCalendar(Some(&list));
-        reminder.setTitle(Some(&NSString::from_str(&title)));
-        reminder.setNotes(Some(&NSString::from_str(&notes)));
+        let reminder = existing.unwrap_or_else(|| EKReminder::reminderWithEventStore(store));
+        reminder.setCalendar(Some(list));
+        reminder.setTitle(Some(&NSString::from_str(title)));
+        reminder.setNotes(Some(&NSString::from_str(notes)));
         reminder.setCompleted(false);
         let due = NSDateComponents::new();
         due.setYear(alert.year() as isize);
@@ -238,10 +252,101 @@ pub async fn set_reminder(
         ));
         store
             .saveReminder_commit_error(&reminder, true)
-            .map_err(|e| e.localizedDescription().to_string())?;
+            .map_err(|e| e.localizedDescription().to_string())
     }
-    log::info!("Reminder for {name} on {phone} set for {alert}");
-    Ok(())
+}
+
+/// When your own certificate's reminder goes off: a week before it (or its profile) runs out, in the daytime.
+pub fn certificate_alert(runs_out: DateTime<Local>) -> DateTime<Local> {
+    alert_time(runs_out - Duration::days(5))
+}
+
+pub fn certificate_title(certificate: &str, device: &str) -> String {
+    rust_i18n::t!(
+        "certificate_reminder_title",
+        certificate = certificate,
+        device = device
+    )
+    .to_string()
+}
+
+/// Whether a reminder is this certificate's for this device, its title in any of Sidelight's languages.
+pub fn is_for_certificate(found: &str, certificate: &str, device: &str) -> bool {
+    rust_i18n::available_locales!().iter().any(|l| {
+        let title = rust_i18n::t!(
+            "certificate_reminder_title",
+            locale = l,
+            certificate = certificate,
+            device = device
+        );
+        title == found
+    })
+}
+
+/// Whether a reminder is this certificate's for any device: its title's words around the device's name.
+fn is_for_certificate_anywhere(found: &str, certificate: &str) -> bool {
+    rust_i18n::available_locales!().iter().any(|l| {
+        let title = rust_i18n::t!(
+            "certificate_reminder_title",
+            locale = l,
+            certificate = certificate,
+            device = "\u{0}"
+        );
+        title.split_once('\u{0}').is_some_and(|(start, end)| {
+            found.len() > start.len() + end.len()
+                && found.starts_with(start)
+                && found.ends_with(end)
+        })
+    })
+}
+
+/// Your own certificate's reminder for the device it just installed to, made or moved. Someone is at the computer,
+/// so macOS may ask for access.
+pub async fn set_certificate_reminder(certificate: &str, device: &str, runs_out: DateTime<Local>) {
+    if unsafe { EKEventStore::authorizationStatusForEntityType(EKEntityType::Reminder) }
+        == EKAuthorizationStatus::NotDetermined
+    {
+        request_access().await;
+    }
+    if !usable() {
+        return;
+    }
+    let store = unsafe { EKEventStore::new() };
+    let list = match list(&store, true) {
+        Ok(Some(list)) => list,
+        Ok(None) => return,
+        Err(e) => return log::warn!("Reminder for {certificate} not made: {e}"),
+    };
+    let existing = reminders(&store, &list)
+        .await
+        .into_iter()
+        .find(|r| is_for_certificate(&title_of(r), certificate, device));
+    let alert = certificate_alert(runs_out);
+    let date = crate::install::long_date(runs_out.into());
+    let notes = rust_i18n::t!("certificate_reminder_notes", date = date).to_string();
+    let title = certificate_title(certificate, device);
+    match save(&store, &list, existing, &title, &notes, alert) {
+        Ok(()) => log::info!("Reminder for {certificate} on {device} set for {alert}"),
+        Err(e) => log::warn!("Reminder for {certificate} not made: {e}"),
+    }
+}
+
+/// Removes your own certificate's reminders, for every device.
+pub async fn remove_certificate_reminders(certificate: &str) {
+    if access() != Access::Granted {
+        return;
+    }
+    let store = unsafe { EKEventStore::new() };
+    let Ok(Some(list)) = list(&store, false) else {
+        return;
+    };
+    for reminder in reminders(&store, &list).await {
+        if is_for_certificate_anywhere(&title_of(&reminder), certificate)
+            && let Err(e) = unsafe { store.removeReminder_commit_error(&reminder, true) }
+        {
+            log::warn!("Couldn't remove a reminder: {}", e.localizedDescription());
+        }
+    }
 }
 
 /// Removes the reminders for these apps on the phone.
@@ -271,6 +376,57 @@ mod tests {
 
     fn at(d: u32, h: u32, m: u32) -> chrono::DateTime<Local> {
         Local.with_ymd_and_hms(2026, 12, d, h, m, 0).unwrap()
+    }
+
+    #[test]
+    fn certificate_title_has_no_date() {
+        rust_i18n::set_locale("en");
+        assert_eq!(
+            certificate_title("Example Studio", "Living Room"),
+            "Renew Example Studio for Living Room"
+        );
+    }
+
+    #[test]
+    fn certificate_alert_a_week_before() {
+        let runs_out = Local.with_ymd_and_hms(2027, 3, 10, 12, 0, 0).unwrap();
+        let alert = certificate_alert(runs_out);
+        assert_eq!(
+            alert.date_naive(),
+            Local
+                .with_ymd_and_hms(2027, 3, 3, 0, 0, 0)
+                .unwrap()
+                .date_naive()
+        );
+        assert!((9..=21).contains(&alert.hour()));
+    }
+
+    #[test]
+    fn is_for_certificate_any_language() {
+        let french = rust_i18n::t!(
+            "certificate_reminder_title",
+            locale = "fr",
+            certificate = "Example Studio",
+            device = "Salon"
+        );
+        assert!(is_for_certificate(&french, "Example Studio", "Salon"));
+        assert!(!is_for_certificate(
+            "Renew Other for Salon",
+            "Example Studio",
+            "Salon"
+        ));
+    }
+
+    #[test]
+    fn certificate_reminders_found_for_any_device() {
+        rust_i18n::set_locale("en");
+        let found = certificate_title("Example Studio", "Living Room");
+        assert!(is_for_certificate_anywhere(&found, "Example Studio"));
+        assert!(!is_for_certificate_anywhere(&found, "Other"));
+        assert!(!is_for_certificate_anywhere(
+            "Refresh Notes on My iPad",
+            "Example Studio"
+        ));
     }
 
     #[test]

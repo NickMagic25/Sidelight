@@ -79,12 +79,12 @@ pub(crate) async fn run_installation(
         Some(SignWith::Certificate(cert)) if options.mode == SignerMode::Pem => Some(cert),
         _ => None,
     };
-    let mut notes = Vec::new();
+    let (mut notes, mut until) = (Vec::new(), None);
     let (app, options) = match options.mode {
         SignerMode::Pem if let Some(cert) = certificate => {
-            let (app, options, left) =
+            let (app, options, left, runs_out) =
                 sign_with_certificate(package, device, options, cert, steps).await?;
-            notes = left;
+            (notes, until) = (left, Some(runs_out));
             (app, options)
         }
         SignerMode::Pem => {
@@ -124,13 +124,22 @@ pub(crate) async fn run_installation(
         }
     }
 
-    if let (Some(_), Some(device), Some(store), Some(id)) = (
+    if let (Some(cert), Some(until), Some(device), Some(store)) = (
         certificate.filter(|_| options.install_mode == SignerInstallMode::Install),
+        until,
         device,
         store.as_deref_mut(),
-        app.get_bundle_identifier(),
     ) {
-        leave_auto_refresh(store, device, &id).await;
+        if let Some(id) = app.get_bundle_identifier() {
+            leave_auto_refresh(store, device, &id).await;
+        }
+        #[cfg(target_os = "macos")]
+        if store.remind_on_phone() {
+            let name = &cert.summary.name;
+            crate::reminders::set_certificate_reminder(name, &device.name, until.into()).await;
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (cert, until);
     }
     if options.refresh && options.mode == SignerMode::Pem && certificate.is_none() {
         step("progress_saving", 75);
@@ -142,14 +151,15 @@ pub(crate) async fn run_installation(
 }
 
 /// Signs with your own certificate: Apple asked whether it's revoked (an answer within 5 s, else it goes ahead), the
-/// profile chosen for the device, add-ons without one left out. Gives the finished page's notes.
+/// profile chosen for the device, add-ons without one left out. Gives the finished page's notes, and when the app
+/// stops opening.
 async fn sign_with_certificate(
     package: &Package,
     device: Option<&Device>,
     options: &SignerOptions,
     cert: &OwnCertificate,
     steps: &Sender<(String, i32)>,
-) -> Result<(Bundle, SignerOptions, Vec<String>), String> {
+) -> Result<(Bundle, SignerOptions, Vec<String>, std::time::SystemTime), String> {
     let step = |key: &str, done: i32| {
         let _ = steps.send((t!(key).to_string(), done));
     };
@@ -213,7 +223,7 @@ async fn sign_with_certificate(
             .to_string(),
         );
     }
-    Ok((app, signer.options, notes))
+    Ok((app, signer.options, notes, choice.until))
 }
 
 /// A date in the app's language, with its year.
