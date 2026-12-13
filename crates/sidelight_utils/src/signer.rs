@@ -302,7 +302,7 @@ impl Signer {
                     .own
                     .iter()
                     .find(|(own_id, _)| id.as_ref() == Some(own_id));
-                let main = Some(main).filter(|_| self.options.embedding.single_profile);
+                let main = self.options.embedding.single_profile.then_some(main);
                 mine.map(|(_, p)| p).or(main)
             }
         };

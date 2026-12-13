@@ -203,7 +203,6 @@ impl AddBox {
                 .center(Fill)
                 .style(move |_| style::scrim(look)),
         )
-        .into()
     }
 }
 
