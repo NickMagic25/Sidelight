@@ -9,7 +9,7 @@ use rsa::RsaPrivateKey;
 use rsa::pkcs1::EncodeRsaPublicKey;
 use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use sha1::{Digest, Sha1};
-use x509_certificate::{CapturedX509Certificate, X509Certificate};
+use x509_certificate::{CapturedX509Certificate, Sign, X509Certificate};
 
 use crate::Error;
 use crate::developer::DeveloperSession;
@@ -184,7 +184,7 @@ impl CertificateIdentity {
         let cert_der = cert.cert_content.ok_or(Error::CertificatePemMissing)?;
         let key_der = key.to_pkcs8_der()?;
         if identity.new {
-            fs::write(&key_path, key.to_pkcs8_pem(Default::default())?.as_bytes())?;
+            write_private(&key_path, key.to_pkcs8_pem(Default::default())?.as_bytes())?;
         }
         let password = match is_export {
             true => "",
@@ -376,6 +376,106 @@ fn signing_request(key: &RsaPrivateKey) -> Result<String, Error> {
         params.distinguished_name.push(kind, value);
     }
     Ok(rcgen::Certificate::from_params(params)?.serialize_request_pem()?)
+}
+
+/// A signing certificate and its key, as read from someone's own .p12 file.
+pub struct P12 {
+    pub cert_der: Vec<u8>,
+    pub key_pkcs8: Vec<u8>,
+}
+
+/// How Apple's certificates for signing apps start their common name.
+const SIGNING_NAMES: [&str; 4] = [
+    "Apple Development: ",
+    "Apple Distribution: ",
+    "iPhone Developer: ",
+    "iPhone Distribution: ",
+];
+
+/// The signing certificate in a .p12 file whose key is in the file too; other certificates and keys are passed over.
+pub fn read_p12(data: &[u8], password: &str) -> Result<P12, Error> {
+    let store =
+        p12_keystore::KeyStore::from_pkcs12(data, password).map_err(|_| Error::P12Password)?;
+    let mut mismatch = false;
+    for (_, entry) in store.entries() {
+        let p12_keystore::KeyStoreEntry::PrivateKeyChain(chain) = entry else {
+            continue;
+        };
+        let Some(leaf) = chain.chain().first() else {
+            continue;
+        };
+        let Ok(cert) = X509Certificate::from_der(leaf.as_der()) else {
+            continue;
+        };
+        let name = cert.subject_common_name().unwrap_or_default();
+        if !SIGNING_NAMES.iter().any(|start| name.starts_with(start)) {
+            continue;
+        }
+        let key = InMemoryPrivateKey::from_pkcs8_der(chain.key());
+        if key.is_ok_and(|key| key.public_key_data() == cert.public_key_data()) {
+            return Ok(P12 {
+                cert_der: leaf.as_der().to_vec(),
+                key_pkcs8: chain.key().to_vec(),
+            });
+        }
+        mismatch = true;
+    }
+    Err(if mismatch {
+        Error::P12KeyMismatch
+    } else {
+        Error::P12NoSigningKey
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CertKind {
+    Development,
+    Distribution,
+}
+
+/// What a signing certificate says about itself.
+#[derive(Clone, Debug)]
+pub struct CertSummary {
+    /// The SHA-1 of the certificate, in lower-case hex.
+    pub fingerprint: String,
+    /// Its holder: "Example Studio" for "Apple Distribution: Example Studio (ABCDE12345)".
+    pub name: String,
+    pub kind: CertKind,
+    pub team: Option<String>,
+    pub not_after: std::time::SystemTime,
+    pub serial: Vec<u8>,
+}
+
+pub fn summary(cert_der: &[u8]) -> Result<CertSummary, Error> {
+    let cert = X509Certificate::from_der(cert_der)?;
+    let full = cert.subject_common_name().unwrap_or_default();
+    let start = SIGNING_NAMES.iter().find(|start| full.starts_with(*start));
+    let name = start.map_or(full.as_str(), |start| &full[start.len()..]);
+    let name = match name.rsplit_once(" (") {
+        Some((holder, rest)) if rest.ends_with(')') => holder,
+        _ => name,
+    };
+    let team = cert.subject_name().iter_organizational_unit().next();
+    Ok(CertSummary {
+        fingerprint: hex::encode(Sha1::digest(cert_der)),
+        name: name.to_owned(),
+        kind: match start.is_some_and(|s| s.contains("Distribution")) {
+            true => CertKind::Distribution,
+            false => CertKind::Development,
+        },
+        team: team.and_then(|ou| ou.to_string().ok()),
+        not_after: cert.validity_not_after().into(),
+        serial: cert.serial_number_asn1().as_slice().to_vec(),
+    })
+}
+
+/// Writes a file only its owner can read (on Windows, as any file in the user's own folders).
+pub fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::io::Write::write_all(&mut options.open(path)?, data)
 }
 
 /// The key and certificate in one PKCS#12 file under the name "plume", the key identified by its SHA-1's first 8
@@ -1011,5 +1111,187 @@ mod tests {
         let broken = run(&apple, Some("not a key"), None, false);
         assert!(matches!(broken.identity, Err(Error::PKCS8(_))));
         assert_eq!(calls(&apple), ["list"]);
+    }
+}
+
+#[cfg(test)]
+mod p12_tests {
+    use p12_keystore::{EncryptionAlgorithm, KeyStore, KeyStoreEntry, PrivateKeyChain};
+    use rcgen::{PKCS_ECDSA_P256_SHA256, SignatureAlgorithm};
+
+    use super::*;
+
+    const SIGNING: &str = "Apple Distribution: Example Studio (ABCDE12345)";
+
+    fn rsa_key() -> Vec<u8> {
+        let pem =
+            include_str!("../../../../apps/sidelight-cli/tests/fixtures/signing/identity.pem");
+        let pem = &pem[pem.find("-----BEGIN PRIVATE KEY").unwrap()..];
+        let key = RsaPrivateKey::from_pkcs8_pem(pem).unwrap();
+        key.to_pkcs8_der().unwrap().as_bytes().to_vec()
+    }
+
+    fn ec_key() -> Vec<u8> {
+        KeyPair::generate(&PKCS_ECDSA_P256_SHA256)
+            .unwrap()
+            .serialize_der()
+    }
+
+    /// A certificate named `name` for the key `key_der`, of team ABCDE12345, signed by itself.
+    fn made(name: &str, key_der: &[u8]) -> Vec<u8> {
+        let alg: &'static SignatureAlgorithm = match KeyPair::from_der(key_der)
+            .unwrap()
+            .is_compatible(&PKCS_RSA_SHA256)
+        {
+            true => &PKCS_RSA_SHA256,
+            false => &PKCS_ECDSA_P256_SHA256,
+        };
+        let mut params = CertificateParams::new(Vec::new());
+        params.alg = alg;
+        params.key_pair = Some(KeyPair::from_der(key_der).unwrap());
+        params.not_after = rcgen::date_time_ymd(2027, 3, 10);
+        params.distinguished_name.push(DnType::CommonName, name);
+        params
+            .distinguished_name
+            .push(DnType::OrganizationalUnitName, "ABCDE12345");
+        rcgen::Certificate::from_params(params)
+            .unwrap()
+            .serialize_der()
+            .unwrap()
+    }
+
+    /// A .p12 holding each key with its chain, locked with `password` in `lock`.
+    fn file(
+        entries: &[(&[u8], Vec<Vec<u8>>)],
+        password: &str,
+        lock: EncryptionAlgorithm,
+    ) -> Vec<u8> {
+        let mut store = KeyStore::new();
+        for (n, (key, chain)) in entries.iter().enumerate() {
+            let chain = chain
+                .iter()
+                .map(|c| p12_keystore::Certificate::from_der(c).unwrap());
+            let entry =
+                PrivateKeyChain::new(key.to_vec(), vec![n as u8 + 1], chain.collect::<Vec<_>>());
+            store.add_entry(&format!("entry {n}"), KeyStoreEntry::PrivateKeyChain(entry));
+        }
+        store
+            .writer(password)
+            .encryption_algorithm(lock)
+            .write()
+            .unwrap()
+    }
+
+    fn one(password: &str, lock: EncryptionAlgorithm) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let key = rsa_key();
+        let cert = made(SIGNING, &key);
+        (
+            file(&[(&key, vec![cert.clone()])], password, lock),
+            cert,
+            key,
+        )
+    }
+
+    #[test]
+    fn p12_opens_with_its_password() {
+        let (p12, cert, key) = one("pw", EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+        let read = read_p12(&p12, "pw").unwrap();
+        assert_eq!(read.cert_der, cert);
+        assert_eq!(read.key_pkcs8, key);
+    }
+
+    #[test]
+    fn p12_3des_opens() {
+        let (p12, cert, _) = one("pw", EncryptionAlgorithm::PbeWithShaAnd3KeyTripleDesCbc);
+        assert_eq!(read_p12(&p12, "pw").unwrap().cert_der, cert);
+    }
+
+    #[test]
+    fn p12_without_password_opens() {
+        let key = rsa_key();
+        let cert = made(SIGNING, &key);
+        let p12 = pkcs12(&cert, &key, "").unwrap();
+        assert_eq!(read_p12(&p12, "").unwrap().cert_der, cert);
+    }
+
+    #[test]
+    fn p12_wrong_password_refused() {
+        let (p12, _, _) = one("pw", EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+        assert!(matches!(read_p12(&p12, "nope"), Err(Error::P12Password)));
+        assert!(matches!(
+            read_p12(b"not a p12 at all", "pw"),
+            Err(Error::P12Password)
+        ));
+    }
+
+    #[test]
+    fn p12_with_chain_takes_signing_one() {
+        let (key, other) = (rsa_key(), ec_key());
+        let leaf = made(SIGNING, &key);
+        let ca = made("Example Authority", &ec_key());
+        let server = made("Example Server", &other);
+        let p12 = file(
+            &[(&other, vec![server]), (&key, vec![leaf.clone(), ca])],
+            "pw",
+            EncryptionAlgorithm::PbeWithHmacSha256AndAes256,
+        );
+        assert_eq!(read_p12(&p12, "pw").unwrap().cert_der, leaf);
+    }
+
+    #[test]
+    fn p12_key_of_another_refused() {
+        let leaf = made(SIGNING, &rsa_key());
+        let p12 = file(
+            &[(&ec_key(), vec![leaf])],
+            "pw",
+            EncryptionAlgorithm::PbeWithHmacSha256AndAes256,
+        );
+        assert!(matches!(read_p12(&p12, "pw"), Err(Error::P12KeyMismatch)));
+    }
+
+    #[test]
+    fn p12_without_signing_certificate_refused() {
+        let key = ec_key();
+        let p12 = file(
+            &[(&key, vec![made("Example Server", &key)])],
+            "pw",
+            EncryptionAlgorithm::PbeWithHmacSha256AndAes256,
+        );
+        assert!(matches!(read_p12(&p12, "pw"), Err(Error::P12NoSigningKey)));
+    }
+
+    #[test]
+    fn summary_names_it() {
+        let cert = made(SIGNING, &rsa_key());
+        let s = summary(&cert).unwrap();
+        assert_eq!(s.name, "Example Studio");
+        assert_eq!(s.kind, CertKind::Distribution);
+        assert_eq!(s.team.as_deref(), Some("ABCDE12345"));
+        assert_eq!(s.fingerprint, hex::encode(Sha1::digest(&cert)));
+        let development = summary(&made(
+            "Apple Development: Test Person (FGHIJ67890)",
+            &ec_key(),
+        ))
+        .unwrap();
+        assert_eq!(
+            (development.name.as_str(), development.kind),
+            ("Test Person", CertKind::Development)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_files_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("sidelight-private-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("key.pem");
+        write_private(&path, b"secret").unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"secret");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

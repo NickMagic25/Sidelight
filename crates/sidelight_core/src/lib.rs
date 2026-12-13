@@ -13,7 +13,10 @@ pub use apple_codesign::{AppleCodesignError, SettingsScope, SigningSettings, Uni
 pub use omnisette::AnisetteConfiguration;
 #[cfg(any(test, feature = "test-helpers"))]
 pub use utils::test_profile;
-pub use utils::{AtTheLimit, CertificateIdentity, MachO, MachOExt, MobileProvision};
+pub use utils::{
+    AtTheLimit, CertKind, CertSummary, CertificateIdentity, MachO, MachOExt, MobileProvision, P12,
+    read_p12, summary, write_private,
+};
 
 /// Everything that can go wrong in this crate. The words are what the app and sidelight-cli show.
 #[derive(Debug, thiserror::Error)]
@@ -64,6 +67,12 @@ pub enum Error {
     CertificatePemMissing,
     #[error("Certificate error: {0}")]
     Certificate(String),
+    #[error("Wrong password, or not a .p12 file")]
+    P12Password,
+    #[error("No signing certificate with its key in this file")]
+    P12NoSigningKey,
+    #[error("The key in this file isn't this certificate's")]
+    P12KeyMismatch,
     #[error("Codesign error: {0}")]
     Codesign(#[from] apple_codesign::AppleCodesignError),
     #[error("CodeSignBuilder error: {0}")]

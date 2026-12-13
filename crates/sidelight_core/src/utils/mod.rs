@@ -4,7 +4,9 @@ mod certificate;
 mod macho;
 mod provision;
 
-pub use certificate::{AtTheLimit, CertificateIdentity};
+pub use certificate::{
+    AtTheLimit, CertKind, CertSummary, CertificateIdentity, P12, read_p12, summary, write_private,
+};
 pub use macho::{MachO, MachOExt};
 pub use provision::MobileProvision;
 #[cfg(any(test, feature = "test-helpers"))]
