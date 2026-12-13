@@ -206,6 +206,27 @@ fn commands_answer_as_recorded() {
         "UpdateTest.ipa",
         "--apple-id",
     ]);
+    // Your own .p12: its password is asked only in a terminal, and it can't be mixed with PEM files.
+    refused.run(&[
+        "sign",
+        "-p",
+        "UpdateTest.ipa",
+        "--p12",
+        "x.p12",
+        "-o",
+        "out.ipa",
+    ]);
+    refused.run(&[
+        "sign",
+        "-p",
+        "UpdateTest.ipa",
+        "--p12",
+        "x.p12",
+        "--pem",
+        "identity.pem",
+        "-o",
+        "out.ipa",
+    ]);
     for sub in ["certificates", "devices", "app-ids"] {
         refused.run(&["account", sub]);
     }

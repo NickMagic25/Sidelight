@@ -1,16 +1,19 @@
-//! `sidelight-cli sign`: signs an app (a .app folder in place, or an .ipa) ad hoc, with PEM files or through the saved
-//! Apple ID, and can install it on a device or this Mac.
+//! `sidelight-cli sign`: signs an app (a .app folder in place, or an .ipa) ad hoc, with PEM files, with your own .p12
+//! and its profiles, or through the saved Apple ID, and can install it on a device or this Mac.
 
 use std::io::IsTerminal;
-use std::path::PathBuf;
-use std::time::SystemTime;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, anyhow};
 use clap::Args;
-use dialoguer::Select;
+use dialoguer::{Password, Select};
 use sidelight_core::developer::qh::certs::Cert;
+use sidelight_core::revocation::{self, Revocation};
 use sidelight_core::{AtTheLimit, CertificateIdentity, MobileProvision};
-use sidelight_utils::{Bundle, Device, Package, Signer, SignerMode, SignerOptions};
+use sidelight_utils::own_certificate::{self, DeviceKind, ImportRefusal, Refusal, Target};
+use sidelight_utils::{Bundle, Device, Package, PlistInfoTrait, Signer, SignerMode, SignerOptions};
+use zeroize::Zeroizing;
 
 use super::device::{ThisMac, pick_device};
 use super::{data_folder, pick_team, signed_in};
@@ -27,9 +30,12 @@ pub struct SignArgs {
     /// Use Apple ID credentials for signing
     #[arg(long = "apple-id")]
     pub(crate) apple_id: bool,
-    /// Provisioning profile files to embed
-    #[arg(long = "provision", value_name = "PROVISION")]
-    provisioning_files: Option<PathBuf>,
+    /// Your own certificate (.p12); its password is asked for in the terminal
+    #[arg(long = "p12", value_name = "P12", conflicts_with_all = ["pem_files", "apple_id"])]
+    p12: Option<PathBuf>,
+    /// Provisioning profiles: with --pem the first is embedded; with --p12 the one that fits each part
+    #[arg(long = "provision", value_name = "PROVISION", num_args = 1..)]
+    provisioning_files: Option<Vec<PathBuf>>,
     /// Custom bundle identifier to set
     #[arg(long = "custom-identifier", value_name = "BUNDLE_ID")]
     bundle_identifier: Option<String>,
@@ -83,7 +89,55 @@ pub async fn execute(args: SignArgs) -> Result<()> {
         (package.get_package_bundle()?, Some(package))
     };
 
-    // PEM files come first; the Apple ID gives a team, its development certificate and its registrations.
+    let on_mac = args.mac.chosen();
+    let device = match (args.register_and_install, on_mac) {
+        (false, _) => None,
+        (true, true) => Some(this_mac()?),
+        (true, false) => Some(pick_device(args.udid.clone()).await?),
+    };
+    let options = SignerOptions {
+        custom_identifier: args.bundle_identifier.clone(),
+        custom_name: args.name.clone(),
+        custom_version: args.version.clone(),
+        tweaks: args.tweaks.clone(),
+        mode: SignerMode::Pem,
+        ..Default::default()
+    };
+    match &args.p12 {
+        Some(p12) => {
+            let profiles = args.provisioning_files.clone().unwrap_or_default();
+            sign_own(p12, &profiles, &bundle, device.as_ref(), options).await?
+        }
+        None => sign(&args, &bundle, device.as_ref(), options).await?,
+    }
+
+    if let Some(device) = &device {
+        log::info!("Installing to device: {}", device.name);
+        install(device, bundle.bundle_dir(), on_mac, args.update).await?;
+        log::info!("Installation complete!");
+    }
+
+    if let Some(package) = package {
+        match &args.output {
+            Some(output) => {
+                let signed = package.get_archive_based_on_path(bundle.bundle_dir())?;
+                tokio::fs::copy(&signed, output).await?;
+                log::info!("Saved signed package to: {}", output.display());
+            }
+            None => log::info!("Signed .ipa successfully (not archived, use -o to save)"),
+        }
+    }
+    Ok(())
+}
+
+/// Signs with PEM files, the saved Apple ID, or ad hoc. PEM files come first; the Apple ID gives a team, its
+/// development certificate and its registrations.
+async fn sign(
+    args: &SignArgs,
+    bundle: &Bundle,
+    device: Option<&Device>,
+    options: SignerOptions,
+) -> Result<()> {
     let apple = match (&args.pem_files, args.apple_id) {
         (None, true) => {
             let session = signed_in().await?;
@@ -113,71 +167,159 @@ pub async fn execute(args: SignArgs) -> Result<()> {
         }
         (None, None) => None,
     };
-    let options = SignerOptions {
-        custom_identifier: args.bundle_identifier,
-        custom_name: args.name,
-        custom_version: args.version,
-        tweaks: args.tweaks,
-        mode: if identity.is_some() {
-            SignerMode::Pem
-        } else {
-            SignerMode::Adhoc
-        },
-        ..Default::default()
+    let mode = match identity {
+        Some(_) => SignerMode::Pem,
+        None => SignerMode::Adhoc,
     };
-    let mut signer = Signer::new(identity, options);
-    if let Some(path) = &args.provisioning_files {
+    let mut signer = Signer::new(identity, SignerOptions { mode, ..options });
+    if let Some(path) = args.provisioning_files.iter().flatten().next() {
         signer
             .provisioning_files
             .push(MobileProvision::load_with_path(path)?);
     }
 
-    let on_mac = args.mac.chosen();
-    let device = match (args.register_and_install, on_mac) {
-        (false, _) => None,
-        (true, true) => Some(this_mac()?),
-        (true, false) => Some(pick_device(args.udid).await?),
-    };
-
     match &apple {
         Some((session, team)) => {
-            signer.modify_bundle(&bundle, &Some(team.clone())).await?;
-            if let Some(device) = &device {
+            signer.modify_bundle(bundle, &Some(team.clone())).await?;
+            if let Some(device) = device {
                 log::info!("Registering device: {} ({})", device.name, device.udid);
                 session
                     .qh_ensure_device(team, &device.name, &device.udid, device.platform())
                     .await?;
-                if let Some(other) = signer.keep_installed_keychain(&bundle, device, team).await {
+                if let Some(other) = signer.keep_installed_keychain(bundle, device, team).await {
                     log::warn!(
                         "This app is on the device from another Apple ID (team {other}): it won't read what it kept in the keychain (some games then start a new game)"
                     );
                 }
             }
-            signer
-                .register_bundle(&bundle, session, team, false)
-                .await?;
+            signer.register_bundle(bundle, session, team, false).await?;
         }
-        None => signer.modify_bundle(&bundle, &None).await?,
+        None => signer.modify_bundle(bundle, &None).await?,
     }
-    signer.sign_bundle(&bundle).await?;
+    signer.sign_bundle(bundle).await?;
+    Ok(())
+}
 
-    if let Some(device) = &device {
-        log::info!("Installing to device: {}", device.name);
-        install(device, bundle.bundle_dir(), on_mac, args.update).await?;
-        log::info!("Installation complete!");
+/// A folder of the computer's temporary files, gone with its key once signing ends.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Signs with your own .p12 and profiles, by the app's rules: the same checks and profile choice, Apple asked whether
+/// it's revoked (5 s at most), add-ons without a profile left out. No Apple registration.
+async fn sign_own(
+    p12: &Path,
+    profiles: &[PathBuf],
+    bundle: &Bundle,
+    device: Option<&Device>,
+    options: SignerOptions,
+) -> Result<()> {
+    if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+        return Err(anyhow!("--p12 needs a terminal to ask for its password"));
+    }
+    let password = Password::new()
+        .with_prompt(format!("Password for {}", p12.display()))
+        .allow_empty_password(true)
+        .interact()?;
+    let password = Zeroizing::new(password);
+    let read = std::fs::read(p12)?;
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("sidelight-cli-{}", std::process::id())));
+    let now = SystemTime::now();
+    let cert = own_certificate::import(&scratch.0, &read, &password, profiles, now)
+        .map_err(|refusal| anyhow!(import_words(&refusal)))?;
+    match revocation::check(&cert.cert_der, Duration::from_secs(5)).await {
+        Revocation::Revoked => return Err(anyhow!(refusal_words(&Refusal::Revoked, device))),
+        Revocation::Good => {}
+        Revocation::Unknown => log::info!("Apple didn't say whether the certificate is revoked"),
     }
 
-    if let Some(package) = package {
-        match &args.output {
-            Some(output) => {
-                let signed = package.get_archive_based_on_path(bundle.bundle_dir())?;
-                tokio::fs::copy(&signed, output).await?;
-                log::info!("Saved signed package to: {}", output.display());
-            }
-            None => log::info!("Signed .ipa successfully (not archived, use -o to save)"),
-        }
+    let own_id = bundle.get_bundle_identifier().unwrap_or_default();
+    let target = Target {
+        device: device.map(|d| (d.udid.as_str(), DeviceKind::of(d))),
+        apple_tv_app: bundle.platform() == sidelight_core::developer::Platform::Tvos,
+        own_id: &own_id,
+        custom_id: options.custom_identifier.as_deref(),
+        export: device.is_none(),
+    };
+    let choice = own_certificate::choose(&cert, &target, now)
+        .map_err(|refusal| anyhow!(refusal_words(&refusal, device)))?;
+    log::info!(
+        "Signing as {} with {}",
+        choice.app_id,
+        choice.profile.name()
+    );
+    let options = SignerOptions {
+        custom_identifier: Some(choice.app_id.clone()),
+        ..options
+    };
+    let mut signer = Signer::new(Some(cert.identity().await?), options);
+    signer.modify_bundle(bundle, &cert.summary.team).await?;
+    let left = signer.use_own_profiles(bundle, &choice)?;
+    if !left.is_empty() {
+        log::warn!(
+            "Left out: {}. Their profiles weren't added.",
+            left.join(", ")
+        );
+    }
+    signer.sign_bundle(bundle).await?;
+    if let Some(device) = device.filter(|d| DeviceKind::of(d) == DeviceKind::PhoneOrTablet)
+        && choice.profile.all_devices()
+    {
+        log::warn!(
+            "Before it opens: on {}, open Settings, General, VPN & Device Management, and trust {}.",
+            device.name,
+            cert.summary.name
+        );
     }
     Ok(())
+}
+
+/// Why the .p12 or a profile wasn't taken, in the app's words.
+fn import_words(refusal: &ImportRefusal) -> String {
+    let date = |at: &SystemTime| day(*at);
+    match refusal {
+        ImportRefusal::WrongPassword => "Wrong password, or not a .p12 file".into(),
+        ImportRefusal::NoSigningKey => "No signing certificate with its key in this file".into(),
+        ImportRefusal::KeyMismatch => "The key in this file isn't this certificate's".into(),
+        ImportRefusal::RanOut(at) => format!("This certificate ran out on {}", date(at)),
+        ImportRefusal::NotAProfile(file) => format!("{file} isn't a profile"),
+        ImportRefusal::ProfileRanOut(file, at) => format!("{file} ran out on {}", date(at)),
+        ImportRefusal::OtherCertificate(file) => format!("{file} is for another certificate"),
+        ImportRefusal::AppStore(file) => {
+            format!("{file} is an App Store profile: it can't install apps on devices")
+        }
+        ImportRefusal::Unwritable(why) => format!("Couldn't keep it while signing: {why}"),
+    }
+}
+
+/// Why the certificate can't sign for this device and app, in the app's words.
+fn refusal_words(refusal: &Refusal, device: Option<&Device>) -> String {
+    match refusal {
+        Refusal::Revoked => "Apple has revoked this certificate".into(),
+        Refusal::CertificateRanOut(at) => format!("This certificate ran out on {}", day(*at)),
+        Refusal::ProfilesRanOut(at) => format!("Its profiles ran out on {}", day(*at)),
+        Refusal::NoProfileFor(DeviceKind::AppleTv) => {
+            "This certificate has no Apple TV profile".into()
+        }
+        Refusal::NoProfileFor(_) => "This certificate has no iPhone and iPad profile".into(),
+        Refusal::NotListed => {
+            let name = device.map_or("This device", |d| d.name.as_str());
+            format!("{name} isn't on this certificate's profiles")
+        }
+        Refusal::OtherApps(app) => {
+            format!("This certificate's profiles are for other apps. Its profiles are for {app}.")
+        }
+    }
+}
+
+/// A date as year, month and day.
+fn day(at: SystemTime) -> String {
+    plist::Date::from(at).to_xml_format()[..10].to_string()
 }
 
 /// At Apple's limit on certificates, Sidelight's own go as ever; of other tools', the one `--revoke-certificate` names,
@@ -235,7 +377,6 @@ impl AtTheLimit for AtLimit {
 
 /// A certificate as one line: who made it, when, and its serial number.
 fn row(cert: &Cert) -> String {
-    let day = |at: SystemTime| plist::Date::from(at).to_xml_format()[..10].to_string();
     let name = cert.machine_name.as_deref().unwrap_or("no name");
     let when = match cert.made_on() {
         Some(made) => format!("made {}", day(made)),

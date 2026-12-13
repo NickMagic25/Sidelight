@@ -53,7 +53,8 @@ err| Options:
 err|   -p, --package <PACKAGE>              Path to the app bundle or package to sign (.app or .ipa)
 err|       --pem <PEM>...                   PEM files for certificate and private key
 err|       --apple-id                       Use Apple ID credentials for signing
-err|       --provision <PROVISION>          Provisioning profile files to embed
+err|       --p12 <P12>                      Your own certificate (.p12); its password is asked for in the terminal
+err|       --provision <PROVISION>...       Provisioning profiles: with --pem the first is embedded; with --p12 the one that fits each part
 err|       --custom-identifier <BUNDLE_ID>  Custom bundle identifier to set
 err|       --custom-name <NAME>             Custom bundle name to set
 err|       --custom-version <VERSION>       Custom bundle version to set
@@ -75,7 +76,8 @@ out| Options:
 out|   -p, --package <PACKAGE>              Path to the app bundle or package to sign (.app or .ipa)
 out|       --pem <PEM>...                   PEM files for certificate and private key
 out|       --apple-id                       Use Apple ID credentials for signing
-out|       --provision <PROVISION>          Provisioning profile files to embed
+out|       --p12 <P12>                      Your own certificate (.p12); its password is asked for in the terminal
+out|       --provision <PROVISION>...       Provisioning profiles: with --pem the first is embedded; with --p12 the one that fits each part
 out|       --custom-identifier <BUNDLE_ID>  Custom bundle identifier to set
 out|       --custom-name <NAME>             Custom bundle name to set
 out|       --custom-version <VERSION>       Custom bundle version to set
@@ -366,6 +368,16 @@ err| Error: -o/--output is required when signing an .ipa without --apple-id (ad-
 $ sidelight-cli sign -p UpdateTest.ipa --apple-id
 exit 1
 err| Error: No account selected. Please login first using 'sidelight-cli account login'
+$ sidelight-cli sign -p UpdateTest.ipa --p12 x.p12 -o out.ipa
+exit 1
+err| Error: --p12 needs a terminal to ask for its password
+$ sidelight-cli sign -p UpdateTest.ipa --p12 x.p12 --pem identity.pem -o out.ipa
+exit 2
+err| error: the argument '--p12 <P12>' cannot be used with '--pem <PEM>...'
+err| 
+err| Usage: sidelight-cli sign --package <PACKAGE> --p12 <P12> --output <OUTPUT>
+err| 
+err| For more information, try '--help'.
 $ sidelight-cli account certificates
 exit 1
 err| Error: No account selected. Please login first using 'sidelight-cli account login'
