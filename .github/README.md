@@ -33,6 +33,7 @@ Big updates in seconds, apps that stay signed even when your phone's not home, a
 | **Sign-in that works** | Verification codes actually turn up, even on accounts that only get them by text. If sign-in breaks, it fixes itself. |
 | **Windows without iTunes** | One Set up button grabs Apple's device service straight from Apple. That's it. |
 | **Apple TV** | Pair over Wi-Fi with the code on your TV, then install apps and keep them renewed. No cable. |
+| **Your own certificate** | Got a .p12 and a profile? Install with them on iPhone, iPad, Apple TV or Mac. No Apple ID, no 7-day renewals. |
 | **Auto Refresh you can leave alone** | Renews apps before the 7 days are up, over cable or Wi-Fi, and tells you if it can't. |
 | **Your saves stay put** | Installing over another tool's copy keeps the app's keychain, so your game progress doesn't vanish. |
 | **No gigabytes left behind** | Every temp copy of an app gets cleaned up, even ones a crash left behind. |
@@ -139,6 +140,13 @@ On your Apple TV, go to Settings, then Remotes and Devices, then Remote App and 
 Apple TV…** from the device menu and type in the code the TV shows. After that the TV shows up in the device menu just
 like a phone: drop a tvOS app on the window to install it, and Auto Refresh keeps it renewed, even while the TV's
 asleep. The TV and the computer need to be on the same Wi-Fi. → [How it works](../docs/apple-tv.md)
+
+### Your own certificate
+
+Got your own signing certificate (a `.p12` and its profile), from a paid developer account or a seller? Add it in
+Settings and Sidelight installs with it on an iPhone, iPad, Apple TV or Mac, with no Apple ID and nothing to renew
+until it runs out, usually a year. It picks the right profile for each device, and if one's missing it tells you
+which, with the device's ID ready to copy. → [How it works](../docs/own-certificate.md)
 
 ### Your saves stay put
 
@@ -310,7 +318,8 @@ week. Those limits are Apple's, not Sidelight's. A paid developer account signs 
 ## Privacy
 
 Sidelight talks to Apple, the anisette server it signs in through, and your own devices. If you switch them on, it also
-talks to your own Tailscale account (Refresh from anywhere) and, on a Mac, Reminders. On Windows it only reaches Apple's
+talks to your own Tailscale account (Refresh from anywhere) and, on a Mac, Reminders. If you add your own certificate,
+it asks Apple whether it's been revoked, the same question an iPhone asks when an app opens. On Windows it only reaches Apple's
 download servers when you hit Set up. When it starts, and once a day after that, it asks GitHub if there's a newer
 version, without sending anything about you or your devices (Settings, **Check for Updates**, turns this off). No usage
 tracking, no crash reporting, and Sidelight's own log leaves out emails, your home folder, certificate names and phone
