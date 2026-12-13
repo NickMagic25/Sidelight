@@ -200,17 +200,9 @@ async fn sign(
     Ok(())
 }
 
-/// A folder of the computer's temporary files, gone with its key once signing ends.
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// Signs with your own .p12 and profiles, by the app's rules: the same checks and profile choice, Apple asked whether
-/// it's revoked (5 s at most), add-ons without a profile left out. No Apple registration.
+/// it's revoked (5 s at most), add-ons without a profile left out. No Apple registration; the key never touches the
+/// disk.
 async fn sign_own(
     p12: &Path,
     profiles: &[PathBuf],
@@ -227,11 +219,10 @@ async fn sign_own(
         .interact()?;
     let password = Zeroizing::new(password);
     let read = std::fs::read(p12)?;
-    let scratch =
-        Scratch(std::env::temp_dir().join(format!("sidelight-cli-{}", std::process::id())));
     let now = SystemTime::now();
-    let cert = own_certificate::import(&scratch.0, &read, &password, profiles, now)
+    let opened = own_certificate::open(&read, &password, profiles, now)
         .map_err(|refusal| anyhow!(import_words(&refusal)))?;
+    let cert = &opened.cert;
     match revocation::check(&cert.cert_der, Duration::from_secs(5)).await {
         Revocation::Revoked => return Err(anyhow!(refusal_words(&Refusal::Revoked, device))),
         Revocation::Good => {}
@@ -246,7 +237,7 @@ async fn sign_own(
         custom_id: options.custom_identifier.as_deref(),
         export: device.is_none(),
     };
-    let choice = own_certificate::choose(&cert, &target, now)
+    let choice = own_certificate::choose(cert, &target, now)
         .map_err(|refusal| anyhow!(refusal_words(&refusal, device)))?;
     log::info!(
         "Signing as {} with {}",
@@ -257,7 +248,7 @@ async fn sign_own(
         custom_identifier: Some(choice.app_id.clone()),
         ..options
     };
-    let mut signer = Signer::new(Some(cert.identity().await?), options);
+    let mut signer = Signer::new(Some(opened.identity()?), options);
     signer.modify_bundle(bundle, &cert.summary.team).await?;
     let left = signer.use_own_profiles(bundle, &choice)?;
     if !left.is_empty() {

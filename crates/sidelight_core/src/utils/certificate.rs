@@ -120,6 +120,14 @@ impl CertificateIdentity {
         Ok(identity)
     }
 
+    /// A certificate and its PKCS#8 key already in memory.
+    pub fn from_der(cert_der: &[u8], key_pkcs8: &[u8]) -> Result<Self, Error> {
+        let mut identity = Self::empty();
+        identity.cert = Some(CapturedX509Certificate::from_der(cert_der)?);
+        identity.key = Some(Box::new(InMemoryPrivateKey::from_pkcs8_der(key_pkcs8)?));
+        Ok(identity)
+    }
+
     /// This computer's development certificate for `team_id`. Only its key is kept, in
     /// `<config_path>/keys/<team_id>/key.pem`; the certificate is found again among the team's by that key. Without
     /// one, Apple makes a new certificate, first revoking an old one when the team has too many and `at_limit` agrees

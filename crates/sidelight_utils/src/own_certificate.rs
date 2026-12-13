@@ -75,6 +75,41 @@ pub fn import(
     profiles: &[PathBuf],
     now: SystemTime,
 ) -> Result<OwnCertificate, ImportRefusal> {
+    let Opened { cert, key_pkcs8 } = open(p12, password, profiles, now)?;
+    let all = data.join("certificates");
+    let folder = all.join(&cert.summary.fingerprint);
+    if !folder.exists() {
+        let adding = all.join(format!(".adding-{}", cert.summary.fingerprint));
+        let written = write_new(&adding, &cert.cert_der, &key_pkcs8);
+        if let Err(e) = written.and_then(|_| fs::rename(&adding, &folder)) {
+            let _ = fs::remove_dir_all(&adding);
+            return Err(ImportRefusal::Unwritable(e.to_string()));
+        }
+    }
+    let kept =
+        load(&folder).ok_or_else(|| ImportRefusal::Unwritable(folder.display().to_string()))?;
+    keep(&kept, cert.profiles)
+}
+
+/// A .p12 and its profiles opened and checked as `import` does, kept only in memory (the command-line tool).
+pub struct Opened {
+    /// Its `folder` is empty: nothing is written.
+    pub cert: OwnCertificate,
+    key_pkcs8: Vec<u8>,
+}
+
+impl Opened {
+    pub fn identity(&self) -> Result<CertificateIdentity, sidelight_core::Error> {
+        CertificateIdentity::from_der(&self.cert.cert_der, &self.key_pkcs8)
+    }
+}
+
+pub fn open(
+    p12: &[u8],
+    password: &str,
+    profiles: &[PathBuf],
+    now: SystemTime,
+) -> Result<Opened, ImportRefusal> {
     let read = read_p12(p12, password).map_err(|e| match e {
         sidelight_core::Error::P12KeyMismatch => ImportRefusal::KeyMismatch,
         sidelight_core::Error::P12NoSigningKey => ImportRefusal::NoSigningKey,
@@ -85,19 +120,17 @@ pub fn import(
         return Err(ImportRefusal::RanOut(summary.not_after));
     }
     let new = read_profiles(&read.cert_der, profiles, now)?;
-    let all = data.join("certificates");
-    let folder = all.join(&summary.fingerprint);
-    if !folder.exists() {
-        let adding = all.join(format!(".adding-{}", summary.fingerprint));
-        let written = write_new(&adding, &read.cert_der, &read.key_pkcs8);
-        if let Err(e) = written.and_then(|_| fs::rename(&adding, &folder)) {
-            let _ = fs::remove_dir_all(&adding);
-            return Err(ImportRefusal::Unwritable(e.to_string()));
-        }
-    }
-    let kept =
-        load(&folder).ok_or_else(|| ImportRefusal::Unwritable(folder.display().to_string()))?;
-    keep(&kept, new)
+    let cert = OwnCertificate {
+        summary,
+        cert_der: read.cert_der,
+        folder: PathBuf::new(),
+        profiles: merge(Vec::new(), new),
+        checked: None,
+    };
+    Ok(Opened {
+        cert,
+        key_pkcs8: read.key_pkcs8,
+    })
 }
 
 /// Adds profiles to a kept certificate, after the same checks as `import`.
@@ -166,22 +199,34 @@ fn same(a: &MobileProvision, b: &MobileProvision) -> bool {
 fn keep(cert: &OwnCertificate, new: Vec<MobileProvision>) -> Result<OwnCertificate, ImportRefusal> {
     let unwritable = |e: io::Error| ImportRefusal::Unwritable(e.to_string());
     let folder = cert.folder.join(PROFILES);
-    let mut kept = cert.profiles.clone();
-    for profile in new {
-        for old in kept
-            .iter()
-            .filter(|old| same(old, &profile) && old.uuid() != profile.uuid())
-        {
-            fs::remove_file(folder.join(format!("{}.mobileprovision", old.uuid())))
-                .map_err(unwritable)?;
-        }
-        kept.retain(|old| !same(old, &profile));
-        fs::create_dir_all(&folder).map_err(unwritable)?;
-        let file = folder.join(format!("{}.mobileprovision", profile.uuid()));
-        fs::write(file, &profile.data).map_err(unwritable)?;
-        kept.push(profile);
+    let all = merge(cert.profiles.clone(), new);
+    let has =
+        |list: &[MobileProvision], p: &MobileProvision| list.iter().any(|q| q.uuid() == p.uuid());
+    for gone in cert.profiles.iter().filter(|p| !has(&all, p)) {
+        fs::remove_file(folder.join(format!("{}.mobileprovision", gone.uuid())))
+            .map_err(unwritable)?;
+    }
+    fs::create_dir_all(&folder).map_err(unwritable)?;
+    for added in all.iter().filter(|p| !has(&cert.profiles, p)) {
+        let file = folder.join(format!("{}.mobileprovision", added.uuid()));
+        fs::write(file, &added.data).map_err(unwritable)?;
     }
     load(&cert.folder).ok_or_else(|| ImportRefusal::Unwritable(cert.folder.display().to_string()))
+}
+
+/// `new` added to `kept`, a remade profile replacing the one it remakes unless that one was made later.
+fn merge(mut kept: Vec<MobileProvision>, new: Vec<MobileProvision>) -> Vec<MobileProvision> {
+    for profile in new {
+        if kept
+            .iter()
+            .any(|old| same(old, &profile) && old.created() > profile.created())
+        {
+            continue;
+        }
+        kept.retain(|old| !same(old, &profile));
+        kept.push(profile);
+    }
+    kept
 }
 
 fn load(folder: &Path) -> Option<OwnCertificate> {
@@ -580,6 +625,37 @@ mod tests {
                 .join("profiles/uuid-same.mobileprovision")
                 .exists()
         );
+    }
+
+    #[test]
+    fn newest_remade_profile_wins() {
+        let folder = Folder::new("newest");
+        let made = |name: &str, uuid: &str, at: SystemTime| {
+            let fields = [
+                ("Name", Value::from("Studio")),
+                ("UUID", Value::from(uuid)),
+                ("CreationDate", Value::Date(at.into())),
+            ];
+            folder.profile(name, &fields)
+        };
+        let new = made("studio-new", "uuid-new", now() - YEAR / 12);
+        let old = made("studio-old", "uuid-old", now() - YEAR / 2);
+        let cert = import_with(&folder, &[new, old.clone()]).unwrap();
+        assert_eq!(cert.profiles.len(), 1);
+        assert_eq!(cert.profiles[0].uuid(), "uuid-new");
+        let cert = add_profiles(&cert, &[old], now()).unwrap();
+        assert_eq!(cert.profiles[0].uuid(), "uuid-new");
+    }
+
+    #[test]
+    fn opened_certificate_stays_in_memory() {
+        let folder = Folder::new("memory");
+        let profiles = [folder.profile("any", &[])];
+        let opened = open(&test_p12("pw").0, "pw", &profiles, now()).unwrap();
+        assert!(opened.cert.folder.as_os_str().is_empty());
+        assert_eq!(opened.cert.profiles.len(), 1);
+        assert!(opened.identity().is_ok());
+        assert!(load_all(&folder.0).is_empty());
     }
 
     #[test]

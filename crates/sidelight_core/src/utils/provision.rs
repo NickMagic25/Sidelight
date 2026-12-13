@@ -14,6 +14,7 @@ pub struct MobileProvision {
     pub data: Vec<u8>,
     entitlements: Dictionary,
     expiration_date: Date,
+    created: Option<Date>,
     name: String,
     uuid: String,
     team: Option<String>,
@@ -55,6 +56,7 @@ impl MobileProvision {
         Ok(Self {
             entitlements: entitlements.clone(),
             expiration_date,
+            created: field("CreationDate").and_then(Value::as_date),
             name: text("Name"),
             uuid: text("UUID"),
             team: texts("TeamIdentifier").into_iter().next(),
@@ -80,6 +82,10 @@ impl MobileProvision {
 
     pub fn expires(&self) -> std::time::SystemTime {
         self.expiration_date.into()
+    }
+
+    pub fn created(&self) -> Option<std::time::SystemTime> {
+        self.created.map(Into::into)
     }
 
     pub fn name(&self) -> &str {
