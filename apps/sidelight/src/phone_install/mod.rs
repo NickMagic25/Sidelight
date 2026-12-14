@@ -51,6 +51,7 @@ fn page() -> Option<(u16, String)> {
             upload: Mutex::new(None),
             progress: Mutex::new(Progress::default()),
             questions: Default::default(),
+            awake: server::awake(),
         });
         // Many threads: one request waiting (on the helper, a phone) doesn't hold up the others.
         let _ = run(Threads::Many, move || async move {
@@ -411,6 +412,7 @@ async fn install_to(
     (window, window_steps): (mpsc::Sender<(String, i32)>, mpsc::Receiver<(String, i32)>),
     apple_id_signed: &mut bool,
 ) -> Result<(), String> {
+    let _awake = crate::awake::KeepAwake::hold(server::AWAKE);
     let store_path = remote::store_path();
     let store = AccountStore::load_sync(&Some(store_path.clone())).map_err(|e| e.to_string())?;
     let phone = phones::set_up(&store)

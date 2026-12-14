@@ -101,6 +101,15 @@ pub struct Shared {
     pub progress: Mutex<Progress>,
     /// The install's questions, put to the page.
     pub questions: Arc<OnPage>,
+    /// Awake while slices arrive.
+    pub awake: Arc<crate::awake::Lingering>,
+}
+
+/// Uploads, opening and installing keep the computer from idle sleep (slices give up after 2 minutes; 3 covers one).
+pub const AWAKE: &str = "Sidelight is installing an app sent from a phone";
+
+pub fn awake() -> Arc<crate::awake::Lingering> {
+    crate::awake::Lingering::new(AWAKE, std::time::Duration::from_secs(180))
 }
 
 /// Serves until the listener fails (the program ending).
@@ -520,7 +529,10 @@ async fn slice(
     let Some(range) = range.and_then(|r| upload::range(r, size)) else {
         return refused("");
     };
-    let received = match upload::put(&receiving, range, body).await {
+    shared.awake.touch();
+    let put = upload::put(&receiving, range, body).await;
+    shared.awake.touch(); // from the slice's end
+    let received = match put {
         Slice::Taken(received) => received,
         Slice::Elsewhere(received) | Slice::Cut(received) => {
             return json(StatusCode::CONFLICT, json!({ "received": received }));
@@ -543,6 +555,7 @@ async fn slice(
     // why not, when it asks again, rather than an upload stuck opening.
     let id = id.to_string();
     let task = tokio::spawn(async move {
+        let _awake = crate::awake::KeepAwake::hold(AWAKE);
         let open = std::panic::AssertUnwindSafe(opened(&id, &receiving, name, size, &shared));
         futures::FutureExt::catch_unwind(open)
             .await
@@ -723,6 +736,7 @@ mod tests {
                 upload: Mutex::new(None),
                 progress: Mutex::new(Progress::default()),
                 questions: Default::default(),
+                awake: awake(),
             });
             tokio::spawn(run(listener, shared.clone()));
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -757,7 +771,9 @@ mod tests {
                     .body(ipa[from..to].to_vec())
                     .send()
             };
+            assert!(!shared.awake.held());
             assert_eq!(put(0, half).await.unwrap().status(), 200);
+            assert!(shared.awake.held(), "the computer may sleep between slices");
             let again = put(0, half).await.unwrap();
             assert_eq!(again.status(), 409);
             let again: serde_json::Value = again.json().await.unwrap();
