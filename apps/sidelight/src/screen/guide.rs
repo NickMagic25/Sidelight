@@ -1,4 +1,4 @@
-//! Need more help?: a setting's short steps in a box over Settings, and its full guide on GitHub.
+//! Show me how: a setting's short steps in a box over Settings, and its full guide on GitHub.
 use iced::Length::{Fill, Fixed};
 use iced::alignment::Horizontal::{Left, Right};
 use iced::widget::{Column, column, container, row, scrollable, text};

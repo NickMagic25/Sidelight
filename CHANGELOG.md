@@ -9,7 +9,7 @@ Newest first. Most entries link to the document that explains how the change wor
   computer at home signs it and installs it. Switch it on in Settings under Refresh from anywhere and scan the QR
   code; the page goes on the Home Screen with Sidelight's icon. Only your own devices on your Tailscale account can
   open it. ([install-from-your-phone.md](docs/install-from-your-phone.md))
-- **Need more help?** in Settings, under Refresh from anywhere and under Install from your phone, opens the set-up
+- **Show me how** in Settings, under Refresh from anywhere and under Install from your phone, opens the set-up
   steps in a few short lines, with a button to the full guide on GitHub.
 
 ### Changed

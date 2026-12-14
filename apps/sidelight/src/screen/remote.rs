@@ -786,11 +786,11 @@ pub fn qr_pixels(data: &str, scale: u32, dark: [u8; 4], light: [u8; 4]) -> Optio
     Some((side, pixels))
 }
 
-/// Need more help? under a setting's line: opens its short steps.
+/// Show me how, under a setting's line: opens its short steps.
 fn more_help(look: Look, guide: Guide) -> Element<'static, Message> {
     parts::small(
         look,
-        t!("guide_more_help").into(),
+        t!("guide_show_me_how").into(),
         None,
         Some(Message::Guide(Some(guide))),
     )

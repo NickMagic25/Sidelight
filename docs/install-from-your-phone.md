@@ -29,7 +29,7 @@ same route reaches the phone. There's nothing else to install, and no app on the
 The page's address is the computer's address on your Tailscale network. If the computer signs out of Tailscale and
 back in, it gets a new address: remove the old icon, scan the new QR code and add the page again.
 
-**Need more help?** under the switch opens the short version of these steps.
+**Show me how** under the switch opens the short version of these steps.
 
 ## Installing an app
 
@@ -201,6 +201,6 @@ to finish it at the computer.
   (slices), `files.rs` (opening an upload), `phones.rs` (which devices, and which is calling), `page.html`
 - `apps/sidelight/src/busy.rs`: one job per device, across the app
 - `apps/sidelight/src/certificate_reset.rs`: questions put to the page
-- `apps/sidelight/src/screen/remote.rs`: the switch, the QR code and Need more help? in Settings
-- `apps/sidelight/src/screen/guide.rs`: the Need more help? boxes
+- `apps/sidelight/src/screen/remote.rs`: the switch, the QR code and Show me how in Settings
+- `apps/sidelight/src/screen/guide.rs`: the Show me how boxes
 - `tools/sidelight-tailnet/serve.go`: the helper's side

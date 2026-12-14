@@ -29,7 +29,7 @@ If a phone reads "Not found on your Tailscale", a box appears under it, "Its Tai
 
 ### Settings
 
-The section has the switch, the line "Refreshes your apps from anywhere, as long as your device is on Wi-Fi and has Tailscale switched on.", a "Need more help?" button that opens the short version of the set-up steps, and, while it is on, two columns.
+The section has the switch, the line "Refreshes your apps from anywhere, as long as your device is on Wi-Fi and has Tailscale switched on.", a "Show me how" button that opens the short version of the set-up steps, and, while it is on, two columns.
 
 "Tailscale:" shows one of:
 
