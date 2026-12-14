@@ -6,7 +6,7 @@ use plist::{Dictionary, Value};
 use std::{
     fs,
     io::{self, Read},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -56,15 +56,20 @@ impl Package {
 
     /// Unpacks the package into its work folder and returns the app in Payload.
     pub fn get_package_bundle(&self) -> Result<Bundle, Error> {
-        // Unpacked afresh each time: an install tried again would find the first try's links in the way.
-        for entry in fs::read_dir(self.stage.path())? {
-            let path = entry?.path();
-            if path == self.package_file {
+        // Unpacked afresh (a retry would meet the first try's links); only what the zip makes goes, never the lock.
+        for top in self.entries.iter().filter_map(|e| e.split('/').next()) {
+            let path = self.stage.path().join(top);
+            let one_name = matches!(
+                Path::new(top).components().collect::<Vec<_>>()[..],
+                [Component::Normal(_)]
+            );
+            if !one_name || top.starts_with(".in-use") || path == self.package_file {
                 continue;
             }
-            match fs::symlink_metadata(&path)?.is_dir() {
-                true => fs::remove_dir_all(&path)?,
-                false => fs::remove_file(&path)?,
+            match fs::symlink_metadata(&path) {
+                Ok(m) if m.is_dir() => fs::remove_dir_all(&path)?,
+                Ok(_) => fs::remove_file(&path)?,
+                Err(_) => {}
             }
         }
         unpack(
@@ -257,7 +262,6 @@ fn unpack(zip: &mut ZipArchive<fs::File>, into: &Path) -> Result<(), Error> {
 /// Makes a link from the zip. Its target must be relative, climb only at its start and end inside `into`.
 /// Every folder was made by the first pass, so no link can stand in for one.
 fn link(into: &Path, path: &Path, target: &str) -> Result<(), Error> {
-    use std::path::Component;
     let mut at = path
         .parent()
         .ok_or(Error::PackageNotAsDescribed)?
@@ -388,6 +392,7 @@ mod tests {
         let package = Package::new(path).unwrap();
         package.get_package_bundle().unwrap();
         let app = package.get_package_bundle().unwrap();
+        assert!(package.stage.path().join(".in-use").exists());
         let f = app.bundle_dir().join("F.framework/Versions/Current/F");
         assert_eq!(fs::read(f).unwrap(), b"framework");
     }
