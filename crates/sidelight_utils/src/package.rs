@@ -222,9 +222,25 @@ fn unpack(zip: &mut ZipArchive<fs::File>, into: &Path) -> Result<(), Error> {
         #[cfg(not(unix))]
         let _ = mode;
     }
-    links
-        .iter()
-        .try_for_each(|(path, target)| link(&into, path, target))
+    // A link to a link not made yet waits for it (Windows needs what it points at); one pointing at nothing is left out.
+    loop {
+        let before = links.len();
+        let mut failed = None;
+        links.retain(|(path, target)| match link(&into, path, target) {
+            Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => true,
+            Err(e) => {
+                failed.get_or_insert(e);
+                false
+            }
+            Ok(()) => false,
+        });
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        if links.is_empty() || links.len() == before {
+            return Ok(());
+        }
+    }
 }
 
 /// Makes a link from the zip. Its target must be relative, climb only at its start and end inside `into`.
@@ -252,11 +268,27 @@ fn link(into: &Path, path: &Path, target: &str) -> Result<(), Error> {
     }
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, path)?;
+    // Windows makes links only with Developer Mode on; hard links need no rights and no extra space.
     #[cfg(windows)]
-    if at.is_dir() {
-        std::os::windows::fs::symlink_dir(target, path)?;
-    } else {
-        std::os::windows::fs::symlink_file(target, path)?;
+    {
+        if path.starts_with(&at) {
+            return Err(Error::PackageNotAsDescribed);
+        }
+        mirror(&at, path)?;
+    }
+    Ok(())
+}
+
+/// Makes `to` hold what `from` holds, each file a hard link to the same one, folders made anew.
+#[cfg(any(windows, test))]
+fn mirror(from: &Path, to: &Path) -> io::Result<()> {
+    if !from.is_dir() {
+        return fs::hard_link(from, to);
+    }
+    fs::create_dir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        mirror(&entry.path(), &to.join(entry.file_name()))?;
     }
     Ok(())
 }
@@ -337,9 +369,10 @@ mod tests {
                 ),
             ],
             &[
-                ("Payload/A.app/F.framework/Versions/Current", "A"),
                 ("Payload/A.app/F.framework/F", "Versions/Current/F"),
+                ("Payload/A.app/F.framework/Versions/Current", "A"),
                 ("Payload/A.app/Up", "../A.app/Info.plist"),
+                ("Payload/A.app/Gone", "Nothing"),
             ],
         );
         let (into, result) = unpacked(&path);
@@ -348,17 +381,34 @@ mod tests {
         assert_eq!(fs::read(app.join("A")).unwrap(), program);
         assert_eq!(fs::read(app.join("F.framework/F")).unwrap(), b"framework");
         assert_eq!(fs::read(app.join("Up")).unwrap(), b"plist");
-        assert!(
-            fs::symlink_metadata(app.join("F.framework/F"))
-                .unwrap()
-                .is_symlink()
-        );
         #[cfg(unix)]
         {
+            assert!(
+                fs::symlink_metadata(app.join("F.framework/F"))
+                    .unwrap()
+                    .is_symlink()
+            );
             use std::os::unix::fs::PermissionsExt;
             let mode =
                 |name: &str| fs::metadata(app.join(name)).unwrap().permissions().mode() & 0o777;
             assert_eq!((mode("A"), mode("Info.plist")), (0o755, 0o644));
+        }
+    }
+
+    #[test]
+    fn a_mirror_holds_the_same_files_without_copying_them() {
+        let stage = Stage::new("test").unwrap();
+        let from = stage.path().join("A");
+        fs::create_dir_all(from.join("Sub")).unwrap();
+        fs::write(from.join("x"), b"x").unwrap();
+        fs::write(from.join("Sub/y"), b"y").unwrap();
+        mirror(&from, &stage.path().join("B")).unwrap();
+        assert_eq!(fs::read(stage.path().join("B/Sub/y")).unwrap(), b"y");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let inode = |p: &str| fs::metadata(stage.path().join(p)).unwrap().ino();
+            assert_eq!(inode("A/x"), inode("B/x"));
         }
     }
 
