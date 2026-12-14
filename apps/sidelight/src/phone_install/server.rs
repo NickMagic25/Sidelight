@@ -408,8 +408,8 @@ async fn app_icon(shared: &Shared, query: Option<&str>) -> Response<Body> {
     }
 }
 
-/// The words the page shows itself, in Sidelight's language, as one block (`GET /words`), and whether this is a test
-/// build; every other line it shows comes from Sidelight already worded.
+/// The words the page shows itself, in Sidelight's language, as one block (`GET /words`), with that language and
+/// whether this is a test build; every other line it shows comes from Sidelight already worded.
 const PAGE_WORDS: &[&str] = &[
     "phone_page_device_phone",
     "phone_page_device_ipad",
@@ -457,6 +457,7 @@ fn words() -> serde_json::Value {
         .map(|key| (key.to_string(), json!(t!(*key))))
         .collect();
     words.insert("test".into(), super::TEST_BUILD.into());
+    words.insert("lang".into(), rust_i18n::locale().to_string().into());
     words.into()
 }
 
@@ -723,6 +724,7 @@ mod tests {
                 "{key} has no words"
             );
         }
+        assert_eq!(words["lang"], rust_i18n::locale().to_string());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Need more help?: a setting's short steps in a box over Settings, and its full guide on GitHub.
 use iced::Length::{Fill, Fixed};
+use iced::alignment::Horizontal::{Left, Right};
 use iced::widget::{Column, column, container, row, scrollable, text};
 use iced::{Element, Padding};
 use rust_i18n::t;
@@ -111,20 +112,31 @@ const WIDTH: f32 = 530.0;
 const STEPS_MAX_H: f32 = 364.0 + appearance::TITLE_BAR;
 
 pub fn view<'a>(look: Look, guide: Guide) -> Element<'a, Message> {
-    let said = |words: String| parts::words(words, appearance::TEXT, look.text).width(Fill);
+    // Arabic reads from the right: there every line is set on the right, and each step's mark on its right too.
+    let right_to_left = rust_i18n::locale().starts_with("ar");
+    let side = if right_to_left { Right } else { Left };
+    let said = |words: String| {
+        parts::words(words, appearance::TEXT, look.text)
+            .width(Fill)
+            .align_x(side)
+    };
     let mut steps = Column::new().spacing(10);
     for part in guide.parts() {
-        let mut lines =
-            column![parts::words(part.heading, appearance::TEXT, look.text).font(INTER_SEMIBOLD)]
-                .spacing(4);
+        let mut lines = column![said(part.heading).font(INTER_SEMIBOLD)].spacing(4);
         for (i, line) in part.lines.into_iter().enumerate() {
             let mark = if part.numbered {
                 format!("{}.", i + 1)
             } else {
                 "•".into()
             };
-            let mark = parts::words(mark, appearance::TEXT, look.dim).width(Fixed(16.0));
-            lines = lines.push(row![mark, said(line)]);
+            let mark = parts::words(mark, appearance::TEXT, look.dim)
+                .width(Fixed(16.0))
+                .align_x(side);
+            lines = lines.push(if right_to_left {
+                row![said(line), mark]
+            } else {
+                row![mark, said(line)]
+            });
         }
         steps = steps.push(lines);
     }
@@ -132,7 +144,11 @@ pub fn view<'a>(look: Look, guide: Guide) -> Element<'a, Message> {
     let steps = scrollable(container(steps).padding(Padding::ZERO.right(14)))
         .direction(scrollable::Direction::Vertical(style::scrollbar()));
     let body = column![
-        text(guide.title()).size(14).font(INTER_SEMIBOLD),
+        text(guide.title())
+            .size(14)
+            .font(INTER_SEMIBOLD)
+            .width(Fill)
+            .align_x(side),
         container(steps).max_height(STEPS_MAX_H),
         parts::choices(
             look,

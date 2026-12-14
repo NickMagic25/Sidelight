@@ -45,7 +45,7 @@ header p { font-size: 15px; color: var(--dim); padding: 8px 4px 0; }
 .card { background: var(--sf); border-radius: 24px; overflow: hidden; flex: none; }
 @media (prefers-color-scheme: light) { .card { box-shadow: 0 1px 0 rgba(23,34,58,.04); } }
 .rw { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 16px; position: relative; }
-.rw + .rw::before { content: ""; position: absolute; left: 16px; right: 0; top: 0; height: 1px; background: var(--ln); }
+.rw + .rw::before { content: ""; position: absolute; inset-inline: 16px 0; top: 0; height: 1px; background: var(--ln); }
 .rl { flex: 1 0 auto; }
 .val { color: var(--dim); display: flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; }
 .val span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -53,10 +53,11 @@ header p { font-size: 15px; color: var(--dim); padding: 8px 4px 0; }
 .rw.pick:active { background: var(--rs2); }
 .sw { width: 51px; height: 31px; border-radius: 16px; background: var(--rs2); position: relative; flex: none;
   transition: background .2s; }
-.sw i { position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff;
+.sw i { position: absolute; top: 2px; inset-inline-start: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff;
   box-shadow: 0 2px 5px rgba(0,0,0,.2); transition: transform .2s; }
 input:checked + .sw { background: var(--acc); }
 input:checked + .sw i { transform: translateX(20px); }
+[dir=rtl] input:checked + .sw i { transform: translateX(-20px); }
 input:focus-visible + .sw, .cap:focus-visible, .lnk:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
 .foot, .note { font-size: 13.5px; color: var(--dim); padding: 7px 18px 0; line-height: 1.4; text-wrap: pretty; }
 .foot.amber, .note { color: var(--amber); }
@@ -93,7 +94,7 @@ input:focus-visible + .sw, .cap:focus-visible, .lnk:focus-visible { outline: 2px
 [data-view=installing] .hero, [data-view=ended] .hero { padding: 28px 24px 24px; }
 [data-view=installing] .hero img, [data-view=ended] .hero img { margin-bottom: 12px; }
 [data-view=sending] .hero, [data-view=ready] .hero { display: grid; grid-template-columns: auto 1fr; column-gap: 14px;
-  row-gap: 0; text-align: left; align-items: center; padding: 14px 16px; }
+  row-gap: 0; text-align: start; align-items: center; padding: 14px 16px; }
 [data-view=sending] .hero > :not(.pic), [data-view=ready] .hero > :not(.pic) { grid-column: 2; }
 [data-view=sending] .pic, [data-view=ready] .pic { grid-row: 1 / span 4; }
 [data-view=sending] .well { width: 56px; height: 56px; border-radius: 14px; margin: 0; }
@@ -610,6 +611,9 @@ function route(s, after) {
 // ---- Opening: the words, then where things are (an install's end shown once, until Done) ----
 (async () => {
   W = await fetch("/words").then(json).catch(() => ({}));
+  // Sidelight's language: Chinese and Japanese then take their own letter shapes, and Arabic reads right to left
+  const lang = { zh_cn: "zh-Hans", zh_tw: "zh-Hant", ua: "uk" }[W.lang] || W.lang || "en";
+  Object.assign(document.documentElement, { lang, dir: lang === "ar" ? "rtl" : "ltr" });
   device = say(ipad ? "phone_page_device_ipad" : "phone_page_device_phone");
   for (const el of document.querySelectorAll("[data-w]")) el.textContent = say(el.dataset.w, { device });
   tell("opened, standalone " + (navigator.standalone === true) + ", " + innerWidth + "x" + innerHeight);
