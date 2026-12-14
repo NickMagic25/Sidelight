@@ -117,10 +117,10 @@ mod tests {
     #[test]
     fn blocked_says_what_holds_without_holding() {
         // No install held: the tests run at once.
-        let _pass = hold("t4-phone", Holder::Pass).unwrap();
-        assert_eq!(blocked("t4-phone", Holder::RefreshNow), Some(Holder::Pass));
-        assert_eq!(blocked("t4-ipad", Holder::RefreshNow), None);
-        assert_eq!(holder("t4-ipad"), None);
+        let _pass = hold("t5-phone", Holder::Pass).unwrap();
+        assert_eq!(blocked("t5-phone", Holder::RefreshNow), Some(Holder::Pass));
+        assert_eq!(blocked("t5-ipad", Holder::RefreshNow), None);
+        assert_eq!(holder("t5-ipad"), None);
     }
 
     #[test]

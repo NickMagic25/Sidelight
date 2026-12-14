@@ -414,13 +414,22 @@ $("file").addEventListener("change", async () => {
       g = await ask("/upload/" + s.id).then((x) => (x.ok ? x.json() : null)).catch(() => null);
       if (!mine()) return;
       if (!g && ++fails > 30) return failed();
-      if (!g || g.name === undefined) await new Promise((go) => setTimeout(go, 1000));
+      if (!g || (g.name === undefined && !g.error)) {
+        await new Promise((go) => setTimeout(go, 1000));
+        if (!mine()) return;
+      }
       continue;
     }
     const r = await putSlice(s.id, f, from, stop.signal);
     if (!mine()) return;
     g = r.status === 200 ? r.a : null;
     if (r.status === 200 || r.status === 409) { from = sending.sent = r.a.received; fails = 0; note(); continue; }
+    if (r.status === 404) {
+      // No longer taking slices: all of it may have arrived, its answer lost. Asked before giving up.
+      g = await ask("/upload/" + s.id).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+      if (!mine()) return;
+      if (g) { from = sending.sent = g.received; continue; }
+    }
     if (r.status !== 0 || ++fails > 30) { tell("upload stopped " + r.status); return failed(r.a.error); }
     tell("connection dropped, retrying");
     if (fails >= 3) note(say("phone_page_no_answer"));
@@ -474,19 +483,27 @@ $("install").addEventListener("click", async () => {
   const r = await post("/install", { phone: p.udid, refresh }).catch(() => null);
   if (!r || r.status !== 202) {
     const words = (r && (await r.json().catch(() => ({}))).error) || say("phone_page_no_answer");
-    const s = await state().catch(() => ({}));
-    if (s.running) { checking = false; $("install-words").textContent = say("install"); return route(s); } // its answer lost
+    // No answer at all: the install may have started, its answer lost; shown if it's this one.
+    const s = r ? {} : await state().catch(() => ({}));
+    if (s.id && s.phone && s.phone.udid === p.udid) {
+      checking = false;
+      $("install-words").textContent = say("install");
+      pressed = true;
+      return route(s);
+    }
     return back(words);
   }
   checking = false;
   $("install-words").textContent = say("install");
   relayed = reach.note || "";
+  pressed = true;
   installing({ running: true, words: "", percent: 5, app, phone: p, refresh });
   watch();
 });
 
 // ---- Installing, and how it ended ----
-let relayed = "", seen = "";
+// pressed: this page started the install, so an install gone from the computer means Sidelight started again.
+let relayed = "", seen = "", pressed = false;
 function installing(s) {
   const a = s.app || {}, p = s.phone || {}, ended = !s.running, worked = ended && s.percent === 100;
   show(ended ? "ended" : "installing", say(ended ? (worked ? "progress_finished" : "progress_failed") : "phone_page_installing"));
@@ -515,6 +532,7 @@ function installing(s) {
 $("done").addEventListener("click", async () => {
   localStorage.setItem("seen", seen);
   relayed = "";
+  pressed = false;
   route(await state().catch(() => ({})), true);
 });
 
@@ -539,7 +557,7 @@ async function watch() {
     const s = await state().catch(() => null);
     if (!s) { if (++fails >= 3) note(say("phone_page_no_answer")); }
     else fails = 0;
-    if (s && !s.running && !s.id) { route(s); return note(say("phone_page_install_lost")); } // Sidelight started again
+    if (s && !s.running && !s.id) { route(s); return pressed && note(say("phone_page_install_lost")); }
     if (s && s.id) {
       $("ask").hidden = !s.question || s.question.number === answered;
       if (s.question && s.question.number !== asking) {

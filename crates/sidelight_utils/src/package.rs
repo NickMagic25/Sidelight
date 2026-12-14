@@ -57,8 +57,15 @@ impl Package {
     /// Unpacks the package into its work folder and returns the app in Payload.
     pub fn get_package_bundle(&self) -> Result<Bundle, Error> {
         // Unpacked afresh each time: an install tried again would find the first try's links in the way.
-        if self.payload().exists() {
-            fs::remove_dir_all(self.payload())?;
+        for entry in fs::read_dir(self.stage.path())? {
+            let path = entry?.path();
+            if path == self.package_file {
+                continue;
+            }
+            match fs::symlink_metadata(&path)?.is_dir() {
+                true => fs::remove_dir_all(&path)?,
+                false => fs::remove_file(&path)?,
+            }
         }
         unpack(
             &mut ZipArchive::new(fs::File::open(&self.package_file)?)?,
@@ -371,8 +378,12 @@ mod tests {
                     b"framework",
                     0o755,
                 ),
+                ("Symbols/x", b"symbols", 0o644),
             ],
-            &[("Payload/A.app/F.framework/Versions/Current", "A")],
+            &[
+                ("Payload/A.app/F.framework/Versions/Current", "A"),
+                ("Symbols/S", "x"),
+            ],
         );
         let package = Package::new(path).unwrap();
         package.get_package_bundle().unwrap();

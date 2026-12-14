@@ -541,10 +541,17 @@ async fn slice(
     }
     // Opened on a task of its own: a phone that stops waiting (a big .zip unpacks for a while) finds the app ready, or
     // why not, when it asks again, rather than an upload stuck opening.
-    let id = id.to_string();
-    tokio::spawn(async move { opened(&id, &receiving, name, size, &shared).await })
-        .await
-        .unwrap_or_else(|_| refused(&FileRefusal::CantSave.words()))
+    let (id, kept) = (id.to_string(), shared.clone());
+    let task = tokio::spawn(async move { opened(&id, &receiving, name, size, &shared).await });
+    task.await.unwrap_or_else(|_| {
+        let words = FileRefusal::CantSave.words();
+        if let Some(u) = kept.upload.lock().unwrap().as_mut()
+            && matches!(u.state, upload::State::Opening)
+        {
+            u.state = upload::State::Refused(words.clone());
+        }
+        refused(&words)
+    })
 }
 
 /// Opens an upload that has all arrived and keeps the app, or why it isn't one, for the page to be told.
