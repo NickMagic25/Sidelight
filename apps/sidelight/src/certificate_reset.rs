@@ -1,7 +1,8 @@
 //! Questions the background work puts to the person at the window (revoking a certificate at Apple's limit, an app
 //! installed from another Apple ID). The work waits for the answer.
-use std::sync::{Mutex, OnceLock, mpsc};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::{Duration, SystemTime};
 
 use rust_i18n::t;
 use sidelight_core::AtTheLimit;
@@ -74,9 +75,73 @@ pub fn ask(title: &str, message: &str) -> bool {
 
 /// Asks for one of `choices` and waits; Cancel, or no answer, gives none.
 pub fn choose(title: &str, message: &str, choices: Vec<(String, String)>) -> Option<usize> {
+    if let Ok(page) = PAGE.try_with(Arc::clone) {
+        return page.ask(title, message, !choices.is_empty());
+    }
     let (request, answered) = ConfirmationRequest::with_choices(title, message, choices);
     questions().ask.send(request).ok()?;
     answered.recv().ok().flatten()
+}
+
+tokio::task_local! {
+    /// Set for the work of an install from the phone: its questions go to the page, never the window.
+    static PAGE: Arc<OnPage>;
+}
+
+/// A yes or no left unanswered on the page counts as no after this.
+const UNANSWERED: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_secs(600)
+};
+
+/// The questions of an install from the phone, put to the page.
+#[derive(Default)]
+pub struct OnPage {
+    /// The question waiting: its number, title, words and answer.
+    waiting: Mutex<Option<(u64, String, String, mpsc::Sender<bool>)>>,
+    asked: AtomicU64,
+    /// A list to pick from was met: it isn't shown on the phone, so the install stopped there.
+    pub list_met: AtomicBool,
+}
+
+impl OnPage {
+    /// Runs `work` with its questions put to this page.
+    pub async fn around<F: Future>(self: &Arc<Self>, work: F) -> F::Output {
+        PAGE.scope(self.clone(), work).await
+    }
+
+    /// The question waiting, if any.
+    pub fn question(&self) -> Option<(u64, String, String)> {
+        let waiting = self.waiting.lock().unwrap();
+        let (number, title, words, _) = waiting.as_ref()?;
+        Some((*number, title.clone(), words.clone()))
+    }
+
+    /// The page's answer to question `number`; false if it isn't the one waiting.
+    pub fn answer(&self, number: u64, yes: bool) -> bool {
+        let mut waiting = self.waiting.lock().unwrap(); // held while sending: see `ask`
+        match waiting.take_if(|(waits, ..)| *waits == number) {
+            Some((.., answer)) => answer.send(yes).is_ok(),
+            None => false,
+        }
+    }
+
+    fn ask(&self, title: &str, message: &str, list: bool) -> Option<usize> {
+        if list {
+            self.list_met.store(true, Ordering::Relaxed);
+            return None;
+        }
+        let (answer, answered) = mpsc::channel();
+        let number = self.asked.fetch_add(1, Ordering::Relaxed) + 1;
+        *self.waiting.lock().unwrap() = Some((number, title.into(), message.into(), answer));
+        let yes = answered.recv_timeout(UNANSWERED).unwrap_or_else(|_| {
+            // Out of time, unless an answer was sent meanwhile.
+            let unanswered = self.waiting.lock().unwrap().take().is_some();
+            !unanswered && answered.try_recv() == Ok(true)
+        });
+        yes.then_some(0)
+    }
 }
 
 /// The next question for the window, waiting until one is asked.
@@ -161,9 +226,53 @@ impl AtTheLimit for Asked<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
     use sidelight_core::developer::qh::certs::CertsResponse;
 
-    use super::ConfirmationRequest;
+    use super::{ConfirmationRequest, OnPage, ask, choose, questions};
+
+    /// Questions during a phone install go to its page: a yes or no waits for the page's answer and counts as no
+    /// when none comes; a list is never asked anywhere; nothing reaches the window.
+    #[test]
+    fn a_phone_installs_questions_go_to_its_page_and_unanswered_are_no() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let page = Arc::new(OnPage::default());
+        let window = questions().waiting.lock().unwrap();
+        // Asked anywhere else, it would wait for an answer that never comes: a failure, not a hang.
+        let (said, unanswered) = std::sync::mpsc::channel();
+        let asking = page.clone();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let _ = said.send(rt.block_on(asking.around(async { ask("Revoke?", "Words") })));
+        });
+        let unanswered = unanswered.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(unanswered, Ok(false), "the question didn't go to the page");
+        assert!(page.question().is_none() && !page.answer(1, true));
+        let rows = vec![("Mac".to_string(), "Made today".to_string())];
+        let picked = rt.block_on(page.around(async { choose("Pick", "Words", rows) }));
+        assert_eq!(picked, None);
+        assert!(page.list_met.load(Ordering::Relaxed));
+        for yes in [true, false] {
+            let answering = page.clone();
+            let asked = std::thread::spawn(move || {
+                while answering.question().is_none() {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                let (number, title, _) = answering.question().unwrap();
+                assert_eq!(title, "Keep?");
+                // A tap meant for another question (a quick second tap) answers nothing.
+                assert!(!answering.answer(number + 1, true));
+                assert!(answering.question().is_some());
+                answering.answer(number, yes)
+            });
+            let said = rt.block_on(page.around(async { ask("Keep?", "Words") }));
+            assert!(asked.join().unwrap());
+            assert_eq!(said, yes);
+        }
+        assert!(window.try_recv().is_err());
+    }
 
     /// A plain question's yes is 0; a list's is the row picked, and with none picked it counts as Cancel.
     #[test]

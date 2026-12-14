@@ -223,8 +223,9 @@ impl Sidelight {
                     return Task::none();
                 };
                 let install = |m: package::Message| Task::done(Message::Install(m));
+                let refresh = std::env::var_os("SIDELIGHT_PREVIEW_REFRESH_OFF").is_none();
                 let open = Task::done(Message::Main(general::Message::Opened(app))).chain(install(
-                    package::Message::Set(package::Flag::AutoRefresh, true),
+                    package::Message::Set(package::Flag::AutoRefresh, refresh),
                 ));
                 let more = wait(1000).chain(install(package::Message::MoreOptions));
                 match board {
@@ -336,7 +337,11 @@ impl Sidelight {
                                     Ok(apps.into()),
                                 ),
                             ));
-                            let y = [134.0, 198.5, 10_000.0][board as usize - 15];
+                            // In points from the page's top.
+                            let y = std::env::var("SIDELIGHT_PREVIEW_SCROLL")
+                                .ok()
+                                .and_then(|y| y.parse().ok())
+                                .unwrap_or([134.0, 198.5, 10_000.0][board as usize - 15]);
                             (if board == 17 { apps } else { Task::none() })
                                 .chain(wait(500))
                                 .chain(iced::widget::operation::scroll_to(

@@ -43,6 +43,7 @@ fn app(name: &str, day: u32, owed: bool) -> RefreshApp {
         bundle_id: Some(format!("com.example.{}", name.to_lowercase())),
         scheduled_refresh: Utc.with_ymd_and_hms(2026, 12, day, 9, 0, 0).unwrap(),
         resign_owed: owed,
+        original_bundle_id: None,
     }
 }
 

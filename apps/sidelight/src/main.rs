@@ -5,11 +5,13 @@ rust_i18n::i18n!("../../locales", fallback = "en");
 mod appearance;
 mod awake;
 mod background;
+mod busy;
 mod certificate_reset;
 mod defaults;
 mod install;
 mod macos_app;
 mod motion;
+mod phone_install;
 mod refresh;
 mod relaunch;
 #[cfg(target_os = "macos")]
@@ -97,8 +99,18 @@ fn main() -> iced::Result {
     for device in store.iter().flat_map(|s| s.refreshes().values()) {
         sidelight_utils::log_mask::hide(&device.name);
     }
-    if store.is_ok_and(|s| s.remote_refresh()) {
-        std::thread::spawn(|| remote::apply_switch(remote::Switched::AtLaunch));
+    let (remote_on, phone_on) = store
+        .map(|s| (s.remote_refresh(), s.phone_install()))
+        .unwrap_or_default();
+    if remote_on || phone_on {
+        std::thread::spawn(move || {
+            if phone_on {
+                phone_install::apply(); // first, so the helper started next serves the page
+            }
+            if remote_on {
+                remote::apply_switch(remote::Switched::AtLaunch);
+            }
+        });
     }
 
     let (_refresher, connected) = refresh::start();

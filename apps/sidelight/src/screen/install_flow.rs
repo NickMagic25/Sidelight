@@ -8,6 +8,23 @@ use sidelight_utils::{SignerInstallMode, SignerMode};
 
 use super::{Message, Screen, Sidelight, package, progress};
 use crate::background::{Threads, run};
+use crate::busy::Holder;
+
+/// How long an install from the phone stays shown after it's done.
+const PHONE_INSTALL_SHOWN: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// `message`, once `wait` has passed.
+fn after(wait: std::time::Duration, message: Message) -> Task<Message> {
+    Task::future(async move {
+        let (done, waited) = futures::channel::oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            std::thread::sleep(wait);
+            let _ = done.send(());
+        });
+        let _ = waited.await;
+        message
+    })
+}
 use crate::sign_with::Chosen;
 use sidelight_core::developer::Platform;
 use sidelight_utils::PlistInfoTrait;
@@ -79,6 +96,10 @@ impl Sidelight {
         let next = match message {
             progress::Message::Back => Task::done(Message::Back),
             // The app may now be kept for Auto Refresh.
+            progress::Message::Finished if page.from_phone => Task::batch([
+                Task::done(Message::UpdateTray),
+                after(PHONE_INSTALL_SHOWN, Message::PhoneInstallShown),
+            ]),
             progress::Message::Finished => Task::done(Message::UpdateTray),
             // A failure may have stopped Auto Refresh for the Apple ID (Settings and the tray say so).
             message @ progress::Message::Step(_, -1) => Task::batch([
@@ -204,6 +225,17 @@ impl Sidelight {
 
         // The install's result arrives as its last step, so the answer itself isn't kept.
         let _ = run(Threads::Many, move || async move {
+            // One install or refresh at a time on a device (busy.rs); signing to a file holds none.
+            let onto = device
+                .as_ref()
+                .filter(|_| options.install_mode == SignerInstallMode::Install);
+            let _held = match onto.map(|d| crate::busy::hold(&d.udid, Holder::ComputerInstall)) {
+                Some(Err(by)) => {
+                    let _ = steps.send((format!("Error: {}", crate::busy::refused(by)), -1));
+                    return;
+                }
+                held => held,
+            };
             let installed = crate::install::run_installation(
                 &app_file,
                 device.as_ref(),

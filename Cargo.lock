@@ -3302,6 +3302,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "httpdate"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3324,6 +3330,7 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
+ "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
@@ -7144,11 +7151,15 @@ version = "1.0.1"
 dependencies = [
  "auto-launcher",
  "block2 0.6.2",
+ "bytes",
  "chrono",
  "core-foundation 0.10.1",
  "current_locale",
  "futures",
  "gtk",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "iced",
  "idevice",
  "image",
@@ -7186,6 +7197,7 @@ dependencies = [
  "windows-sys 0.59.0",
  "winresource",
  "zeroize",
+ "zip 8.6.0",
 ]
 
 [[package]]
@@ -7284,6 +7296,7 @@ dependencies = [
  "idevice",
  "if-addrs",
  "image",
+ "libc",
  "log",
  "mdns-sd",
  "pem",

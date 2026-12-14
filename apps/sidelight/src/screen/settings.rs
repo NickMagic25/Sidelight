@@ -84,6 +84,7 @@ pub enum Message {
     EditName(String, String),
     TypedName(String, String),
     ToggleRemindOnPhone(bool),
+    TogglePhoneInstall(bool),
 }
 
 /// The Apple ID at `index` in Settings' list, which runs by email from A to Z.

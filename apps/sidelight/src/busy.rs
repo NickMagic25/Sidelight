@@ -1,0 +1,124 @@
+//! One guard for the whole app: one install or refresh at a time on each device, and one install at a time in all.
+//! Held by Auto Refresh's passes, Refresh Now, installs from the computer and installs from the phone.
+
+use rust_i18n::t;
+use std::sync::{Mutex, PoisonError};
+
+/// What holds a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Holder {
+    Pass,
+    RefreshNow,
+    ComputerInstall,
+    PhoneInstall,
+}
+
+impl Holder {
+    fn installs(self) -> bool {
+        matches!(self, Holder::ComputerInstall | Holder::PhoneInstall)
+    }
+}
+
+static HELD: Mutex<Vec<(String, Holder)>> = Mutex::new(Vec::new());
+
+fn held() -> std::sync::MutexGuard<'static, Vec<(String, Holder)>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A device held, let go when dropped (a panic included).
+#[derive(Debug)]
+pub(crate) struct Held {
+    udid: String,
+}
+
+/// Holds `udid` for `who`; `Err` names what has it already: the device itself, or for an install, any other install.
+pub(crate) fn hold(udid: &str, who: Holder) -> Result<Held, Holder> {
+    let mut held = held();
+    let other = held
+        .iter()
+        .find(|(u, h)| u == udid || (who.installs() && h.installs()));
+    if let Some((_, h)) = other {
+        return Err(*h);
+    }
+    held.push((udid.to_string(), who));
+    Ok(Held {
+        udid: udid.to_string(),
+    })
+}
+
+/// What holds `udid` now, if anything.
+pub(crate) fn holder(udid: &str) -> Option<Holder> {
+    held().iter().find(|(u, _)| u == udid).map(|(_, h)| *h)
+}
+
+/// Whether anything holds any device: Sidelight's own update waits for none.
+pub(crate) fn any() -> bool {
+    !held().is_empty()
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        held().retain(|(u, _)| u != &self.udid);
+        log::debug!("{} is free for the next install or refresh", self.udid);
+    }
+}
+
+/// Words for an install refused because `holder` has the device or is installing.
+pub(crate) fn refused(holder: Holder) -> String {
+    match holder {
+        Holder::Pass | Holder::RefreshNow => t!("busy_refreshing").to_string(),
+        Holder::ComputerInstall => t!("busy_computer_installing").to_string(),
+        Holder::PhoneInstall => t!("busy_phone_installing").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The guard is the whole app's: each test uses its own made-up devices.
+
+    #[test]
+    fn refresh_now_during_a_pass_waits() {
+        let pass = hold("t1-phone", Holder::Pass).unwrap();
+        assert_eq!(
+            hold("t1-phone", Holder::RefreshNow).unwrap_err(),
+            Holder::Pass
+        );
+        assert_eq!(holder("t1-phone"), Some(Holder::Pass));
+        drop(pass);
+        assert!(hold("t1-phone", Holder::RefreshNow).is_ok());
+    }
+
+    #[test]
+    fn computer_install_during_phone_install_is_refused() {
+        let _phone = hold("t2-ipad", Holder::PhoneInstall).unwrap();
+        // The same device, and another one: one install at a time in all.
+        assert_eq!(
+            hold("t2-ipad", Holder::ComputerInstall).unwrap_err(),
+            Holder::PhoneInstall
+        );
+        assert_eq!(
+            hold("t2-other", Holder::ComputerInstall).unwrap_err(),
+            Holder::PhoneInstall
+        );
+        // A refresh on another device still goes ahead.
+        assert!(hold("t2-other", Holder::Pass).is_ok());
+    }
+
+    #[test]
+    fn held_is_freed_on_drop() {
+        drop(hold("t3-phone", Holder::Pass).unwrap());
+        assert_eq!(holder("t3-phone"), None);
+    }
+
+    #[test]
+    fn held_is_freed_on_panic() {
+        let _ = std::panic::catch_unwind(|| {
+            let _held = hold("t4-phone", Holder::Pass).unwrap();
+            panic!("a refresh that goes wrong");
+        });
+        assert_eq!(holder("t4-phone"), None);
+        assert!(hold("t4-phone", Holder::Pass).is_ok());
+    }
+}

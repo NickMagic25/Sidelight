@@ -213,6 +213,17 @@ pub(crate) fn questions() -> Subscription<Message> {
     })
 }
 
+/// Installs from the phone starting and ending (`phone_install`).
+pub(crate) fn phone_installs() -> Subscription<Message> {
+    Subscription::run(|| {
+        fed_by(|send| {
+            while let Some(heard) = crate::phone_install::next_heard() {
+                let _ = send.unbounded_send(Message::PhoneInstall(heard));
+            }
+        })
+    })
+}
+
 /// A later start of Sidelight asking this one to show its window (`relaunch.rs`).
 pub(crate) fn later_starts() -> Subscription<Message> {
     Subscription::run(|| {

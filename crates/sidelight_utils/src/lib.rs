@@ -33,10 +33,13 @@ pub use options::{
     SignerApp, SignerAppReal, SignerEmbedding, SignerFeatures, SignerInstallMode, SignerMode,
     SignerOptions,
 };
-pub use package::Package;
+pub use package::{Package, app_info_plist};
 pub use signer::Signer;
-pub use stage::remove_left_stages;
+pub use stage::{Stage, free_space, remove_left_stages};
 pub use tweak::Tweak;
+
+/// `Error::PackageNotAsDescribed`'s words, for the app to find.
+pub const PACKAGE_NOT_AS_DESCRIBED: &str = "app file not as described";
 pub use update::app_version;
 
 use std::path::Path;
@@ -61,6 +64,9 @@ pub enum Error {
     /// An .ipa with no app in its Payload folder.
     #[error("Info.plist not found")]
     PackageInfoPlistMissing,
+    /// A file bigger than its zip says, or a link leading out.
+    #[error("{}", PACKAGE_NOT_AS_DESCRIBED)]
+    PackageNotAsDescribed,
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("Plist error: {0}")]

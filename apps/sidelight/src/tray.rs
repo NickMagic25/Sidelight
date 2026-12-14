@@ -80,7 +80,11 @@ fn menu(store: &AccountStore, update: bool) -> (Menu, HashMap<MenuId, TrayAction
         for (udid, phone) in phones {
             // The phone's name, as a heading that can't be chosen.
             let heading = MenuId::new(format!("header-{udid}"));
-            let _ = auto_refresh.append(&MenuItem::with_id(heading, &phone.name, false, None));
+            let mut name = phone.name.clone();
+            if crate::busy::holder(udid) == Some(crate::busy::Holder::PhoneInstall) {
+                name = format!("{name} · {}", t!("tray_installing_from_phone"));
+            }
+            let _ = auto_refresh.append(&MenuItem::with_id(heading, &name, false, None));
             for app in &phone.apps {
                 let app_path = app.path.to_string_lossy().into_owned();
                 let refresh = TrayAction::RefreshApp {

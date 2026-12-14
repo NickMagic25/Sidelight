@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Sidelight">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="manifest" href="/manifest.json">
+<title>Sidelight</title>
+<style>
+  /* Stage 1: plain on purpose; the look comes in stage 3. */
+  :root { color-scheme: light dark; font: 17px -apple-system, system-ui, sans-serif; }
+  body { margin: 0; padding: max(16px, env(safe-area-inset-top)) 16px 32px; }
+  section { margin: 16px 0; }
+  button, input { font: inherit; }
+  button { padding: 10px 18px; }
+  progress { width: 100%; height: 18px; }
+  #log { font: 12px ui-monospace, monospace; white-space: pre-wrap; opacity: .7; }
+</style>
+</head>
+<body>
+<h1>Sidelight (test page)</h1>
+
+<section>
+  <input id="file" type="file">
+</section>
+<section>
+  <progress id="bar" max="1" value="0"></progress>
+  <div id="rate"></div>
+</section>
+<section id="app" hidden>
+  <div id="facts"></div>
+  <label>Install to <select id="phone"></select></label>
+  <label><input id="refresh" type="checkbox"> Auto Refresh</label>
+  <div id="plan"></div>
+  <button id="install">Install</button>
+</section>
+<section><div id="step"></div></section>
+<section id="question" hidden>
+  <strong id="q-title"></strong><p id="q-words"></p>
+  <button id="yes">Yes</button> <button id="no">No</button>
+</section>
+<section id="tests" hidden><b>Test apps to download</b><ul id="list"></ul></section>
+<div id="log"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const t0 = Date.now();
+const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
+function tell(what) {
+  $("log").textContent = secs() + " s " + what + "\n" + $("log").textContent;
+  fetch("/log", { method: "POST", headers: { "X-Sidelight-Page": "1" }, body: secs() + " s " + what }).catch(() => {});
+}
+tell("opened, standalone " + (navigator.standalone === true) + ", " + window.innerWidth + "x" + window.innerHeight);
+document.addEventListener("visibilitychange", () => tell("visibility " + document.visibilityState));
+addEventListener("pagehide", () => tell("pagehide"));
+addEventListener("pageshow", (e) => tell("pageshow persisted " + e.persisted));
+
+fetch("/test-files").then((r) => r.json()).then((names) => {
+  if (!names.length) return;
+  $("tests").hidden = false;
+  for (const n of names) {
+    const li = document.createElement("li");
+    const a = document.createElement("a");
+    a.href = "/test-file/" + encodeURIComponent(n);
+    a.download = n;
+    a.textContent = n;
+    li.append(a);
+    $("list").append(li);
+  }
+});
+
+// The file goes in slices; a dropped connection asks how much arrived and goes on from there.
+const SLICE = 16 * 1024 * 1024;
+function putSlice(id, f, from, onSent) {
+  return new Promise((done) => {
+    const to = Math.min(from + SLICE, f.size);
+    const xhr = new XMLHttpRequest();
+    xhr.upload.onprogress = (e) => onSent(from + e.loaded);
+    xhr.onload = () => { let a = {}; try { a = JSON.parse(xhr.responseText); } catch (_) {} done({ status: xhr.status, a }); };
+    xhr.onerror = xhr.ontimeout = xhr.onabort = () => done({ status: 0, a: {} });
+    xhr.open("PUT", "/upload/" + id);
+    xhr.setRequestHeader("X-Sidelight-Page", "1");
+    xhr.setRequestHeader("Content-Range", "bytes " + from + "-" + (to - 1) + "/" + f.size);
+    xhr.send(f.slice(from, to));
+  });
+}
+
+$("file").addEventListener("change", async () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  $("app").hidden = true;
+  tell("upload start " + (f.size / 1e6).toFixed(1) + " MB");
+  const started = await fetch("/upload/start", {
+    method: "POST", headers: { "X-Sidelight-Page": "1" }, body: JSON.stringify({ name: f.name, size: f.size }),
+  }).catch(() => null);
+  const s = started ? await started.json().catch(() => ({})) : {};
+  if (!started || !started.ok) { tell("upload refused: " + (s.error || "no answer")); return; }
+  if (s.name !== undefined) return ready(s);
+  let from = s.received, fails = 0, last = { at: Date.now(), sent: from }, told = Date.now();
+  const show = (sent) => {
+    $("bar").value = sent / f.size;
+    const now = Date.now();
+    if (now - last.at >= 1000) {
+      const rate = (sent - last.sent) / (now - last.at) / 1000;
+      $("rate").textContent = (sent / 1e6).toFixed(0) + " of " + (f.size / 1e6).toFixed(0) + " MB, " + rate.toFixed(2) + " MB/s";
+      last = { at: now, sent };
+    }
+    if (now - told >= 5000) { tell("sent " + (sent / 1e6).toFixed(1) + " MB"); told = now; }
+  };
+  for (;;) {
+    const r = await putSlice(s.id, f, from, show);
+    if (r.status === 200 && r.a.name !== undefined) { tell("upload done, " + secs() + " s"); return ready(r.a); }
+    if (r.status === 200 || r.status === 409) { from = r.a.received; fails = 0; continue; }
+    if (r.status !== 0 || ++fails > 30) { tell("upload stopped " + r.status + ": " + (r.a.error || "")); return; }
+    tell("connection dropped, retrying");
+    await new Promise((go) => setTimeout(go, Math.min(fails, 10) * 1000));
+    const g = await fetch("/upload/" + s.id).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    if (g && g.name !== undefined) return ready(g);
+    if (g) from = g.received;
+  }
+});
+
+// The app arrived (now, or before the page was opened again): its facts, and where it can go.
+async function ready(a) {
+  $("facts").textContent = (a.name || "?") + " " + (a.version || "") + ", " + (a.size / 1e6).toFixed(1) + " MB";
+  await loadPhones();
+  $("app").hidden = false;
+}
+
+// The phones the app can go to, the calling one first chosen; each with how the app would go to it.
+let phones = [];
+const showPlan = () => {
+  const p = phones.find((x) => x.udid === $("phone").value);
+  const plan = p && p.plan;
+  if (plan) $("refresh").checked = plan.refresh_start;
+  $("plan").textContent = !p ? "" : p.refused || (plan.account + (plan.second_copy ? " (a second copy)" : "") + (plan.last_app ? " (its last app on Auto Refresh)" : ""));
+};
+async function loadPhones() {
+  const a = await fetch("/phones").then((r) => r.json()).catch(() => ({ phones: [] }));
+  phones = a.phones || [];
+  $("phone").replaceChildren(...phones.map((p) => new Option(p.name + (p.calling ? " (this one)" : ""), p.udid, false, p.calling)));
+  if (a.problem) tell("phones: " + a.problem);
+  showPlan();
+}
+$("phone").addEventListener("change", showPlan);
+
+$("install").addEventListener("click", async () => {
+  $("install").disabled = true;
+  tell("install pressed");
+  // A quick reach first: if the phone can't be reached, say why and don't start.
+  $("step").textContent = "Checking the phone…";
+  const reach = await fetch("/reach", { method: "POST", headers: { "X-Sidelight-Page": "1" }, body: JSON.stringify({ phone: $("phone").value }) })
+    .then((r) => r.json()).catch(() => ({ problem: "No answer from the computer." }));
+  tell("reach: " + JSON.stringify(reach));
+  if (reach.problem) { $("step").textContent = reach.problem; $("install").disabled = false; return; }
+  if (reach.note) $("plan").textContent = reach.note;
+  const r = await fetch("/install", {
+    method: "POST", headers: { "X-Sidelight-Page": "1" },
+    body: JSON.stringify({ phone: $("phone").value, refresh: $("refresh").checked }),
+  });
+  if (r.status !== 202) {
+    const a = await r.json().catch(() => ({}));
+    $("step").textContent = a.error || ("Refused: " + r.status);
+    $("install").disabled = false;
+    return;
+  }
+  watch();
+});
+
+// Each question answered once: the buttons wait for the next one.
+let asking = 0;
+const answer = (yes) => {
+  $("yes").disabled = $("no").disabled = true;
+  fetch("/answer", { method: "POST", headers: { "X-Sidelight-Page": "1" }, body: JSON.stringify({ number: asking, yes }) })
+    .then(() => { $("question").hidden = true; tell("answered " + yes); });
+};
+$("yes").addEventListener("click", () => answer(true));
+$("no").addEventListener("click", () => answer(false));
+async function watch() {
+  for (;;) {
+    const s = await fetch("/state").then((r) => r.json()).catch(() => null);
+    if (s) {
+      $("step").textContent = s.words + (s.percent >= 0 ? " (" + s.percent + "%)" : "");
+      $("question").hidden = !s.question;
+      if (s.question && s.question.number !== asking) {
+        asking = s.question.number;
+        $("q-title").textContent = s.question.title; $("q-words").textContent = s.question.words;
+        $("yes").disabled = $("no").disabled = false;
+      }
+      if (!s.running && s.words) { tell("install ended: " + s.percent); $("install").disabled = false; return; }
+    }
+    await new Promise((ok) => setTimeout(ok, 1000));
+  }
+}
+fetch("/state").then((r) => r.json()).then((s) => {
+  if (s.upload) ready(s.upload);
+  if (s.running) watch(); else if (s.words) $("step").textContent = s.words;
+});
+</script>
+</body>
+</html>

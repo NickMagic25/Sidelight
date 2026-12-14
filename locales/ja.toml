@@ -193,6 +193,7 @@ trust_refused = "%{phone}はこのコンピュータを信頼しませんでし�
 trust_refused_help = "ケーブルを抜いてもう一度接続し、ロックを解除して「信頼」をタップしてください。"
 progress_not_trusted = "このデバイスはまだこのコンピュータを信頼していません。ケーブルで接続し、ロックを解除して「信頼」をタップしてから、もう一度お試しください。"
 progress_signing_blocked = "Appleがこのデバイス向けのこのApple IDによるAppの署名を止めています。原因はAppでもSidelightでもなく、新しい証明書を作っても解決しません。Apple ID自体はほかのことには引き続き使えます。Appのインストールを続けるには、別のApple IDでサインインしてください。このApple IDの自動更新は停止しました。"
+progress_app_file_faked = "このAppファイルの中身は記載どおりではないため、Sidelightは展開を中止しました。入手元からAppをもう一度ダウンロードしてください。"
 settings_pairing_files = "ペアリングファイル"
 settings_remote_pairing_help = "iOS 17.4以降で必要なアプリ向け。インストールのたびにも送られます"
 settings_wifi_ready = "ケーブルなしで使えます"
