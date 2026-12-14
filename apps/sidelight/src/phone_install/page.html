@@ -14,7 +14,7 @@
 <title>Sidelight</title>
 <style>
 /* Look B (the notes' design/phone-page): an iPhone look in Sidelight's colours (appearance/look.rs). One column on a
-   phone; on a wider screen the app in a big card, beside its settings when sideways, above them when upright. */
+   phone; on a wider screen the app in a big card above its settings (sideways, the settings beside the button). */
 :root { color-scheme: light dark; --bg: #eef2f8; --sf: #ffffff; --rs2: #eaeff7; --ln: #d5deeb; --tx: #17223a;
   --dim: #5b6a84; --acc: #2c60d6; --acctx: #ffffff; --well: rgba(44,96,214,.10); --amber: #9a5408; --good: #1a7a4b; }
 @media (prefers-color-scheme: dark) {
@@ -69,6 +69,7 @@ input:focus-visible + .sw, .cap:focus-visible, .lnk:focus-visible { outline: 2px
 .cap.s { background: var(--sf); color: var(--acc); }
 .cap:disabled, .cap.off { opacity: .4; pointer-events: none; }
 .cap:active, .lnk:active { opacity: .6; }
+.acts { display: flex; flex-direction: column; gap: 16px; }
 .lnk { text-align: center; color: var(--acc); font-size: 17px; padding: 2px 0 4px; background: none; border: 0;
   cursor: pointer; }
 
@@ -124,9 +125,18 @@ input:focus-visible + .sw, .cap:focus-visible, .lnk:focus-visible { outline: 2px
 @media (min-width: 640px) and (min-height: 560px) and (orientation: landscape) {
   main { padding-left: max(calc(env(safe-area-inset-left) + 32px), calc((100% - 1040px) / 2));
     padding-right: max(calc(env(safe-area-inset-right) + 32px), calc((100% - 1040px) / 2)); }
-  .panes { grid-template-rows: none; grid-template-columns: 1fr 1fr; gap: 32px; }
-  /* the settings and button in the middle beside the card, near the right thumb */
-  .pr { justify-content: center; }
+  /* sideways: the app across the top; under it the settings on the left, the button on the right near the thumb */
+  .pr, [data-view] .pr { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; row-gap: 0; }
+  .pr > div:first-child { display: contents; }
+  #rows { grid-area: 1 / 1; } #foot { grid-area: 2 / 1; } .pr .grow { display: none; }
+  .acts { grid-area: 1 / 2; align-self: end; }
+  .note { grid-area: 3 / 1 / auto / -1; padding-top: 12px; }
+}
+/* sideways under Safari's toolbars on a small iPad: a smaller picture, so the whole page fits without scrolling */
+@media (min-width: 640px) and (min-height: 560px) and (max-height: 720px) and (orientation: landscape) {
+  .hero, [data-view] .hero { padding: 20px 32px; }
+  [data-view] .hero img { width: 96px; height: 96px; }
+  [data-view] .well { width: 80px; height: 80px; margin-bottom: 8px; }
 }
 
 /* A question from the install, as an alert */
@@ -189,11 +199,13 @@ input:focus-visible + .sw, .cap:focus-visible, .lnk:focus-visible { outline: 2px
       </div>
       <p class="note" id="note" hidden><svg class="g"><use href="#g-alert"/></svg><span id="note-words"></span></p>
       <div class="grow"></div>
-      <label class="lnk" for="file" data-in="ready" data-w="phone_page_choose_another"></label>
-      <label class="cap p" id="choose" for="file" data-in="choose"><svg class="g"><use href="#g-import"/></svg><span data-w="phone_page_choose"></span></label>
-      <button class="cap p" id="install" data-in="ready"><svg class="g"><use href="#g-import"/></svg><span id="install-words" data-w="install"></span></button>
-      <button class="cap s" id="cancel" data-in="sending" data-w="cancel"></button>
-      <button class="cap s" id="done" data-in="installing ended" data-w="phone_page_done"></button>
+      <div class="acts">
+        <label class="lnk" for="file" data-in="ready" data-w="phone_page_choose_another"></label>
+        <label class="cap p" id="choose" for="file" data-in="choose"><svg class="g"><use href="#g-import"/></svg><span data-w="phone_page_choose"></span></label>
+        <button class="cap p" id="install" data-in="ready"><svg class="g"><use href="#g-import"/></svg><span id="install-words" data-w="install"></span></button>
+        <button class="cap s" id="cancel" data-in="sending" data-w="cancel"></button>
+        <button class="cap s" id="done" data-in="installing ended" data-w="phone_page_done"></button>
+      </div>
     </section>
   </div>
   <div class="card tests" id="tests" hidden></div>
