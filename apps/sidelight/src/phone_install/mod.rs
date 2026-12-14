@@ -380,8 +380,8 @@ async fn find(
     Ok((device, route, Some(reaching)))
 }
 
-/// Roughly how a relay sends an app, in bytes a second. A guess until a large app is timed through one (stage 5).
-const RELAYED_SPEED: u64 = 1_000_000;
+/// Roughly how a relay sends an app, in bytes a second: a 1.2 GB app went at 1.24 MB/s on slow home Wi-Fi.
+const RELAYED_SPEED: u64 = 1_200_000;
 
 /// The page's check before Install (`POST /reach`): whether the phone can be reached now and how, and, for a large app
 /// through a relay, roughly how long sending it will take.
