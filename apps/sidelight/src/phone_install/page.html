@@ -269,16 +269,20 @@ function choose() {
 }
 
 // ---- The phones the app can go to, the calling one first chosen; each with how the app would go to it ----
-let phones = null, phonesProblem = "", chosenUdid = "";
+let phones = null, phonesProblem = "", chosenUdid = "", loads = 0, checking = false;
 const chosen = () => (phones || []).find((p) => p.udid === chosenUdid);
 async function loadPhones() {
+  const n = ++loads, known = !!(phones && phones.length);
   const a = await fetch("/phones").then(json).catch(() => ({ problem: say("phone_page_no_answer") }));
+  if (n !== loads) return; // a later list, for the app now waiting, is on its way
   phones = a.phones || [];
   phonesProblem = a.problem || "";
   if (!chosen()) chosenUdid = (phones.find((p) => p.calling) || phones[0] || {}).udid || "";
   $("phone").replaceChildren(...phones.map((p) => new Option(p.name, p.udid, false, p.udid === chosenUdid)));
   if (phonesProblem) tell("phones: " + phonesProblem);
   showPhone(true);
+  // A phone recognised only now (by its pairing) is shown what's going on, as on opening.
+  if (!known && phones.length && view() === "choose" && !sending) route(await state().catch(() => ({})));
 }
 // Where it goes, Auto Refresh and the Apple ID, for the chosen phone; `fresh` puts Auto Refresh where it starts.
 // While installing and after, the rows show the install's own (`installing`).
@@ -290,13 +294,14 @@ function showPhone(fresh) {
   $("to").classList.toggle("pick", several);
   $("to-name").textContent = p ? p.name : phones ? "" : "…";
   $("updown").style.display = several ? "" : "none";
-  $("phone").disabled = !several;
+  $("phone").disabled = checking || !several;
+  $("refresh").disabled = checking || !p;
   if (fresh && plan) $("refresh").checked = plan.refresh_start;
   $("refresh-row").style.display = certificate ? "none" : "";
   $("signer-label").textContent = say(certificate ? "sign_with" : "apple_id");
   $("signer").textContent = certificate ? say("certificate_none") : plan ? plan.account : p && p.refused ? say("not_signed_in") : "";
   $("choose").classList.toggle("off", none);
-  $("install").disabled = !p || !!p.refused;
+  $("install").disabled = checking || !p || !!p.refused;
   if (view() === "choose") return note(phonesProblem);
   if (view() !== "ready") return;
   const second = plan && plan.second_copy ? say("phone_page_second_copy", { account: plan.account }) : "";
@@ -316,12 +321,14 @@ let sending = null;
 async function putSlice(id, f, from, stop) {
   const to = Math.min(from + SLICE, f.size);
   sending.slice = { from, to, at: performance.now() };
+  const limit = new AbortController(), give_up = () => limit.abort(), timer = setTimeout(give_up, 120000);
+  stop.addEventListener("abort", give_up);
   try {
-    const signal = AbortSignal.any ? AbortSignal.any([stop, AbortSignal.timeout(120000)]) : AbortSignal.timeout(120000);
     const r = await fetch("/upload/" + id, {
-      method: "PUT", body: await f.slice(from, to).arrayBuffer(), signal,
+      method: "PUT", body: await f.slice(from, to).arrayBuffer(), signal: limit.signal,
       headers: { ...H, "Content-Range": "bytes " + from + "-" + (to - 1) + "/" + f.size },
     });
+    if (r.status === 403 || r.status === 404) return { status: r.status, a: {} }; // refused, or another upload took its place
     const a = await r.json(); // an answer that never ends is a dropped connection: asked again below
     if (r.ok && sending) {
       const rate = (to - from) / (performance.now() - sending.slice.at);
@@ -330,6 +337,9 @@ async function putSlice(id, f, from, stop) {
     return { status: r.status, a };
   } catch (_) {
     return { status: 0, a: {} };
+  } finally {
+    clearTimeout(timer);
+    stop.removeEventListener("abort", give_up);
   }
 }
 // The bar between answers: on at the last slices' speed (half a megabyte a second until one is timed), never past
@@ -404,29 +414,33 @@ function ready(a) {
   const size = mb(a.size || 0, a.size || 0) + " MB";
   const sub = a.version ? say("phone_page_version", { version: a.version }) + " · " + size : size;
   hero({ symbol: "file", square: true, icon: iconFor(a), name: a.name || "", sub });
-  foot();
-  note();
+  phones = null; // the plans were for the app before
+  phonesProblem = "";
+  showPhone();
   loadPhones();
 }
 
 $("install").addEventListener("click", async () => {
   const p = chosen();
-  if (!p) return;
-  $("install").disabled = true;
+  if (!p || checking) return;
+  checking = true;
+  showPhone();
   $("install-words").textContent = say("phone_page_checking", { device: p.name });
   note();
   tell("install pressed");
   // A quick reach first: if the phone can't be reached, say why and don't start.
   const reach = await post("/reach", { phone: p.udid }).then(json).catch(() => ({ problem: say("phone_page_no_answer") }));
   const back = (problem) => {
+    checking = false;
     $("install-words").textContent = say("install");
-    $("install").disabled = false;
+    showPhone();
     note(problem);
   };
   if (reach.problem) return back(reach.problem);
   const refresh = !p.certificate && $("refresh").checked;
   const r = await post("/install", { phone: p.udid, refresh }).catch(() => null);
   if (!r || r.status !== 202) return back((r && (await r.json().catch(() => ({}))).error) || say("phone_page_no_answer"));
+  checking = false;
   $("install-words").textContent = say("install");
   relayed = reach.note || "";
   installing({ running: true, words: "", percent: 5, app, phone: p, refresh });
@@ -463,23 +477,31 @@ function installing(s) {
 $("done").addEventListener("click", async () => {
   localStorage.setItem("seen", seen);
   relayed = "";
-  const s = await state().catch(() => ({}));
-  s.upload ? ready(s.upload) : choose();
+  route(await state().catch(() => ({})), true);
 });
 
-// Each question answered once: the buttons wait for the next one.
-let asking = 0;
+// Each question answered once (409: answered elsewhere, or gone); an answer that didn't arrive can be given again.
+let asking = 0, answered = 0;
 function answer(yes) {
+  const number = asking;
   $("yes").disabled = $("no").disabled = true;
-  post("/answer", { number: asking, yes }).catch(() => {}).then(() => { $("ask").hidden = true; tell("answered " + yes); });
+  post("/answer", { number, yes })
+    .then((r) => {
+      if (!r.ok && r.status !== 409) throw r.status;
+      answered = number;
+      $("ask").hidden = true;
+      tell("answered " + yes);
+    })
+    .catch(() => { $("yes").disabled = $("no").disabled = false; });
 }
 $("yes").addEventListener("click", () => answer(true));
 $("no").addEventListener("click", () => answer(false));
 async function watch() {
   for (;;) {
     const s = await state().catch(() => null);
+    if (s && !s.running && !s.id) return route(s); // Sidelight started again: the install is gone
     if (s && s.id) {
-      $("ask").hidden = !s.question;
+      $("ask").hidden = !s.question || s.question.number === answered;
       if (s.question && s.question.number !== asking) {
         asking = s.question.number;
         $("ask-title").textContent = s.question.title;
@@ -493,23 +515,28 @@ async function watch() {
   }
 }
 
-// ---- Opening: the words, then where things are (an install's end shown once, until Done) ----
-(async () => {
-  W = await fetch("/words").then(json).catch(() => ({}));
-  device = say(ipad ? "phone_page_device_ipad" : "phone_page_device_phone");
-  for (const el of document.querySelectorAll("[data-w]")) el.textContent = say(el.dataset.w, { device });
-  tell("opened, standalone " + (navigator.standalone === true) + ", " + innerWidth + "x" + innerHeight);
-  const s = await state().catch(() => ({}));
+// Where the page goes: an install running, or one's end not yet seen (`after`: Done was pressed), else the app
+// waiting, else choosing one.
+function route(s, after) {
   if (s.running) {
     installing(s);
     watch();
-  } else if (s.id && String(s.id) !== localStorage.getItem("seen")) {
+  } else if (!after && s.id && String(s.id) !== localStorage.getItem("seen")) {
     installing(s);
   } else if (s.upload) {
     ready(s.upload);
   } else {
     choose();
   }
+}
+
+// ---- Opening: the words, then where things are (an install's end shown once, until Done) ----
+(async () => {
+  W = await fetch("/words").then(json).catch(() => ({}));
+  device = say(ipad ? "phone_page_device_ipad" : "phone_page_device_phone");
+  for (const el of document.querySelectorAll("[data-w]")) el.textContent = say(el.dataset.w, { device });
+  tell("opened, standalone " + (navigator.standalone === true) + ", " + innerWidth + "x" + innerHeight);
+  route(await state().catch(() => ({})));
   if (view() !== "ready") loadPhones();
   if (W.test) {
     const names = await fetch("/test-files").then(json).catch(() => []);

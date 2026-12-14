@@ -107,10 +107,22 @@ fn install(
     udid: String,
     refresh: bool,
 ) -> hyper::Response<server::Body> {
+    let busy = || reply(409, "An install is already running.");
+    if shared.progress.lock().unwrap().running {
+        return busy();
+    }
+    // The settings and certificates read before the lock, which the page's state waits on; then busy checked again.
+    let store = AccountStore::load_sync(&Some(remote::store_path())).unwrap_or_default();
+    let set_up = phones::set_up(&store);
+    if !phones::may_install(caller, &set_up) {
+        return reply(403, &t!("phone_page_not_recognised"));
+    }
+    let certificates =
+        sidelight_utils::own_certificate::load_all(&crate::defaults::get_data_path());
     let (package, id) = {
         let mut progress = shared.progress.lock().unwrap();
         if progress.running {
-            return reply(409, "An install is already running.");
+            return busy();
         }
         let Some((package, id, app)) = shared
             .upload
@@ -121,13 +133,6 @@ fn install(
         else {
             return reply(400, "Upload an app first.");
         };
-        let store = AccountStore::load_sync(&Some(remote::store_path())).unwrap_or_default();
-        let set_up = phones::set_up(&store);
-        if !phones::may_install(caller, &set_up) {
-            return reply(403, &t!("phone_page_not_recognised"));
-        }
-        let certificates =
-            sidelight_utils::own_certificate::load_all(&crate::defaults::get_data_path());
         let original_id = package.get_bundle_identifier();
         let phone = set_up.iter().find(|p| p.udid == udid);
         *progress = Progress {
@@ -252,6 +257,12 @@ pub(crate) fn next_heard() -> Option<Heard> {
 fn reply(code: u16, error: &str) -> hyper::Response<server::Body> {
     let code = hyper::StatusCode::from_u16(code).unwrap_or_default();
     server::json(code, serde_json::json!({ "error": error }))
+}
+
+/// Whether the caller is a phone Sidelight recognises, by its saved address.
+pub(super) fn recognised(caller: Option<IpAddr>) -> bool {
+    let store = AccountStore::load_sync(&Some(remote::store_path())).unwrap_or_default();
+    phones::may_install(caller, &phones::set_up(&store))
 }
 
 /// The phones for the page (`GET /phones`): those an app can go to, which is calling (by its saved address, else

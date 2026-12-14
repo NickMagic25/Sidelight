@@ -186,14 +186,23 @@ async fn answer(req: Request<Incoming>, shared: Arc<Shared>) -> Response<Body> {
     match (&parts.method, path) {
         (&Method::GET, "/") => full(StatusCode::OK, "text/html; charset=utf-8", PAGE),
         (&Method::GET, "/icon.png") => full(StatusCode::OK, "image/png", ICON),
-        (&Method::GET, "/app-icon") => app_icon(&shared).await,
+        (&Method::GET, "/app-icon") => app_icon(&shared, parts.uri.query()).await,
         (&Method::GET, "/manifest.json") => {
             full(StatusCode::OK, "application/manifest+json", MANIFEST)
         }
         (&Method::GET, "/words") => json(StatusCode::OK, words()),
         (&Method::GET, "/state") => {
-            let progress = shared.progress.lock().unwrap().clone();
-            let question = shared.questions.question();
+            let mut progress = shared.progress.lock().unwrap().clone();
+            let mut question = shared.questions.question();
+            // An install (the app, the phone, its Apple ID, its questions) is shown only to a phone Sidelight
+            // recognises, as nothing else is offered to another caller.
+            if progress.id != 0
+                && !tokio::task::spawn_blocking(move || super::recognised(caller))
+                    .await
+                    .unwrap_or(false)
+            {
+                (progress, question) = (Progress::default(), None);
+            }
             let question = question
                 .map(|(number, title, words)| json!({ "number": number, "title": title, "words": words }));
             let mut state = json!(progress);
@@ -342,12 +351,26 @@ async fn log_route(caller: Option<IpAddr>) {
 }
 
 /// The waiting app's icon in the iOS shape, else the last installed one's; shaped off the page's thread.
-async fn app_icon(shared: &Shared) -> Response<Body> {
+/// The app's icon in the iOS shape: the waiting upload's or the install's, whichever is the app asked for
+/// (`?for=<name>-<size>`, as the page names it).
+async fn app_icon(shared: &Shared, query: Option<&str>) -> Response<Body> {
+    let asked = query
+        .and_then(|q| reqwest::Url::parse(&format!("http://page/?{q}")).ok())
+        .and_then(|u| {
+            u.query_pairs()
+                .find(|(k, _)| k == "for")
+                .map(|(_, v)| v.into_owned())
+        });
+    let is_asked = |facts: &serde_json::Value| {
+        let (name, size) = (facts["name"].as_str(), facts["size"].as_u64());
+        asked == Some(format!("{}-{}", name.unwrap_or(""), size.unwrap_or(0)))
+    };
     let waiting = shared
         .upload
         .lock()
         .unwrap()
         .as_ref()
+        .filter(|u| is_asked(&u.facts()))
         .and_then(|u| u.ready()?.app_icon_data.clone());
     let shaped = match waiting {
         Some(data) => tokio::task::spawn_blocking(move || crate::screen::icon_png(&data))
@@ -355,7 +378,10 @@ async fn app_icon(shared: &Shared) -> Response<Body> {
             .ok()
             .flatten()
             .map(Bytes::from),
-        None => shared.progress.lock().unwrap().icon.clone(),
+        None => {
+            let progress = shared.progress.lock().unwrap();
+            progress.icon.clone().filter(|_| is_asked(&progress.app))
+        }
     };
     match shaped {
         Some(png) => full(StatusCode::OK, "image/png", png),
@@ -753,6 +779,26 @@ mod tests {
                 .await;
             assert_eq!(busy.unwrap().status(), 400);
             shared.progress.lock().unwrap().running = false;
+            // An install is shown only to a phone Sidelight recognises (none here); the icon is the app asked for's.
+            *shared.progress.lock().unwrap() = Progress {
+                id: 7,
+                app: json!({ "name": "A b", "size": 5 }),
+                phone: json!({ "name": "Phone" }),
+                icon: Some(Bytes::from_static(b"png")),
+                ..Progress::default()
+            };
+            let state = call(reqwest::Method::GET, "/state", KEY)
+                .header("X-Sidelight-Caller", "100.64.0.77")
+                .send();
+            let state: serde_json::Value = state.await.unwrap().json().await.unwrap();
+            assert_eq!(
+                (state["id"].as_u64(), state["phone"].is_null()),
+                (Some(0), true)
+            );
+            let icon = |asked: &str| get(format!("/app-icon?for={asked}"));
+            assert_eq!(icon("A%20b-5").await.unwrap().status(), 200);
+            assert_eq!(icon("Tiny-5").await.unwrap().status(), 404);
+            *shared.progress.lock().unwrap() = Progress::default();
             // A question during the install is in the page's state; the page's answer goes back to the install.
             let answer = |number: u64, yes: bool| {
                 let said = json!({ "number": number, "yes": yes }).to_string();
