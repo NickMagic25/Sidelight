@@ -28,6 +28,7 @@ pub(crate) mod general;
 mod install_flow;
 mod kept_apps;
 mod package;
+pub(crate) use package::icon_png;
 mod parts;
 pub(crate) mod plain_error;
 mod preview;

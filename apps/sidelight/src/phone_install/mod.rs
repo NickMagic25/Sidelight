@@ -112,28 +112,45 @@ fn install(
         if progress.running {
             return reply(409, "An install is already running.");
         }
-        let Some((package, id)) = shared
+        let Some((package, id, app)) = shared
             .upload
             .lock()
             .unwrap()
             .as_ref()
-            .and_then(|u| Some((u.ready()?.clone(), u.id.clone())))
+            .and_then(|u| Some((u.ready()?.clone(), u.id.clone(), u.facts())))
         else {
             return reply(400, "Upload an app first.");
         };
         let store = AccountStore::load_sync(&Some(remote::store_path())).unwrap_or_default();
-        if !phones::may_install(caller, &phones::set_up(&store)) {
+        let set_up = phones::set_up(&store);
+        if !phones::may_install(caller, &set_up) {
             return reply(403, &t!("phone_page_not_recognised"));
         }
+        let certificates =
+            sidelight_utils::own_certificate::load_all(&crate::defaults::get_data_path());
+        let original_id = package.get_bundle_identifier();
+        let phone = set_up.iter().find(|p| p.udid == udid);
         *progress = Progress {
             words: t!("progress_preparing").to_string(),
             percent: 5,
             running: true,
+            id: Utc::now().timestamp_millis() as u64,
+            app,
+            phone: phone.map_or(serde_json::Value::Null, |p| {
+                phone_entry(p, &store, &certificates, original_id.as_deref())
+            }),
+            refresh,
+            icon: None,
         };
         (package, id)
     };
     let _ = run(Threads::Many, move || async move {
         let started = Instant::now();
+        let icon = package
+            .app_icon_data
+            .as_deref()
+            .and_then(crate::screen::icon_png);
+        shared.progress.lock().unwrap().icon = icon.map(bytes::Bytes::from);
         let store = AccountStore::load_sync(&Some(remote::store_path())).unwrap_or_default();
         let phone = store
             .get_refresh_device(&udid)
@@ -193,11 +210,8 @@ fn install(
                 error = words
             ),
         });
-        *shared.progress.lock().unwrap() = Progress {
-            words,
-            percent,
-            running: false,
-        };
+        let mut progress = shared.progress.lock().unwrap();
+        (progress.words, progress.percent, progress.running) = (words, percent, false);
     });
     reply(202, "")
 }
@@ -279,22 +293,32 @@ pub(super) async fn phones_for(
         .iter()
         .filter(|_| calling.is_some()) // nothing offered to a caller not recognised
         .map(|phone| {
-            let certificate = phones::signs_with_certificate(&store, &certificates, phone);
-            let plan = original_id
-                .as_deref()
-                .filter(|_| !certificate)
-                .map(|id| phones::plan(id, phone, &store));
-            serde_json::json!({
-                "udid": phone.udid,
-                "name": phone.name,
-                "certificate": certificate,
-                "calling": calling.as_deref() == Some(phone.udid.as_str()),
-                "plan": plan.as_ref().and_then(|p| p.as_ref().ok()),
-                "refused": plan.and_then(Result::err),
-            })
+            let mut entry = phone_entry(phone, &store, &certificates, original_id.as_deref());
+            entry["calling"] = (calling.as_deref() == Some(phone.udid.as_str())).into();
+            entry
         })
         .collect();
     serde_json::json!({ "phones": phones, "problem": problem })
+}
+
+/// One phone as the page shows it, with how the app waiting (`original_id`), if any, would go to it.
+fn phone_entry(
+    phone: &sidelight_store::RefreshDevice,
+    store: &AccountStore,
+    certificates: &[sidelight_utils::own_certificate::OwnCertificate],
+    original_id: Option<&str>,
+) -> serde_json::Value {
+    let certificate = phones::signs_with_certificate(store, certificates, phone);
+    let plan = original_id
+        .filter(|_| !certificate)
+        .map(|id| phones::plan(id, phone, store));
+    serde_json::json!({
+        "udid": phone.udid,
+        "name": phone.name,
+        "certificate": certificate,
+        "plan": plan.as_ref().and_then(|p| p.as_ref().ok()),
+        "refused": plan.and_then(Result::err),
+    })
 }
 
 /// How the phone is reached.

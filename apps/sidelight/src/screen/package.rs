@@ -1148,15 +1148,28 @@ const CORNER: [(f32, f32); 10] = [
 
 /// An app's own icon (its picture file's bytes) in the iOS shape.
 pub(crate) fn icon_handle_from_bytes(data: &[u8]) -> Option<image::Handle> {
-    in_icon_shape(::image::load_from_memory(data).ok()?)
+    in_icon_shape(::image::load_from_memory(data).ok()?).map(handle)
+}
+
+/// The same as a PNG, for the phone's page.
+pub(crate) fn icon_png(data: &[u8]) -> Option<Vec<u8>> {
+    let shaped = in_icon_shape(::image::load_from_memory(data).ok()?)?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    shaped.write_to(&mut png, ::image::ImageFormat::Png).ok()?;
+    Some(png.into_inner())
 }
 
 fn icon_from_file(file: &std::path::Path) -> Option<image::Handle> {
-    in_icon_shape(::image::open(file).ok()?)
+    in_icon_shape(::image::open(file).ok()?).map(handle)
+}
+
+fn handle(rgba: ::image::RgbaImage) -> image::Handle {
+    let (w, h) = rgba.dimensions();
+    image::Handle::from_rgba(w, h, rgba.into_raw())
 }
 
 /// The picture with all outside the icon shape see-through, its edge smoothed.
-fn in_icon_shape(picture: ::image::DynamicImage) -> Option<image::Handle> {
+fn in_icon_shape(picture: ::image::DynamicImage) -> Option<::image::RgbaImage> {
     let mut rgba = picture.to_rgba8();
     let (w, h) = rgba.dimensions();
     let mut inside = Mask::new(w, h)?;
@@ -1165,7 +1178,7 @@ fn in_icon_shape(picture: ::image::DynamicImage) -> Option<image::Handle> {
     for (pixel, cover) in rgba.pixels_mut().zip(inside.data()) {
         pixel.0[3] = scaled(pixel.0[3], *cover);
     }
-    Some(image::Handle::from_rgba(w, h, rgba.into_raw()))
+    Some(rgba)
 }
 
 /// `a` × `b` ÷ 255, to the nearest whole step.
@@ -1208,6 +1221,21 @@ fn icon_outline(width: f32, height: f32) -> Option<tiny_skia::Path> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn the_phone_pages_icon_is_a_png_in_the_ios_shape() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        let square = ::image::RgbaImage::from_pixel(60, 60, ::image::Rgba([200, 30, 30, 255]));
+        square
+            .write_to(&mut png, ::image::ImageFormat::Png)
+            .unwrap();
+        let shaped = icon_png(png.get_ref()).unwrap();
+        let shaped = ::image::load_from_memory(&shaped).unwrap().to_rgba8();
+        assert_eq!(
+            (shaped.get_pixel(0, 0)[3], shaped.get_pixel(30, 30)[3]),
+            (0, 255)
+        );
+    }
 
     /// A device whose Auto Refresh list holds these apps, signed `<id>.TEAM1234AB`.
     fn listing(apps: &[&str]) -> RefreshDevice {

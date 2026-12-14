@@ -70,12 +70,21 @@ pub fn check_request(
     Ok(())
 }
 
-/// Where an install from the phone has got to, for `/state`.
+/// Where an install from the phone has got to, for `/state`; what it installs and where, for a page opened again.
 #[derive(Default, Clone, serde::Serialize)]
 pub struct Progress {
     pub words: String,
     pub percent: i32,
     pub running: bool,
+    /// When it started, in milliseconds since 1970: a page shows each install's end once.
+    pub id: u64,
+    /// The app's facts and the phone as `/state` and `/phones` give them, and Auto Refresh.
+    pub app: serde_json::Value,
+    pub phone: serde_json::Value,
+    pub refresh: bool,
+    /// The app's icon in the iOS shape, kept once the upload goes.
+    #[serde(skip)]
+    pub icon: Option<Bytes>,
 }
 
 pub struct Shared {
@@ -177,6 +186,7 @@ async fn answer(req: Request<Incoming>, shared: Arc<Shared>) -> Response<Body> {
     match (&parts.method, path) {
         (&Method::GET, "/") => full(StatusCode::OK, "text/html; charset=utf-8", PAGE),
         (&Method::GET, "/icon.png") => full(StatusCode::OK, "image/png", ICON),
+        (&Method::GET, "/app-icon") => app_icon(&shared).await,
         (&Method::GET, "/manifest.json") => {
             full(StatusCode::OK, "application/manifest+json", MANIFEST)
         }
@@ -331,20 +341,76 @@ async fn log_route(caller: Option<IpAddr>) {
     );
 }
 
-/// The words the page shows itself, in Sidelight's language, as one block (`GET /words`); every other line it shows
-/// comes from Sidelight already worded.
+/// The waiting app's icon in the iOS shape, else the last installed one's; shaped off the page's thread.
+async fn app_icon(shared: &Shared) -> Response<Body> {
+    let waiting = shared
+        .upload
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|u| u.ready()?.app_icon_data.clone());
+    let shaped = match waiting {
+        Some(data) => tokio::task::spawn_blocking(move || crate::screen::icon_png(&data))
+            .await
+            .ok()
+            .flatten()
+            .map(Bytes::from),
+        None => shared.progress.lock().unwrap().icon.clone(),
+    };
+    match shaped {
+        Some(png) => full(StatusCode::OK, "image/png", png),
+        None => full(StatusCode::NOT_FOUND, "text/plain", ""),
+    }
+}
+
+/// The words the page shows itself, in Sidelight's language, as one block (`GET /words`), and whether this is a test
+/// build; every other line it shows comes from Sidelight already worded.
 const PAGE_WORDS: &[&str] = &[
-    "phone_page_no_phones",
-    "phone_page_not_recognised",
-    "phone_page_needs_wifi",
-    "busy_phone_installing",
+    "phone_page_device_phone",
+    "phone_page_device_ipad",
+    "phone_page_subtitle",
+    "phone_page_choose_title",
+    "phone_page_choose_help",
+    "phone_page_choose",
+    "phone_page_choose_another",
+    "phone_page_install_to",
+    "phone_page_sending",
+    "phone_page_to_computer",
+    "phone_page_sent",
+    "phone_page_rate",
+    "phone_page_keep_open",
+    "phone_page_version",
+    "phone_page_auto_refresh_help",
+    "phone_page_second_copy",
+    "phone_page_checking",
+    "phone_page_installing",
+    "phone_page_can_lock",
+    "phone_page_on",
+    "phone_page_off",
+    "phone_page_done",
+    "phone_page_yes",
+    "phone_page_no",
+    "phone_page_no_answer",
+    "install",
+    "cancel",
+    "options_auto_refresh",
+    "apple_id",
+    "sign_with",
+    "certificate_none",
+    "not_signed_in",
+    "auto_refresh_last_app",
+    "progress_on",
+    "progress_finished",
+    "progress_failed",
 ];
 
 fn words() -> serde_json::Value {
-    PAGE_WORDS
+    let mut words: serde_json::Map<String, serde_json::Value> = PAGE_WORDS
         .iter()
         .map(|key| (key.to_string(), json!(t!(*key))))
-        .collect()
+        .collect();
+    words.insert("test".into(), super::TEST_BUILD.into());
+    words.into()
 }
 
 /// A small JSON request body (4 KB at most); `null` if it isn't one.
