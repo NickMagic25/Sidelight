@@ -85,6 +85,10 @@ pub struct Progress {
     /// The app's icon in the iOS shape, kept once the upload goes.
     #[serde(skip)]
     pub icon: Option<Bytes>,
+    /// The caller that started it, still shown how it ended after the phone leaves the list (its last app updated
+    /// with Auto Refresh off).
+    #[serde(skip)]
+    pub caller: Option<IpAddr>,
 }
 
 pub struct Shared {
@@ -197,6 +201,7 @@ async fn answer(req: Request<Incoming>, shared: Arc<Shared>) -> Response<Body> {
             // An install (the app, the phone, its Apple ID, its questions) is shown only to a phone Sidelight
             // recognises, as nothing else is offered to another caller.
             if progress.id != 0
+                && (caller.is_none() || progress.caller != caller)
                 && !tokio::task::spawn_blocking(move || super::recognised(caller))
                     .await
                     .unwrap_or(false)
@@ -261,10 +266,15 @@ async fn answer(req: Request<Incoming>, shared: Arc<Shared>) -> Response<Body> {
                 .headers
                 .get("content-range")
                 .and_then(|v| v.to_str().ok());
-            slice(&p["/upload/".len()..], range, body, &shared).await
+            slice(&p["/upload/".len()..], range, body, shared.clone()).await
         }
+        // `{"id"}`: only the upload the page was sending, never one another device has waiting.
         (&Method::POST, "/discard") => {
-            upload::let_go(shared.upload.lock().unwrap().take());
+            let said = read_json(body).await;
+            let mut slot = shared.upload.lock().unwrap();
+            if slot.as_ref().is_some_and(|u| said["id"] == u.id.as_str()) {
+                upload::let_go(slot.take());
+            }
             json(StatusCode::OK, json!({}))
         }
         (&Method::GET, "/phones") => {
@@ -417,6 +427,7 @@ const PAGE_WORDS: &[&str] = &[
     "phone_page_yes",
     "phone_page_no",
     "phone_page_no_answer",
+    "phone_page_install_lost",
     "install",
     "cancel",
     "options_auto_refresh",
@@ -488,7 +499,12 @@ async fn start_upload(body: Incoming, shared: Arc<Shared>) -> Response<Body> {
 }
 
 /// `PUT /upload/<id>`: one slice. Answers what has arrived; once that's everything, the app's facts.
-async fn slice(id: &str, range: Option<&str>, body: Incoming, shared: &Shared) -> Response<Body> {
+async fn slice(
+    id: &str,
+    range: Option<&str>,
+    body: Incoming,
+    shared: Arc<Shared>,
+) -> Response<Body> {
     let found = shared
         .upload
         .lock()
@@ -523,8 +539,25 @@ async fn slice(id: &str, range: Option<&str>, body: Incoming, shared: &Shared) -
         }
         slot.as_mut().unwrap().state = upload::State::Opening;
     }
+    // Opened on a task of its own: a phone that stops waiting (a big .zip unpacks for a while) finds the app ready, or
+    // why not, when it asks again, rather than an upload stuck opening.
+    let id = id.to_string();
+    tokio::spawn(async move { opened(&id, &receiving, name, size, &shared).await })
+        .await
+        .unwrap_or_else(|_| refused(&FileRefusal::CantSave.words()))
+}
+
+/// Opens an upload that has all arrived and keeps the app, or why it isn't one, for the page to be told.
+async fn opened(
+    id: &str,
+    receiving: &upload::Receiving,
+    name: String,
+    size: u64,
+    shared: &Shared,
+) -> Response<Body> {
+    let ours = |u: &Option<Upload>| u.as_ref().is_some_and(|u| u.id == id);
     let opened_at = Instant::now();
-    let opened = upload::open(&receiving, name).await;
+    let opened = upload::open(receiving, name).await;
     let mut slot = shared.upload.lock().unwrap();
     if !ours(&slot) {
         return full(StatusCode::NOT_FOUND, "text/plain", "");
@@ -545,8 +578,9 @@ async fn slice(id: &str, range: Option<&str>, body: Incoming, shared: &Shared) -
                 r.err().unwrap_or(FileRefusal::NotAnApp)
             });
             log::info!("Phone install: the upload isn't an app ({refusal:?})");
-            *slot = None;
-            refused(&refusal.words())
+            let words = refusal.words();
+            slot.as_mut().unwrap().state = upload::State::Refused(words.clone());
+            refused(&words)
         }
     }
 }
@@ -779,6 +813,28 @@ mod tests {
                 .await;
             assert_eq!(busy.unwrap().status(), 400);
             shared.progress.lock().unwrap().running = false;
+            // An install's end is shown to the caller that started it, even once its phone has left the list
+            // (its last app updated with Auto Refresh off), and to no one else Sidelight doesn't recognise.
+            {
+                let mut progress = shared.progress.lock().unwrap();
+                (progress.id, progress.caller) = (5, "100.64.0.7".parse().ok());
+            }
+            let state_for = |caller: &str| {
+                call(reqwest::Method::GET, "/state", KEY)
+                    .header("X-Sidelight-Caller", caller)
+                    .send()
+            };
+            let mine: serde_json::Value =
+                state_for("100.64.0.7").await.unwrap().json().await.unwrap();
+            assert_eq!(mine["id"], 5);
+            let other: serde_json::Value = state_for("100.64.0.77")
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(other["id"], 0);
+            shared.progress.lock().unwrap().id = 0;
             // An install is shown only to a phone Sidelight recognises (none here); the icon is the app asked for's.
             *shared.progress.lock().unwrap() = Progress {
                 id: 7,
@@ -834,10 +890,14 @@ mod tests {
             assert_eq!(answer(number + 1, true).await.unwrap().status(), 409);
             assert_eq!(answer(number, true).await.unwrap().status(), 200);
             assert!(asking.join().unwrap());
-            call(reqwest::Method::POST, "/discard", KEY)
-                .send()
-                .await
-                .unwrap();
+            let discard = |id: &str| {
+                call(reqwest::Method::POST, "/discard", KEY)
+                    .body(json!({ "id": id }).to_string())
+                    .send()
+            };
+            discard("another").await.unwrap();
+            assert!(shared.upload.lock().unwrap().is_some());
+            discard(started["id"].as_str().unwrap()).await.unwrap();
             assert!(shared.upload.lock().unwrap().is_none());
             let gone_by = Instant::now() + std::time::Duration::from_secs(5); // removed on a thread of its own
             while dir.exists() && Instant::now() < gone_by {

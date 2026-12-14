@@ -235,7 +235,10 @@ let device = "";
 const say = (key, vars = {}) => (W[key] || "").replace(/%\{(\w+)\}/g, (_, k) => vars[k] ?? "");
 const post = (path, body) => fetch(path, { method: "POST", headers: H, body: JSON.stringify(body) });
 const json = (r) => r.json();
-const state = () => fetch("/state").then(json);
+// Every question to the computer gives up after 15 seconds: a computer asleep or off the network otherwise leaves
+// the question hanging.
+const ask = (path, how) => fetch(path, { ...how, signal: AbortSignal.timeout(15000) });
+const state = () => ask("/state").then(json);
 // Test builds: the page's own notes go into Sidelight's log.
 const tell = (what) => W.test && fetch("/log", { method: "POST", headers: H, body: what }).catch(() => {});
 const mb = (bytes, total) => (bytes / 1e6).toFixed(total < 1e6 ? 2 : total < 10e6 ? 1 : 0);
@@ -400,26 +403,38 @@ $("file").addEventListener("change", async () => {
   const s = started ? await started.json().catch(() => ({})) : {};
   if (!mine()) return;
   if (!started || !started.ok) return failed(s.error);
-  if (s.name !== undefined) return end(() => ready(s));
-  let from = (sending.sent = sending.shown = s.received), fails = 0;
+  sending.id = s.id;
+  // The whole file arrived: what it is, once the computer has opened it (a big .zip takes a while), or why not.
+  const arrived = (a) => end(() => (a.name !== undefined ? ready(a) : (choose(), note(a.error || say("phone_page_no_answer")))));
+  let from = (sending.sent = sending.shown = s.received), fails = 0, g = s;
   for (;;) {
+    if (g && (g.name !== undefined || g.error)) { tell("upload done"); return arrived(g); }
+    if (from >= f.size) {
+      // Asked until it answers: the answer to the last slice may have been lost while the computer opened the file.
+      g = await ask("/upload/" + s.id).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+      if (!mine()) return;
+      if (!g && ++fails > 30) return failed();
+      if (!g || g.name === undefined) await new Promise((go) => setTimeout(go, 1000));
+      continue;
+    }
     const r = await putSlice(s.id, f, from, stop.signal);
     if (!mine()) return;
-    if (r.status === 200 && r.a.name !== undefined) { tell("upload done"); return end(() => ready(r.a)); }
-    if (r.status === 200 || r.status === 409) { from = sending.sent = r.a.received; fails = 0; continue; }
+    g = r.status === 200 ? r.a : null;
+    if (r.status === 200 || r.status === 409) { from = sending.sent = r.a.received; fails = 0; note(); continue; }
     if (r.status !== 0 || ++fails > 30) { tell("upload stopped " + r.status); return failed(r.a.error); }
     tell("connection dropped, retrying");
+    if (fails >= 3) note(say("phone_page_no_answer"));
     await new Promise((go) => setTimeout(go, Math.min(fails, 10) * 1000));
-    const g = await fetch("/upload/" + s.id).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    g = await ask("/upload/" + s.id).then((x) => (x.ok ? x.json() : null)).catch(() => null);
     if (!mine()) return;
-    if (g && g.name !== undefined) return end(() => ready(g));
-    if (g) from = sending.sent = g.received;
+    if (g) { from = sending.sent = g.received; note(); }
   }
 });
 $("cancel").addEventListener("click", () => {
+  const id = sending && sending.id;
   if (sending) sending.stop.abort();
   stopSending();
-  post("/discard", {}).catch(() => {});
+  if (id) post("/discard", { id }).catch(() => {});
   tell("upload cancelled");
   choose();
 });
@@ -457,7 +472,12 @@ $("install").addEventListener("click", async () => {
   if (reach.problem) return back(reach.problem);
   const refresh = !p.certificate && $("refresh").checked;
   const r = await post("/install", { phone: p.udid, refresh }).catch(() => null);
-  if (!r || r.status !== 202) return back((r && (await r.json().catch(() => ({}))).error) || say("phone_page_no_answer"));
+  if (!r || r.status !== 202) {
+    const words = (r && (await r.json().catch(() => ({}))).error) || say("phone_page_no_answer");
+    const s = await state().catch(() => ({}));
+    if (s.running) { checking = false; $("install-words").textContent = say("install"); return route(s); } // its answer lost
+    return back(words);
+  }
   checking = false;
   $("install-words").textContent = say("install");
   relayed = reach.note || "";
@@ -515,9 +535,11 @@ function answer(yes) {
 $("yes").addEventListener("click", () => answer(true));
 $("no").addEventListener("click", () => answer(false));
 async function watch() {
-  for (;;) {
+  for (let fails = 0; ; ) {
     const s = await state().catch(() => null);
-    if (s && !s.running && !s.id) return route(s); // Sidelight started again: the install is gone
+    if (!s) { if (++fails >= 3) note(say("phone_page_no_answer")); }
+    else fails = 0;
+    if (s && !s.running && !s.id) { route(s); return note(say("phone_page_install_lost")); } // Sidelight started again
     if (s && s.id) {
       $("ask").hidden = !s.question || s.question.number === answered;
       if (s.question && s.question.number !== asking) {

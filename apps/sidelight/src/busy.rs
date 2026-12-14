@@ -31,19 +31,27 @@ pub(crate) struct Held {
     udid: String,
 }
 
-/// Holds `udid` for `who`; `Err` names what has it already: the device itself, or for an install, any other install.
+/// Holds `udid` for `who`; `Err` names what has the device, or for an install, any other install.
 pub(crate) fn hold(udid: &str, who: Holder) -> Result<Held, Holder> {
     let mut held = held();
-    let other = held
-        .iter()
-        .find(|(u, h)| u == udid || (who.installs() && h.installs()));
-    if let Some((_, h)) = other {
-        return Err(*h);
+    if let Some(h) = in_the_way(&held, udid, who) {
+        return Err(h);
     }
     held.push((udid.to_string(), who));
     Ok(Held {
         udid: udid.to_string(),
     })
+}
+
+/// What would refuse `hold`, without holding.
+pub(crate) fn blocked(udid: &str, who: Holder) -> Option<Holder> {
+    in_the_way(&held(), udid, who)
+}
+
+fn in_the_way(held: &[(String, Holder)], udid: &str, who: Holder) -> Option<Holder> {
+    held.iter()
+        .find(|(u, h)| u == udid || (who.installs() && h.installs()))
+        .map(|(_, h)| *h)
 }
 
 /// What holds `udid` now, if anything.
@@ -104,6 +112,15 @@ mod tests {
         );
         // A refresh on another device still goes ahead.
         assert!(hold("t2-other", Holder::Pass).is_ok());
+    }
+
+    #[test]
+    fn blocked_says_what_holds_without_holding() {
+        // No install held: the tests run at once.
+        let _pass = hold("t4-phone", Holder::Pass).unwrap();
+        assert_eq!(blocked("t4-phone", Holder::RefreshNow), Some(Holder::Pass));
+        assert_eq!(blocked("t4-ipad", Holder::RefreshNow), None);
+        assert_eq!(holder("t4-ipad"), None);
     }
 
     #[test]

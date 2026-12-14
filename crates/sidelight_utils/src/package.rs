@@ -56,6 +56,10 @@ impl Package {
 
     /// Unpacks the package into its work folder and returns the app in Payload.
     pub fn get_package_bundle(&self) -> Result<Bundle, Error> {
+        // Unpacked afresh each time: an install tried again would find the first try's links in the way.
+        if self.payload().exists() {
+            fs::remove_dir_all(self.payload())?;
+        }
         unpack(
             &mut ZipArchive::new(fs::File::open(&self.package_file)?)?,
             self.stage.path(),
@@ -353,6 +357,28 @@ mod tests {
         );
         let written = fs::metadata(into.path().join("Payload/A.app/big")).map_or(0, |m| m.len());
         assert!(written <= 101, "wrote {written} bytes");
+    }
+
+    /// An install tried again unpacks the same package a second time: the first try's links mustn't be in the way.
+    #[test]
+    fn an_app_with_links_unpacks_again_for_a_second_try() {
+        let plist = br#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>a.b</string></dict></plist>"#;
+        let (_stage, path) = zip_of(
+            &[
+                ("Payload/A.app/Info.plist", plist, 0o644),
+                (
+                    "Payload/A.app/F.framework/Versions/A/F",
+                    b"framework",
+                    0o755,
+                ),
+            ],
+            &[("Payload/A.app/F.framework/Versions/Current", "A")],
+        );
+        let package = Package::new(path).unwrap();
+        package.get_package_bundle().unwrap();
+        let app = package.get_package_bundle().unwrap();
+        let f = app.bundle_dir().join("F.framework/Versions/Current/F");
+        assert_eq!(fs::read(f).unwrap(), b"framework");
     }
 
     #[test]

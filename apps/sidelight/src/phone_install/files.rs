@@ -74,6 +74,11 @@ fn app(stage: Stage, file: PathBuf) -> Result<Package, FileRefusal> {
     if unpacked > CAP {
         return Err(FileRefusal::TooBig);
     }
+    // Beside the upload already here: the app unpacked, and Auto Refresh's copy of it once signed.
+    let needed = unpacked.saturating_mul(2);
+    if sidelight_utils::free_space().is_some_and(|free| free < needed) {
+        return Err(FileRefusal::NoSpace(needed));
+    }
     drop(zip);
     Package::from_stage(stage, file).map_err(|_| FileRefusal::NotAnApp)
 }

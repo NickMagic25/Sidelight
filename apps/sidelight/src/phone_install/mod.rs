@@ -24,8 +24,10 @@ use server::{Progress, Shared};
 
 /// Serves the page while Settings' switch is on (off the window's thread: telling the helper takes up to 10 s).
 pub fn apply() {
-    let on = AccountStore::load_sync(&Some(remote::store_path())).is_ok_and(|s| s.phone_install());
-    remote::set_page(if on { page() } else { None });
+    remote::set_page(|| {
+        let store = AccountStore::load_sync(&Some(remote::store_path()));
+        store.is_ok_and(|s| s.phone_install()).then(page).flatten()
+    });
 }
 
 /// The page's server on 127.0.0.1, started the first time the switch is on and kept while Sidelight runs (it answers
@@ -117,6 +119,9 @@ fn install(
     if !phones::may_install(caller, &set_up) {
         return reply(403, &t!("phone_page_not_recognised"));
     }
+    if let Some(holder) = crate::busy::blocked(&udid, crate::busy::Holder::PhoneInstall) {
+        return reply(409, &crate::busy::refused(holder));
+    }
     let certificates =
         sidelight_utils::own_certificate::load_all(&crate::defaults::get_data_path());
     let (package, id) = {
@@ -146,6 +151,7 @@ fn install(
             }),
             refresh,
             icon: None,
+            caller,
         };
         (package, id)
     };

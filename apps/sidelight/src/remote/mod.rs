@@ -124,10 +124,11 @@ fn start_helper() -> Option<TailnetProcess> {
     }
 }
 
-/// Serves the phone page (`Some`) or stops it, never starting or stopping the helper itself.
-pub fn set_page(page: Option<(u16, String)>) {
+/// Serves the phone page (`Some`) or stops it, never starting or stopping the helper itself. `page` is decided under
+/// the lock, so two quick turns of the switch end as the last one left it.
+pub fn set_page(page: impl FnOnce() -> Option<(u16, String)>) {
     let mut hub = hub_lock();
-    hub.page = page;
+    hub.page = page();
     serve_page(&mut hub);
 }
 
@@ -777,11 +778,11 @@ mod tests {
 
         // The phone page on, off and on: served each time, by the same helper (never restarted).
         let served_by = || hub().lock().unwrap().served_by;
-        set_page(Some((9, "k3y".into())));
+        set_page(|| Some((9, "k3y".into())));
         assert_eq!(served_by(), Some(first));
-        set_page(None);
+        set_page(|| None);
         assert_eq!(served_by(), None);
-        set_page(Some((9, "k3y".into())));
+        set_page(|| Some((9, "k3y".into())));
         assert_eq!((served_by(), pid_of()), (Some(first), Some(first)));
 
         // Killed: started again once HELPER_RETRY_GAP has passed.

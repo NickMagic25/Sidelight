@@ -37,6 +37,8 @@ pub enum State {
     Receiving(Arc<Receiving>),
     Opening,
     Ready(Package),
+    /// Not an app: the words why, for a page asking again after its answer was lost.
+    Refused(String),
 }
 
 pub struct Receiving {
@@ -56,7 +58,7 @@ impl Upload {
     pub fn received(&self) -> u64 {
         match &self.state {
             State::Receiving(r) => r.received.load(Ordering::SeqCst),
-            State::Opening | State::Ready(_) => self.size,
+            State::Opening | State::Ready(_) | State::Refused(_) => self.size,
         }
     }
 
@@ -74,6 +76,9 @@ impl Upload {
             use sidelight_utils::PlistInfoTrait;
             facts["name"] = package.get_name().into();
             facts["version"] = package.get_version().into();
+        }
+        if let State::Refused(words) = &self.state {
+            facts["error"] = words.as_str().into();
         }
         facts
     }
@@ -112,10 +117,13 @@ pub fn start(
     if let Some(u) = slot.as_ref()
         && u.name == name
         && u.size == size
+        && !matches!(u.state, State::Refused(_))
     {
         return Ok((u.id.clone(), u.received()));
     }
-    let kind = files::kind(name).ok_or(FileRefusal::NotAnApp)?;
+    let kind = files::kind(name)
+        .filter(|_| size > 0)
+        .ok_or(FileRefusal::NotAnApp)?;
     if size > CAP {
         return Err(FileRefusal::TooBig);
     }
@@ -270,8 +278,29 @@ mod tests {
             start(&mut slot, "Game.pdf", 1_000, || None).unwrap_err(),
             FileRefusal::NotAnApp
         );
+        assert_eq!(
+            start(&mut slot, "Empty.ipa", 0, || None).unwrap_err(),
+            FileRefusal::NotAnApp
+        );
         assert!(slot.is_none());
         assert!(start(&mut slot, "Game.ipa", 1_000, || Some(3_000)).is_ok());
+    }
+
+    /// A file that turned out not to be an app says why when asked again, and choosing it again starts afresh
+    /// rather than resuming something that can't be installed.
+    #[test]
+    fn a_refused_upload_says_why_and_starts_afresh() {
+        let mut slot = None;
+        let (id, _) = start(&mut slot, "Game.ipa", 1_000, || None).unwrap();
+        slot.as_mut().unwrap().state = State::Refused("Not an app.".into());
+        let facts = slot.as_ref().unwrap().facts();
+        assert_eq!(
+            (facts["error"].as_str(), facts["received"].as_u64()),
+            (Some("Not an app."), Some(1_000))
+        );
+        let (again, from) = start(&mut slot, "Game.ipa", 1_000, || None).unwrap();
+        assert_ne!(again, id);
+        assert_eq!(from, 0);
     }
 
     /// Slices in order, a repeat, one after a gap, a cut connection resumed, a slice taken over by a newer one,
