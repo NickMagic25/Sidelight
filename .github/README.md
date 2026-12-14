@@ -38,6 +38,7 @@ Big updates in seconds, apps that stay signed even when your phone's not home, a
 | **Your saves stay put** | Installing over another tool's copy keeps the app's keychain, so your game progress doesn't vanish. |
 | **No gigabytes left behind** | Every temp copy of an app gets cleaned up, even ones a crash left behind. |
 | **Plug in and go** | Asks your phone to trust the computer for you, then sets it up so you can ditch the cable. |
+| **Command line too** | Prefer the terminal? `sidelight-cli` comes with every release for Mac and Windows: sign and install apps, manage your Apple ID and pair devices, Apple TV included. |
 
 ## Features
 
@@ -273,6 +274,8 @@ on this page was actually measured.
 5. On iOS 16 and later, turn on Developer Mode the first time: Settings, Privacy & Security, Developer Mode.
 
 Want your apps kept signed while your phone's out and about? Open Settings and switch on **Refresh from anywhere**.
+
+Prefer the terminal? Grab `sidelight-cli` from the same release page and run `sidelight-cli --help` to see everything it can do.
 
 When a new version comes out, Sidelight lets you know. Hit **Update** and it downloads it from GitHub, checks it and
 reopens, with your settings and apps exactly as they were.
