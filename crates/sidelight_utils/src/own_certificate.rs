@@ -66,6 +66,36 @@ pub enum ImportRefusal {
     Unwritable(String),
 }
 
+impl ImportRefusal {
+    /// The refusal in the app's words: `words` gives a key's line (with `%{file}`, `%{date}`, `%{why}` left in),
+    /// `day` writes a date.
+    pub fn words(
+        &self,
+        words: impl Fn(&str) -> String,
+        day: impl Fn(SystemTime) -> String,
+    ) -> String {
+        let (key, file, date, why) = match self {
+            Self::WrongPassword => ("certificate_wrong_password", "", None, ""),
+            Self::NoSigningKey => ("certificate_no_key", "", None, ""),
+            Self::KeyMismatch => ("certificate_key_mismatch", "", None, ""),
+            Self::RanOut(at) => ("certificate_ran_out_on", "", Some(*at), ""),
+            Self::NotAProfile(file) => ("certificate_not_profile", file.as_str(), None, ""),
+            Self::ProfileRanOut(file, at) => {
+                ("certificate_profile_ran_out", file.as_str(), Some(*at), "")
+            }
+            Self::OtherCertificate(file) => {
+                ("certificate_other_certificate", file.as_str(), None, "")
+            }
+            Self::AppStore(file) => ("certificate_app_store", file.as_str(), None, ""),
+            Self::Unwritable(why) => ("certificate_unwritable", "", None, why.as_str()),
+        };
+        words(key)
+            .replace("%{file}", file)
+            .replace("%{date}", &date.map(day).unwrap_or_default())
+            .replace("%{why}", why)
+    }
+}
+
 /// Checks the .p12 and every profile (design order), then keeps them; nothing is written unless all pass. The same
 /// certificate added again gets the new profiles.
 pub fn import(
@@ -451,6 +481,30 @@ pub fn app_id_for(
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    #[test]
+    fn refusal_words_fill_their_names() {
+        let words = |key: &str| match key {
+            "certificate_profile_ran_out" => "%{file} ran out on %{date}".to_string(),
+            "certificate_unwritable" => "Couldn't save: %{why}".to_string(),
+            other => other.to_string(),
+        };
+        let day = |_| "1 May".to_string();
+        let ran_out =
+            ImportRefusal::ProfileRanOut("x.mobileprovision".into(), SystemTime::UNIX_EPOCH);
+        assert_eq!(
+            ran_out.words(words, day),
+            "x.mobileprovision ran out on 1 May"
+        );
+        assert_eq!(
+            ImportRefusal::Unwritable("full".into()).words(words, day),
+            "Couldn't save: full"
+        );
+        assert_eq!(
+            ImportRefusal::WrongPassword.words(words, day),
+            "certificate_wrong_password"
+        );
+    }
 
     use plist::Value;
     use sidelight_core::{test_p12, test_profile};

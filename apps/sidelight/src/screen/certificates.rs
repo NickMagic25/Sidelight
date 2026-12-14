@@ -222,24 +222,7 @@ fn field_of(refusal: &ImportRefusal) -> Field {
 }
 
 fn words_for(refusal: &ImportRefusal) -> String {
-    match refusal {
-        ImportRefusal::WrongPassword => t!("certificate_wrong_password"),
-        ImportRefusal::NoSigningKey => t!("certificate_no_key"),
-        ImportRefusal::KeyMismatch => t!("certificate_key_mismatch"),
-        ImportRefusal::RanOut(at) => t!("certificate_ran_out_on", date = long_date(*at)),
-        ImportRefusal::NotAProfile(file) => t!("certificate_not_profile", file = file),
-        ImportRefusal::ProfileRanOut(file, at) => {
-            t!(
-                "certificate_profile_ran_out",
-                file = file,
-                date = long_date(*at)
-            )
-        }
-        ImportRefusal::OtherCertificate(file) => t!("certificate_other_certificate", file = file),
-        ImportRefusal::AppStore(file) => t!("certificate_app_store", file = file),
-        ImportRefusal::Unwritable(why) => t!("certificate_unwritable", why = why),
-    }
-    .to_string()
+    refusal.words(|key| t!(key).into_owned(), long_date)
 }
 
 /// Within a week of running out: how soon, in words.
