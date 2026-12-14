@@ -3,7 +3,14 @@
 mod certificate;
 mod macho;
 mod provision;
+pub mod revocation;
 
-pub use certificate::{AtTheLimit, CertificateIdentity};
+#[cfg(any(test, feature = "test-helpers"))]
+pub use certificate::test_p12;
+pub use certificate::{
+    AtTheLimit, CertKind, CertSummary, CertificateIdentity, P12, read_p12, summary, write_private,
+};
 pub use macho::{MachO, MachOExt};
 pub use provision::MobileProvision;
+#[cfg(any(test, feature = "test-helpers"))]
+pub use provision::test_profile;

@@ -1,4 +1,4 @@
-team Some("TEAMID1234"), binary no entitlements: Some("Entitlements not found")
+team Some("TEAMID1234"), binary no entitlements: None
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -6,21 +6,20 @@ team Some("TEAMID1234"), binary no entitlements: Some("Entitlements not found")
 	<key>com.apple.developer.team-identifier</key>
 	<string>TEAMID1234</string>
 	<key>application-identifier</key>
-	<string>TEAMID1234.*</string>
+	<string>TEAMID1234.com.example.app</string>
 	<key>keychain-access-groups</key>
 	<array>
-		<string>TEAMID1234.*</string>
-		<string>com.apple.token</string>
+		<string>TEAMID1234.com.example.app</string>
 	</array>
 	<key>nested</key>
 	<dict>
 		<key>list</key>
 		<array>
-			<string>a*b*</string>
+			<string>acom.example.appbcom.example.app</string>
 			<integer>7</integer>
 			<dict>
 				<key>deep</key>
-				<string>*</string>
+				<string>com.example.app</string>
 			</dict>
 		</array>
 	</dict>
@@ -117,27 +116,26 @@ team Some("TEAMID1234"), binary groups not a list: None
 	<true/>
 </dict>
 </plist>
-team None, binary no entitlements: Some("Entitlements not found")
+team None, binary no entitlements: None
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 	<key>application-identifier</key>
-	<string>TEAMID1234.*</string>
+	<string>TEAMID1234.com.example.app</string>
 	<key>keychain-access-groups</key>
 	<array>
-		<string>TEAMID1234.*</string>
-		<string>com.apple.token</string>
+		<string>TEAMID1234.com.example.app</string>
 	</array>
 	<key>nested</key>
 	<dict>
 		<key>list</key>
 		<array>
-			<string>a*b*</string>
+			<string>acom.example.appbcom.example.app</string>
 			<integer>7</integer>
 			<dict>
 				<key>deep</key>
-				<string>*</string>
+				<string>com.example.app</string>
 			</dict>
 		</array>
 	</dict>
@@ -228,7 +226,7 @@ team None, binary groups not a list: None
 	<true/>
 </dict>
 </plist>
-team Some("NEWTEAM999"), binary no entitlements: Some("Entitlements not found")
+team Some("NEWTEAM999"), binary no entitlements: None
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -236,21 +234,20 @@ team Some("NEWTEAM999"), binary no entitlements: Some("Entitlements not found")
 	<key>com.apple.developer.team-identifier</key>
 	<string>NEWTEAM999</string>
 	<key>application-identifier</key>
-	<string>TEAMID1234.*</string>
+	<string>TEAMID1234.com.example.app</string>
 	<key>keychain-access-groups</key>
 	<array>
-		<string>TEAMID1234.*</string>
-		<string>com.apple.token</string>
+		<string>NEWTEAM999.com.example.app</string>
 	</array>
 	<key>nested</key>
 	<dict>
 		<key>list</key>
 		<array>
-			<string>a*b*</string>
+			<string>acom.example.appbcom.example.app</string>
 			<integer>7</integer>
 			<dict>
 				<key>deep</key>
-				<string>*</string>
+				<string>com.example.app</string>
 			</dict>
 		</array>
 	</dict>

@@ -1,6 +1,8 @@
 //! The reminder on the phone (Mac only): one reminder per app per phone in the iCloud Reminders
 //! list "Sidelight", going off two days before the app stops opening (docs/refresh-from-anywhere.md).
 
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -160,6 +162,10 @@ fn title_of(reminder: &EKReminder) -> String {
     unsafe { reminder.title() }.to_string()
 }
 
+fn id_of(reminder: &EKReminder) -> String {
+    unsafe { reminder.calendarItemIdentifier() }.to_string()
+}
+
 static ACCESS_LOST: AtomicBool = AtomicBool::new(false);
 
 /// Says once on the computer that Reminders can't be reached; true while access is there.
@@ -219,11 +225,25 @@ pub async fn set_reminder(
     let alert = alert_time(runs_out);
     let title = title(&name, phone);
     let notes = rust_i18n::t!("reminder_notes").to_string();
+    save(&store, &list, existing, &title, &notes, alert)?;
+    log::info!("Reminder for {name} on {phone} set for {alert}");
+    Ok(())
+}
+
+/// Writes the reminder (`existing`, or a new one) into the list, going off at `alert`; gives its ID.
+fn save(
+    store: &EKEventStore,
+    list: &EKCalendar,
+    existing: Option<Retained<EKReminder>>,
+    title: &str,
+    notes: &str,
+    alert: DateTime<Local>,
+) -> Result<String, String> {
     unsafe {
-        let reminder = existing.unwrap_or_else(|| EKReminder::reminderWithEventStore(&store));
-        reminder.setCalendar(Some(&list));
-        reminder.setTitle(Some(&NSString::from_str(&title)));
-        reminder.setNotes(Some(&NSString::from_str(&notes)));
+        let reminder = existing.unwrap_or_else(|| EKReminder::reminderWithEventStore(store));
+        reminder.setCalendar(Some(list));
+        reminder.setTitle(Some(&NSString::from_str(title)));
+        reminder.setNotes(Some(&NSString::from_str(notes)));
         reminder.setCompleted(false);
         let due = NSDateComponents::new();
         due.setYear(alert.year() as isize);
@@ -239,9 +259,110 @@ pub async fn set_reminder(
         store
             .saveReminder_commit_error(&reminder, true)
             .map_err(|e| e.localizedDescription().to_string())?;
+        Ok(reminder.calendarItemIdentifier().to_string())
     }
-    log::info!("Reminder for {name} on {phone} set for {alert}");
-    Ok(())
+}
+
+/// When your own certificate's reminder goes off: a week before it (or its profile) runs out, in the daytime.
+pub fn certificate_alert(runs_out: DateTime<Local>) -> DateTime<Local> {
+    alert_time(runs_out - Duration::days(5))
+}
+
+pub fn certificate_title(certificate: &str, device: &str) -> String {
+    rust_i18n::t!(
+        "certificate_reminder_title",
+        certificate = certificate,
+        device = device
+    )
+    .to_string()
+}
+
+/// Each certificate's reminders, by device name, kept in its own folder: certificates can share a name.
+const REMINDER_IDS: &str = "reminders.json";
+
+fn reminder_ids(folder: &Path) -> BTreeMap<String, String> {
+    std::fs::read(folder.join(REMINDER_IDS))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn kept_reminder_id(folder: &Path, device: &str) -> Option<String> {
+    reminder_ids(folder).remove(device)
+}
+
+fn keep_reminder_id(folder: &Path, device: &str, id: &str) {
+    let mut ids = reminder_ids(folder);
+    ids.insert(device.into(), id.into());
+    if let Err(e) = serde_json::to_vec(&ids)
+        .map_err(std::io::Error::other)
+        .and_then(|json| std::fs::write(folder.join(REMINDER_IDS), json))
+    {
+        log::warn!("Couldn't note the reminder: {e}");
+    }
+}
+
+/// The certificate's reminders, read before its folder goes to the Bin.
+pub fn certificate_reminder_ids(folder: &Path) -> Vec<String> {
+    reminder_ids(folder).into_values().collect()
+}
+
+/// Your own certificate's reminder for the device it just installed to, made or moved. Someone is at the computer,
+/// so macOS may ask for access.
+pub async fn set_certificate_reminder(
+    folder: &Path,
+    certificate: &str,
+    device: &str,
+    runs_out: DateTime<Local>,
+) {
+    if unsafe { EKEventStore::authorizationStatusForEntityType(EKEntityType::Reminder) }
+        == EKAuthorizationStatus::NotDetermined
+    {
+        request_access().await;
+    }
+    if !usable() {
+        return;
+    }
+    let store = unsafe { EKEventStore::new() };
+    let list = match list(&store, true) {
+        Ok(Some(list)) => list,
+        Ok(None) => return,
+        Err(e) => return log::warn!("Reminder for {certificate} not made: {e}"),
+    };
+    let kept = kept_reminder_id(folder, device);
+    let existing = reminders(&store, &list)
+        .await
+        .into_iter()
+        .find(|r| kept.as_deref() == Some(id_of(r).as_str()));
+    let alert = certificate_alert(runs_out);
+    let date = crate::install::long_date(runs_out.into());
+    let notes = rust_i18n::t!("certificate_reminder_notes", date = date).to_string();
+    let title = certificate_title(certificate, device);
+    match save(&store, &list, existing, &title, &notes, alert) {
+        Ok(id) => {
+            keep_reminder_id(folder, device, &id);
+            log::info!("Reminder for {certificate} on {device} set for {alert}");
+        }
+        Err(e) => log::warn!("Reminder for {certificate} not made: {e}"),
+    }
+}
+
+/// Removes your own certificate's reminders, for every device (`certificate_reminder_ids`).
+pub async fn remove_certificate_reminders(ids: Vec<String>) {
+    if access() != Access::Granted {
+        return;
+    }
+    let store = unsafe { EKEventStore::new() };
+    let Ok(Some(list)) = list(&store, false) else {
+        return;
+    };
+    for reminder in reminders(&store, &list).await {
+        if ids.contains(&id_of(&reminder))
+            && let Err(e) = unsafe { store.removeReminder_commit_error(&reminder, true) }
+        {
+            log::warn!("Couldn't remove a reminder: {}", e.localizedDescription());
+        }
+    }
 }
 
 /// Removes the reminders for these apps on the phone.
@@ -271,6 +392,54 @@ mod tests {
 
     fn at(d: u32, h: u32, m: u32) -> chrono::DateTime<Local> {
         Local.with_ymd_and_hms(2026, 12, d, h, m, 0).unwrap()
+    }
+
+    #[test]
+    fn certificate_title_has_no_date() {
+        rust_i18n::set_locale("en");
+        assert_eq!(
+            certificate_title("Example Studio", "Living Room"),
+            "Renew Example Studio for Living Room"
+        );
+    }
+
+    #[test]
+    fn certificate_alert_a_week_before() {
+        let runs_out = Local.with_ymd_and_hms(2027, 3, 10, 12, 0, 0).unwrap();
+        let alert = certificate_alert(runs_out);
+        assert_eq!(
+            alert.date_naive(),
+            Local
+                .with_ymd_and_hms(2027, 3, 3, 0, 0, 0)
+                .unwrap()
+                .date_naive()
+        );
+        assert!((9..=21).contains(&alert.hour()));
+    }
+
+    #[test]
+    fn certificate_reminders_kept_per_certificate() {
+        let dir = std::env::temp_dir().join(format!("sidelight-remind-{}", std::process::id()));
+        let (development, distribution) = (dir.join("dev"), dir.join("dist"));
+        for folder in [&development, &distribution] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        keep_reminder_id(&development, "Living Room", "id-dev");
+        keep_reminder_id(&distribution, "Living Room", "id-dist");
+        keep_reminder_id(&distribution, "My iPhone", "id-phone");
+        assert_eq!(
+            kept_reminder_id(&development, "Living Room").as_deref(),
+            Some("id-dev")
+        );
+        assert_eq!(
+            kept_reminder_id(&distribution, "Living Room").as_deref(),
+            Some("id-dist")
+        );
+        let mut ids = certificate_reminder_ids(&distribution);
+        ids.sort();
+        assert_eq!(ids, ["id-dist", "id-phone"]);
+        assert!(certificate_reminder_ids(&dir.join("none")).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -6,12 +6,18 @@ pub mod developer;
 pub mod results;
 pub mod routes;
 mod utils;
+pub use utils::revocation;
 
 use std::time::Duration;
 
 pub use apple_codesign::{AppleCodesignError, SettingsScope, SigningSettings, UnifiedSigner};
 pub use omnisette::AnisetteConfiguration;
-pub use utils::{AtTheLimit, CertificateIdentity, MachO, MachOExt, MobileProvision};
+pub use utils::{
+    AtTheLimit, CertKind, CertSummary, CertificateIdentity, MachO, MachOExt, MobileProvision, P12,
+    read_p12, summary, write_private,
+};
+#[cfg(any(test, feature = "test-helpers"))]
+pub use utils::{test_p12, test_profile};
 
 /// Everything that can go wrong in this crate. The words are what the app and sidelight-cli show.
 #[derive(Debug, thiserror::Error)]
@@ -62,6 +68,12 @@ pub enum Error {
     CertificatePemMissing,
     #[error("Certificate error: {0}")]
     Certificate(String),
+    #[error("PKCS#12 not opened")]
+    P12Password,
+    #[error("PKCS#12 has no code-signing identity")]
+    P12NoSigningKey,
+    #[error("PKCS#12 key not the certificate's")]
+    P12KeyMismatch,
     #[error("Codesign error: {0}")]
     Codesign(#[from] apple_codesign::AppleCodesignError),
     #[error("CodeSignBuilder error: {0}")]

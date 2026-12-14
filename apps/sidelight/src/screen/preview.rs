@@ -4,6 +4,8 @@
 //! `_THREE` = 1 for screen 13's 3-app limit, `_PHONES` = how many trusted phones screen 19 has, `_TRUST` the Trust
 //! line. Also `_WIFI` (Settings' Wi-Fi row), `_MENU` (screen 14's open menu), `_SAID` (18 and 19's longest messages, or
 //! `locked`), `_BLOCKED` (13 failed by Apple's block), `_TV` (an Apple TV listed) and `_PAIRING` (its pairing box).
+//! `_CERT`: your own certificate, made up: `empty`, `box`, `one` on 14; `menu`, `chosen`, `missing` on 7 (with `_TV`),
+//! and the other refusals there: `notv`, `otherapps`, `revoked`.
 use iced::Task;
 use iced::theme::Mode;
 use idevice::usbmuxd::{Connection, UsbmuxdDevice};
@@ -144,6 +146,10 @@ impl Sidelight {
                 self.selected_device = Some(living);
             }
         }
+        let certificate = certificate_preview();
+        if let Some(shown) = &certificate {
+            self.preview_certificates(shown);
+        }
         self.tv_pairing = super::tv_pairing::preview();
         if let (Some(seen), Some(phone)) = (super::trust::preview(), self.devices.first()) {
             self.untrusted.insert(phone.device_id, seen);
@@ -226,6 +232,9 @@ impl Sidelight {
                         .chain(more)
                         .chain(wait(2000))
                         .chain(install(package::Message::MoreOptions)),
+                    7 if certificate.as_deref() == Some("menu") => open.chain(install(
+                        package::Message::Menu(Some(package::Choice::SignWith)),
+                    )),
                     7 => open,
                     8 => open.chain(more),
                     // `SIDELIGHT_PREVIEW_OTHER`: the longer question, an app from another Apple ID.
@@ -389,6 +398,111 @@ impl Sidelight {
                     .chain(iced::window::screenshot(id).map(Message::PreviewShot))
             }
             _ => Task::none(),
+        }
+    }
+}
+
+fn certificate_preview() -> Option<String> {
+    option_env!("SIDELIGHT_TEST_SWITCHES")?;
+    std::env::var("SIDELIGHT_PREVIEW_CERT").ok()
+}
+
+/// The mock-ups' made-up certificate: Example Studio's, until the mock-ups' date, with an iPhone and iPad profile for 4
+/// devices and an Apple TV one for the Living Room TV (another TV with `missing`; none with `notv`; both for another
+/// app with `otherapps`; revoked by Apple with `revoked`).
+fn made_up_certificate(shown: &str) -> sidelight_utils::own_certificate::OwnCertificate {
+    use plist::Value;
+    use sidelight_core::{CertKind, CertSummary, MobileProvision};
+    let until = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_804_075_200);
+    let tv = match shown {
+        "missing" => "00008110-0000000000000099",
+        _ => "00008110-000A1B2C3D4E5F60",
+    };
+    let app = match shown {
+        "otherapps" => "ABCDE12345.com.example.otherapp",
+        _ => "ABCDE12345.*",
+    };
+    let profile = |name: &str, platform: &str, devices: &[&str]| {
+        let devices = devices.iter().map(|&d| Value::from(d)).collect();
+        let mut entitlements = plist::Dictionary::new();
+        entitlements.insert("application-identifier".into(), app.into());
+        entitlements.insert(
+            "com.apple.developer.team-identifier".into(),
+            "ABCDE12345".into(),
+        );
+        let mut fields = plist::Dictionary::new();
+        fields.insert("Entitlements".into(), Value::Dictionary(entitlements));
+        fields.insert("Name".into(), name.into());
+        fields.insert("UUID".into(), format!("preview-{platform}").into());
+        fields.insert("Platform".into(), Value::Array(vec![platform.into()]));
+        fields.insert("ProvisionedDevices".into(), Value::Array(devices));
+        fields.insert("ExpirationDate".into(), Value::Date(until.into()));
+        let mut bytes = Vec::new();
+        Value::Dictionary(fields)
+            .to_writer_xml(&mut bytes)
+            .expect("made-up profile");
+        MobileProvision::load_with_bytes(bytes).expect("made-up profile")
+    };
+    let phones = devices().iter().map(|d| d.udid.clone()).collect::<Vec<_>>();
+    let mut four: Vec<&str> = phones.iter().map(String::as_str).collect();
+    four.extend(["00008120-0000000000000003", "00008120-0000000000000004"]);
+    sidelight_utils::own_certificate::OwnCertificate {
+        summary: CertSummary {
+            fingerprint: "preview".into(),
+            name: "Example Studio".into(),
+            kind: CertKind::Distribution,
+            team: Some("ABCDE12345".into()),
+            not_after: until,
+            serial: Vec::new(),
+        },
+        cert_der: Vec::new(),
+        folder: crate::defaults::get_data_path().join("certificates/preview"),
+        profiles: [
+            Some(profile("Example Studio Ad Hoc", "iOS", &four[..4])),
+            (shown != "notv").then(|| profile("Example Studio TV", "tvOS", &[tv])),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        // Checked just now, so Settings asks Apple nothing about it.
+        checked: Some(sidelight_utils::own_certificate::Checked {
+            revoked: shown == "revoked",
+            at: std::time::SystemTime::now(),
+        }),
+    }
+}
+
+impl Sidelight {
+    /// Puts in the made-up certificate (not with `empty` or `box`), the Add box filled in (`box`), and the Living
+    /// Room TV signing with the certificate (`chosen`, `missing`), saved in the preview's own data folder.
+    fn preview_certificates(&mut self, shown: &str) {
+        if shown == "box" {
+            let mut add = super::certificates::AddBox::default();
+            let files = [
+                "ExampleStudio.p12",
+                "Ad Hoc.mobileprovision",
+                "TV.mobileprovision",
+            ];
+            add.take(files.map(std::path::PathBuf::from).into());
+            self.add_certificate = Some(add);
+            let typed = super::certificates::Secret("made-up-pw".into());
+            let _ = self.on_certificates(super::certificates::Message::Password(typed));
+        }
+        if matches!(shown, "empty" | "box") {
+            return;
+        }
+        self.certificates = vec![made_up_certificate(shown)];
+        let tv = Device::apple_tv(
+            "Living Room".into(),
+            "00008110-000A1B2C3D4E5F60".into(),
+            None,
+        );
+        if shown != "one"
+            && shown != "menu"
+            && let Some(store) = &mut self.store
+        {
+            let chosen = crate::sign_with::Chosen::Certificate("preview".into());
+            crate::sign_with::remember(store, Some(&tv), &chosen);
         }
     }
 }

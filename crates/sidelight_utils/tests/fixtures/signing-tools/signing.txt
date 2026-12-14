@@ -56,7 +56,7 @@ Frameworks/lib.dylib program, entitlements <?xml version="1.0" encoding="UTF-8"?
 Info.plist 1265 eafc1b62e76202e1
 PlugIns/
 PlugIns/Ext.appex/
-PlugIns/Ext.appex/Ext program, entitlements <?xml version="1.0" encoding="UTF-8"?> <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"> <plist version="1.0"> <dict> 	<key>application-identifier</key> 	<string>ABCDE12345.*</string> 	<key>keychain-access-groups</key> 	<array> 		<string>ABCDE12345.*</string> 	</array> 	<key>get-task-allow</key> 	<true/> 	<key>com.apple.developer.team-identifier</key> 	<string>ABCDE12345</string> </dict> </plist>
+PlugIns/Ext.appex/Ext program, entitlements <?xml version="1.0" encoding="UTF-8"?> <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"> <plist version="1.0"> <dict> 	<key>application-identifier</key> 	<string>ABCDE12345.io.github.second-light.UpdateTest.ext</string> 	<key>keychain-access-groups</key> 	<array> 		<string>ABCDE12345.io.github.second-light.UpdateTest.ext</string> 	</array> 	<key>get-task-allow</key> 	<true/> 	<key>com.apple.developer.team-identifier</key> 	<string>ABCDE12345</string> </dict> </plist>
 PlugIns/Ext.appex/Info.plist 327 11d2d0c2072d1d72
 PlugIns/Ext.appex/_CodeSignature/
 PlugIns/Ext.appex/_CodeSignature/CodeResources seal
@@ -64,7 +64,7 @@ PlugIns/Ext.appex/embedded.mobileprovision 4331 cb6df84f8d201392
 Res.bundle/
 Res.bundle/Info.plist 234 a05b8aea97ba2fba
 Res.bundle/r.txt 1 454349e422f05297
-UpdateTest program, entitlements <?xml version="1.0" encoding="UTF-8"?> <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"> <plist version="1.0"> <dict> 	<key>application-identifier</key> 	<string>ABCDE12345.*</string> 	<key>keychain-access-groups</key> 	<array> 		<string>ABCDE12345.*</string> 	</array> 	<key>get-task-allow</key> 	<true/> 	<key>com.apple.developer.team-identifier</key> 	<string>ABCDE12345</string> </dict> </plist>
+UpdateTest program, entitlements <?xml version="1.0" encoding="UTF-8"?> <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"> <plist version="1.0"> <dict> 	<key>application-identifier</key> 	<string>ABCDE12345.io.github.second-light.UpdateTest</string> 	<key>keychain-access-groups</key> 	<array> 		<string>ABCDE12345.io.github.second-light.UpdateTest</string> 	</array> 	<key>get-task-allow</key> 	<true/> 	<key>com.apple.developer.team-identifier</key> 	<string>ABCDE12345</string> </dict> </plist>
 _CodeSignature/
 _CodeSignature/CodeResources seal
 embedded.mobileprovision 4331 cb6df84f8d201392
@@ -106,7 +106,7 @@ Frameworks/lib.dylib program, entitlements <?xml version="1.0" encoding="UTF-8"?
 Info.plist 1265 eafc1b62e76202e1
 PlugIns/
 PlugIns/Ext.appex/
-PlugIns/Ext.appex/Ext program, entitlements <?xml version="1.0" encoding="UTF-8"?> <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"> <plist version="1.0"> <dict> 	<key>application-identifier</key> 	<string>ABCDE12345.*</string> 	<key>keychain-access-groups</key> 	<array> 		<string>ABCDE12345.*</string> 	</array> 	<key>get-task-allow</key> 	<true/> 	<key>com.apple.developer.team-identifier</key> 	<string>ABCDE12345</string> </dict> </plist>
+PlugIns/Ext.appex/Ext program, entitlements <?xml version="1.0" encoding="UTF-8"?> <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"> <plist version="1.0"> <dict> 	<key>application-identifier</key> 	<string>ABCDE12345.io.github.second-light.UpdateTest.ext</string> 	<key>keychain-access-groups</key> 	<array> 		<string>ABCDE12345.io.github.second-light.UpdateTest.ext</string> 	</array> 	<key>get-task-allow</key> 	<true/> 	<key>com.apple.developer.team-identifier</key> 	<string>ABCDE12345</string> </dict> </plist>
 PlugIns/Ext.appex/Info.plist 327 11d2d0c2072d1d72
 PlugIns/Ext.appex/_CodeSignature/
 PlugIns/Ext.appex/_CodeSignature/CodeResources seal
@@ -114,7 +114,7 @@ PlugIns/Ext.appex/embedded.mobileprovision 4331 cb6df84f8d201392
 Res.bundle/
 Res.bundle/Info.plist 234 a05b8aea97ba2fba
 Res.bundle/r.txt 1 454349e422f05297
-UpdateTest program, entitlements <?xml version="1.0" encoding="UTF-8"?> <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"> <plist version="1.0"> <dict> 	<key>application-identifier</key> 	<string>ABCDE12345.*</string> 	<key>keychain-access-groups</key> 	<array> 		<string>ABCDE12345.*</string> 	</array> 	<key>get-task-allow</key> 	<true/> 	<key>com.apple.developer.team-identifier</key> 	<string>ABCDE12345</string> </dict> </plist>
+UpdateTest program, entitlements <?xml version="1.0" encoding="UTF-8"?> <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"> <plist version="1.0"> <dict> 	<key>application-identifier</key> 	<string>ABCDE12345.io.github.second-light.UpdateTest</string> 	<key>keychain-access-groups</key> 	<array> 		<string>ABCDE12345.io.github.second-light.UpdateTest</string> 	</array> 	<key>get-task-allow</key> 	<true/> 	<key>com.apple.developer.team-identifier</key> 	<string>ABCDE12345</string> </dict> </plist>
 _CodeSignature/
 _CodeSignature/CodeResources seal
 embedded.mobileprovision 4331 cb6df84f8d201392
@@ -145,7 +145,7 @@ PlugIns/Ext.appex/Info.plist 369 2d0252dd6eb2f2be
 PlugIns/Ext.appex/_CodeSignature/
 PlugIns/Ext.appex/_CodeSignature/CodeResources seal
 PlugIns/Ext.appex/embedded.mobileprovision 4331 cb6df84f8d201392
-UpdateTest program, entitlements <?xml version="1.0" encoding="UTF-8"?> <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"> <plist version="1.0"> <dict> 	<key>application-identifier</key> 	<string>ABCDE12345.*</string> 	<key>keychain-access-groups</key> 	<array> 		<string>ABCDE12345.*</string> 	</array> 	<key>get-task-allow</key> 	<true/> 	<key>com.apple.developer.team-identifier</key> 	<string>ABCDE12345</string> </dict> </plist>
+UpdateTest program, entitlements <?xml version="1.0" encoding="UTF-8"?> <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"> <plist version="1.0"> <dict> 	<key>application-identifier</key> 	<string>ABCDE12345.io.github.second-light.UpdateTest</string> 	<key>keychain-access-groups</key> 	<array> 		<string>ABCDE12345.io.github.second-light.UpdateTest</string> 	</array> 	<key>get-task-allow</key> 	<true/> 	<key>com.apple.developer.team-identifier</key> 	<string>ABCDE12345</string> </dict> </plist>
 _CodeSignature/
 _CodeSignature/CodeResources seal
 embedded.mobileprovision 4331 cb6df84f8d201392

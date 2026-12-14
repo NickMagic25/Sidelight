@@ -15,6 +15,7 @@ How each part of Sidelight works: what it does, how to use it, the design behind
 | [trust.md](trust.md) | Getting the "Trust This Computer?" box onto the phone, and what the main page shows until it's answered |
 | [without-the-cable.md](without-the-cable.md) | Using a phone over Wi-Fi, and which pairing file apps get |
 | [apple-tv.md](apple-tv.md) | Pairing with an Apple TV over Wi-Fi, installing there, and renewing its apps |
+| [own-certificate.md](own-certificate.md) | Installing with your own .p12 and profiles instead of an Apple ID |
 | [windows-device-service.md](windows-device-service.md) | Finding phones again when the service restarts, and setting it up without iTunes |
 | [troubleshooting.md](troubleshooting.md) | Problems you may meet, and what to do |
 | [code-signing.md](code-signing.md) | Code signing policy: how the downloads are signed, and by whom |

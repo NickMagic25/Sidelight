@@ -177,8 +177,18 @@ pub(super) fn setting<'a, M: 'a>(
     help: Option<String>,
     control: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
+    setting_with(look, name, help.map(|help| (help, look.dim)), control)
+}
+
+/// A setting's row with its line of help in a colour of its own (amber for a warning).
+pub(super) fn setting_with<'a, M: 'a>(
+    look: Look,
+    name: impl Into<String>,
+    help: Option<(String, Color)>,
+    control: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
     let names = column![words(name, appearance::TEXT, look.text)]
-        .push(help.map(|help| words(help, appearance::TEXT_HELP, look.dim)))
+        .push(help.map(|(help, ink)| words(help, appearance::TEXT_HELP, ink)))
         .spacing(1)
         .width(Fill);
     // At least 40 points tall, as a row with only a switch is.
@@ -324,6 +334,30 @@ pub(super) fn select<M: Clone + 'static>(
         Align::Right,
         MENU_GAP,
         dismiss,
+    )
+}
+
+/// A "…" menu: one choice, then a line, then a removal in red.
+pub(super) fn item_then_remove<M: Clone + 'static>(
+    look: Look,
+    width: f32,
+    (mark, label, message): (Symbol, String, M),
+    (remove, removing): (String, M),
+) -> Element<'static, M> {
+    let item = |mark: Symbol, label: String, ink: Color, message: M| {
+        let inside = row![symbol(mark, 14.0, ink), words(label, appearance::TEXT, ink)]
+            .spacing(8)
+            .align_y(Center);
+        menu_item(look, false, inside, message)
+    };
+    menu(
+        look,
+        width,
+        [
+            item(mark, label, look.text, message),
+            container(line(look)).padding([2, 6]).into(),
+            item(Symbol::Minus, remove, look.red, removing),
+        ],
     )
 }
 

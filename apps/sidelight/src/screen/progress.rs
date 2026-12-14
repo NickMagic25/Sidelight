@@ -36,6 +36,9 @@ pub enum Message {
     Back,
 }
 
+/// A step's place for a note on the finished page in place of how far it has got.
+pub const NOTE: i32 = 101;
+
 #[derive(Debug, Clone, Default)]
 pub struct ProgressScreen {
     pub status: String,
@@ -51,6 +54,8 @@ pub struct ProgressScreen {
     /// Signed here with an Apple ID: only then can a refused signature be Apple's block on that Apple ID.
     pub apple_id_signed: bool,
     names: HashMap<String, String>,
+    /// Lines for the finished page.
+    notes: Vec<String>,
 }
 
 impl ProgressScreen {
@@ -76,6 +81,10 @@ impl ProgressScreen {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Step(why, -1) | Message::Failed(why) => self.fail(&why),
+            Message::Step(note, NOTE) => {
+                self.notes.push(note);
+                Task::none()
+            }
             Message::Step(words, done) => {
                 (self.status, self.progress) = (words, done);
                 if done < 100 {
@@ -144,7 +153,12 @@ impl ProgressScreen {
                     12.5,
                     look.dim
                 ),
-            ],
+            ]
+            .extend(self.notes.iter().map(|note| {
+                let lines = balance(note, NOTE_W, appearance::TEXT_HELP, INTER);
+                let note = centred(lines, appearance::TEXT_HELP, 1.4, look.dim, INTER);
+                container(note).padding(padding::top(10)).into()
+            })),
             (None, false) => self.installing(look, &device),
         };
         column![

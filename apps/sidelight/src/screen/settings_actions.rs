@@ -16,6 +16,7 @@ impl Sidelight {
         let page = |task: Task<Asked>| task.map(Message::Settings);
         match message {
             Asked::ShowLogin => self.open_login(),
+            Asked::Certificates(message) => Task::done(Message::Certificates(message)),
             Asked::SelectAccount(place) => {
                 if let Some(store) = super::as_saved(&mut self.store)
                     && let Some(email) = email_at(store, place)

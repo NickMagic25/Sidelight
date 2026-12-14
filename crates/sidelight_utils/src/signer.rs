@@ -1,6 +1,7 @@
 //! Signing an unpacked app, in three steps: changing it as chosen, registering it and its extensions with Apple
 //! for profiles (Apple ID signing only), and signing every part, deepest first.
 
+use crate::own_certificate::Choice;
 use crate::{
     Bundle, BundleType, Device, Error, PlistInfoTrait, SignerApp, SignerMode, SignerOptions, Tweak,
 };
@@ -26,6 +27,8 @@ pub struct Signer {
     pub provisioning_files: Vec<MobileProvision>,
     /// The app's bundle ID and the keychain groups of its copy already on the device.
     keep_keychain: Option<(String, Vec<String>)>,
+    /// Signing with your own certificate: each app's or add-on's profile, by its bundle ID.
+    own: Vec<(String, MobileProvision)>,
 }
 
 impl Signer {
@@ -35,6 +38,7 @@ impl Signer {
             options,
             provisioning_files: Vec::new(),
             keep_keychain: None,
+            own: Vec::new(),
         }
     }
 
@@ -218,6 +222,38 @@ impl Signer {
         Ok(())
     }
 
+    /// Signing with your own certificate, after `modify_bundle`: the app takes the chosen profile, each add-on the
+    /// most specific one that fits its ID; an add-on with none is taken out of the app. Gives their names.
+    pub fn use_own_profiles(
+        &mut self,
+        bundle: &Bundle,
+        choice: &Choice,
+    ) -> Result<Vec<String>, Error> {
+        let main = bundle.get_bundle_identifier().unwrap_or_default();
+        self.own = vec![(main, choice.profile.clone())];
+        let mut left_out = Vec::new();
+        let addons = entitled_parts(bundle)?
+            .into_iter()
+            .filter(|p| p.bundle_dir() != bundle.bundle_dir());
+        for part in addons.filter(|_| !self.options.embedding.single_profile) {
+            let id = part.get_bundle_identifier().unwrap_or_default();
+            let fits = choice.candidates.iter().filter(|p| p.fits(&id));
+            match fits.max_by_key(|p| (p.specificity(), p.expires())) {
+                Some(profile) => self.own.push((id, profile.clone())),
+                None => {
+                    let folder = part
+                        .bundle_dir()
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned());
+                    left_out.extend(part.get_name().or(folder));
+                    std::fs::remove_dir_all(part.bundle_dir())?;
+                }
+            }
+        }
+        self.provisioning_files = self.own.iter().map(|(_, p)| p.clone()).collect();
+        Ok(left_out)
+    }
+
     /// Signs every part, deepest first, each on its own (its insides are already signed).
     pub async fn sign_bundle(&self, bundle: &Bundle) -> Result<(), Error> {
         if self.options.mode == SignerMode::None {
@@ -242,7 +278,8 @@ impl Signer {
     }
 
     /// Unless ad hoc, an app or extension takes its entitlements from its own profile (or the first, if none
-    /// is its own), fitted to its program; every other part gets none, or the custom ones with `single_profile`.
+    /// is its own; with your own certificate, only with `single_profile`), fitted to its program; every other part
+    /// gets none, or the custom ones with `single_profile`.
     fn sign_part(&self, part: &Bundle, mut settings: SigningSettings<'_>) -> Result<(), Error> {
         if *part.bundle_type() == BundleType::Unknown {
             return Ok(());
@@ -258,9 +295,18 @@ impl Signer {
             .provisioning_files
             .iter()
             .find(|p| id.is_some() && p.bundle_id() == id);
-        let profile = own
-            .or(self.provisioning_files.first())
-            .filter(|_| part.bundle_type().should_have_entitlements());
+        let profile = match self.own.first() {
+            None => own.or(self.provisioning_files.first()),
+            Some((_, main)) => {
+                let mine = self
+                    .own
+                    .iter()
+                    .find(|(own_id, _)| id.as_ref() == Some(own_id));
+                let main = self.options.embedding.single_profile.then_some(main);
+                mine.map(|(_, p)| p).or(main)
+            }
+        };
+        let profile = profile.filter(|_| part.bundle_type().should_have_entitlements());
         if let Some(profile) = profile {
             let mut profile = profile.clone();
             if let (Some(program), Some(id)) = (part.get_executable(), &id) {
@@ -760,6 +806,134 @@ mod tests {
         assert!(
             phone.iter().all(|line| !line.contains("Apple TV")),
             "{phone:?}"
+        );
+    }
+
+    /// Signs the test app with your own profiles: `profiles` (App IDs, the first for the app) all fit the device.
+    /// Gives the add-ons left out, and each part's embedded profile's App ID by folder.
+    fn own(
+        name: &str,
+        profiles: &[&str],
+        single: bool,
+    ) -> (Vec<String>, Vec<(String, Option<String>)>, bool) {
+        let made = |id: &str| {
+            let mut entitlements = plist::Dictionary::new();
+            entitlements.insert(
+                "application-identifier".into(),
+                format!("ABCDE12345.{id}").into(),
+            );
+            let fields = [
+                ("Entitlements", Value::Dictionary(entitlements)),
+                ("UUID", Value::from(id)),
+            ];
+            MobileProvision::load_with_bytes(sidelight_core::test_profile(&fields)).unwrap()
+        };
+        let candidates: Vec<_> = profiles.iter().map(|id| made(id)).collect();
+        let main = candidates[0].clone();
+        let app_id = crate::own_certificate::app_id_for(
+            &main,
+            "io.github.second-light.UpdateTest",
+            "ABCDE12345",
+            None,
+        );
+        let choice = crate::own_certificate::Choice {
+            profile: main,
+            app_id: app_id.unwrap(),
+            fixed_id: false,
+            until: std::time::SystemTime::now(),
+            candidates,
+        };
+        let dir =
+            std::env::temp_dir().join(format!("sidelight-own-sign-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bundle = app(&dir, &[], true);
+        let mut options = SignerOptions {
+            custom_identifier: Some(choice.app_id.clone()),
+            ..Default::default()
+        };
+        options.embedding.single_profile = single;
+        let mut signer = Signer::new(None, options);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(signer.modify_bundle(&bundle, &Some("ABCDE12345".into())))
+            .unwrap();
+        let left = signer.use_own_profiles(&bundle, &choice).unwrap();
+        rt.block_on(signer.sign_bundle(&bundle)).unwrap();
+        let mut embedded = Vec::new();
+        for part in entitled_parts(&bundle).unwrap() {
+            let file = part.bundle_dir().join("embedded.mobileprovision");
+            let id = std::fs::read(&file).ok().map(|b| {
+                MobileProvision::load_with_bytes(b)
+                    .unwrap()
+                    .bundle_id()
+                    .unwrap()
+            });
+            embedded.push((
+                part.bundle_dir()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                id,
+            ));
+        }
+        let ext_kept = bundle.bundle_dir().join("PlugIns/Ext.appex").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        (left, embedded, ext_kept)
+    }
+
+    fn named(pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
+        pairs
+            .iter()
+            .map(|(f, id)| (f.to_string(), Some(id.to_string())))
+            .collect()
+    }
+
+    #[test]
+    fn own_wildcard_signs_every_part() {
+        let (left, embedded, kept) = own("wild", &["*"], false);
+        assert!(left.is_empty());
+        assert!(kept);
+        assert_eq!(
+            embedded,
+            named(&[("Ext.appex", "*"), ("UpdateTest.app", "*")])
+        );
+    }
+
+    #[test]
+    fn own_fixed_profile_leaves_addon_out() {
+        let (left, embedded, kept) = own("fixed", &["com.seller.app"], false);
+        assert_eq!(left, ["Ext"]);
+        assert!(!kept);
+        assert_eq!(embedded, named(&[("UpdateTest.app", "com.seller.app")]));
+    }
+
+    #[test]
+    fn own_addon_profile_used() {
+        let (left, embedded, _) = own("addon", &["com.seller.app", "com.seller.app.ext"], false);
+        assert!(left.is_empty());
+        assert_eq!(
+            embedded,
+            named(&[
+                ("Ext.appex", "com.seller.app.ext"),
+                ("UpdateTest.app", "com.seller.app")
+            ])
+        );
+    }
+
+    #[test]
+    fn own_single_profile_keeps_addons() {
+        let (left, embedded, kept) = own("single", &["com.seller.app"], true);
+        assert!(left.is_empty());
+        assert!(kept);
+        assert_eq!(
+            embedded,
+            named(&[
+                ("Ext.appex", "com.seller.app"),
+                ("UpdateTest.app", "com.seller.app")
+            ])
         );
     }
 

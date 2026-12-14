@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+zeroize = "1.8" # the typed .p12 password wiped from memory
 sidelight_core = { path = "../../crates/sidelight_core", features = ["tweaks"] }
 sidelight_store = { path = "../../crates/sidelight_store" }
 sidelight_utils = { path = "../../crates/sidelight_utils" }
@@ -20,6 +21,7 @@ log.workspace = true
 anyhow = "1.0"
 clap = { version = "4.5", default-features = false, features = ["std", "derive"] }
 dialoguer = "0.12"
+rust-i18n = "4.0" # the app's own words for refusals, in English
 
 [build-dependencies]
 winresource = "0.1"
