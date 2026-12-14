@@ -30,6 +30,7 @@ Big updates in seconds, apps that stay signed even when your phone's not home, a
 |---|---|
 | **Updates in seconds** | Only what changed gets sent. A 7.1 GB game update went across and installed in 2 seconds. |
 | **Refresh from anywhere** | Your apps get renewed while your phone's at work, in a hotel or at a friend's. Tailscale's built in. |
+| **Install from your phone** | Found an app while you're out? Send it from Safari on your iPhone or iPad and your computer at home installs it. |
 | **Sign-in that works** | Verification codes actually turn up, even on accounts that only get them by text. If sign-in breaks, it fixes itself. |
 | **Windows without iTunes** | One Set up button grabs Apple's device service straight from Apple. That's it. |
 | **Apple TV** | Pair over Wi-Fi with the code on your TV, then install apps and keep them renewed. No cable. |
@@ -83,6 +84,23 @@ the whole time.
 > Any Wi-Fi works though, even another phone's hotspot.
 
 → [How it works](../docs/refresh-from-anywhere.md)
+
+### Install from your phone
+
+Found an app you want while you're away from your computer? Switch on Install from your phone and Sidelight puts a
+small page on your own Tailscale network. Open it on your iPhone or iPad (it goes on your Home Screen with Sidelight's
+icon), pick the app from Files, and your computer at home signs it and installs it, onto that phone or another of yours.
+An update to an app Sidelight installed replaces it, so your data stays.
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/phone-install-dark.png">
+  <img src="images/phone-install-light.png" width="860" alt="Sidelight's page on an iPhone and an iPad: choosing an app, then installing it">
+</picture>
+</div>
+
+Only your own devices on your Tailscale account can open the page, and it uses the same set-up as Refresh from
+anywhere, so there's nothing else to install. → [How it works](../docs/install-from-your-phone.md)
 
 ### Auto Refresh you can leave alone
 
@@ -208,8 +226,8 @@ works](../docs/work-folders.md)
 </picture>
 </div>
 
-**Settings** is where your Apple IDs and teams live, along with Launch on Startup, the language, Refresh from anywhere,
-each phone's details and pairing files, and a reset for when sign-in keeps failing. You can also export a P12 of your
+**Settings** is where your Apple IDs and teams live, along with Launch on Startup, the language, Refresh from anywhere and
+installing from your phone, each phone's details and pairing files, and a reset for when sign-in keeps failing. You can also export a P12 of your
 certificate from there for SideStore, AltStore and LiveContainer, and put pairing files on your phone for the apps that
 need them.
 
@@ -274,6 +292,7 @@ on this page was actually measured.
 5. On iOS 16 and later, turn on Developer Mode the first time: Settings, Privacy & Security, Developer Mode.
 
 Want your apps kept signed while your phone's out and about? Open Settings and switch on **Refresh from anywhere**.
+Then switch on **Install from your phone** under it to send apps from your phone too.
 
 Prefer the terminal? Grab `sidelight-cli` from the same release page and run `sidelight-cli --help` to see everything it can do.
 
@@ -321,7 +340,9 @@ week. Those limits are Apple's, not Sidelight's. A paid developer account signs 
 ## Privacy
 
 Sidelight talks to Apple, the anisette server it signs in through, and your own devices. If you switch them on, it also
-talks to your own Tailscale account (Refresh from anywhere) and, on a Mac, Reminders. If you add your own certificate,
+talks to your own Tailscale account (Refresh from anywhere) and, on a Mac, Reminders. Install from your phone's page
+can only be opened by your own devices on your Tailscale account, and nothing is opened on your home network or the
+internet. If you add your own certificate,
 it asks Apple whether it's been revoked, the same question an iPhone asks when an app opens. On Windows it only reaches Apple's
 download servers when you hit Set up. When it starts, and once a day after that, it asks GitHub if there's a newer
 version, without sending anything about you or your devices (Settings, **Check for Updates**, turns this off). No usage

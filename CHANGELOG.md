@@ -4,6 +4,23 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ## [Unreleased]
 
+### Added
+- **Install from your phone.** Send an app from Safari on an iPhone or iPad, wherever you are, and Sidelight on the
+  computer at home signs it and installs it. Switch it on in Settings under Refresh from anywhere and scan the QR
+  code; the page goes on the Home Screen with Sidelight's icon. Only your own devices on your Tailscale account can
+  open it. ([install-from-your-phone.md](docs/install-from-your-phone.md))
+- **Need more help?** in Settings, under Refresh from anywhere and under Install from your phone, opens the set-up
+  steps in a few short lines, with a button to the full guide on GitHub.
+
+### Changed
+- **Auto Refresh on the install page** now starts on for an update of an app already on that device's Auto Refresh
+  list, and off for a new app. Switching it off for an app on the list takes the app off the list once it's
+  installed, with a warning first if it's the device's last one.
+
+### Fixed
+- A refresh from the menu could work on a device at the same time as a background refresh, or as an install from
+  the computer. Now each device does one job at a time.
+
 ## [1.0.1]
 
 ### Fixed
