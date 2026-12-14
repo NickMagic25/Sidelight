@@ -75,19 +75,22 @@ fetch("/test-files").then((r) => r.json()).then((names) => {
 });
 
 // The file goes in slices; a dropped connection asks how much arrived and goes on from there.
+// fetch with the slice read into memory: on an iPad, Safari never finished a slice's answer when it was sent by
+// XMLHttpRequest, or straight from the file.
 const SLICE = 16 * 1024 * 1024;
-function putSlice(id, f, from, onSent) {
-  return new Promise((done) => {
-    const to = Math.min(from + SLICE, f.size);
-    const xhr = new XMLHttpRequest();
-    xhr.upload.onprogress = (e) => onSent(from + e.loaded);
-    xhr.onload = () => { let a = {}; try { a = JSON.parse(xhr.responseText); } catch (_) {} done({ status: xhr.status, a }); };
-    xhr.onerror = xhr.ontimeout = xhr.onabort = () => done({ status: 0, a: {} });
-    xhr.open("PUT", "/upload/" + id);
-    xhr.setRequestHeader("X-Sidelight-Page", "1");
-    xhr.setRequestHeader("Content-Range", "bytes " + from + "-" + (to - 1) + "/" + f.size);
-    xhr.send(f.slice(from, to));
-  });
+async function putSlice(id, f, from, onSent) {
+  const to = Math.min(from + SLICE, f.size);
+  try {
+    const r = await fetch("/upload/" + id, {
+      method: "PUT", body: await f.slice(from, to).arrayBuffer(), signal: AbortSignal.timeout(120000),
+      headers: { "X-Sidelight-Page": "1", "Content-Range": "bytes " + from + "-" + (to - 1) + "/" + f.size },
+    });
+    const a = await r.json(); // an answer that never ends is a dropped connection: asked again below
+    if (r.ok) onSent(to);
+    return { status: r.status, a };
+  } catch (_) {
+    return { status: 0, a: {} };
+  }
 }
 
 $("file").addEventListener("change", async () => {
