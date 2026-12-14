@@ -138,6 +138,12 @@ input:focus-visible + .sw, .cap:focus-visible, .lnk:focus-visible { outline: 2px
   [data-view] .hero img { width: 96px; height: 96px; }
   [data-view] .well { width: 80px; height: 80px; margin-bottom: 8px; }
 }
+/* An iPad mini's Safari with its tab and favourites bars: about 580 points tall */
+@media (min-width: 640px) and (min-height: 560px) and (max-height: 600px) and (orientation: landscape) {
+  .hero, [data-view] .hero { padding: 16px 32px; }
+  [data-view] .hero img { width: 72px; height: 72px; }
+  [data-view] .well { width: 64px; height: 64px; }
+}
 
 /* A question from the install, as an alert */
 .ask { position: fixed; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; padding: 24px;
