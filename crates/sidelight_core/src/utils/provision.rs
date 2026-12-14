@@ -177,17 +177,17 @@ impl MobileProvision {
         binary_path: PathBuf,
         new_application_id: &str,
     ) -> Result<(), Error> {
-        let program = MachO::new(&binary_path)?;
-        let wanted = program
-            .entitlements()
-            .as_ref()
-            .ok_or(Error::ProvisioningEntitlementsUnknown)?;
-        let team = self.team_id().map(str::to_owned);
-
+        // Filled first: a program with no entitlements of its own, or one that can't be read, still needs them.
         for value in self.entitlements.values_mut() {
             fill_wildcards(value, new_application_id);
         }
-        if let Some(Value::Array(groups)) = wanted.get(KEYCHAIN_GROUPS) {
+        let program = MachO::new(&binary_path)?;
+        let team = self.team_id().map(str::to_owned);
+        if let Some(Value::Array(groups)) = program
+            .entitlements()
+            .as_ref()
+            .and_then(|wanted| wanted.get(KEYCHAIN_GROUPS))
+        {
             self.entitlements
                 .insert(KEYCHAIN_GROUPS.to_string(), Value::Array(groups.clone()));
         }

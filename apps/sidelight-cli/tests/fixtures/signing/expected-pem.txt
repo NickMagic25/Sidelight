@@ -64,26 +64,26 @@ file Info.plist size=1265 sha256=eafc1b62e76202e1b7ed8a41dc561c14aceeeb7bad569b9
 file UpdateTest size=78128
 macho UpdateTest slice 0 code sha256=c2397e5677a4434f592fa9c103f8053f8effba1b840680ee83a22a02cfcf51ab
   cd CodeDirectory (0) type=sha256 version=0x20400 flags=CodeSignatureFlags(0x0) ident=io.github.second-light.UpdateTest team=- pages=18 pages_sha256=11c9a6f8d9090d2f2c3653b6d4f79a1f51ab1a101ef32263d5544b290a166f98 page_size=4096 code_limit=70960 exec_seg=Some(0)/Some(32768)/Some(ExecutableSegmentFlags(MAIN_BINARY | ALLOW_UNSIGNED)) runtime=None platform=0
-    sha256 with the seal's slot zeroed=0f191636e1aa251a3b2e1ac59d87590eb6b240678b94090b27d606c356bb6415
+    sha256 with the seal's slot zeroed=ff80facbed53d34c094c5297734f11c585015c4048dc441b1eb544af7684ac9d
     special Info (1) eafc1b62e76202e1b7ed8a41dc561c14aceeeb7bad569b9674831affde06d081
     special RequirementSet (2) 5fd173c2d54b33c8e2c278e3d18d623863efc1676d4bcca79bc2b0656fa535de
     special Resources (3) the hash of _CodeSignature/CodeResources
     special Application (4) 0000000000000000000000000000000000000000000000000000000000000000
-    special Entitlements (5) 0b5f1e287c47d3f66e8040064a0783f884d4aa6775b46919e589cf261c518ed6
+    special Entitlements (5) 48783aa28d25dac18725d7cd0c1af8eb267880f66b0981bad40464d8a15600ae
     special Rep Specific (6) 0000000000000000000000000000000000000000000000000000000000000000
-    special DER Entitlements (7) 8802e77f1cd735d122845c9052486af4e9c82789f3089f568b5e428050f761ad
+    special DER Entitlements (7) 3da3b100c36abf264f979836eeb874452ab84c5345dca0f2ceeaba87b6fd4764
   requirements sha256=5fd173c2d54b33c8e2c278e3d18d623863efc1676d4bcca79bc2b0656fa535de
-  entitlements sha256=0b5f1e287c47d3f66e8040064a0783f884d4aa6775b46919e589cf261c518ed6
-  entitlements-der sha256=8802e77f1cd735d122845c9052486af4e9c82789f3089f568b5e428050f761ad
+  entitlements sha256=48783aa28d25dac18725d7cd0c1af8eb267880f66b0981bad40464d8a15600ae
+  entitlements-der sha256=3da3b100c36abf264f979836eeb874452ab84c5345dca0f2ceeaba87b6fd4764
   | <?xml version="1.0" encoding="UTF-8"?>
   | <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
   | <plist version="1.0">
   | <dict>
   | 	<key>application-identifier</key>
-  | 	<string>ABCDE12345.*</string>
+  | 	<string>ABCDE12345.io.github.second-light.UpdateTest</string>
   | 	<key>keychain-access-groups</key>
   | 	<array>
-  | 		<string>ABCDE12345.*</string>
+  | 		<string>ABCDE12345.io.github.second-light.UpdateTest</string>
   | 	</array>
   | 	<key>get-task-allow</key>
   | 	<true/>

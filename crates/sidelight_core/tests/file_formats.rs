@@ -573,6 +573,39 @@ fn merged_entitlements() {
 }
 
 #[test]
+fn wildcards_filled_for_a_program_without_entitlements() {
+    let body = "<key>application-identifier</key><string>TEAMID1234.*</string>\
+        <key>keychain-access-groups</key><array><string>TEAMID1234.*</string><string>com.apple.token</string></array>";
+    let mut prov = team_profile(Some("TEAMID1234"), body);
+    prov.merge_entitlements(signed(None), "com.example.app")
+        .unwrap();
+    let ents = prov.entitlements();
+    assert_eq!(
+        ents.get("application-identifier")
+            .and_then(|v| v.as_string()),
+        Some("TEAMID1234.com.example.app")
+    );
+    let groups: Vec<_> = ents
+        .get("keychain-access-groups")
+        .and_then(|v| v.as_array())
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_string())
+        .collect();
+    assert_eq!(groups, ["TEAMID1234.com.example.app"]);
+
+    let mut unreadable = team_profile(Some("TEAMID1234"), body);
+    let _ = unreadable.merge_entitlements("/no/such/program".into(), "com.example.app");
+    assert_eq!(
+        unreadable
+            .entitlements()
+            .get("application-identifier")
+            .and_then(|v| v.as_string()),
+        Some("TEAMID1234.com.example.app")
+    );
+}
+
+#[test]
 fn kept_keychain_groups() {
     let mut out = String::new();
     let cases: [(Option<&str>, &str, &[&str]); 7] = [

@@ -557,10 +557,10 @@ out| <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/
 out| <plist version="1.0">
 out| <dict>
 out| 	<key>application-identifier</key>
-out| 	<string>ABCDE12345.*</string>
+out| 	<string>ABCDE12345.io.github.second-light.UpdateTest</string>
 out| 	<key>keychain-access-groups</key>
 out| 	<array>
-out| 		<string>ABCDE12345.*</string>
+out| 		<string>ABCDE12345.io.github.second-light.UpdateTest</string>
 out| 	</array>
 out| 	<key>get-task-allow</key>
 out| 	<true/>
