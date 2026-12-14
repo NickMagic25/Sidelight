@@ -72,6 +72,10 @@ input:focus-visible + .sw, .cap:focus-visible, .lnk:focus-visible { outline: 2px
 .acts { display: flex; flex-direction: column; gap: 16px; }
 .lnk { text-align: center; color: var(--acc); font-size: 17px; padding: 2px 0 4px; background: none; border: 0;
   cursor: pointer; }
+/* Help: the GitHub guide, small under the buttons */
+.help { align-self: center; color: var(--acc); font-size: 15px; text-decoration: none; padding: 0 12px 2px;
+  margin-top: -6px; }
+.help:active { opacity: .6; } .help:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
 
 /* The app (or what to do) in one card: centred, or a row beside its picture while sending and when ready */
 .hero { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 30px 24px 26px; gap: 6px; }
@@ -130,6 +134,7 @@ input:focus-visible + .sw, .cap:focus-visible, .lnk:focus-visible { outline: 2px
   .pr > div:first-child { display: contents; }
   #rows { grid-area: 1 / 1; } #foot { grid-area: 2 / 1; } .pr .grow { display: none; }
   .acts { grid-area: 1 / 2; align-self: end; }
+  .help { grid-area: 2 / 2; justify-self: center; align-self: start; padding-top: 7px; margin: 0; }
   .note { grid-area: 3 / 1 / auto / -1; padding-top: 12px; }
 }
 /* sideways under Safari's toolbars on a small iPad: a smaller picture, so the whole page fits without scrolling */
@@ -212,6 +217,8 @@ input:focus-visible + .sw, .cap:focus-visible, .lnk:focus-visible { outline: 2px
         <button class="cap s" id="cancel" data-in="sending" data-w="cancel"></button>
         <button class="cap s" id="done" data-in="installing ended" data-w="phone_page_done"></button>
       </div>
+      <a class="help" href="https://github.com/second-light/Sidelight/blob/main/docs/install-from-your-phone.md"
+        target="_blank" rel="noopener" data-w="phone_page_help"></a>
     </section>
   </div>
   <div class="card tests" id="tests" hidden></div>
@@ -232,7 +239,7 @@ let W = {};
 // The iPad's Safari says it's a Mac; touch tells them apart.
 const ipad = /iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 let device = "";
-const say = (key, vars = {}) => (W[key] || "").replace(/%\{(\w+)\}/g, (_, k) => vars[k] ?? "");
+const say = (key, vars = {}) => (W[key] || "").replace(/%\{(\w+)\}/g, (_, k) => ({ device, ...vars })[k] ?? "");
 const post = (path, body) => fetch(path, { method: "POST", headers: H, body: JSON.stringify(body) });
 const json = (r) => r.json();
 // Every question to the computer gives up after 15 seconds: a computer asleep or off the network otherwise leaves

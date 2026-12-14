@@ -9,6 +9,7 @@ use iced::{Alignment, Color, Element, Fill, Task, padding};
 use rust_i18n::t;
 use sidelight_store::{AccountStore, RefreshDevice};
 
+use super::guide::Guide;
 use super::parts;
 use super::settings::Message;
 use crate::appearance::{self, INTER_MEDIUM, Look, Symbol, style, switch, tick};
@@ -91,7 +92,12 @@ impl RemoteSection {
     /// the left and the devices on the right, and the reminders tick box.
     pub fn view<'a>(&'a self, look: Look, store: &'a AccountStore) -> Element<'a, Message> {
         let on = store.remote_refresh();
-        let help = container(parts::note(look, t!("remote_help"))).padding([10, 12]);
+        let help = column![
+            parts::note(look, t!("remote_help")),
+            more_help(look, Guide::Remote)
+        ]
+        .spacing(8);
+        let help = container(help).padding([10, 12]);
         let mut body = column![help];
         if on {
             let now = Utc::now();
@@ -169,7 +175,7 @@ impl RemoteSection {
         ]
         .spacing(12)
         .align_y(Alignment::Center);
-        let mut items = column![heading].spacing(10);
+        let mut items = column![heading, more_help(look, Guide::Phone)].spacing(10);
         let running = status.is_some_and(|s| s.state == BackendState::Running);
         match (&self.page_qr, on && running) {
             (_, false) if !on => {}
@@ -778,6 +784,16 @@ pub fn qr_pixels(data: &str, scale: u32, dark: [u8; 4], light: [u8; 4]) -> Optio
         }
     }
     Some((side, pixels))
+}
+
+/// Need more help? under a setting's line: opens its short steps.
+fn more_help(look: Look, guide: Guide) -> Element<'static, Message> {
+    parts::small(
+        look,
+        t!("guide_more_help").into(),
+        None,
+        Some(Message::Guide(Some(guide))),
+    )
 }
 
 #[cfg(test)]

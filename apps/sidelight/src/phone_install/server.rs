@@ -436,6 +436,7 @@ const PAGE_WORDS: &[&str] = &[
     "phone_page_yes",
     "phone_page_no",
     "phone_page_no_answer",
+    "phone_page_help",
     "phone_page_install_lost",
     "install",
     "cancel",

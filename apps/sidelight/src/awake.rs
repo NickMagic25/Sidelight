@@ -170,6 +170,7 @@ impl Lingering {
         }
     }
 
+    #[cfg(test)]
     pub fn held(&self) -> bool {
         self.until.lock().unwrap().is_some()
     }

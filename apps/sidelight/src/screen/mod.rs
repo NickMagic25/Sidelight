@@ -25,6 +25,7 @@ pub(crate) mod certificates;
 mod code_entry;
 mod device_service;
 pub(crate) mod general;
+mod guide;
 mod install_flow;
 mod kept_apps;
 mod package;
@@ -1046,7 +1047,12 @@ impl Sidelight {
             (None, None, Some(offer)) if !installing => {
                 stack![base, offer.view(self.look()).map(Message::Update)].into()
             }
-            _ => base,
+            _ => match &self.screen {
+                Screen::Settings(page) if let Some(guide) = page.guide => {
+                    stack![base, guide::view(self.look(), guide).map(Message::Settings)].into()
+                }
+                _ => base,
+            },
         }
     }
 

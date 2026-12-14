@@ -2,6 +2,7 @@
 //! Troubleshooting, in one page that scrolls.
 use std::collections::{BTreeMap, HashMap};
 
+use super::guide::Guide;
 use super::parts::{
     group, headed, in_group, item_then_remove, line, menu, menu_row, page_list, select, setting,
     small, words,
@@ -85,6 +86,9 @@ pub enum Message {
     TypedName(String, String),
     ToggleRemindOnPhone(bool),
     TogglePhoneInstall(bool),
+    /// Need more help?: its box, or none to close it.
+    Guide(Option<Guide>),
+    OpenGuide(Guide),
 }
 
 /// The Apple ID at `index` in Settings' list, which runs by email from A to Z.
@@ -105,6 +109,7 @@ pub struct SettingsScreen {
     pub auto_start: bool,
     pub remote: RemoteSection,
     pub device: UtilitiesScreen,
+    pub guide: Option<Guide>,
 }
 
 impl SettingsScreen {
@@ -118,6 +123,7 @@ impl SettingsScreen {
             auto_start,
             remote: RemoteSection::default(),
             device: UtilitiesScreen::new(device),
+            guide: None,
         }
     }
 
@@ -216,6 +222,17 @@ impl SettingsScreen {
                         "Refresh from anywhere: couldn't open the browser for the Tailscale sign-in"
                     );
                 }
+                Task::none()
+            }
+            Message::Guide(guide) => {
+                self.guide = guide;
+                Task::none()
+            }
+            Message::OpenGuide(guide) => {
+                if let Err(e) = open::that(guide.page()) {
+                    log::warn!("Couldn't open the guide in the browser: {e}");
+                }
+                self.guide = None;
                 Task::none()
             }
             Message::CopyLoginLink => match self.remote.login_link() {
