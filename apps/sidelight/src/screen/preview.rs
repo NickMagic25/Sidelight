@@ -351,7 +351,7 @@ impl Sidelight {
                                         y: Some(y),
                                     },
                                 ))
-                                // `remote` or `phone`: its Need more help? box open.
+                                // `remote` or `phone`: its Show me how box open.
                                 .chain(match std::env::var("SIDELIGHT_PREVIEW_GUIDE").as_deref() {
                                     Ok("remote") => settings(settings::Message::Guide(Some(
                                         super::guide::Guide::Remote,

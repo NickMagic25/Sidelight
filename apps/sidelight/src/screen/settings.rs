@@ -86,7 +86,7 @@ pub enum Message {
     TypedName(String, String),
     ToggleRemindOnPhone(bool),
     TogglePhoneInstall(bool),
-    /// Need more help?: its box, or none to close it.
+    /// Show me how: its box, or none to close it.
     Guide(Option<Guide>),
     OpenGuide(Guide),
 }
