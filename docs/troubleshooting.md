@@ -79,6 +79,9 @@ The line under it says why:
 - What to do: try another cable, ideally Apple's, plugged straight into the computer rather than through a hub.
 
 ### The phone shows on the cable but never over Wi-Fi
+- **Windows, Sidelight 1.0.0:** right now a phone never shows over Wi-Fi on Windows, even with everything below set up.
+  This is a known issue and a fix is on the way. Use the cable for now.
+  [More info](https://github.com/second-light/sidelight/issues/11)
 - Cause: Apple's device service lists a phone over Wi-Fi only when Wi-Fi syncing is on for it and it is on the same
   network as the computer.
 - What to do: plug it in by cable once and let it trust the computer: Sidelight then switches the setting on (Finder's
