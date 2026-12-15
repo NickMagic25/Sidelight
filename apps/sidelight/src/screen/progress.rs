@@ -290,6 +290,7 @@ mod tests {
             is_mac,
             tablet: true,
             apple_tv: false,
+            wifi_pairing: None,
         };
         screen.device = Some(device("", false));
         assert_eq!(screen.device_name(), "iPad");

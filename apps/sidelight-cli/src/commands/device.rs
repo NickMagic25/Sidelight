@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anyhow::{Result, anyhow};
 use clap::Args;
 use dialoguer::Select;
-use idevice::{IdeviceService, installation_proxy::InstallationProxyClient, usbmuxd::UsbmuxdAddr};
+use idevice::usbmuxd::UsbmuxdAddr;
 use sidelight_utils::{Device, Package, apple_tv, get_device_for_id};
 
 #[derive(Args)]
@@ -98,8 +98,8 @@ fn unpacked(path: PathBuf) -> Result<(Option<Package>, PathBuf)> {
     Ok((Some(package), app))
 }
 
-/// The device Apple's device service knows by `number` (or the paired Apple TV with that UDID), or else one picked
-/// from those connected and the paired Apple TVs on this network.
+/// The device known by `number` to Apple's device service (or the paired Apple TV with that UDID, or on Windows a phone
+/// on this Wi-Fi), or else one picked from those connected, paired Apple TVs and, on Windows, phones on this Wi-Fi.
 pub async fn pick_device(number: Option<String>) -> Result<Device> {
     let dir = super::data_folder();
     let tvs = apple_tv::paired(&dir);
@@ -108,7 +108,14 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
             log::info!("Reaching {} over the network...", tv.name);
             return Ok(apple_tv::reach(&dir, tv).await?);
         }
-        return Ok(get_device_for_id(&number).await?);
+        let found = get_device_for_id(&number).await;
+        #[cfg(windows)]
+        if found.is_err()
+            && let Some(phone) = sidelight_utils::wifi::on_wifi_named(&number).await
+        {
+            return Ok(phone);
+        }
+        return Ok(found?);
     }
     let here = match tvs.is_empty() {
         true => Vec::new(),
@@ -123,13 +130,15 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
         .connect(0)
         .await?;
     let mut connected = usbmuxd.get_devices().await?;
-    connected.retain(|dev| !sidelight_utils::waiting_to_pair(dev));
-    if connected.is_empty() && tvs.is_empty() {
+    connected.retain(|dev| !sidelight_utils::left_out(dev));
+    let mut devices = futures::future::join_all(connected.into_iter().map(Device::new)).await;
+    #[cfg(windows)]
+    devices.extend(sidelight_utils::wifi::on_wifi_now().await);
+    if devices.is_empty() && tvs.is_empty() {
         return Err(anyhow!(
             "No devices connected. Please connect a device or give its number with --udid"
         ));
     }
-    let mut devices = futures::future::join_all(connected.into_iter().map(Device::new)).await;
     devices.extend(tvs.iter().map(apple_tv::PairedTv::device));
     let names: Vec<_> = devices.iter().map(Device::to_string).collect();
     let select = Select::new().with_prompt("Select a device to register and install to");
@@ -142,15 +151,9 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
 
 /// An app the user installed on `device`, picked by its bundle ID.
 async fn pick_app(device: &Device) -> Result<String> {
-    let usbmuxd = device
-        .usbmuxd_device
-        .as_ref()
-        .ok_or_else(|| anyhow!("Device is not connected via USB"))?;
-    let provider = usbmuxd.to_provider(
-        UsbmuxdAddr::from_env_var().unwrap_or_default(),
-        "App Installation",
-    );
-    let mut installer = InstallationProxyClient::connect(&provider)
+    let mut installer = device
+        .link("App Installation")?
+        .installation_proxy()
         .await
         .map_err(|e| anyhow!("Failed to create installation proxy client: {e}"))?;
     let apps = installer.get_apps(Some("User"), None).await;

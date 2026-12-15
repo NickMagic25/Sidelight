@@ -4,6 +4,25 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ## [Unreleased]
 
+## [1.0.1]
+
+### Fixed
+- **Phones show over Wi-Fi on Windows.** In 1.0.0 a phone never showed over Wi-Fi on Windows: Apple's device service
+  there finds phones on Wi-Fi only through Bonjour, which Set up doesn't install, and which Windows' firewall often
+  lets listen only on Public networks; even then, the service never took back a phone that had left the Wi-Fi once.
+  Sidelight now finds phones on Wi-Fi itself on Windows, with no Bonjour and no firewall change, on Private and Public
+  networks alike: a phone that trusts the computer shows within seconds of joining the same Wi-Fi, and goes from the
+  list within seconds of leaving it (half a minute if it was asleep when it left). Installs, Auto Refresh, Install
+  Pairing and setting up refresh from anywhere all work over Wi-Fi. ([without-the-cable.md](docs/without-the-cable.md))
+- **A phone on Wi-Fi stays awake while Sidelight works on it, on Windows.** Locked and left alone, a phone on Wi-Fi
+  dozes and closes every connection as it falls asleep, so an install or Auto Refresh over Wi-Fi could stop part way.
+  Sidelight now keeps it awake as Apple's own sync does, for as long as it works on it, and waits up to 10 minutes for
+  a dozing phone to wake; sidelight-cli waits likewise for a phone named by its UDID or number.
+  ([without-the-cable.md](docs/without-the-cable.md))
+- **A phone picked up as it dozes off leaves the list within seconds, on Windows.** One picked up just as it said it
+  was going to sleep still counted as asleep, so with its Wi-Fi turned off it took half a minute to leave the list.
+  ([without-the-cable.md](docs/without-the-cable.md))
+
 ## [1.0.0]
 
 The first release of Sidelight. The lists below describe changes since Impactor 2.7.3, the version Sidelight was forked

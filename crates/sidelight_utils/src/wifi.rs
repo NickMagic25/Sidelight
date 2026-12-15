@@ -1,27 +1,88 @@
 //! The phone's own "find me over Wi-Fi" setting: Finder's "Show this iPhone when on Wi-Fi", iTunes' Wi-Fi sync. While
 //! it's on, every computer the phone trusts finds it on the same Wi-Fi (the device menu's Wi-Fi entry).
+//!
+//! On Windows Sidelight finds phones on Wi-Fi itself (`follow`), as Apple's service loses them (without-the-cable.md).
+
+use std::fmt;
+use std::sync::Arc;
 
 use idevice::lockdown::LockdownClient;
-use idevice::usbmuxd::UsbmuxdAddr;
+use idevice::pairing_file::PairingFile;
 use idevice::{IdeviceError, IdeviceService};
 use plist::Value;
 
-use crate::device::INSTALLATION_LABEL;
+use crate::device::{INSTALLATION_LABEL, NOT_CONNECTED};
 use crate::{Device, Error};
+
+#[cfg(windows)]
+mod arp;
+#[cfg(windows)]
+mod ask;
+#[cfg(windows)]
+mod awake;
+#[cfg(windows)]
+mod follow;
+#[cfg(windows)]
+mod reach;
+
+#[cfg(windows)]
+pub use follow::{WifiEvent, follow_wifi_phones, on_wifi_named, on_wifi_now};
+#[cfg(windows)]
+pub(crate) use reach::OnWifi;
 
 const DOMAIN: &str = "com.apple.mobile.wireless_lockdown";
 const KEY: &str = "EnableWifiConnections";
 
+/// This computer's pairing with a phone Sidelight found on Wi-Fi itself. Never printed: it holds the private key.
+#[derive(Clone)]
+pub struct KeptPairing {
+    pub pairing: Arc<PairingFile>,
+    /// The phone's heartbeat, answered while any copy is kept.
+    #[cfg(windows)]
+    _beating: Option<Arc<reach::Beating>>,
+    /// What keeps it awake while Sidelight works on it.
+    #[cfg(windows)]
+    keeper: Arc<awake::Keeper>,
+}
+
+/// Keeps a phone awake until dropped (`Device::kept_awake`).
+#[must_use = "the phone is kept awake only while this is kept"]
+#[derive(Default)]
+pub struct KeptAwake {
+    #[cfg(windows)]
+    _awake: Option<Arc<awake::Awake>>,
+}
+
+impl fmt::Debug for KeptPairing {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("KeptPairing")
+    }
+}
+
 impl Device {
+    /// Keeps the phone awake while Sidelight works on it, if Sidelight found it on Wi-Fi itself (locked, it dozes and
+    /// drops every connection), waiting up to 10 minutes for it to wake.
+    pub async fn kept_awake(&self) -> Result<KeptAwake, Error> {
+        #[cfg(windows)]
+        if let (Some(kept), Some(device)) = (&self.wifi_pairing, &self.usbmuxd_device)
+            && let idevice::usbmuxd::Connection::Network(address) = device.connection_type
+        {
+            let way = OnWifi::new(address, kept.pairing.clone(), INSTALLATION_LABEL);
+            let awake = kept
+                .keeper
+                .hold(self.device_id, way, awake::PACE, awake::WAKE_WAIT);
+            return Ok(KeptAwake {
+                _awake: Some(awake.await?),
+            });
+        }
+        Ok(KeptAwake::default())
+    }
+
     /// Switches the setting on if it's off, with this computer's pairing; true if it had to.
     pub async fn show_on_wifi(&self) -> Result<bool, Error> {
-        let Some(device) = &self.usbmuxd_device else {
-            return Err(Error::Other("Device is not connected".into()));
-        };
-        let addr = UsbmuxdAddr::from_env_var().unwrap_or_default();
-        let record = addr.connect(0).await?.get_pair_record(&self.udid).await?;
-        let mut lockdown =
-            LockdownClient::connect(&device.to_provider(addr, INSTALLATION_LABEL)).await?;
+        let provider = self.lockdown(INSTALLATION_LABEL, NOT_CONNECTED)?;
+        let record = self.pair_record().await?;
+        let mut lockdown = LockdownClient::connect(&*provider).await?;
         lockdown.start_session(&record).await?;
         if is_on(lockdown.get_value(Some(KEY), Some(DOMAIN)).await)? {
             return Ok(false);

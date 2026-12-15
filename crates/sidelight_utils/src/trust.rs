@@ -177,6 +177,7 @@ mod tests {
             is_mac: false,
             tablet: false,
             apple_tv: false,
+            wifi_pairing: None,
         }
     }
 

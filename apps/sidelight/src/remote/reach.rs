@@ -110,6 +110,7 @@ async fn reach_inner(device: &RefreshDevice) -> Result<(Device, RemoteLink, bool
                 is_mac: false,
                 tablet: false,
                 apple_tv: false,
+                wifi_pairing: None,
             };
             Ok((phone, link, direct))
         }

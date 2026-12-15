@@ -180,6 +180,7 @@ mod tests {
             is_mac,
             tablet: false,
             apple_tv: false,
+            wifi_pairing: None,
         }
     }
 

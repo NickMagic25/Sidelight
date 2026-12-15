@@ -66,6 +66,30 @@ pub(crate) fn devices() -> Subscription<Message> {
     })
 }
 
+/// Phones paired with this computer on the same Wi-Fi, found by Sidelight itself on Windows (`sidelight_utils::wifi`);
+/// elsewhere Apple's device service lists them.
+pub(crate) fn wifi_phones() -> Subscription<Message> {
+    #[cfg(windows)]
+    return Subscription::run(|| {
+        use sidelight_utils::wifi::WifiEvent;
+        let (send, received) = unbounded();
+        let _ = background::run(Threads::One, move || async move {
+            sidelight_utils::wifi::follow_wifi_phones(|event| {
+                let message = match event {
+                    WifiEvent::Found(phone) => Message::DeviceConnected(phone),
+                    WifiEvent::Gone(number) => Message::DeviceDisconnected(number),
+                };
+                // Followed for as long as the window listens.
+                std::future::ready(send.unbounded_send(message).is_ok())
+            })
+            .await;
+        });
+        received
+    });
+    #[cfg(not(windows))]
+    Subscription::none()
+}
+
 /// How often the paired Apple TVs are looked for on the network.
 const TV_LOOK: Duration = Duration::from_secs(15);
 /// Looks in a row a listed Apple TV may miss (an answer can come late) before it leaves the list.

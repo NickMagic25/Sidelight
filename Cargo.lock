@@ -7140,7 +7140,7 @@ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "sidelight"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "auto-launcher",
  "block2 0.6.2",
@@ -7190,7 +7190,7 @@ dependencies = [
 
 [[package]]
 name = "sidelight-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "apple-codesign",
@@ -7221,7 +7221,7 @@ dependencies = [
 
 [[package]]
 name = "sidelight_core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aes 0.9.0",
  "aes-gcm",
@@ -7257,11 +7257,11 @@ dependencies = [
 
 [[package]]
 name = "sidelight_gestalt"
-version = "1.0.0"
+version = "1.0.1"
 
 [[package]]
 name = "sidelight_store"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "serde",
@@ -7272,7 +7272,7 @@ dependencies = [
 
 [[package]]
 name = "sidelight_utils"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "decompress",
  "env_logger",
@@ -7282,21 +7282,26 @@ dependencies = [
  "goblin",
  "hex",
  "idevice",
+ "if-addrs",
  "image",
  "log",
  "mdns-sd",
  "pem",
  "plist",
+ "rcgen",
  "regex",
  "reqwest 0.13.3",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.0",
  "sidelight_core",
  "sidelight_store",
+ "socket2",
  "tar",
  "thiserror 2.0.18",
  "tokio",
+ "tokio-rustls",
  "uuid",
  "windows-registry 0.5.3",
  "windows-sys 0.59.0",

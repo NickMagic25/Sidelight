@@ -759,8 +759,9 @@ impl Sidelight {
     fn connected(&mut self, device: Device) -> Task<Message> {
         // u32::MAX is this Mac's own number.
         let phone = device.device_id != u32::MAX;
-        // An Apple TV is found on the network, so it says nothing about the device service.
-        if phone && !device.apple_tv {
+        // An Apple TV, or a phone Sidelight found on Wi-Fi itself, is found on the network, so it says nothing about
+        // the device service.
+        if phone && !device.apple_tv && device.wifi_pairing.is_none() {
             self.device_service = device_service::after_phone(self.device_service.take());
         }
         let mut watch = Task::none();
@@ -897,7 +898,11 @@ impl Sidelight {
         // A preview shows only its fake devices.
         let devices = match preview::board() {
             Some(_) => Subscription::none(),
-            None => Subscription::batch([subscriptions::devices(), subscriptions::apple_tvs()]),
+            None => Subscription::batch([
+                subscriptions::devices(),
+                subscriptions::wifi_phones(),
+                subscriptions::apple_tvs(),
+            ]),
         };
         let dropped_files = match (&self.add_certificate, &self.screen) {
             (Some(_), _) => subscriptions::dropped_into_box(),

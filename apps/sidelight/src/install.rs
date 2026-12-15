@@ -70,6 +70,11 @@ pub(crate) async fn run_installation(
         _ => device.cloned(),
     };
     let device = reached.as_ref();
+    // A phone on Wi-Fi is kept awake to the end: locked there, it dozes, closing every connection.
+    let _awake = match device {
+        Some(device) => Some(device.kept_awake().await.map_err(|e| e.to_string())?),
+        None => None,
+    };
 
     let account = match sign_with {
         Some(SignWith::AppleId(account)) => Some(account),

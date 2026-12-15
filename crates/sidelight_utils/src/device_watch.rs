@@ -98,7 +98,7 @@ where
             return End::Stop;
         }
     }
-    for dev in devices.into_iter().filter(|dev| !waiting_to_pair(dev)) {
+    for dev in devices.into_iter().filter(|dev| !left_out(dev)) {
         if listed.insert(dev.device_id) && !report(attached(dev)).await {
             return End::Stop;
         }
@@ -107,7 +107,7 @@ where
         let event = match event {
             // The service also announces, to a new listener, the phones it just listed.
             Ok(UsbmuxdListenEvent::Connected(dev))
-                if !waiting_to_pair(&dev) && listed.insert(dev.device_id) =>
+                if !left_out(&dev) && listed.insert(dev.device_id) =>
             {
                 attached(dev)
             }
@@ -153,10 +153,11 @@ pub fn on_cable(device: &Device) -> bool {
     )
 }
 
-/// A device on its pairing page (an Apple TV's Remote App and Devices): Apple's service lists it under a number made
-/// from its network address, not a UDID, and nothing installs through it.
-pub fn waiting_to_pair(dev: &UsbmuxdDevice) -> bool {
+/// Whether a device the service lists is left out: an Apple TV on its pairing page (listed under its address, not a
+/// UDID), and on Windows a phone over Wi-Fi, which Sidelight finds itself (`wifi`).
+pub fn left_out(dev: &UsbmuxdDevice) -> bool {
     dev.udid.contains(':')
+        || (cfg!(windows) && matches!(dev.connection_type, Connection::Network(_)))
 }
 
 fn attached(dev: UsbmuxdDevice) -> DeviceEvent {
@@ -485,18 +486,31 @@ mod tests {
                 udid: "PHONE-A".into(),
                 device_id: 1,
             };
-            let (name, _) = tokio::time::timeout(
+            let named = tokio::time::timeout(
                 WAIT,
                 crate::device::name_of(
-                    &dev,
-                    UsbmuxdAddr::TcpSocket(at),
+                    &dev.to_provider(UsbmuxdAddr::TcpSocket(at), "test"),
                     Duration::from_millis(300),
+                    None,
                 ),
             )
             .await
             .expect("timed out waiting for the name");
-            assert_eq!(name, "");
+            assert_eq!(named, None);
         });
+    }
+
+    /// Windows: phones on Wi-Fi are left to Sidelight's own finder.
+    #[test]
+    fn on_windows_the_services_wifi_entries_are_left_out() {
+        let over = |connection_type| UsbmuxdDevice {
+            connection_type,
+            udid: "00008110-000000000000000A".into(),
+            device_id: 1,
+        };
+        assert!(!left_out(&over(Connection::Usb)));
+        let wifi = over(Connection::Network([192, 168, 1, 9].into()));
+        assert_eq!(left_out(&wifi), cfg!(windows));
     }
 
     fn phone(id: u32, udid: &str, cable: bool) -> Device {
@@ -518,6 +532,7 @@ mod tests {
             is_mac: false,
             tablet: false,
             apple_tv: false,
+            wifi_pairing: None,
         }
     }
 
@@ -531,6 +546,7 @@ mod tests {
             is_mac: true,
             tablet: false,
             apple_tv: false,
+            wifi_pairing: None,
         }
     }
 

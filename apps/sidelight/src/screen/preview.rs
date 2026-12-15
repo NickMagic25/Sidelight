@@ -101,6 +101,7 @@ fn device(name: &str, udid: &str, id: u32, connection: Connection, tablet: bool)
         is_mac: false,
         tablet,
         apple_tv: false,
+        wifi_pairing: None,
     }
 }
 

@@ -75,6 +75,10 @@ On Windows the service comes in two forms:
   running after iTunes is closed, for how long isn't known, but after a restart of the PC there is no service until
   iTunes is opened again.
 
+Either way, Sidelight uses the service for phones on the cable only. The service finds phones over Wi-Fi only through
+Bonjour, and loses them once they leave, so Sidelight leaves its Wi-Fi entries out and finds phones on Wi-Fi itself
+([without-the-cable.md](without-the-cable.md#finding-phones-on-wi-fi-on-windows)).
+
 Windows Update can install Apple's USB driver automatically ("Apple, Inc. USBDevice Driver Update"), but that is only a
 driver, not the service. Unless it detects Apple's service (the service's registry key, or a named event the service
 creates), it also sets the phone up without the interface sideloaders use to talk to it. With the driver alone, no

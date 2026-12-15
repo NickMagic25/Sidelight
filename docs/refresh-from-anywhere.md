@@ -86,7 +86,7 @@ For an app that is due, the checker tries the cable, then the same Wi-Fi, as Aut
 
 ### Why the usual Wi-Fi route can't be stretched
 
-Auto Refresh's Wi-Fi route goes through usbmuxd, Apple's device service on the computer. usbmuxd finds phones with Bonjour, which works only on the local network and doesn't cross Tailscale, and talks to the phone's lockdownd on port 62078. Through Tailscale, lockdownd accepts a connection and closes it at once.
+Auto Refresh's Wi-Fi route goes through usbmuxd, Apple's device service on the computer (on Windows, Sidelight's own finder, which works the same way: [without-the-cable.md](without-the-cable.md#finding-phones-on-wi-fi-on-windows)). Phones are found with Bonjour, which works only on the local network and doesn't cross Tailscale, and reached at the phone's lockdownd on port 62078. Through Tailscale, lockdownd accepts a connection and closes it at once.
 
 iOS 17 and later have a second way in, meant for network use: the RemotePairing service, usually on port 49152. It works through Tailscale, and with a saved pairing it opens Apple's encrypted tunnel to the phone's services. Inside it are the three a renewal needs: misagent (profiles), installation_proxy (installs) and AFC (files). The service refuses new pairings from the network (it offers neither pair setup nor PIN-less pairing), so the pairing is made once while the phone is plugged in or on the same Wi-Fi.
 

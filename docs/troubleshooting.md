@@ -79,16 +79,15 @@ The line under it says why:
 - What to do: try another cable, ideally Apple's, plugged straight into the computer rather than through a hub.
 
 ### The phone shows on the cable but never over Wi-Fi
-- **Windows, Sidelight 1.0.0:** right now a phone never shows over Wi-Fi on Windows, even with everything below set up.
-  This is a known issue and a fix is on the way. Use the cable for now.
-  [More info](https://github.com/second-light/sidelight/issues/11)
-- Cause: Apple's device service lists a phone over Wi-Fi only when Wi-Fi syncing is on for it and it is on the same
-  network as the computer.
+- Cause: a phone is listed over Wi-Fi only when Wi-Fi syncing is on for it, it trusts this computer (it was plugged in
+  here once and Trust tapped), and it is on the same network as the computer. On the Mac, Apple's device service finds
+  it; on Windows, Sidelight finds it itself, with no Bonjour and no firewall change.
 - What to do: plug it in by cable once and let it trust the computer: Sidelight then switches the setting on (Finder's
   "Show this iPhone when on Wi-Fi", iTunes' "Sync with this iPhone over Wi-Fi"), and Settings' This device says
   "Ready without the cable". The phone keeps the setting. Then check both are on the same Wi-Fi. In the device menu, a
   phone on Wi-Fi is marked Wi-Fi and a phone on the cable is marked USB; a phone connected both ways is listed twice.
-  ([without-the-cable.md](without-the-cable.md))
+  A guest network, or a router set to keep its devices apart ("AP isolation", "client isolation"), hides the phone from
+  the computer: use the home network. ([without-the-cable.md](without-the-cable.md))
 
 ### A phone is listed with no name
 - Cause: the phone didn't report its name within 10 seconds of connecting.
@@ -228,6 +227,12 @@ Apple doesn't publish these numbers; they are what sideloading tools consistentl
   picks IDs differently, makes a second app with empty data beside the first.
 - What to do: the old app still has its data unless it was deleted. To keep using it, sign it again with the same tool
   and Apple ID as before. Stick to one tool and one Apple ID per app.
+
+### An install over Wi-Fi waits at the start, or says the device stayed asleep (Windows)
+- Cause: locked and left alone, a phone on Wi-Fi dozes between short wakes, an iPad for up to 9 minutes at a time.
+  Sidelight waits for it to wake, up to 10 minutes, then keeps it awake until the install or refresh is done.
+- What to do: unlock the phone, or plug it in. "Device stayed asleep on Wi-Fi for 10 minutes" means it didn't wake in
+  that time. ([without-the-cable.md](without-the-cable.md))
 
 ### A large app fails part way over Wi-Fi ("AFC_E_MUX_ERROR")
 - Cause: a transfer of several gigabytes over Wi-Fi can drop.

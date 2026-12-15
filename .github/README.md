@@ -7,8 +7,6 @@
 **Sideload apps onto your iPhone, iPad and Apple TV from a Mac or Windows PC.**<br>
 Big updates in seconds, apps that stay signed even when your phone's not home, and no iTunes on Windows.
 
-> **Windows users:** your device not showing up over Wi-Fi is a known issue, and a fix is on the way. Use a cable for now. [More info](https://github.com/second-light/sidelight/issues/11)
-
 [![Download for Mac](https://img.shields.io/badge/Download%20for%20Mac-2c60d6?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/second-light/sidelight/releases/latest/download/Sidelight-macos-universal.dmg)
 [![Download for Windows](https://img.shields.io/badge/Download%20for%20Windows-2c60d6?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/second-light/sidelight/releases/latest/download/Sidelight-windows-x86_64-setup.exe)
 

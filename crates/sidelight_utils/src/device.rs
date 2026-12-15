@@ -1,6 +1,8 @@
 //! A phone or iPad: its name, the apps on it, and putting apps, profiles and pairing files onto it.
 
-use crate::{Error, link::DeviceLink, options::SignerAppReal, remote::TunnelLink};
+use crate::{
+    Error, link::DeviceLink, options::SignerAppReal, remote::TunnelLink, wifi::KeptPairing,
+};
 use idevice::{
     IdeviceService, RemoteXpcClient,
     afc::opcode::AfcFopenMode,
@@ -8,7 +10,8 @@ use idevice::{
     house_arrest::HouseArrestClient,
     installation_proxy::InstallationProxyClient,
     lockdown::LockdownClient,
-    provider::UsbmuxdProvider,
+    pairing_file::PairingFile,
+    provider::IdeviceProvider,
     remote_pairing::{RemotePairingClient, RpPairingFile},
     rsd::RsdHandshake,
     tcp::handle::{AdapterHandle, StreamHandle},
@@ -26,11 +29,11 @@ use std::{
 };
 
 // How this program names itself to the device's services.
-const CONNECTION_LABEL: &str = "plume_info";
+pub(crate) const CONNECTION_LABEL: &str = "plume_info";
 pub const INSTALLATION_LABEL: &str = "plume_install";
 const HOUSE_ARREST_LABEL: &str = "plume_house_arrest";
 
-const NOT_CONNECTED: &str = "Device is not connected";
+pub(crate) const NOT_CONNECTED: &str = "Device is not connected";
 const NOT_ON_USB: &str = "Device is not connected via USB";
 
 #[derive(Debug, Clone)]
@@ -48,15 +51,28 @@ pub struct Device {
     pub tablet: bool,
     /// An Apple TV, reached only through its RemotePairing tunnel (`apple_tv.rs`).
     pub apple_tv: bool,
+    /// For a phone Sidelight found on Wi-Fi itself (Windows): this computer's pairing with it, to reach it there.
+    pub wifi_pairing: Option<KeptPairing>,
 }
 
-fn usbmuxd() -> UsbmuxdAddr {
+pub(crate) fn usbmuxd() -> UsbmuxdAddr {
     UsbmuxdAddr::from_env_var().unwrap_or_default()
+}
+
+/// A number for lists made from the UDID, from `base` up (above any the device service gives).
+pub(crate) fn number_from(udid: &str, base: u32) -> u32 {
+    let hash = udid.bytes().fold(2_166_136_261u32, |h, b| {
+        (h ^ b as u32).wrapping_mul(16_777_619)
+    });
+    base | (hash % 0x0FFF_FFF0)
 }
 
 impl Device {
     pub async fn new(usbmuxd_device: UsbmuxdDevice) -> Self {
-        let (name, tablet) = name_of(&usbmuxd_device, usbmuxd(), Duration::from_secs(10)).await;
+        let way = usbmuxd_device.to_provider(usbmuxd(), CONNECTION_LABEL);
+        let (name, tablet) = name_of(&way, Duration::from_secs(10), None)
+            .await
+            .unwrap_or_default();
         Self {
             name,
             udid: usbmuxd_device.udid.clone(),
@@ -66,6 +82,7 @@ impl Device {
             is_mac: false,
             tablet,
             apple_tv: false,
+            wifi_pairing: None,
         }
     }
 
@@ -80,24 +97,23 @@ impl Device {
             is_mac: true,
             tablet: false,
             apple_tv: false,
+            wifi_pairing: None,
         }
     }
 
     /// An Apple TV, with its tunnel once reached. Its number in lists comes from its UDID, above any the device
     /// service gives.
     pub fn apple_tv(name: String, udid: String, tunnel: Option<TunnelLink>) -> Self {
-        let hash = udid.bytes().fold(2_166_136_261u32, |h, b| {
-            (h ^ b as u32).wrapping_mul(16_777_619)
-        });
         Self {
             name,
+            device_id: number_from(&udid, 0xF000_0000),
             udid,
-            device_id: 0xF000_0000 | (hash % 0x0FFF_FFF0),
             usbmuxd_device: None,
             tunnel,
             is_mac: false,
             tablet: false,
             apple_tv: true,
+            wifi_pairing: None,
         }
     }
 
@@ -109,28 +125,51 @@ impl Device {
         }
     }
 
-    /// The way to the phone's services: the tunnel if one is open, else usbmuxd.
+    /// The way to the phone's services: the tunnel if one is open, else lockdown.
     pub fn link(&self, label: &str) -> Result<DeviceLink, Error> {
-        match (&self.tunnel, &self.usbmuxd_device) {
-            (Some(tunnel), _) => Ok(DeviceLink::Tunnel(tunnel.clone())),
-            (None, Some(device)) => Ok(DeviceLink::Usbmuxd(device.to_provider(usbmuxd(), label))),
-            (None, None) => Err(Error::Other(NOT_CONNECTED.into())),
+        match &self.tunnel {
+            Some(tunnel) => Ok(DeviceLink::Tunnel(tunnel.clone())),
+            None => Ok(DeviceLink::Lockdown(self.lockdown(label, NOT_CONNECTED)?)),
         }
     }
 
-    /// The way through usbmuxd only, or `not_connected` as the error.
-    fn usbmuxd_provider(&self, label: &str, not_connected: &str) -> Result<UsbmuxdProvider, Error> {
+    /// The way in through lockdown, or `not_connected` as the error: straight to a phone Sidelight found on Wi-Fi
+    /// itself, else through Apple's device service.
+    pub(crate) fn lockdown(
+        &self,
+        label: &str,
+        not_connected: &str,
+    ) -> Result<Box<dyn IdeviceProvider>, Error> {
         let device = self
             .usbmuxd_device
             .as_ref()
             .ok_or_else(|| Error::Other(not_connected.into()))?;
-        Ok(device.to_provider(usbmuxd(), label))
+        #[cfg(windows)]
+        if let (Some(kept), Connection::Network(address)) =
+            (&self.wifi_pairing, &device.connection_type)
+        {
+            let way = crate::wifi::OnWifi::new(*address, kept.pairing.clone(), label);
+            return Ok(Box::new(way));
+        }
+        Ok(Box::new(device.to_provider(usbmuxd(), label)))
+    }
+
+    /// This computer's pairing with the phone: the one kept for it on Wi-Fi, else the device service's.
+    pub(crate) async fn pair_record(&self) -> Result<PairingFile, Error> {
+        match &self.wifi_pairing {
+            Some(kept) => Ok(kept.pairing.as_ref().clone()),
+            None => Ok(usbmuxd()
+                .connect(0)
+                .await?
+                .get_pair_record(&self.udid)
+                .await?),
+        }
     }
 
     /// Every app installed by the user, by bundle ID, as the device describes it.
     async fn user_apps(&self) -> Result<HashMap<String, Value>, Error> {
-        let provider = self.usbmuxd_provider(INSTALLATION_LABEL, NOT_ON_USB)?;
-        let mut apps = InstallationProxyClient::connect(&provider).await?;
+        let provider = self.lockdown(INSTALLATION_LABEL, NOT_ON_USB)?;
+        let mut apps = InstallationProxyClient::connect(&*provider).await?;
         Ok(apps.get_apps(Some("User"), None).await?)
     }
 
@@ -203,8 +242,10 @@ impl Device {
     }
 
     /// Installs a provisioning profile. Sent by hand rather than with `MisagentClient::install`, which drops a
-    /// refusal's code (misagent answers with a negative status, read as "not an unsigned integer").
+    /// refusal's code (misagent answers with a negative status, read as "not an unsigned integer"). A phone on Wi-Fi is
+    /// kept awake throughout.
     pub async fn install_profile(&self, profile: &MobileProvision) -> Result<(), Error> {
+        let _awake = self.kept_awake().await?;
         let mut misagent = self.link(INSTALLATION_LABEL)?.misagent().await?;
         let request = Dictionary::from_iter([
             ("MessageType".to_owned(), Value::from("Install")),
@@ -243,20 +284,17 @@ impl Device {
     }
 
     /// Gives the app `identifier` this computer's pairing record, at `path` in its Documents, so it can reach
-    /// the phone's services over Wi-Fi on its own (which this also switches on).
+    /// the phone's services over Wi-Fi on its own (which this also switches on). A phone on Wi-Fi is kept awake.
     pub async fn install_pairing_record(
         &self,
         identifier: &String,
         path: &str,
     ) -> Result<(), Error> {
-        let provider = self.usbmuxd_provider(HOUSE_ARREST_LABEL, NOT_ON_USB)?;
-        let mut pairing = usbmuxd()
-            .connect(0)
-            .await?
-            .get_pair_record(&self.udid)
-            .await?;
+        let _awake = self.kept_awake().await?;
+        let provider = self.lockdown(HOUSE_ARREST_LABEL, NOT_ON_USB)?;
+        let mut pairing = self.pair_record().await?;
 
-        let mut lockdown = LockdownClient::connect(&provider).await?;
+        let mut lockdown = LockdownClient::connect(&*provider).await?;
         lockdown.start_session(&pairing).await.ok();
         let wifi = lockdown.set_value(
             "EnableWifiDebugging",
@@ -269,7 +307,7 @@ impl Device {
         let bytes = pairing
             .serialize()
             .map_err(|e| Error::Other(e.to_string()))?;
-        write_into_app(&provider, identifier, path, &bytes).await
+        write_into_app(&*provider, identifier, path, &bytes).await
     }
 
     /// Like `install_pairing_record`, with the phone's remote pairing (iOS 17 and later) made or read from
@@ -280,16 +318,16 @@ impl Device {
         path: &str,
         path_to_store: PathBuf,
     ) -> Result<(), Error> {
-        let provider = self.usbmuxd_provider(HOUSE_ARREST_LABEL, NOT_ON_USB)?;
-        let pairing = self.remote_pairing(&provider, path_to_store).await?;
-        write_into_app(&provider, identifier, path, &pairing.to_bytes()).await
+        let provider = self.lockdown(HOUSE_ARREST_LABEL, NOT_ON_USB)?;
+        let pairing = self.remote_pairing(&*provider, path_to_store).await?;
+        write_into_app(&*provider, identifier, path, &pairing.to_bytes()).await
     }
 
     /// The phone's remote pairing (refresh from anywhere): `<dir>/plume_<udid>.plist`, made if there isn't one
     /// (the phone asks to Trust this computer), readable only by this user either way.
     pub async fn ensure_remote_pairing(&self, dir: PathBuf) -> Result<RpPairingFile, Error> {
-        let provider = self.usbmuxd_provider(INSTALLATION_LABEL, NOT_CONNECTED)?;
-        let pairing = self.remote_pairing(&provider, dir.clone()).await?;
+        let provider = self.lockdown(INSTALLATION_LABEL, NOT_CONNECTED)?;
+        let pairing = self.remote_pairing(&*provider, dir.clone()).await?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -303,7 +341,7 @@ impl Device {
     /// it. The service is reached twice: the first exchange sets up the pairing, the second confirms it.
     async fn remote_pairing(
         &self,
-        provider: &UsbmuxdProvider,
+        provider: &dyn IdeviceProvider,
         dir: PathBuf,
     ) -> Result<RpPairingFile, Error> {
         let saved = dir.join(format!("plume_{}.plist", self.udid));
@@ -350,15 +388,15 @@ impl Device {
 
     /// The phone's model (`ProductType`, such as `iPad14,8`).
     pub async fn product_type(&self) -> Result<String, Error> {
-        let provider = self.usbmuxd_provider(CONNECTION_LABEL, NOT_CONNECTED)?;
-        let mut lockdown = LockdownClient::connect(&provider).await?;
+        let provider = self.lockdown(CONNECTION_LABEL, NOT_CONNECTED)?;
+        let mut lockdown = LockdownClient::connect(&*provider).await?;
         match lockdown.get_value(Some("ProductType"), None).await? {
             Value::String(model) => Ok(model),
             other => Err(Error::Other(format!("unexpected ProductType: {other:?}"))),
         }
     }
 
-    /// Sends the whole app and installs it, reporting progress in percent.
+    /// Sends the whole app and installs it, reporting progress in percent. A phone on Wi-Fi is kept awake throughout.
     pub async fn install_app<F, Fut>(
         &self,
         app_path: &PathBuf,
@@ -368,22 +406,23 @@ impl Device {
         F: FnMut(i32) -> Fut + Send + Clone + 'static,
         Fut: Future<Output = ()> + Send,
     {
+        let _awake = self.kept_awake().await?;
         if let Some(tunnel) = &self.tunnel {
             let link = DeviceLink::Tunnel(tunnel.clone());
             return crate::update::install_whole(&link, app_path, progress_callback).await;
         }
-        let provider = self.usbmuxd_provider(INSTALLATION_LABEL, NOT_ON_USB)?;
+        let provider = self.lockdown(INSTALLATION_LABEL, NOT_ON_USB)?;
         let report = move |(percent, ()): (u64, ())| {
             let mut report = progress_callback.clone();
             async move { report(percent as i32).await }
         };
-        installation::install_package_with_callback(&provider, app_path, None, report, ()).await?;
+        installation::install_package_with_callback(&*provider, app_path, None, report, ()).await?;
         Ok(())
     }
 
     /// Like `install_app`, but keeps a record of what was sent in `records`, and with `try_changes` sends only
     /// what changed since the last install recorded there. When what must go (the changes, or the whole app) is
-    /// more than `max_send` bytes, nothing is sent: `NeedsFullInstall`.
+    /// more than `max_send` bytes, nothing is sent: `NeedsFullInstall`. A phone on Wi-Fi is kept awake throughout.
     pub async fn install_app_update<F, Fut>(
         &self,
         app_path: &PathBuf,
@@ -396,6 +435,7 @@ impl Device {
         F: FnMut(i32) -> Fut + Send + Clone + 'static,
         Fut: Future<Output = ()> + Send,
     {
+        let _awake = self.kept_awake().await?;
         let link = self.link(INSTALLATION_LABEL)?;
         crate::update::install(
             &link,
@@ -445,7 +485,7 @@ fn shown_name(info: &Value) -> Option<String> {
 
 /// Writes `bytes` to `path` in the Documents folder of the app `identifier`, making the folders above it.
 async fn write_into_app(
-    provider: &UsbmuxdProvider,
+    provider: &dyn IdeviceProvider,
     identifier: &String,
     path: &str,
     bytes: &[u8],
@@ -488,27 +528,48 @@ fn folders_above(path: &str) -> Vec<String> {
     folders
 }
 
-/// The phone's name and whether it's an iPad; no name after `limit`, so one phone can't hold up the list.
+/// The phone's name and whether it's an iPad; none after `limit`, so one phone can't hold up the list, and none if `is`
+/// is given and the device isn't that one (another answering at its address).
 pub(crate) async fn name_of(
-    device: &UsbmuxdDevice,
-    addr: UsbmuxdAddr,
+    provider: &dyn IdeviceProvider,
     limit: Duration,
-) -> (String, bool) {
+    is: Option<&str>,
+) -> Option<(String, bool)> {
     let ask = async {
-        let mut lockdown =
-            LockdownClient::connect(&device.to_provider(addr, CONNECTION_LABEL)).await?;
+        let mut lockdown = LockdownClient::connect(provider).await?;
         let values = lockdown.get_value(None, None).await?;
         let value = |key| values.as_dictionary()?.get(key)?.as_string();
         let name = value("DeviceName").unwrap_or_default().to_owned();
-        Ok::<_, Error>((name, value("DeviceClass") == Some("iPad")))
+        // Over Wi-Fi a phone gives no DeviceClass outside a session, but always a ProductType ("iPad13,4").
+        let kind = value("DeviceClass").or(value("ProductType"));
+        let tablet = kind.is_some_and(|k| k.starts_with("iPad"));
+        // Over Wi-Fi it gives its UDID only in a session (with a pairing it holds). Asked for alone: all its values
+        // hold its phone number and IMEI, and the library logs every answer.
+        let right = match is {
+            None => true,
+            Some(udid) => {
+                lockdown
+                    .start_session(&provider.get_pairing_file().await?)
+                    .await?;
+                let given = lockdown.get_value(Some("UniqueDeviceID"), None).await?;
+                given.as_string() == Some(udid)
+            }
+        };
+        Ok::<_, Error>(right.then_some((name, tablet)))
     };
-    match tokio::time::timeout(limit, ask).await {
-        Ok(Ok(found)) => {
-            crate::log_mask::hide(&found.0);
-            found
+    let found = match tokio::time::timeout(limit, ask).await {
+        Ok(Ok(found)) => found?,
+        Ok(Err(e)) => {
+            log::debug!("A device's name wasn't read: {e}");
+            return None;
         }
-        _ => (String::new(), false),
-    }
+        Err(_) => {
+            log::debug!("A device's name wasn't read within {} s", limit.as_secs());
+            return None;
+        }
+    };
+    crate::log_mask::hide(&found.0);
+    Some(found)
 }
 
 /// The device usbmuxd knows by this number.
@@ -516,7 +577,7 @@ pub async fn get_device_for_id(device_id: &str) -> Result<Device, Error> {
     let devices = usbmuxd().connect(0).await?.get_devices().await?;
     let found = devices
         .into_iter()
-        .find(|d| d.device_id.to_string() == device_id);
+        .find(|d| !crate::left_out(d) && d.device_id.to_string() == device_id);
     let found = found.ok_or_else(|| Error::Other(format!("Device ID {device_id} not found")))?;
     Ok(Device::new(found).await)
 }

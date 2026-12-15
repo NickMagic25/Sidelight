@@ -35,7 +35,7 @@ out|   -h, --help     Print help
 out|   -V, --version  Print version
 $ sidelight-cli --version
 exit 0
-out| sidelight-cli 1.0.0
+out| sidelight-cli 1.0.1
 $ sidelight-cli frobnicate
 exit 2
 err| error: unrecognized subcommand 'frobnicate'

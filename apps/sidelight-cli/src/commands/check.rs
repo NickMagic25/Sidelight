@@ -7,8 +7,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use clap::{Args, Subcommand};
 
-use idevice::IdeviceService;
-use idevice::misagent::MisagentClient;
 use idevice::usbmuxd::UsbmuxdAddr;
 use sidelight_core::auth::{Account, anisette_data::AnisetteData};
 use sidelight_core::developer::Platform;
@@ -204,21 +202,25 @@ async fn profile(args: &ProfileArgs) -> Result<(String, usize), (&'static str, S
     let found = found.await.map_err(|e| ("device", e.to_string()))?;
     let found = found
         .into_iter()
-        .find(|d| d.udid == args.udid)
-        .ok_or(("device", "not found".to_string()))?;
-    let device = Device::new(found.clone()).await;
+        .find(|d| d.udid == args.udid && !sidelight_utils::left_out(d));
+    let device = match found {
+        Some(found) => Device::new(found).await,
+        // Windows: a phone on Wi-Fi, which Sidelight finds itself.
+        #[cfg(windows)]
+        None => sidelight_utils::wifi::on_wifi_named(&args.udid)
+            .await
+            .ok_or(("device", "not found".to_string()))?,
+        #[cfg(not(windows))]
+        None => return Err(("device", "not found".to_string())),
+    };
     device
         .install_profile(&profile)
         .await
         .map_err(|e| ("install", e.to_string()))?;
 
     // Last week's test profiles come off; anything else on the device is left alone
-    let provider = found.to_provider(
-        UsbmuxdAddr::from_env_var().unwrap_or_default(),
-        "sidelight_check",
-    );
     let tidy = async {
-        let mut misagent = MisagentClient::connect(&provider).await?;
+        let mut misagent = device.link("sidelight_check")?.misagent().await?;
         let mut removed = 0;
         for other in misagent.copy_all().await? {
             let ours =
@@ -230,7 +232,7 @@ async fn profile(args: &ProfileArgs) -> Result<(String, usize), (&'static str, S
                 }
             }
         }
-        Ok::<_, idevice::IdeviceError>(removed)
+        Ok::<_, sidelight_utils::Error>(removed)
     };
     let removed = tidy.await.map_err(|e| ("tidy", e.to_string()))?;
     Ok((expires, removed))
