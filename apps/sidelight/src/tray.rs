@@ -56,8 +56,15 @@ impl Tray {
     }
 
     /// The menu brought up to date from the saved apps (one added or forgotten, or the time left changed), in place.
+    /// On Linux made anew: GTK can't change a submenu's words there.
     pub(crate) fn update(&mut self, store: &AccountStore, update: bool) {
+        #[cfg(target_os = "linux")]
+        {
+            (self.menu, self.lines) = (Menu::new(), Lines::default());
+        }
         self.actions = self.lines.fill(&self.menu, store, update);
+        #[cfg(target_os = "linux")]
+        self._icon.set_menu(Some(Box::new(self.menu.clone())));
     }
 
     pub(crate) fn action(&self, id: &MenuId) -> Option<&TrayAction> {
@@ -68,7 +75,8 @@ impl Tray {
 /// The menu's lines by an id naming what each is, each made once and kept while the menu has it. The menu is made
 /// again every 30 s, and a line chosen must still be the menu's when the choice arrives: Windows names it by the
 /// line's own number, sent once the menu has closed, which a line made anew wouldn't have, so the choice was lost;
-/// the Mac and Linux name it by the line's id, which was new each time too.
+/// the Mac and Linux name it by the line's id, which was new each time too. Separators are kept too: each one made
+/// uses up a number.
 #[derive(Default)]
 struct Lines(HashMap<MenuId, MenuItemKind>);
 
@@ -89,7 +97,7 @@ impl Lines {
         if update {
             top.push(making.item("update", &t!("update_tray"), TrayAction::Update));
         }
-        top.push(separator());
+        top.push(making.separator("separator-top"));
 
         // In the same order each time (the saved list has none), so the menu isn't put together again for nothing.
         let mut phones: Vec<_> = store
@@ -139,10 +147,10 @@ impl Lines {
                     put(entry.as_submenu_unchecked(), &[refresh, forget]);
                     under.push(entry);
                 }
-                under.push(separator());
+                under.push(making.separator(&format!("separator-{udid}")));
             }
             put(auto_refresh.as_submenu_unchecked(), &under);
-            top.extend([auto_refresh, separator()]);
+            top.extend([auto_refresh, making.separator("separator-end")]);
         }
 
         let quit = t!("tray_quit", app = crate::APP_NAME);
@@ -198,21 +206,23 @@ impl Making<'_> {
             MenuItemKind::Submenu(Submenu::with_id(id, text, true))
         })
     }
-}
 
-fn separator() -> MenuItemKind {
-    MenuItemKind::Predefined(PredefinedMenuItem::separator())
+    fn separator(&mut self, id: &str) -> MenuItemKind {
+        self.line(id, "", |_, _| {
+            MenuItemKind::Predefined(PredefinedMenuItem::separator())
+        })
+    }
 }
 
 /// Puts `lines` in `into`, unless it holds just these already, in this order: then it's left as it is, so a menu on
 /// screen keeps its lines and only their words change.
 fn put(into: &impl Holder, lines: &[MenuItemKind]) {
-    // A separator is made new each time and can't be chosen: only its place counts.
-    let id = |line: &MenuItemKind| match line {
-        MenuItemKind::Predefined(_) => None,
-        line => Some(line.id().clone()),
-    };
-    if into.items().iter().map(id).eq(lines.iter().map(id)) {
+    if into
+        .items()
+        .iter()
+        .map(|l| l.id())
+        .eq(lines.iter().map(|l| l.id()))
+    {
         return;
     }
     for line in into.items() {
@@ -305,6 +315,18 @@ mod tests {
         out
     }
 
+    /// Every line's id, a submenu's after its own.
+    fn ids(lines: Vec<MenuItemKind>) -> Vec<MenuId> {
+        let mut out = Vec::new();
+        for line in lines {
+            out.push(line.id().clone());
+            if let Some(submenu) = line.as_submenu() {
+                out.extend(ids(submenu.items()));
+            }
+        }
+        out
+    }
+
     /// One phone keeping one app, refreshed in `days`; none with `days` 0.
     fn kept(days: i64) -> AccountStore {
         let mut store = AccountStore::load_sync(&None).unwrap();
@@ -314,6 +336,7 @@ mod tests {
             bundle_id: None,
             scheduled_refresh: chrono::Utc::now() + chrono::Duration::days(days),
             resign_owed: false,
+            original_bundle_id: None,
         };
         let phone = RefreshDevice {
             udid: "00008110-A".into(),
@@ -340,10 +363,15 @@ mod tests {
                 .text()
         };
         lines.fill(&menu, &kept(2), false);
-        let (before, soon) = (numbers(menu.hpopupmenu() as _), app(&menu));
+        let (before, soon, every) = (
+            numbers(menu.hpopupmenu() as _),
+            app(&menu),
+            ids(menu.items()),
+        );
         assert_eq!(before.len(), 5); // Open, the phone's heading, Refresh Now, Forget, Quit
         lines.fill(&menu, &kept(20), false);
         assert_eq!(numbers(menu.hpopupmenu() as _), before);
+        assert_eq!(ids(menu.items()), every);
         assert_ne!(app(&menu), soon);
         lines.fill(&menu, &kept(20), true);
         let offered = numbers(menu.hpopupmenu() as _);
@@ -386,7 +414,8 @@ mod tests {
         };
         assert!(!window.is_null());
         unsafe { menu.attach_menu_subclass_for_hwnd(window as _) };
-        let actions = lines.fill(&menu, &kept(20), false);
+        // With an Update line, so the lines are taken out and put back.
+        let actions = lines.fill(&menu, &kept(20), true);
         unsafe { SendMessageW(window, WM_COMMAND, quit as usize, 0) };
         let chosen = MenuEvent::receiver()
             .try_recv()
