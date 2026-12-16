@@ -4,7 +4,7 @@
 
 # Sidelight
 
-**Sideload apps onto your iPhone, iPad and Apple TV from a Mac or Windows PC.**<br>
+**Sideload apps onto your Apple devices from Mac or Windows.**<br>
 Big updates in seconds, apps that stay signed even when your phone's not home, and no iTunes on Windows.
 
 [![Download for Mac](https://img.shields.io/badge/Download%20for%20Mac-2c60d6?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/second-light/sidelight/releases/latest/download/Sidelight-macos-universal.dmg)
@@ -30,7 +30,7 @@ Big updates in seconds, apps that stay signed even when your phone's not home, a
 |---|---|
 | **Updates in seconds** | Only what changed gets sent. A 7.1 GB game update went across and installed in 2 seconds. |
 | **Refresh from anywhere** | Your apps get renewed while your phone's at work, in a hotel or at a friend's. Tailscale's built in. |
-| **Install from your phone** | Found an app while you're out? Send it from Safari on your iPhone or iPad and your computer at home installs it. |
+| **Install from your phone** | Found an app while you're out? Send it from Safari on your phone and your computer at home installs it. |
 | **Sign-in that works** | Verification codes actually turn up, even on accounts that only get them by text. If sign-in breaks, it fixes itself. |
 | **Windows without iTunes** | One Set up button grabs Apple's device service straight from Apple. That's it. |
 | **Apple TV** | Pair over Wi-Fi with the code on your TV, then install apps and keep them renewed. No cable. |
@@ -88,7 +88,7 @@ the whole time.
 ### Install from your phone
 
 Found an app you want while you're away from your computer? Switch on Install from your phone and Sidelight puts a
-small page on your own Tailscale network. Open it on your iPhone or iPad (it goes on your Home Screen with Sidelight's
+small page on your own Tailscale network. Open it on your phone (it goes on your Home Screen with Sidelight's
 icon), pick the app from Files, and your computer at home signs it and installs it, onto that phone or another of yours.
 An update to an app Sidelight installed replaces it, so your data stays.
 

@@ -8,7 +8,7 @@ How each part of Sidelight works: what it does, how to use it, the design behind
 | [fast-update.md](fast-update.md) | Sending only the files that changed, and when the whole app is sent instead |
 | [auto-refresh.md](auto-refresh.md) | Renewing apps before they stop opening: timing, warnings and retries |
 | [refresh-from-anywhere.md](refresh-from-anywhere.md) | Renewing apps on a phone away from home, through Tailscale |
-| [install-from-your-phone.md](install-from-your-phone.md) | Sending an app from Safari on an iPhone or iPad, and the computer installing it |
+| [install-from-your-phone.md](install-from-your-phone.md) | Sending an app from Safari on your phone, and the computer installing it |
 | [sign-in.md](sign-in.md) | The identity Apple accepts, two-factor codes, and resetting a sign-in that goes bad |
 | [apple-changes.md](apple-changes.md) | Spotting changes on Apple's side early, and everything Sidelight contacts |
 | [keychain.md](keychain.md) | Why an app installed over another tool's copy can lose its saves, and how Sidelight keeps them |
