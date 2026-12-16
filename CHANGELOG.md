@@ -20,6 +20,10 @@ Newest first. Most entries link to the document that explains how the change wor
 ### Fixed
 - A refresh from the menu could work on a device at the same time as a background refresh, or as an install from
   the computer. Now each device does one job at a time.
+- On Windows, a line chosen in the tray menu could do nothing: about 1 Quit in 25 left Sidelight running, and after
+  some days of running no choice worked at all. The menu was made anew every 30 s: a choice made just before was
+  looked up in the new menu, and each new line used up a number Windows passes on only up to 65,535. The menu is now
+  made once and only its words change (on the Mac too). Phones in the menu are listed in name order.
 
 ## [1.0.1]
 

@@ -71,3 +71,6 @@ winresource = "0.1"
 [dev-dependencies]
 sidelight_core = { path = "../../crates/sidelight_core", features = ["tweaks", "test-helpers"] }
 unicode-width = "0.2" # how wide each translation of the device-service line is
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging"] } # the tray's tests read Windows' own menu
