@@ -133,6 +133,7 @@ pub fn signs_with_certificate(
         is_mac: false,
         tablet: false,
         apple_tv: false,
+        wifi_pairing: None,
     };
     let chosen = crate::sign_with::resolve(store, certificates, Some(&device));
     matches!(chosen, crate::sign_with::Chosen::Certificate(_))

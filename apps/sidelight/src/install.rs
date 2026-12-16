@@ -699,6 +699,7 @@ mod tests {
             is_mac: false,
             tablet: true,
             apple_tv: false,
+            wifi_pairing: None,
         };
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let leave = |store: &mut AccountStore, signed: &str| {
