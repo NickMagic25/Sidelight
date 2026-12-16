@@ -193,7 +193,26 @@ to finish it at the computer.
 
 ## How it was tested
 
-*Filled in after the final tests on the iPhone and iPad, with the Mac and Windows.*
+On a Mac with Apple silicon (macOS 27) and a Windows 11 PC, with a real iPhone and an iPad Air on iOS 27.2.1, using a
+blank 7 KB test app and a 1.2 GB one. Sidelight ran as a test copy with its own settings each time.
+
+- **Same Wi-Fi as the computer, Mac:** the 1.2 GB app from the iPad uploaded in 65 s and installed in 64 s on a good
+  Wi-Fi link, and in 3 min 46 s and 4 min 26 s on a weak one (about 5 MB/s). The 7 KB app installed in about 5 s on
+  both the iPhone and the iPad.
+- **Same Wi-Fi as the computer, Windows:** the 7 KB app from the iPhone installed in 19 s.
+- **Updates:** an app already on the device was replaced in place, with one copy left and its data kept (a file put in
+  its Documents folder first was still there afterwards).
+- **Through a Tailscale relay:** the 1.2 GB app uploaded from the iPhone at 2.6 MB/s and went on to the iPhone at
+  1.2 MB/s, about 16 minutes. The time the page shows before a relayed install comes from this.
+- **Mobile data only:** the page opened and the app uploaded, then Install showed the words asking for Wi-Fi, and
+  nothing was installed.
+- **Locked or in the background:** a 1.2 GB upload finished while the iPad was locked for nearly 3 minutes, and the
+  uploaded app was still ready after 6 minutes in another app.
+- **Cancel:** an upload stopped at 350 MB went back to the start, and the part already sent was deleted.
+- **A device not set up:** the page said so, with Choose App greyed out.
+- **The switch off:** the page didn't open.
+- **What listens:** only 127.0.0.1 on the computer, besides Tailscale's own connections and Sidelight's search for
+  devices on the network. Neither the page nor Tailscale brought up a firewall box on Windows.
 
 ## Code map
 
