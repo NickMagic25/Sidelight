@@ -25,6 +25,16 @@ Newest first. Most entries link to the document that explains how the change wor
   looked up in the new menu, and each new line used up a number Windows passes on only up to 65,535. The menu is now
   made once and only its words change (on the Mac too). Phones in the menu are listed in name order.
 
+## [1.0.2]
+
+### Fixed
+- **Phones with Private Wi-Fi Address on show over Wi-Fi on Windows.** 1.0.1 matched each phone's answer on the
+  network to its pairing by the Wi-Fi address the phone gave when it first trusted the computer. A phone with Private
+  Wi-Fi Address set to Rotating answers with a made-up address instead, so 1.0.1 ignored it and the phone showed only
+  on the cable. An answer with an address no pairing holds is now tried with the pairings not yet found, one at a
+  time, and Sidelight checks each phone is the one its pairing is for, so a wrong pairing is never used. Several
+  phones with private addresses on one computer are each found. ([without-the-cable.md](docs/without-the-cable.md))
+
 ## [1.0.1]
 
 ### Fixed

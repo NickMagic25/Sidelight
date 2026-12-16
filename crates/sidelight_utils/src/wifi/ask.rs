@@ -32,10 +32,17 @@ pub(crate) struct Offer {
 /// The answer a phone gave: its offer's name, under the name asked for. A question quoting it back as already known
 /// isn't answered by that phone (RFC 6762's known answers; an iPhone and an iPad stayed quiet so),
 /// so the phones already listed needn't answer each question asked for one that's missing.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Answer {
     asked: Vec<String>,
     offer: Vec<String>,
+}
+
+impl Answer {
+    /// Whether this answers the question for `name` (as `offered_to` makes it).
+    pub(crate) fn to(&self, name: &str) -> bool {
+        self.asked.join(".").eq_ignore_ascii_case(name)
+    }
 }
 
 /// The name the phones paired with this computer offer Wi-Fi sync under (`buid`: the computer's, in each pairing), as
@@ -94,7 +101,7 @@ pub(crate) async fn ask(
 }
 
 /// This computer's IPv4 addresses on the networks it's on (not loopback, nor self-assigned).
-fn own_addresses() -> Vec<Ipv4Addr> {
+pub(crate) fn own_addresses() -> Vec<Ipv4Addr> {
     let mut own: Vec<Ipv4Addr> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()

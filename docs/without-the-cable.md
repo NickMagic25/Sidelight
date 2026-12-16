@@ -67,7 +67,10 @@ on Private and Public networks alike (`crates/sidelight_utils/src/wifi/`):
   the computer's ID: the name Apple's service asks for). Each phone there answers straight back to that port within
   about 0.1 s. Windows' firewall lets such answers in on any network, as replies to Sidelight's own question; Bonjour
   needs a rule because it listens on mDNS's own port. An answer gives the phone's Wi-Fi address (before the `@` in its
-  name) and its own address (its A record; else where the answer came from). While every paired phone is listed,
+  name) and its own address (its A record; else where the answer came from), matched to a pairing by that Wi-Fi
+  address. A phone with Private Wi-Fi Address on answers with a made-up one no pairing holds (one set to Rotating did,
+  1.0.2): such an answer is tried with the pairings not yet found, one at a time, each it turns down left longer
+  before it's tried again, so the UDID check below finds its own. While every paired phone is listed,
   nothing is asked. Each question quotes the answers of the phones already listed as known (RFC 6762's known answers),
   so they stay quiet rather than answer every second while another paired phone is away: the iPhone and iPad tested
   answered 7 questions in 8 plainly and none once their answer was quoted. About one question in eight goes unanswered
@@ -182,7 +185,9 @@ says "Ready without the cable". Release builds ignore it.
   when the phone ends it; a phone leaving is gone in under 5 seconds; a phone going to sleep is left a minute; found,
   gone and found again in one run, never asked for while listed; let go and reached afresh once trusted again (new
   keys), but kept when its pairing file is only written again; one that answers but can't be reached is tried less
-  often (4 to 8 times in 15 seconds, where every second would be 15); the phones listed have their answers quoted
+  often (4 to 8 times in 15 seconds, where every second would be 15); one answering with a private address found
+  with its own pairing of two, and two such phones both found; asked for one phone, another's answer with its own
+  address not taken for it; the phones listed have their answers quoted
   (`the_phones_listed_have_their_answers_quoted`, proven to fail without the quoting), written into the question as PTR
   records lasting 4500 s (`known_answers_are_quoted_in_the_question`); beside the app, a phone is listed with no
   heartbeat of its own, and the app's lock is seen while held (`a_held_lock_is_seen`). Apple's service's Wi-Fi entries
