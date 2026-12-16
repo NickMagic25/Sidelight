@@ -10,7 +10,7 @@ use sidelight_utils::Device;
 
 use super::package::{icon_picture, icon_shadow};
 use super::parts::{main_button, words};
-use super::plain_error::{PlainError, percent_text, plain_error};
+use super::plain_error::{PlainError, failure, percent_text};
 use crate::appearance::{
     self, INTER, INTER_MEDIUM, INTER_SEMIBOLD, Look, Symbol, balance, style, symbol_stroke,
     text_width,
@@ -53,6 +53,8 @@ pub struct ProgressScreen {
     pub failure: Option<PlainError>,
     /// Signed here with an Apple ID: only then can a refused signature be Apple's block on that Apple ID.
     pub apple_id_signed: bool,
+    /// An install sent from the phone, shown here while it runs.
+    pub from_phone: bool,
     names: HashMap<String, String>,
     /// Lines for the finished page.
     notes: Vec<String>,
@@ -121,10 +123,7 @@ impl ProgressScreen {
 
     /// The failed state; when the words name apps, asks the device what it calls them.
     fn fail(&mut self, raw: &str) -> Task<Message> {
-        let mut failure = plain_error(raw);
-        if !self.apple_id_signed && sidelight_utils::signing_blocked(raw) {
-            failure.body = raw.to_string(); // the app's own signature, not an Apple ID's
-        }
+        let failure = failure(raw, self.apple_id_signed);
         self.progress = -1;
         self.end();
         let ask = self.device.clone().filter(|_| !failure.apps.is_empty());

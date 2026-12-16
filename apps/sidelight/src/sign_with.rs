@@ -175,6 +175,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(data);
     }
 
+    /// The phone page knows a phone set to a certificate from its Auto Refresh listing alone, before reaching it.
+    #[test]
+    fn a_listed_phone_set_to_a_certificate_is_seen() {
+        let (data, cert) = certificate("listed");
+        let listed = sidelight_store::RefreshDevice {
+            udid: PHONE.into(),
+            name: "Phone".into(),
+            account: "someone@example.com".into(),
+            apps: Vec::new(),
+            is_mac: false,
+            remote: Default::default(),
+            apple_tv: false,
+        };
+        let certs = std::slice::from_ref(&cert);
+        let seen = |store: &AccountStore| {
+            crate::phone_install::phones::signs_with_certificate(store, certs, &listed)
+        };
+        let mut store = signed_in();
+        assert!(!seen(&store)); // the Apple ID, by default
+        remember(
+            &mut store,
+            Some(&phone(PHONE)),
+            &Chosen::Certificate(cert.summary.fingerprint.clone()),
+        );
+        assert!(seen(&store));
+        assert!(seen(&AccountStore::default())); // no Apple ID: the certificate with a profile for it
+        let _ = std::fs::remove_dir_all(data);
+    }
+
     #[test]
     fn remembered_choice_is_resolved() {
         let (data, cert) = certificate("remembered");

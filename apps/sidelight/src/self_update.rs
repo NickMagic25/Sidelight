@@ -169,8 +169,8 @@ fn update(
         }
     };
     let before = || {
-        // Not in the middle of Auto Refresh's install; and noted, to be checked when Sidelight next starts.
-        while crate::refresh::busy() {
+        // Not in the middle of an install or refresh; and noted, to be checked when Sidelight next starts.
+        while crate::busy::any() {
             std::thread::sleep(Duration::from_secs(1));
         }
         change(|saved| saved.pending = Some(release.version.clone()));

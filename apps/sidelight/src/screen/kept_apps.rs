@@ -52,7 +52,7 @@ impl Sidelight {
                     log::error!("Refresh Now: {udid} wasn't in reach within a minute");
                     return;
                 };
-                let refresher = Refresher::new();
+                let refresher = Refresher::for_refresh_now();
                 let refreshed = refresher
                     .refresh_app(&store, phone, kept, &device, None)
                     .await;

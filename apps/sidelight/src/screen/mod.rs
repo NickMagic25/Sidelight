@@ -25,13 +25,15 @@ pub(crate) mod certificates;
 mod code_entry;
 mod device_service;
 pub(crate) mod general;
+mod guide;
 mod install_flow;
 mod kept_apps;
 mod package;
+pub(crate) use package::icon_png;
 mod parts;
-mod plain_error;
+pub(crate) mod plain_error;
 mod preview;
-mod progress;
+pub(crate) mod progress;
 pub(crate) mod remote;
 pub(crate) mod settings;
 mod settings_actions;
@@ -238,6 +240,10 @@ pub enum Message {
     SignIn(window::Id, login_window::Message),
     /// A question from the work going on (certificate_reset.rs), and the answer to the first waiting.
     Asked(ConfirmationRequest),
+    /// An install from the phone starting or ending.
+    PhoneInstall(crate::phone_install::Heard),
+    /// A while after an install from the phone ended: its progress page, if still shown, goes.
+    PhoneInstallShown,
     /// A row picked in the question shown.
     Chose(usize),
     Answered(bool),
@@ -452,6 +458,19 @@ impl Sidelight {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        // The install page's Auto Refresh follows the chosen device, however it changed, until switched by hand.
+        let phone = self
+            .selected_device
+            .as_ref()
+            .and_then(|d| self.store.as_ref()?.get_refresh_device(&d.udid));
+        if let Screen::Install(page) = &mut self.screen {
+            page.follow(phone);
+        }
+        task
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::ModeChanged(mode) => {
                 self.mode = preview::mode().unwrap_or(mode);
@@ -725,6 +744,13 @@ impl Sidelight {
                 self.questions.push_back(question);
                 self.show_if_hidden()
             }
+            Message::PhoneInstall(heard) => self.phone_install(heard),
+            Message::PhoneInstallShown => {
+                if matches!(&self.screen, Screen::Progress(p) if p.from_phone && !p.installing) {
+                    self.go_home();
+                }
+                Task::none()
+            }
             Message::Chose(row) => {
                 if let Some(question) = self.questions.front_mut() {
                     question.chosen = Some(row);
@@ -970,6 +996,7 @@ impl Sidelight {
             subscriptions::tray_times(),
             subscriptions::update_ticks(),
             subscriptions::questions(),
+            subscriptions::phone_installs(),
             subscriptions::later_starts(),
             windows,
             tab,
@@ -1020,7 +1047,12 @@ impl Sidelight {
             (None, None, Some(offer)) if !installing => {
                 stack![base, offer.view(self.look()).map(Message::Update)].into()
             }
-            _ => base,
+            _ => match &self.screen {
+                Screen::Settings(page) if let Some(guide) = page.guide => {
+                    stack![base, guide::view(self.look(), guide).map(Message::Settings)].into()
+                }
+                _ => base,
+            },
         }
     }
 
@@ -1255,6 +1287,32 @@ impl Sidelight {
 
     /// Back to the start unless an install is running or waiting for a sign-in, so the chosen
     /// app's work folder (12 GB for a big game) isn't kept while Sidelight waits in the menu bar.
+    /// An install from the phone: shown as if Install had been pressed here when the window is open on its first
+    /// page with nothing in hand (and gone a few seconds after it ends), otherwise only in the tray.
+    fn phone_install(&mut self, heard: crate::phone_install::Heard) -> Task<Message> {
+        use crate::phone_install::Heard;
+        let idle = matches!(self.screen, Screen::Main(_))
+            && self.main_window.is_some()
+            && self.questions.is_empty()
+            && !self.install_after_sign_in;
+        if let Heard::Started {
+            steps,
+            app,
+            icon,
+            device,
+            apple_id_signed,
+        } = heard
+            && idle
+        {
+            let icon = icon.and_then(|data| package::icon_handle_from_bytes(&data));
+            let mut page =
+                progress::ProgressScreen::started(steps, app, icon, Some(device), apple_id_signed);
+            page.from_phone = true;
+            self.screen = Screen::Progress(page);
+        }
+        Task::done(Message::UpdateTray)
+    }
+
     fn let_go_of_package(&mut self) -> bool {
         let installing = matches!(&self.screen, Screen::Progress(p) if p.installing);
         if installing || self.install_after_sign_in {

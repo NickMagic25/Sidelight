@@ -20,6 +20,15 @@ const NOT_TRUSTED: [&str; 3] = [
     "device does not have pairing file",
 ];
 
+/// An install's failure in plain words; Apple's signing block keeps its own words for your own certificate.
+pub fn failure(raw: &str, apple_id_signed: bool) -> PlainError {
+    let mut failure = plain_error(raw);
+    if !apple_id_signed && sidelight_utils::signing_blocked(raw) {
+        failure.body = raw.to_string();
+    }
+    failure
+}
+
 pub fn plain_error(raw: &str) -> PlainError {
     let title = t!("progress_failed").to_string();
     let plain = |key: &str| PlainError {
@@ -35,6 +44,9 @@ pub fn plain_error(raw: &str) -> PlainError {
     }
     if raw.contains(&format!("error {}:", sidelight_core::ACCOUNT_LOCKED)) {
         return plain("login_locked");
+    }
+    if raw.contains(sidelight_utils::PACKAGE_NOT_AS_DESCRIBED) {
+        return plain("progress_app_file_faked");
     }
     let Some(at) = raw.find(THREE_APPS) else {
         return PlainError {
@@ -208,6 +220,24 @@ mod tests {
             "Your account information was entered incorrectly.".into(),
         );
         assert_eq!(sign_in_error(&other), other.to_string());
+    }
+
+    #[test]
+    fn a_faked_app_file_gets_plain_words() {
+        let raw = sidelight_utils::Error::PackageNotAsDescribed.to_string();
+        let shown = plain_error(&raw);
+        assert_eq!(shown.body, t!("progress_app_file_faked"));
+        assert_ne!(shown.body, raw);
+    }
+
+    #[test]
+    fn a_signing_block_keeps_its_words_for_your_own_certificate() {
+        let raw = "Install failed: 0xe8008024";
+        assert!(sidelight_utils::signing_blocked(raw));
+        assert_eq!(failure(raw, true).body, t!("progress_signing_blocked"));
+        assert_eq!(failure(raw, false).body, raw);
+        let faked = sidelight_utils::Error::PackageNotAsDescribed.to_string();
+        assert_eq!(failure(&faked, false).body, t!("progress_app_file_faked"));
     }
 
     #[test]

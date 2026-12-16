@@ -33,6 +33,9 @@ mdns-sd = { version = "0.22", default-features = false, features = ["async"] } #
 serde.workspace = true
 pem = "3.0" # keeping your own certificate and key as files
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2" # the free space on the temp folder's disk
+
 # Apple's device service: whether it's installed, Apple's signature on its download, and running its installer.
 # And phones on the same Wi-Fi: found by asking the network on each of this computer's addresses (if-addrs), reached
 # straight at their address by a connection that notices when one has gone (socket2, tokio's net), and watched by

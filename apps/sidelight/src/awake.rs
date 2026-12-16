@@ -1,5 +1,8 @@
-//! Keeping the computer awake while a renewal is due and not yet done (docs/refresh-from-anywhere.md).
-//! Only with refresh from anywhere on, and only on mains power.
+//! Keeping the computer awake while a renewal is due and not yet done (docs/refresh-from-anywhere.md), on mains power
+//! only, and while an app sent from a phone arrives and installs (docs/install-from-your-phone.md).
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Hold the computer awake only while all three are true.
 pub fn should_hold(remote_on: bool, due_unrenewed: bool, on_mains: bool) -> bool {
@@ -46,9 +49,9 @@ mod mac {
         }
     }
 
-    pub fn hold() -> Option<u32> {
+    pub fn hold(why: &str) -> Option<u32> {
         let kind = CFString::new("PreventUserIdleSystemSleep");
-        let name = CFString::new("Sidelight is renewing apps");
+        let name = CFString::new(why);
         let mut id = 0u32;
         let r = unsafe {
             IOPMAssertionCreateWithName(
@@ -81,11 +84,12 @@ pub fn on_mains() -> bool {
 }
 
 impl KeepAwake {
-    pub fn hold() -> Option<KeepAwake> {
+    /// `why` names the hold where the system lists it (`pmset -g assertions` on a Mac).
+    pub fn hold(why: &str) -> Option<KeepAwake> {
+        log::info!("Keeping the computer awake: {why}");
         #[cfg(target_os = "macos")]
         {
-            let id = mac::hold()?;
-            log::info!("Keeping the computer awake until the due apps are renewed");
+            let id = mac::hold(why)?;
             Some(KeepAwake { id })
         }
         #[cfg(windows)]
@@ -100,7 +104,6 @@ impl KeepAwake {
                 let _ = wait.recv();
                 unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
             });
-            log::info!("Keeping the computer awake until the due apps are renewed");
             Some(KeepAwake { stop: Some(stop) })
         }
         #[cfg(not(any(target_os = "macos", windows)))]
@@ -119,6 +122,57 @@ impl Drop for KeepAwake {
         #[cfg(windows)]
         drop(self.stop.take());
         log::info!("The computer may sleep again");
+    }
+}
+
+/// Keeps the computer awake until `linger` after the last `touch`: for work that arrives in pieces, such as an upload's
+/// slices, with gaps between them.
+pub struct Lingering {
+    until: Mutex<Option<Instant>>,
+    linger: Duration,
+    why: &'static str,
+}
+
+impl Lingering {
+    pub fn new(why: &'static str, linger: Duration) -> Arc<Lingering> {
+        Arc::new(Lingering {
+            until: Mutex::new(None),
+            linger,
+            why,
+        })
+    }
+
+    pub fn touch(self: &Arc<Self>) {
+        let mut until = self.until.lock().unwrap();
+        let fresh = until.is_none();
+        *until = Some(Instant::now() + self.linger);
+        if fresh {
+            let me = self.clone();
+            std::thread::spawn(move || {
+                let _hold = KeepAwake::hold(me.why);
+                loop {
+                    let left = {
+                        let mut until = me.until.lock().unwrap();
+                        let left = until.map_or(Duration::ZERO, |at| {
+                            at.saturating_duration_since(Instant::now())
+                        });
+                        if left.is_zero() {
+                            *until = None; // decided under the lock, so a touch now starts a new hold
+                        }
+                        left
+                    };
+                    if left.is_zero() {
+                        break;
+                    }
+                    std::thread::sleep(left);
+                }
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub fn held(&self) -> bool {
+        self.until.lock().unwrap().is_some()
     }
 }
 
@@ -141,6 +195,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn lingers_after_the_last_touch_then_lets_go() {
+        let busy = Lingering::new("Sidelight test", Duration::from_millis(500));
+        assert!(!busy.held());
+        busy.touch();
+        std::thread::sleep(Duration::from_millis(300));
+        busy.touch(); // held until 800 ms
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(busy.held(), "let go before its time");
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(!busy.held(), "still held after the linger");
+        busy.touch();
+        assert!(busy.held(), "a touch after letting go holds again");
+    }
+
     /// The real assertion: `cargo test -p sidelight awake -- --ignored --nocapture`.
     #[test]
     #[ignore]
@@ -153,7 +222,7 @@ mod tests {
             String::from_utf8_lossy(&out.stdout).contains("Sidelight is renewing apps")
         };
         println!("on mains: {}", on_mains());
-        let hold = KeepAwake::hold().expect("held");
+        let hold = KeepAwake::hold("Sidelight is renewing apps").expect("held");
         assert!(listed());
         drop(hold);
         assert!(!listed());

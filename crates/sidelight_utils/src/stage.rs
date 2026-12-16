@@ -8,8 +8,9 @@ use uuid::Uuid;
 
 use crate::Error;
 
-const KINDS: [&str; 6] = [
+const KINDS: [&str; 7] = [
     "stage_",
+    "phone_",
     "tweak_",
     "ellekit_",
     "mac_stage_",
@@ -23,13 +24,13 @@ const TRASH: &str = "trash_";
 /// work ended. It holds a lock on `.in-use` while it lives, so `remove_left_stages` can tell a
 /// folder left by a run that was quit or crashed from one still in use.
 #[derive(Debug)]
-pub(crate) struct Stage {
+pub struct Stage {
     dir: PathBuf,
     lock: Option<fs::File>,
 }
 
 impl Stage {
-    pub(crate) fn new(kind: &str) -> Result<Self, Error> {
+    pub fn new(kind: &str) -> Result<Self, Error> {
         let id = Uuid::new_v4().to_string().to_uppercase();
         let dir = env::temp_dir().join(format!("plume_{kind}_{id}"));
         fs::create_dir_all(&dir)?;
@@ -48,7 +49,7 @@ impl Stage {
         Ok(stage)
     }
 
-    pub(crate) fn path(&self) -> &PathBuf {
+    pub fn path(&self) -> &PathBuf {
         &self.dir
     }
 }
@@ -57,6 +58,36 @@ impl Drop for Stage {
     fn drop(&mut self) {
         self.lock.take(); // closed first: Windows can't remove an open file
         remove(&self.dir);
+    }
+}
+
+/// The bytes free on the disk holding the temp folder, where work folders go; `None` if it can't be read.
+pub fn free_space() -> Option<u64> {
+    let dir = env::temp_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: a NUL-ended path and a statvfs the call fills in.
+        (unsafe { libc::statvfs(path.as_ptr(), &mut stat) } == 0)
+            .then(|| stat.f_bavail as u64 * stat.f_frsize as u64)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0u64;
+        // SAFETY: a NUL-ended path; only the caller's free bytes are asked for.
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(free)
     }
 }
 
@@ -111,6 +142,11 @@ mod tests {
     use std::time::SystemTime;
 
     #[test]
+    fn free_space_is_read() {
+        assert!(free_space().is_some_and(|free| free > 0));
+    }
+
+    #[test]
     fn left_folders_go_and_used_ones_stay() {
         let dropped = Stage::new("tweak").unwrap();
         let dropped_dir = dropped.path().clone();
@@ -120,17 +156,27 @@ mod tests {
         let in_use = Stage::new("stage").unwrap();
         let (tmp, id) = (env::temp_dir(), Uuid::new_v4());
         let crashed = tmp.join(format!("plume_stage_{id}")); // lock file free
+        let quit_upload = tmp.join(format!("plume_phone_{id}")); // a phone's upload, Sidelight quit
         let old = tmp.join(format!("plume_mac_stage_{id}")); // no lock file, 2 days old
         let recent = tmp.join(format!("plume_ellekit_{id}")); // no lock file, new
         let other = tmp.join(format!("plume_other_{id}"));
         let trash = tmp.join(format!("plume_trash_{id}")); // a removal that stopped partway
         let victim = tmp.join(format!("victim_{id}")); // no lock file, 2 days old
         let link = tmp.join(format!("plume_stage_link{id}"));
-        for dir in [&crashed, &old, &recent, &other, &trash, &victim] {
+        for dir in [
+            &crashed,
+            &quit_upload,
+            &old,
+            &recent,
+            &other,
+            &trash,
+            &victim,
+        ] {
             fs::create_dir_all(dir.join("Payload")).unwrap();
         }
         std::os::unix::fs::symlink(&victim, &link).unwrap();
         fs::File::create(crashed.join(LOCK)).unwrap();
+        fs::File::create(quit_upload.join(LOCK)).unwrap();
         let two_days_ago = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
         for dir in [&old, &other, &victim] {
             fs::File::open(dir)
@@ -140,7 +186,7 @@ mod tests {
         }
 
         remove_left_stages();
-        assert!(!crashed.exists() && !old.exists() && !trash.exists());
+        assert!(!crashed.exists() && !quit_upload.exists() && !old.exists() && !trash.exists());
         assert!(in_use.path().join(LOCK).exists() && recent.exists() && other.exists());
         assert!(link.exists() && victim.join("Payload").exists()); // the link isn't followed
         for dir in [&recent, &other, &victim] {

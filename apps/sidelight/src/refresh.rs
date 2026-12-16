@@ -14,6 +14,7 @@ use sidelight_core::{AnisetteConfiguration, CertificateIdentity, MobileProvision
 use sidelight_store::{AccountStore, RefreshApp, RefreshDevice};
 use sidelight_utils::{Bundle, Device, Signer, SignerMode, SignerOptions};
 
+use crate::busy::Holder;
 use crate::defaults::get_data_path;
 use crate::remote::notice;
 
@@ -40,55 +41,11 @@ const REMINDER_LIMIT: Duration = Duration::from_secs(30);
 /// How long before its profile ends an app is refreshed.
 const DAYS_EARLY: i64 = 3;
 
-/// The devices being refreshed now, by UDID: one refresh at a time on each.
-#[derive(Clone, Default)]
-struct Busy(Arc<Mutex<HashSet<String>>>);
-
-/// How many refreshes are under way, on any device: Sidelight's own update waits for none.
-static REFRESHING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-pub(crate) fn busy() -> bool {
-    REFRESHING.load(std::sync::atomic::Ordering::SeqCst) > 0
-}
-
-/// A device held for one refresh, let go when dropped.
-struct Holding {
-    busy: Busy,
-    udid: String,
-}
-
-impl Busy {
-    fn has(&self, udid: &str) -> bool {
-        self.0.lock().is_ok_and(|busy| busy.contains(udid))
-    }
-
-    /// `None` while another refresh holds the device.
-    fn hold(&self, udid: &str) -> Result<Option<Holding>, String> {
-        let mut busy = self.0.lock().map_err(|_| "Failed to lock task registry")?;
-        Ok(busy.insert(udid.to_string()).then(|| {
-            REFRESHING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Holding {
-                busy: self.clone(),
-                udid: udid.to_string(),
-            }
-        }))
-    }
-}
-
-impl Drop for Holding {
-    fn drop(&mut self) {
-        REFRESHING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        if let Ok(mut busy) = self.busy.0.lock() {
-            busy.remove(&self.udid);
-            log::debug!("{} is free for the next refresh", self.udid);
-        }
-    }
-}
-
 pub struct Refresher {
     store_path: PathBuf,
     devices: ConnectedDevices,
-    busy: Busy,
+    /// Who holds a device for this refresher's renewals (busy.rs): a pass, or Refresh Now, which waits its turn.
+    who: Holder,
     /// Apps whose last refresh failed: when to try again, and the wait that was set.
     retry_at: Mutex<HashMap<PathBuf, (Instant, Duration)>>,
     /// When each app's last notice (failed, or about to run out) was shown.
@@ -113,12 +70,20 @@ impl Refresher {
         Self {
             store_path: get_data_path().join("accounts.json"),
             devices: ConnectedDevices::default(),
-            busy: Busy::default(),
+            who: Holder::Pass,
             retry_at: Mutex::new(HashMap::new()),
             noticed_at: Mutex::new(HashMap::new()),
             awake: Mutex::new(None),
             local_only: Mutex::new(HashSet::new()),
             declined: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// A refresher for Refresh Now: it waits while anything else holds the device.
+    pub fn for_refresh_now() -> Self {
+        Self {
+            who: Holder::RefreshNow,
+            ..Self::new()
         }
     }
 
@@ -198,8 +163,11 @@ impl Refresher {
                     continue;
                 }
                 // A refresh from the menu has the device: this app waits for the next pass.
-                if self.busy.has(udid) {
-                    log::info!("{udid} is being refreshed already; {:?} waits", app.path);
+                if let Some(by) = crate::busy::holder(udid) {
+                    log::info!(
+                        "{udid} is held ({by:?}); {:?} waits for the next pass",
+                        app.path
+                    );
                     continue;
                 }
                 log::info!("{:?} is due on {udid}", app.path);
@@ -359,7 +327,7 @@ impl Refresher {
             crate::awake::should_hold(remote_on, due, remote_on && due && crate::awake::on_mains());
         let mut awake = self.awake.lock().unwrap_or_else(|e| e.into_inner());
         if hold && awake.is_none() {
-            *awake = crate::awake::KeepAwake::hold();
+            *awake = crate::awake::KeepAwake::hold("Sidelight is renewing apps");
         } else if !hold {
             awake.take();
         }
@@ -431,9 +399,19 @@ impl Refresher {
         device: &Device,
         remote: Option<bool>,
     ) -> Result<(), String> {
-        let Some(_held) = self.busy.hold(&device.udid)? else {
-            log::warn!("{} is being refreshed already", device.udid);
-            return Ok(());
+        let _held = loop {
+            match crate::busy::hold(&device.udid, self.who) {
+                Ok(held) => break held,
+                // Refresh Now waits its turn; a pass leaves it to the next pass.
+                Err(by) if self.who == Holder::RefreshNow => {
+                    log::info!("{} is held ({by:?}); Refresh Now waits", device.udid);
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                Err(by) => {
+                    log::warn!("{} is held ({by:?}); left to the next pass", device.udid);
+                    return Ok(());
+                }
+            }
         };
         let device = &crate::install::reach_apple_tv(device).await?;
         log::info!("Refreshing {:?}", app.path);
@@ -1031,6 +1009,7 @@ mod tests {
             bundle_id: None,
             scheduled_refresh: now - chrono::Duration::days(due_days_ago),
             resign_owed: false,
+            original_bundle_id: None,
         };
         // (app, now, paired, waiting for the cable or the same Wi-Fi)
         assert!(keeps_awake(&app(1), now, true, false));

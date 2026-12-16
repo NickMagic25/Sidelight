@@ -9,6 +9,7 @@ use iced::widget::text::LineHeight;
 use iced::widget::{Column, button, column, container, hover, image, row, stack, text, text_input};
 use iced::{Border, Color, Element, Radians, Rotation, Shadow, Task, Vector, padding};
 use rust_i18n::t;
+use sidelight_store::RefreshDevice;
 use sidelight_utils::own_certificate::Refusal;
 use sidelight_utils::{Package, PlistInfoTrait, SignerInstallMode, SignerMode, SignerOptions};
 use tiny_skia::{FillRule, Mask, PathBuilder, Transform};
@@ -61,7 +62,7 @@ pub enum Message {
 }
 
 /// The options turned on and off.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Flag {
     OlderVersions,
     FileSharing,
@@ -141,6 +142,10 @@ pub struct PackageScreen {
     advanced: bool,
     transition: Option<Moving>,
     menu: Option<Choice>,
+    /// Auto Refresh switched by hand: it no longer follows the chosen device.
+    refresh_touched: bool,
+    /// The app is on the chosen device's Auto Refresh list: the device's name, if it's the last app there.
+    last_on: Option<String>,
 }
 
 impl PackageScreen {
@@ -158,7 +163,30 @@ impl PackageScreen {
             advanced: false,
             transition: None,
             menu: None,
+            refresh_touched: false,
+            last_on: None,
         }
+    }
+
+    /// Auto Refresh starts as `RefreshDevice::on_list` says for the chosen device, until switched by hand.
+    pub fn follow(&mut self, device: Option<&RefreshDevice>) {
+        let id = self
+            .selected_package
+            .as_ref()
+            .and_then(|p| p.get_bundle_identifier());
+        let on_list = device.zip(id).and_then(|(d, id)| d.on_list(&id));
+        self.last_on = device
+            .filter(|_| on_list == Some(true))
+            .map(|d| d.name.clone());
+        if !self.refresh_touched {
+            self.options.refresh = on_list.is_some();
+        }
+    }
+
+    /// Switching Auto Refresh off for the device's last app on the list ends its set-up: said first.
+    fn last_app_warning(&self) -> Option<String> {
+        let device = self.last_on.as_ref().filter(|_| !self.options.refresh)?;
+        Some(t!("auto_refresh_last_app", device = device).to_string())
     }
 
     /// Each part's opacity and offset now.
@@ -222,7 +250,10 @@ impl PackageScreen {
             Message::Version(typed) => {
                 self.options.custom_version = unless_own(typed, self.own(Package::get_version));
             }
-            Message::Set(flag, on) => *self.flag(flag) = on,
+            Message::Set(flag, on) => {
+                self.refresh_touched |= flag == Flag::AutoRefresh;
+                *self.flag(flag) = on;
+            }
             Message::Signing(mode) => {
                 self.options.mode = mode;
                 self.menu = None;
@@ -492,7 +523,11 @@ impl PackageScreen {
             .width(440)
             .padding(1)
             .style(move |_| style::group(look));
-        container(column![ident, rows].spacing(22).align_x(Center))
+        let warning = self
+            .last_app_warning()
+            .filter(|_| sign_with.certificate.is_none()) // a certificate install shows Works until instead
+            .map(|w| container(words(w, appearance::TEXT_HELP, look.amber_text)).width(440));
+        container(column![ident, rows, warning].spacing(22).align_x(Center))
             .center(Fill)
             .into()
     }
@@ -1113,15 +1148,28 @@ const CORNER: [(f32, f32); 10] = [
 
 /// An app's own icon (its picture file's bytes) in the iOS shape.
 pub(crate) fn icon_handle_from_bytes(data: &[u8]) -> Option<image::Handle> {
-    in_icon_shape(::image::load_from_memory(data).ok()?)
+    in_icon_shape(::image::load_from_memory(data).ok()?).map(handle)
+}
+
+/// The same as a PNG, for the phone's page.
+pub(crate) fn icon_png(data: &[u8]) -> Option<Vec<u8>> {
+    let shaped = in_icon_shape(::image::load_from_memory(data).ok()?)?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    shaped.write_to(&mut png, ::image::ImageFormat::Png).ok()?;
+    Some(png.into_inner())
 }
 
 fn icon_from_file(file: &std::path::Path) -> Option<image::Handle> {
-    in_icon_shape(::image::open(file).ok()?)
+    in_icon_shape(::image::open(file).ok()?).map(handle)
+}
+
+fn handle(rgba: ::image::RgbaImage) -> image::Handle {
+    let (w, h) = rgba.dimensions();
+    image::Handle::from_rgba(w, h, rgba.into_raw())
 }
 
 /// The picture with all outside the icon shape see-through, its edge smoothed.
-fn in_icon_shape(picture: ::image::DynamicImage) -> Option<image::Handle> {
+fn in_icon_shape(picture: ::image::DynamicImage) -> Option<::image::RgbaImage> {
     let mut rgba = picture.to_rgba8();
     let (w, h) = rgba.dimensions();
     let mut inside = Mask::new(w, h)?;
@@ -1130,7 +1178,7 @@ fn in_icon_shape(picture: ::image::DynamicImage) -> Option<image::Handle> {
     for (pixel, cover) in rgba.pixels_mut().zip(inside.data()) {
         pixel.0[3] = scaled(pixel.0[3], *cover);
     }
-    Some(image::Handle::from_rgba(w, h, rgba.into_raw()))
+    Some(rgba)
 }
 
 /// `a` × `b` ÷ 255, to the nearest whole step.
@@ -1173,6 +1221,70 @@ fn icon_outline(width: f32, height: f32) -> Option<tiny_skia::Path> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn the_phone_pages_icon_is_a_png_in_the_ios_shape() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        let square = ::image::RgbaImage::from_pixel(60, 60, ::image::Rgba([200, 30, 30, 255]));
+        square
+            .write_to(&mut png, ::image::ImageFormat::Png)
+            .unwrap();
+        let shaped = icon_png(png.get_ref()).unwrap();
+        let shaped = ::image::load_from_memory(&shaped).unwrap().to_rgba8();
+        assert_eq!(
+            (shaped.get_pixel(0, 0)[3], shaped.get_pixel(30, 30)[3]),
+            (0, 255)
+        );
+    }
+
+    /// A device whose Auto Refresh list holds these apps, signed `<id>.TEAM1234AB`.
+    fn listing(apps: &[&str]) -> RefreshDevice {
+        RefreshDevice {
+            udid: "U".into(),
+            name: "Test iPad".into(),
+            account: "a@example.com".into(),
+            apps: apps
+                .iter()
+                .map(|id| sidelight_store::RefreshApp {
+                    path: PathBuf::new(),
+                    name: None,
+                    bundle_id: Some(format!("{id}.TEAM1234AB")),
+                    scheduled_refresh: chrono::Utc::now(),
+                    resign_owed: false,
+                    original_bundle_id: None,
+                })
+                .collect(),
+            is_mac: false,
+            remote: Default::default(),
+            apple_tv: false,
+        }
+    }
+
+    #[test]
+    fn auto_refresh_starts_as_the_chosen_device_has_it() {
+        let file = std::env::temp_dir().join(format!("tiny-{}.ipa", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&file, crate::phone_install::files::tests::tiny_ipa()).unwrap();
+        let app = Package::new(file.clone()).unwrap();
+        std::fs::remove_file(file).unwrap();
+        let mut s = PackageScreen::new(Some(app), SignerOptions::default());
+        s.follow(None);
+        assert!(!s.options.refresh);
+        s.follow(Some(&listing(&["com.other"]))); // a new app for this device
+        assert!(!s.options.refresh);
+        let two = listing(&["com.example.tiny", "com.other"]);
+        s.follow(Some(&two)); // an update of an app on its list
+        assert!(s.options.refresh);
+        let one = listing(&["com.example.tiny"]);
+        s.follow(Some(&one));
+        assert!(s.options.refresh && s.last_app_warning().is_none());
+        let _ = s.update(Message::Set(Flag::AutoRefresh, false));
+        assert!(
+            s.last_app_warning()
+                .is_some_and(|w| w.contains("Test iPad"))
+        );
+        s.follow(Some(&two)); // switched by hand: it stays as set
+        assert!(!s.options.refresh && s.last_app_warning().is_none());
+    }
 
     fn screen() -> PackageScreen {
         PackageScreen::new(None, SignerOptions::default())

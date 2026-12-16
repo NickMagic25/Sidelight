@@ -6,7 +6,7 @@ use plist::{Dictionary, Value};
 use std::{
     fs,
     io::{self, Read},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -26,7 +26,11 @@ impl Package {
         let stage = Stage::new("stage")?;
         let copy = stage.path().join("stage.ipa");
         fs::copy(&package_file, &copy)?;
+        Self::from_stage(stage, copy)
+    }
 
+    /// Opens `copy`, a file already in its own work folder `stage` (an upload from the phone), with no second copy.
+    pub fn from_stage(stage: Stage, copy: PathBuf) -> Result<Self, Error> {
         let mut zip = ZipArchive::new(fs::File::open(&copy)?)?;
         let entries: Vec<String> = (0..zip.len())
             .filter_map(|i| Some(zip.by_index(i).ok()?.name().to_owned()))
@@ -52,7 +56,26 @@ impl Package {
 
     /// Unpacks the package into its work folder and returns the app in Payload.
     pub fn get_package_bundle(&self) -> Result<Bundle, Error> {
-        ZipArchive::new(fs::File::open(&self.package_file)?)?.extract(self.stage.path())?;
+        // Unpacked afresh (a retry would meet the first try's links); only what the zip makes goes, never the lock.
+        for top in self.entries.iter().filter_map(|e| e.split('/').next()) {
+            let path = self.stage.path().join(top);
+            let one_name = matches!(
+                Path::new(top).components().collect::<Vec<_>>()[..],
+                [Component::Normal(_)]
+            );
+            if !one_name || top.starts_with(".in-use") || path == self.package_file {
+                continue;
+            }
+            match fs::symlink_metadata(&path) {
+                Ok(m) if m.is_dir() => fs::remove_dir_all(&path)?,
+                Ok(_) => fs::remove_file(&path)?,
+                Err(_) => {}
+            }
+        }
+        unpack(
+            &mut ZipArchive::new(fs::File::open(&self.package_file)?)?,
+            self.stage.path(),
+        )?;
         let app = fs::read_dir(self.payload())?
             .flatten()
             .map(|entry| entry.path())
@@ -102,7 +125,7 @@ impl PlistInfoTrait for Package {
 }
 
 /// The app's own Info.plist: `Payload/<app>/Info.plist`, the first listed if there are several.
-fn app_info_plist(entries: &[String]) -> Option<&str> {
+pub fn app_info_plist(entries: &[String]) -> Option<&str> {
     entries.iter().map(String::as_str).find(|e| {
         e.starts_with("Payload/") && e.ends_with("/Info.plist") && e.matches('/').count() == 2
     })
@@ -179,4 +202,302 @@ fn add_folder(
         }
     }
     Ok(())
+}
+
+/// Unpacks `zip` into `into`, a fresh work folder. Each file stops at the size the zip gives it, so a faked
+/// app can't fill the drive; links are made last, so nothing is written through one.
+fn unpack(zip: &mut ZipArchive<fs::File>, into: &Path) -> Result<(), Error> {
+    let into = into.canonicalize()?;
+    let mut links = Vec::new();
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)?;
+        let path = into.join(entry.enclosed_name().ok_or(Error::PackageNotAsDescribed)?);
+        if entry.is_dir() {
+            fs::create_dir_all(&path)?;
+            continue;
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let (size, is_link, mode) = (entry.size(), entry.is_symlink(), entry.unix_mode());
+        let mut capped = (&mut entry).take(size + 1);
+        if is_link {
+            let mut target = String::new();
+            capped.take(4096).read_to_string(&mut target)?;
+            links.push((path, target));
+            continue;
+        }
+        if io::copy(&mut capped, &mut fs::File::create(&path)?)? > size {
+            return Err(Error::PackageNotAsDescribed);
+        }
+        #[cfg(unix)]
+        if let Some(mode) = mode {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode & 0o777))?;
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+    }
+    // A link to a link not made yet waits for it (Windows needs what it points at); one pointing at nothing is left out.
+    loop {
+        let before = links.len();
+        let mut failed = None;
+        links.retain(|(path, target)| match link(&into, path, target) {
+            Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => true,
+            Err(e) => {
+                failed.get_or_insert(e);
+                false
+            }
+            Ok(()) => false,
+        });
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        if links.is_empty() || links.len() == before {
+            return Ok(());
+        }
+    }
+}
+
+/// Makes a link from the zip. Its target must be relative, climb only at its start and end inside `into`.
+/// Every folder was made by the first pass, so no link can stand in for one.
+fn link(into: &Path, path: &Path, target: &str) -> Result<(), Error> {
+    let mut at = path
+        .parent()
+        .ok_or(Error::PackageNotAsDescribed)?
+        .to_path_buf();
+    let mut climbing = true;
+    for part in Path::new(target).components() {
+        match part {
+            Component::ParentDir if climbing => _ = at.pop(),
+            Component::Normal(name) => {
+                climbing = false;
+                at.push(name);
+            }
+            Component::CurDir => {}
+            _ => return Err(Error::PackageNotAsDescribed),
+        }
+        if !at.starts_with(into) {
+            return Err(Error::PackageNotAsDescribed);
+        }
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, path)?;
+    // Windows makes links only with Developer Mode on; hard links need no rights and no extra space.
+    #[cfg(windows)]
+    {
+        if path.starts_with(&at) {
+            return Err(Error::PackageNotAsDescribed);
+        }
+        mirror(&at, path)?;
+    }
+    Ok(())
+}
+
+/// Makes `to` hold what `from` holds, each file a hard link to the same one, folders made anew.
+#[cfg(any(windows, test))]
+fn mirror(from: &Path, to: &Path) -> io::Result<()> {
+    if !from.is_dir() {
+        return fs::hard_link(from, to);
+    }
+    fs::create_dir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        mirror(&entry.path(), &to.join(entry.file_name()))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MB: usize = 1 << 20;
+
+    /// A zip of `files` (name, bytes, mode) and `links` (name, target), in a work folder of its own.
+    fn zip_of(files: &[(&str, &[u8], u32)], links: &[(&str, &str)]) -> (Stage, PathBuf) {
+        let stage = Stage::new("test").unwrap();
+        let path = stage.path().join("app.ipa");
+        let mut zip = ZipWriter::new(fs::File::create(&path).unwrap());
+        for (name, bytes, mode) in files {
+            let options = SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Deflated)
+                .unix_permissions(*mode);
+            zip.start_file(*name, options).unwrap();
+            io::Write::write_all(&mut zip, bytes).unwrap();
+        }
+        for (name, target) in links {
+            zip.add_symlink(*name, *target, SimpleFileOptions::default())
+                .unwrap();
+        }
+        zip.finish().unwrap();
+        (stage, path)
+    }
+
+    fn unpacked(path: &Path) -> (Stage, Result<(), Error>) {
+        let into = Stage::new("test").unwrap();
+        let result = unpack(
+            &mut ZipArchive::new(fs::File::open(path).unwrap()).unwrap(),
+            into.path(),
+        );
+        (into, result)
+    }
+
+    #[test]
+    fn a_file_bigger_than_it_says_is_stopped() {
+        let (_stage, path) = zip_of(&[("Payload/A.app/big", &vec![0; MB], 0o644)], &[]);
+        // Claim 100 bytes in both headers, as a faked app would.
+        let mut bytes = fs::read(&path).unwrap();
+        let real = (MB as u32).to_le_bytes();
+        let places: Vec<usize> = bytes
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| *w == real)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(places.len(), 2);
+        for at in places {
+            bytes[at..at + 4].copy_from_slice(&100u32.to_le_bytes());
+        }
+        fs::write(&path, bytes).unwrap();
+
+        let (into, result) = unpacked(&path);
+        assert!(
+            matches!(result, Err(Error::PackageNotAsDescribed)),
+            "{result:?}"
+        );
+        let written = fs::metadata(into.path().join("Payload/A.app/big")).map_or(0, |m| m.len());
+        assert!(written <= 101, "wrote {written} bytes");
+    }
+
+    /// An install tried again unpacks the same package a second time: the first try's links mustn't be in the way.
+    #[test]
+    fn an_app_with_links_unpacks_again_for_a_second_try() {
+        let plist = br#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>a.b</string></dict></plist>"#;
+        let (_stage, path) = zip_of(
+            &[
+                ("Payload/A.app/Info.plist", plist, 0o644),
+                (
+                    "Payload/A.app/F.framework/Versions/A/F",
+                    b"framework",
+                    0o755,
+                ),
+                ("Symbols/x", b"symbols", 0o644),
+            ],
+            &[
+                ("Payload/A.app/F.framework/Versions/Current", "A"),
+                ("Symbols/S", "x"),
+            ],
+        );
+        let package = Package::new(path).unwrap();
+        package.get_package_bundle().unwrap();
+        let app = package.get_package_bundle().unwrap();
+        assert!(package.stage.path().join(".in-use").exists());
+        let f = app.bundle_dir().join("F.framework/Versions/Current/F");
+        assert_eq!(fs::read(f).unwrap(), b"framework");
+    }
+
+    #[test]
+    fn an_ordinary_app_unpacks_as_it_was() {
+        let program = vec![7u8; 3 * MB];
+        let (_stage, path) = zip_of(
+            &[
+                ("Payload/A.app/A", &program, 0o755),
+                ("Payload/A.app/Info.plist", b"plist", 0o644),
+                (
+                    "Payload/A.app/F.framework/Versions/A/F",
+                    b"framework",
+                    0o755,
+                ),
+            ],
+            &[
+                ("Payload/A.app/F.framework/F", "Versions/Current/F"),
+                ("Payload/A.app/F.framework/Versions/Current", "A"),
+                ("Payload/A.app/Up", "../A.app/Info.plist"),
+                ("Payload/A.app/Gone", "Nothing"),
+            ],
+        );
+        let (into, result) = unpacked(&path);
+        result.unwrap();
+        let app = into.path().join("Payload/A.app");
+        assert_eq!(fs::read(app.join("A")).unwrap(), program);
+        assert_eq!(fs::read(app.join("F.framework/F")).unwrap(), b"framework");
+        assert_eq!(fs::read(app.join("Up")).unwrap(), b"plist");
+        #[cfg(unix)]
+        {
+            assert!(
+                fs::symlink_metadata(app.join("F.framework/F"))
+                    .unwrap()
+                    .is_symlink()
+            );
+            use std::os::unix::fs::PermissionsExt;
+            let mode =
+                |name: &str| fs::metadata(app.join(name)).unwrap().permissions().mode() & 0o777;
+            assert_eq!((mode("A"), mode("Info.plist")), (0o755, 0o644));
+        }
+    }
+
+    #[test]
+    fn a_mirror_holds_the_same_files_without_copying_them() {
+        let stage = Stage::new("test").unwrap();
+        let from = stage.path().join("A");
+        fs::create_dir_all(from.join("Sub")).unwrap();
+        fs::write(from.join("x"), b"x").unwrap();
+        fs::write(from.join("Sub/y"), b"y").unwrap();
+        mirror(&from, &stage.path().join("B")).unwrap();
+        assert_eq!(fs::read(stage.path().join("B/Sub/y")).unwrap(), b"y");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let inode = |p: &str| fs::metadata(stage.path().join(p)).unwrap().ino();
+            assert_eq!(inode("A/x"), inode("B/x"));
+        }
+    }
+
+    #[test]
+    fn a_link_out_of_the_app_is_refused() {
+        for (name, target) in [
+            ("Payload/A.app/L", "/etc"),
+            ("Payload/A.app/L", "../../../.."),
+            ("Payload/A.app/L", "x/../../../.."),
+            ("Payload/A.app/L", "Sub/../../../../.."),
+        ] {
+            let (_stage, path) = zip_of(&[("Payload/A.app/Sub/x", b"x", 0o644)], &[(name, target)]);
+            let (into, result) = unpacked(&path);
+            assert!(
+                matches!(result, Err(Error::PackageNotAsDescribed)),
+                "{target}: {result:?}"
+            );
+            assert!(
+                fs::symlink_metadata(into.path().join(name)).is_err(),
+                "{target}"
+            );
+        }
+        // A link climbing back out through another link: inside on paper, outside on disk.
+        let (_stage, path) = zip_of(
+            &[("Payload/A.app/x", b"x", 0o644)],
+            &[("Payload/A.app/U", ".."), ("Payload/A.app/L", "U/../../..")],
+        );
+        let (into, result) = unpacked(&path);
+        assert!(
+            matches!(result, Err(Error::PackageNotAsDescribed)),
+            "{result:?}"
+        );
+        assert!(fs::symlink_metadata(into.path().join("Payload/A.app/L")).is_err());
+        // A link inside another link's folder: that folder is already a real one, so the outer link can't be made.
+        let (_stage, path) = zip_of(
+            &[("Payload/A.app/x", b"x", 0o644)],
+            &[
+                ("Payload/A.app/Out", ".."),
+                ("Payload/A.app/Out/L", "../.."),
+            ],
+        );
+        let (into, result) = unpacked(&path);
+        assert!(result.is_err());
+        assert!(
+            fs::symlink_metadata(into.path().join("Payload/A.app/Out"))
+                .unwrap()
+                .is_dir()
+        );
+    }
 }

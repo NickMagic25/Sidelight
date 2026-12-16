@@ -369,37 +369,76 @@ pub async fn locate_and_open(
         return Err(PhoneState::NoTailscale);
     }
     for ip in tries {
-        let connect = |port| async move {
-            handle
-                .connect(ip, port)
-                .await
-                .map_err(sidelight_utils::Error::Other)
-        };
         let stored_port = known.port.filter(|_| Some(ip) == known.address);
-        let Some(door) = find_door(connect, stored_port).await else {
-            continue;
-        };
-        let Ok(mut pairing) = idevice::remote_pairing::RpPairingFile::read_from_file(&path).await
-        else {
-            return Err(PhoneState::NeedsCable);
-        };
-        match open_tunnel(connect, door, &mut pairing).await {
-            Ok(tunnel) => {
-                let link = RemoteLink {
-                    address: Some(ip),
-                    port: Some(door),
-                    last_reached: Some(chrono::Utc::now()),
-                    ..known.clone()
-                };
-                return Ok((link, tunnel));
-            }
-            Err(sidelight_utils::Error::PairingRefused) if forgotten(ip, known, status) => {
+        match open_at(device, ip, stored_port, handle).await {
+            Ok(found) => return Ok(found),
+            Err(Tried::NoDoor) => {}
+            Err(Tried::NoPairing) => return Err(PhoneState::NeedsCable),
+            Err(Tried::Failed(sidelight_utils::Error::PairingRefused))
+                if forgotten(ip, known, status) =>
+            {
                 return Err(PhoneState::NeedsCable);
             }
-            Err(e) => log::info!("Refresh from anywhere: {ip} isn't {} ({e})", device.name),
+            Err(Tried::Failed(e)) => {
+                log::info!(
+                    "Refresh from anywhere: {} didn't answer at one address ({e})",
+                    device.name
+                )
+            }
         }
     }
     Err(PhoneState::NotReachable)
+}
+
+/// Why a phone's pairing didn't open a tunnel at an address.
+enum Tried {
+    NoDoor,
+    NoPairing,
+    Failed(sidelight_utils::Error),
+}
+
+/// A tunnel to `device` at `ip` with its pairing file, and where it was reached.
+async fn open_at(
+    device: &RefreshDevice,
+    ip: IpAddr,
+    stored_port: Option<u16>,
+    handle: &TailnetHandle,
+) -> Result<(RemoteLink, TunnelLink), Tried> {
+    let connect = |port| async move {
+        handle
+            .connect(ip, port)
+            .await
+            .map_err(sidelight_utils::Error::Other)
+    };
+    let door = find_door(connect, stored_port).await.ok_or(Tried::NoDoor)?;
+    let path = pairing_path(&device.udid);
+    let mut pairing = idevice::remote_pairing::RpPairingFile::read_from_file(&path)
+        .await
+        .map_err(|_| Tried::NoPairing)?;
+    let tunnel = open_tunnel(connect, door, &mut pairing)
+        .await
+        .map_err(Tried::Failed)?;
+    let link = RemoteLink {
+        address: Some(ip),
+        port: Some(door),
+        last_reached: Some(chrono::Utc::now()),
+        ..device.remote.clone()
+    };
+    Ok((link, tunnel))
+}
+
+/// Whether the phone at `ip` is `device`: its pairing tried there alone, which only that phone accepts. A refusal
+/// only means another phone, so the pairing is kept (`locate_and_open` takes a refusal at the phone's own address
+/// as forgotten). Where it was reached, if it's this phone.
+pub async fn is_at(
+    device: &RefreshDevice,
+    ip: IpAddr,
+    handle: &TailnetHandle,
+) -> Option<RemoteLink> {
+    open_at(device, ip, None, handle)
+        .await
+        .ok()
+        .map(|(link, _)| link)
 }
 
 #[cfg(test)]
@@ -423,6 +462,8 @@ mod tests {
             state: BackendState::Running,
             auth_url: None,
             self_name: "sidelight-mac".into(),
+            self_ips: Vec::new(),
+            self_dns: String::new(),
             key_expiry: None,
             peers: vec![
                 peer("home-ipad", "iOS", true, "100.64.0.7"),

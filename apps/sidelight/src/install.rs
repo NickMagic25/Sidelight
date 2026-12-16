@@ -2,6 +2,7 @@
 //! on the device or saved as a file, and kept for Auto Refresh when that was asked for. Also the Apple ID's teams and
 //! its certificate as a .p12, for Settings.
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::Sender;
 
 use rust_i18n::t;
@@ -152,9 +153,20 @@ pub(crate) async fn run_installation(
         #[cfg(not(target_os = "macos"))]
         let _ = (cert, until);
     }
-    if options.refresh && options.mode == SignerMode::Pem && certificate.is_none() {
-        step("progress_saving", 75);
-        keep_for_auto_refresh(&app, device, account, store).await?;
+    let original_id = package.get_bundle_identifier();
+    match list_step(&options, certificate.is_some()) {
+        ListStep::Keep => {
+            step("progress_saving", 95);
+            keep_for_auto_refresh(&app, original_id, device, account, store).await?;
+        }
+        ListStep::Leave => {
+            if let (Some(id), Some(device), Some(store)) =
+                (app.get_bundle_identifier(), device, store)
+            {
+                leave_auto_refresh(store, device, &id).await;
+            }
+        }
+        ListStep::Nothing => {}
     }
 
     step("progress_finished", 100);
@@ -274,8 +286,10 @@ pub(crate) fn refusal_words(refusal: &Refusal, device: &str) -> (String, String)
     (line.to_string(), help.to_string())
 }
 
-/// Takes the app off the device's Auto Refresh list, with its kept copy and reminder, so Auto Refresh never signs it
-/// again with the Apple ID over an install made with your own certificate.
+/// Takes the app signed as `bundle_id` off the device's Auto Refresh list, with its kept copy and reminder: after an
+/// install with your own certificate, so Auto Refresh never signs over it with the Apple ID, and after one with Auto
+/// Refresh switched off that replaced it, as its kept copy is now the old version ("versions differ"). An app
+/// installed beside it as a second copy has another ID and leaves it listed.
 async fn leave_auto_refresh(store: &mut AccountStore, device: &Device, bundle_id: &str) {
     // As saved now, so a switch turned in Settings during the install stays as it was set.
     if let Ok(saved) = AccountStore::load_sync(&store.path()) {
@@ -379,11 +393,14 @@ async fn install(
             .map_err(|e| e.to_string());
     }
 
-    let _ = steps.send((t!("progress_sending").to_string(), 70));
+    let sending = t!("progress_sending").to_string();
+    let _ = steps.send((sending.clone(), 70));
     let sent = steps.clone();
-    // How much the device has taken, out of 100: the bar's last fifth.
+    let highest = std::sync::Arc::new(AtomicI32::new(0));
     let taken = move |percent: i32| {
-        let _ = sent.send((installing.clone(), 70 + percent / 5));
+        let shown = on_bar(&highest, percent);
+        let words = if shown < 82 { &sending } else { &installing };
+        let _ = sent.send((words.clone(), shown));
         Box::pin(async {})
     };
     let records = crate::defaults::get_update_records_path();
@@ -401,10 +418,43 @@ async fn install(
     Ok(())
 }
 
+/// The bar, 70 to 94, for how much of the app the device has taken: never back, as a failed update resends from 0.
+fn on_bar(highest: &AtomicI32, percent: i32) -> i32 {
+    let most = highest.fetch_max(percent, Ordering::Relaxed).max(percent);
+    70 + most * 24 / 100
+}
+
+/// What an install does to the device's Auto Refresh list.
+#[derive(Debug, PartialEq)]
+enum ListStep {
+    Keep,
+    Leave,
+    Nothing,
+}
+
+/// Only an install onto a device, signed with an Apple ID, changes its list here: a saved file isn't on the device,
+/// and an install with your own certificate has taken the app off already.
+fn list_step(options: &SignerOptions, certificate: bool) -> ListStep {
+    match (options.mode, options.install_mode, options.refresh) {
+        _ if certificate => ListStep::Nothing,
+        (SignerMode::Pem, SignerInstallMode::Install, true) => ListStep::Keep,
+        (SignerMode::Pem, SignerInstallMode::Install, false) => ListStep::Leave,
+        _ => ListStep::Nothing,
+    }
+}
+
+/// The Apple ID a phone's apps renew with: its own while that can sign here, else (Apple's block on it, or signed
+/// out here) the one that just installed.
+fn renewing_id<'a>(store: &AccountStore, own: &'a str, installed_with: &'a str) -> &'a str {
+    let can_sign = store.get_account(own).is_some() && !store.signing_blocked(own);
+    if can_sign { own } else { installed_with }
+}
+
 /// Keeps a copy of the signed app in the data folder's `refresh_store`, and the app on the device's list for Auto
 /// Refresh. A copy kept for an earlier install of the same app goes.
 async fn keep_for_auto_refresh(
     app: &Bundle,
+    original_id: Option<String>,
     device: Option<&Device>,
     account: Option<&GsaAccount>,
     store: Option<&mut AccountStore>,
@@ -434,6 +484,7 @@ async fn keep_for_auto_refresh(
         path: copy.clone(),
         scheduled_refresh,
         resign_owed: false,
+        original_bundle_id: original_id,
     };
     let mut phone = store
         .get_refresh_device(&device.udid)
@@ -447,10 +498,7 @@ async fn keep_for_auto_refresh(
             remote: Default::default(),
             apple_tv: device.apple_tv,
         });
-    // Apple's block on the phone's Apple ID: its apps can only be renewed with the one that just installed here.
-    if phone.account != *account.email() && store.signing_blocked(&phone.account) {
-        phone.account = account.email().clone();
-    }
+    phone.account = renewing_id(store, &phone.account, account.email()).to_string();
     let earlier = match phone
         .apps
         .iter_mut()
@@ -548,6 +596,125 @@ pub(crate) async fn fetch_teams(
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_bar_never_goes_back_while_the_device_takes_the_app() {
+        let highest = AtomicI32::new(0);
+        let shown: Vec<i32> = [0, 40, 80, 10, 50, 90, 100]
+            .into_iter()
+            .map(|percent| on_bar(&highest, percent))
+            .collect();
+        assert_eq!(shown, [70, 79, 89, 89, 89, 91, 94]);
+    }
+
+    /// Only an install onto a device, signed with an Apple ID, changes the device's Auto Refresh list: a file saved
+    /// on the computer leaves it alone, Auto Refresh on or off.
+    #[test]
+    fn only_an_install_to_a_device_changes_the_list() {
+        let options = |mode, install_mode, refresh| SignerOptions {
+            mode,
+            install_mode,
+            refresh,
+            ..Default::default()
+        };
+        use SignerInstallMode::{Export, Install};
+        assert_eq!(
+            list_step(&options(SignerMode::Pem, Install, true), false),
+            ListStep::Keep
+        );
+        assert_eq!(
+            list_step(&options(SignerMode::Pem, Install, false), false),
+            ListStep::Leave
+        );
+        assert_eq!(
+            list_step(&options(SignerMode::Pem, Export, true), false),
+            ListStep::Nothing
+        );
+        assert_eq!(
+            list_step(&options(SignerMode::Pem, Export, false), false),
+            ListStep::Nothing
+        );
+        assert_eq!(
+            list_step(&options(SignerMode::None, Install, true), false),
+            ListStep::Nothing
+        );
+        assert_eq!(
+            list_step(&options(SignerMode::Pem, Install, true), true),
+            ListStep::Nothing
+        ); // your own certificate has taken it off already
+    }
+
+    /// A phone's apps renew with its own Apple ID while that can sign here; with Apple's block on it, or signed out
+    /// here, with the one that just installed.
+    #[test]
+    fn a_phone_renews_with_an_apple_id_that_can_sign() {
+        let (store, dir) = crate::phone_install::phones::tests::store(
+            &["own@example.com", "new@example.com", "blocked@example.com"],
+            None,
+            &["blocked@example.com"],
+        );
+        let renews = |phone: &str| renewing_id(&store, phone, "new@example.com").to_string();
+        assert_eq!(renews("own@example.com"), "own@example.com");
+        assert_eq!(renews("blocked@example.com"), "new@example.com");
+        assert_eq!(renews("gone@example.com"), "new@example.com");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_app_switched_off_comes_off_the_list_only_when_it_was_replaced() {
+        let dir = std::env::temp_dir().join(format!("leave-{}", uuid::Uuid::new_v4().simple()));
+        let kept = |name: &str, id: &str| {
+            let path = dir.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            RefreshApp {
+                path,
+                name: None,
+                bundle_id: Some(id.into()),
+                scheduled_refresh: chrono::Utc::now(),
+                resign_owed: false,
+                original_bundle_id: None,
+            }
+        };
+        let (tiny, other) = (
+            kept("Tiny.app", "com.example.tiny.TEAM1234AB"),
+            kept("Other.app", "com.other.TEAM1234AB"),
+        );
+        let mut store = AccountStore::load_sync(&Some(dir.join("accounts.json"))).unwrap();
+        store
+            .add_or_update_refresh_device_sync(RefreshDevice {
+                udid: "U".into(),
+                name: "Test iPad".into(),
+                account: "a@example.com".into(),
+                apps: vec![tiny, other],
+                is_mac: false,
+                remote: Default::default(),
+                apple_tv: false,
+            })
+            .unwrap();
+        let device = Device {
+            name: "Test iPad".into(),
+            udid: "U".into(),
+            device_id: 1,
+            usbmuxd_device: None,
+            tunnel: None,
+            is_mac: false,
+            tablet: true,
+            apple_tv: false,
+            wifi_pairing: None,
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let leave = |store: &mut AccountStore, signed: &str| {
+            runtime.block_on(leave_auto_refresh(store, &device, signed));
+        };
+        let listed = |store: &AccountStore| store.get_refresh_device("U").map(|d| d.apps.len());
+        leave(&mut store, "com.example.tiny.OTHERTEAM1"); // a second copy beside it
+        assert_eq!(listed(&store), Some(2));
+        leave(&mut store, "com.example.tiny.TEAM1234AB"); // replaced in place
+        assert_eq!(listed(&store), Some(1));
+        leave(&mut store, "com.other.TEAM1234AB"); // its last app: the record goes
+        assert_eq!(listed(&store), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn kept(id: &str) -> RefreshApp {
         RefreshApp {
             path: PathBuf::from(format!("/kept/{id}.app")),
@@ -555,6 +722,7 @@ mod tests {
             bundle_id: Some(id.into()),
             scheduled_refresh: chrono::Utc::now(),
             resign_owed: false,
+            original_bundle_id: None,
         }
     }
 

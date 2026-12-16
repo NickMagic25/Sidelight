@@ -29,7 +29,7 @@ If a phone reads "Not found on your Tailscale", a box appears under it, "Its Tai
 
 ### Settings
 
-The section has the switch, the line "Refreshes your apps from anywhere, as long as your device is on Wi-Fi and has Tailscale switched on.", and, while it is on, two columns.
+The section has the switch, the line "Refreshes your apps from anywhere, as long as your device is on Wi-Fi and has Tailscale switched on.", a "Show me how" button that opens the short version of the set-up steps, and, while it is on, two columns.
 
 "Tailscale:" shows one of:
 
@@ -48,6 +48,8 @@ The section has the switch, the line "Refreshes your apps from anywhere, as long
 - "Can't reach it right now": on mobile data, Tailscale off, or the phone switched off;
 - "Not reached yet": paired, not tried yet;
 - and, under any of them, "Open Tailscale on it by <date>" when the phone's own Tailscale sign-in runs out within 14 days.
+
+Under the two columns is the switch "Install from your phone" ([install-from-your-phone.md](install-from-your-phone.md)).
 
 On a Mac there is also the tick-box "Also remind me in the Reminders app", on by default.
 
@@ -244,7 +246,7 @@ Reminders are made only while the switch and the tick-box are both on. With the 
 ## Security and privacy
 
 - A renewal's traffic is inside Apple's TLS-PSK tunnel, keyed by the pairing, inside Tailscale's encrypted network. A flaw in either layer alone would not expose it.
-- The helper listens on 127.0.0.1 only. Its proxy and its status need passwords made at each start and handed to Sidelight over a pipe. The peer API is compiled out, so the helper opens no port on any network and nothing on the tailnet can connect to it.
+- The helper's proxy and status listen on 127.0.0.1 only, and need passwords made at each start and handed to Sidelight over a pipe. The peer API is compiled out, so on its own the helper opens no port on any network and nothing on the tailnet can connect to it. While Install from your phone is on, it also serves that page on its tailnet address, port 80, to your own devices only ([Security and privacy](install-from-your-phone.md#security-and-privacy)).
 - Log upload, flow logs and device posture are compiled out; the helper talks only to Tailscale's coordination and relay servers.
 - No passwords pass through Sidelight: Tailscale's sign-in happens on Tailscale's own web page, reached through the QR code, and the Apple ID sign-in is Sidelight's existing one.
 - Pairing files and the helper's state folder (`tailscale/`, 0700, its files 0600) are readable only by their owner on macOS; on Windows both are in the user's own `AppData`.

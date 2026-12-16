@@ -151,7 +151,13 @@ pub(crate) fn version(info: &plist::Dictionary) -> String {
     }
 }
 
-async fn upload(afc: &mut AfcClient, local: &Path, remote: &str) -> Result<(), Error> {
+/// Copies `local` to `remote` on the device, telling `sent` the bytes of each piece as it goes.
+async fn upload(
+    afc: &mut AfcClient,
+    local: &Path,
+    remote: &str,
+    sent: &mut impl AsyncFnMut(u64),
+) -> Result<(), Error> {
     let mut file = tokio::fs::File::open(local).await?;
     let mut fd = afc.open(remote, AfcFopenMode::WrOnly).await?;
     let mut buf = vec![0u8; 8 << 20];
@@ -161,6 +167,7 @@ async fn upload(afc: &mut AfcClient, local: &Path, remote: &str) -> Result<(), E
             break;
         }
         fd.write_entire(&buf[..n]).await?;
+        sent(n as u64).await;
     }
     Ok(fd.close().await?)
 }
@@ -375,18 +382,30 @@ async fn send_files<F: FnMut(i32) -> S, S: Future<Output = ()>>(
     for folder in folders {
         afc.mk_dir(format!("{remote}/{folder}")).await.ok();
     }
-    let mut done = 0u64;
+    // The bar moves as each piece goes, not only after each whole file: a big app is mostly one file.
+    let (mut done, mut shown) = (0u64, 0);
+    let mut sent = async |bytes: u64| {
+        done += bytes;
+        let now = sent_share(done, total);
+        if now != shown {
+            shown = now;
+            progress(now).await;
+        }
+    };
     for name in names {
         for dir in parents(name) {
             if made.insert(dir) {
                 afc.mk_dir(format!("{remote}/{dir}")).await.ok();
             }
         }
-        upload(afc, &app.join(name), &format!("{remote}/{name}")).await?;
-        done += files[*name].0;
-        progress((done * 50 / total.max(1)) as i32).await;
+        upload(afc, &app.join(name), &format!("{remote}/{name}"), &mut sent).await?;
     }
     Ok(())
+}
+
+/// How far sending has got, out of the 50 it takes of the step's 100.
+fn sent_share(done: u64, total: u64) -> i32 {
+    (done.min(total) * 50 / total.max(1)) as i32
 }
 
 async fn run_install<F: Progress<S>, S: Future<Output = ()> + Send>(
@@ -417,6 +436,23 @@ async fn run_install<F: Progress<S>, S: Future<Output = ()> + Send>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sending climbs with the bytes sent, never past its share, whatever the file sizes.
+    #[test]
+    fn sending_climbs_with_every_piece() {
+        let piece = 8 << 20;
+        let total = 1_200_000_000u64;
+        let shares: Vec<i32> = (1..=total.div_ceil(piece))
+            .map(|n| sent_share(n * piece, total))
+            .collect();
+        assert!(shares.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!(*shares.last().unwrap(), 50);
+        assert!(
+            shares.iter().filter(|&&s| s < 50).count() > 100,
+            "many steps on the way, not one at the end"
+        );
+        assert_eq!(sent_share(0, 0), 0);
+    }
 
     fn files(list: &[(&str, u64, &str)]) -> Files {
         list.iter()

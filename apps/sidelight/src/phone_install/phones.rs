@@ -1,0 +1,321 @@
+//! Which phones an app from the page can go to, which one is calling, and how the app is signed for it (design,
+//! "5. Installing"): the phone's own Apple ID and the app's installed ID for an update of an app on its list, so it
+//! replaces that app and keeps its data; the Apple ID chosen in Settings for anything else.
+
+use std::net::IpAddr;
+
+use rust_i18n::t;
+use sidelight_store::{AccountStore, RefreshDevice, RemoteLink};
+
+use crate::remote::setup;
+
+/// The phones an app can be sent to: an iPhone or iPad set up for refresh from anywhere (an app on Auto Refresh and
+/// a pairing file), by name.
+pub fn set_up(store: &AccountStore) -> Vec<RefreshDevice> {
+    let mut phones: Vec<RefreshDevice> = store
+        .refreshes()
+        .values()
+        .filter(|d| d.through_tailscale() && setup::pairing_path(&d.udid).exists())
+        .cloned()
+        .collect();
+    phones.sort_by(|a, b| a.name.cmp(&b.name).then(a.udid.cmp(&b.udid)));
+    phones
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Match {
+    /// The phone whose saved address is the caller's.
+    Saved(String),
+    /// None has it saved: these are tried in turn, each with its own pairing.
+    Unmatched(Vec<String>),
+    NoPhones,
+}
+
+/// Matches the caller by saved address only: never by the Tailscale name, which two phones of one model share.
+pub fn match_caller(caller: IpAddr, phones: &[RefreshDevice]) -> Match {
+    if phones.is_empty() {
+        Match::NoPhones
+    } else if let Some(phone) = phones.iter().find(|p| p.remote.address == Some(caller)) {
+        Match::Saved(phone.udid.clone())
+    } else {
+        Match::Unmatched(phones.iter().map(|p| p.udid.clone()).collect())
+    }
+}
+
+/// Only a recognised phone is offered anything, or may install.
+pub fn may_install(caller: Option<IpAddr>, phones: &[RefreshDevice]) -> bool {
+    caller.is_some_and(|c| matches!(match_caller(c, phones), Match::Saved(_)))
+}
+
+/// The calling phone: by its saved address, else the first whose pairing `answers` at the caller's address (with
+/// where it was reached, to save). `None` when none answers.
+pub async fn calling<F, Answer>(
+    caller: IpAddr,
+    phones: &[RefreshDevice],
+    answers: F,
+) -> Option<(String, Option<RemoteLink>)>
+where
+    F: Fn(RefreshDevice) -> Answer,
+    Answer: Future<Output = Option<RemoteLink>>,
+{
+    match match_caller(caller, phones) {
+        Match::Saved(udid) => Some((udid, None)),
+        Match::NoPhones => None,
+        Match::Unmatched(_) => {
+            for phone in phones {
+                if let Some(link) = answers(phone.clone()).await {
+                    return Some((phone.udid.clone(), Some(link)));
+                }
+            }
+            None
+        }
+    }
+}
+
+/// How an app goes to one phone.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct InstallPlan {
+    /// The Apple ID it's signed with.
+    pub account: String,
+    /// The ID it's installed with, when it replaces an app on the phone's list.
+    pub custom_identifier: Option<String>,
+    /// Auto Refresh's starting position: on for an app on the phone's list.
+    pub refresh_start: bool,
+    /// It's the phone's only app on the list: switching Auto Refresh off ends the phone's set-up.
+    pub last_app: bool,
+    /// It's on the list under an Apple ID that can't sign now, so it arrives as a second copy.
+    pub second_copy: bool,
+}
+
+/// How an app with the bundle ID `original_id` goes to `phone`. Refused with words when no Apple ID is signed in.
+pub fn plan(
+    original_id: &str,
+    phone: &RefreshDevice,
+    store: &AccountStore,
+) -> Result<InstallPlan, String> {
+    let chosen = store
+        .selected_account()
+        .map(|a| a.email().clone())
+        .ok_or_else(|| t!("error_sign_in_first").to_string())?;
+    let Some(listed) = phone.listed(original_id) else {
+        return Ok(InstallPlan {
+            account: chosen,
+            custom_identifier: None,
+            refresh_start: false,
+            last_app: false,
+            second_copy: false,
+        });
+    };
+    let own = &phone.account;
+    let usable = store.get_account(own).is_some() && !store.signing_blocked(own);
+    Ok(InstallPlan {
+        account: if usable { own.clone() } else { chosen },
+        custom_identifier: listed.bundle_id.clone().filter(|_| usable),
+        refresh_start: true,
+        last_app: phone.on_list(original_id) == Some(true),
+        second_copy: !usable,
+    })
+}
+
+/// Whether the phone is set to sign with your own certificate (its "Sign with", as at the computer): then no Apple ID
+/// plan applies, and Auto Refresh doesn't.
+pub fn signs_with_certificate(
+    store: &AccountStore,
+    certificates: &[sidelight_utils::own_certificate::OwnCertificate],
+    phone: &RefreshDevice,
+) -> bool {
+    let device = sidelight_utils::Device {
+        name: phone.name.clone(),
+        udid: phone.udid.clone(),
+        device_id: u32::MAX - 1,
+        usbmuxd_device: None,
+        tunnel: None,
+        is_mac: false,
+        tablet: false,
+        apple_tv: false,
+        wifi_pairing: None,
+    };
+    let chosen = crate::sign_with::resolve(store, certificates, Some(&device));
+    matches!(chosen, crate::sign_with::Chosen::Certificate(_))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use sidelight_store::{GsaAccount, RefreshApp};
+
+    fn phone(udid: &str, name: &str, address: Option<&str>, apps: &[&str]) -> RefreshDevice {
+        RefreshDevice {
+            udid: udid.into(),
+            name: name.into(),
+            account: "own@example.com".into(),
+            apps: apps
+                .iter()
+                .map(|id| RefreshApp {
+                    path: std::path::PathBuf::new(),
+                    name: None,
+                    bundle_id: Some(format!("{id}.TEAMOWN123")),
+                    scheduled_refresh: chrono::Utc::now(),
+                    resign_owed: false,
+                    original_bundle_id: None,
+                })
+                .collect(),
+            is_mac: false,
+            remote: RemoteLink {
+                address: address.map(|a| a.parse().unwrap()),
+                name: Some("ipad148".into()),
+                ..Default::default()
+            },
+            apple_tv: false,
+        }
+    }
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn the_caller_is_matched_by_saved_address_never_by_name() {
+        let a = phone("A", "iPad", Some("100.64.0.5"), &["x"]);
+        let b = phone("B", "iPad", None, &["x"]); // the same model and node name, ipad148-1
+        let phones = [a, b];
+        assert_eq!(
+            match_caller(ip("100.64.0.5"), &phones),
+            Match::Saved("A".into())
+        );
+        assert_eq!(
+            match_caller(ip("100.64.0.9"), &phones),
+            Match::Unmatched(vec!["A".into(), "B".into()])
+        );
+        assert_eq!(match_caller(ip("100.64.0.5"), &[]), Match::NoPhones);
+    }
+
+    #[test]
+    fn an_unsaved_caller_is_confirmed_by_whichever_pairing_answers() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let phones = [
+                phone("A", "iPad", None, &["x"]),
+                phone("B", "iPad", None, &["x"]),
+            ];
+            let caller = ip("100.64.0.9");
+            let tried = std::sync::Mutex::new(Vec::new());
+            // Only B's pairing opens a tunnel at the caller's address.
+            let answers = |p: RefreshDevice| {
+                tried.lock().unwrap().push(p.udid.clone());
+                std::future::ready((p.udid == "B").then(|| RemoteLink {
+                    address: Some(caller),
+                    ..Default::default()
+                }))
+            };
+            let (udid, link) = calling(caller, &phones, answers).await.unwrap();
+            assert_eq!(udid, "B");
+            assert_eq!(link.unwrap().address, Some(caller));
+            assert_eq!(*tried.lock().unwrap(), ["A", "B"]);
+            let none = |_| std::future::ready(None);
+            assert_eq!(calling(caller, &phones, none).await, None);
+            let saved = [phone("A", "iPad", Some("100.64.0.9"), &["x"])];
+            let never = |_| -> std::future::Ready<Option<RemoteLink>> { panic!("no need to try") };
+            assert_eq!(
+                calling(caller, &saved, never).await,
+                Some(("A".into(), None))
+            );
+        });
+    }
+
+    pub(crate) fn store(
+        accounts: &[&str],
+        selected: Option<&str>,
+        blocked: &[&str],
+    ) -> (AccountStore, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("phones-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = AccountStore::load_sync(&Some(dir.join("accounts.json"))).unwrap();
+        for email in accounts {
+            let account = GsaAccount::new(
+                (*email).into(),
+                "Test".into(),
+                "000000-00-00000000-0000-4000-8000-000000000001".into(),
+                "made-up-xcode-token".into(),
+                String::new(),
+            );
+            store.accounts_add_sync(account).unwrap();
+        }
+        if let Some(email) = selected {
+            store.account_select_sync(email).unwrap();
+        }
+        for email in blocked {
+            store.set_signing_blocked_sync(email, true).unwrap();
+        }
+        (store, dir)
+    }
+
+    /// Only a phone Sidelight recognises (its address saved) is offered anything, or may install.
+    #[test]
+    fn only_a_recognised_phone_may_install() {
+        let phones = [
+            phone("A", "iPad", Some("100.64.0.9"), &["x"]),
+            phone("B", "iPad", None, &["x"]),
+        ];
+        assert!(may_install(Some(ip("100.64.0.9")), &phones));
+        assert!(!may_install(Some(ip("100.64.0.7")), &phones));
+        assert!(!may_install(None, &phones));
+    }
+
+    #[test]
+    fn an_update_replaces_the_app_with_the_phones_own_apple_id() {
+        let p = phone("A", "iPad", None, &["com.game.one", "com.game.two"]);
+        let (s, dir) = store(
+            &["own@example.com", "chosen@example.com"],
+            Some("chosen@example.com"),
+            &[],
+        );
+        assert_eq!(
+            plan("com.game.one", &p, &s).unwrap(),
+            InstallPlan {
+                account: "own@example.com".into(),
+                custom_identifier: Some("com.game.one.TEAMOWN123".into()),
+                refresh_start: true,
+                last_app: false,
+                second_copy: false,
+            }
+        );
+        // A new app: the chosen Apple ID, Sidelight's own ID, Auto Refresh off.
+        assert_eq!(
+            plan("com.new.app", &p, &s).unwrap(),
+            InstallPlan {
+                account: "chosen@example.com".into(),
+                custom_identifier: None,
+                refresh_start: false,
+                last_app: false,
+                second_copy: false,
+            }
+        );
+        let only = phone("A", "iPad", None, &["com.game.one"]);
+        assert!(plan("com.game.one", &only, &s).unwrap().last_app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_phone_whose_apple_id_cant_sign_gets_a_second_copy_warning() {
+        let p = phone("A", "iPad", None, &["com.game.one"]);
+        for (accounts, blocked) in [
+            (&["chosen@example.com"][..], &[][..]), // its Apple ID signed out here
+            (
+                &["own@example.com", "chosen@example.com"][..],
+                &["own@example.com"][..],
+            ), // blocked by Apple
+        ] {
+            let (s, dir) = store(accounts, Some("chosen@example.com"), blocked);
+            let plan = plan("com.game.one", &p, &s).unwrap();
+            assert_eq!(plan.account, "chosen@example.com");
+            assert_eq!(plan.custom_identifier, None);
+            assert!(plan.second_copy && plan.refresh_start);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+        let (s, dir) = store(&[], None, &[]);
+        assert!(plan("com.game.one", &p, &s).is_err()); // signed out altogether
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -27,6 +27,8 @@ pub struct TailnetProcess {
     child: Child,
     stdin: Option<ChildStdin>,
     handle: TailnetHandle,
+    /// The helper's lines after its first: one answer to each command sent (`serve`, `stop`).
+    answers: mpsc::Receiver<String>,
 }
 
 impl TailnetProcess {
@@ -66,10 +68,14 @@ impl TailnetProcess {
         let mut stderr = child.stderr.take().ok_or("no helper errors")?;
 
         let (tx, rx) = mpsc::channel();
+        let (atx, answers) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut line = String::new();
-            let _ = BufReader::new(stdout).read_line(&mut line);
-            let _ = tx.send(line);
+            // Read to the end: a helper writing to a closed pipe would be killed by it.
+            let mut lines = BufReader::new(stdout).lines();
+            let _ = tx.send(lines.next().and_then(Result::ok).unwrap_or_default());
+            for line in lines.map_while(Result::ok) {
+                let _ = atx.send(line);
+            }
         });
         let (etx, erx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -89,6 +95,7 @@ impl TailnetProcess {
                 child,
                 stdin,
                 handle: TailnetHandle::new(h.addr, h.proxy_cred, h.localapi_cred),
+                answers,
             }),
             Err(_) => {
                 drop(stdin);
@@ -108,7 +115,46 @@ impl TailnetProcess {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    #[cfg(test)]
+    /// Has the helper answer on its tailnet node's port 80, passing the node's own user's requests to
+    /// 127.0.0.1:`port` with `key` added (installing from the phone). The key goes on standard input only.
+    pub fn serve(&mut self, port: u16, key: &str) -> Result<(), String> {
+        let answer = self.command(&format!("serve {port} {key}"))?;
+        match answer.get("serve").and_then(|v| v.as_str()) {
+            Some("ok") => Ok(()),
+            _ => Err(format!(
+                "the Tailscale helper can't serve the page: {}",
+                answer
+                    .get("why")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("no reason given")
+            )),
+        }
+    }
+
+    /// Stops answering on port 80; the helper itself runs on.
+    pub fn stop_serving(&mut self) -> Result<(), String> {
+        self.command("stop").map(|_| ())
+    }
+
+    /// Sends one command line and waits up to 10 s for its answer line.
+    fn command(&mut self, line: &str) -> Result<serde_json::Value, String> {
+        use std::io::Write;
+        while self.answers.try_recv().is_ok() {} // an answer that came after its wait ran out
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or("the Tailscale helper is ending")?;
+        writeln!(stdin, "{line}")
+            .and_then(|_| stdin.flush())
+            .map_err(|e| format!("the Tailscale helper isn't listening: {e}"))?;
+        let answer = self
+            .answers
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|_| "the Tailscale helper didn't answer".to_string())?;
+        serde_json::from_str(&answer)
+            .map_err(|_| "the Tailscale helper's answer is unreadable".into())
+    }
+
     pub fn pid(&self) -> u32 {
         self.child.id()
     }
@@ -259,6 +305,10 @@ pub struct TailnetStatus {
     pub state: BackendState,
     pub auth_url: Option<String>,
     pub self_name: String,
+    /// This computer's own tailnet addresses and its full MagicDNS name (no final dot): the phone
+    /// page's address. Never logged.
+    pub self_ips: Vec<IpAddr>,
+    pub self_dns: String,
     pub key_expiry: Option<DateTime<Utc>>,
     pub peers: Vec<Peer>,
 }
@@ -355,6 +405,8 @@ pub fn parse_status(json: &str) -> Result<TailnetStatus, String> {
         state,
         auth_url: Some(raw.auth_url).filter(|u| !u.is_empty()),
         self_name: me.name(),
+        self_ips: me.tailscale_ips.clone(),
+        self_dns: me.dns_name.trim_end_matches('.').to_string(),
         key_expiry: me.key_expiry,
         peers,
     })
@@ -390,6 +442,8 @@ mod tests {
         assert_eq!(st.state, BackendState::Running);
         assert_eq!(st.auth_url, None);
         assert_eq!(st.self_name, "sidelight-macbook");
+        assert_eq!(st.self_ips[0], "100.64.0.1".parse::<IpAddr>().unwrap());
+        assert_eq!(st.self_dns, "sidelight-macbook.example-tailnet.ts.net");
         assert!(st.key_expiry.is_some());
         let ipad = st.peers.iter().find(|p| p.name == "ipad148").unwrap();
         assert_eq!(ipad.os, "iOS");
@@ -486,6 +540,28 @@ mod tests {
         drop(first);
     }
 
+    /// The real helper (`SIDELIGHT_TAILNET_HELPER`), signed out on a scratch state folder: `serve`
+    /// and `stop` are answered, a second `serve` replaces the first, and it keeps running.
+    #[test]
+    #[ignore]
+    fn helper_serves_and_stops() {
+        let helper = std::env::var("SIDELIGHT_TAILNET_HELPER").expect("SIDELIGHT_TAILNET_HELPER");
+        let state = std::env::temp_dir().join(format!("sidelight-serve-{}", std::process::id()));
+        let mut p = TailnetProcess::start(helper.as_ref(), &state, "sidelight-test").unwrap();
+        for _ in 0..2 {
+            let t = Instant::now();
+            let served = p.serve(9, "k3y");
+            assert!(t.elapsed() < Duration::from_secs(10), "{served:?}");
+            assert!(served.is_ok(), "{served:?}");
+        }
+        assert!(p.stop_serving().is_ok());
+        assert!(p.is_running());
+        let again = p.serve(9, "k3y"); // switched on again after off
+        assert!(again.is_ok(), "{again:?}");
+        drop(p);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
     #[test]
     fn debug_print_hides_secrets() {
         let handle = TailnetHandle::new(
@@ -496,6 +572,7 @@ mod tests {
         let mut st = parse_status(FIXTURE).unwrap();
         st.auth_url = Some("https://login.tailscale.com/a/abc123".into());
         for printed in [format!("{handle:?}"), format!("{st:?}")] {
+            assert!(!printed.contains("100.64.0.1"), "{printed}");
             assert!(!printed.contains("proxysecret0123"), "{printed}");
             assert!(!printed.contains("apisecret4567"), "{printed}");
             assert!(!printed.contains("login.tailscale.com"), "{printed}");

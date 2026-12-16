@@ -225,6 +225,20 @@ impl Sidelight {
                     false => Task::none(),
                 }
             }
+            Asked::TogglePhoneInstall(on) => {
+                match Self::change_settings(|s| s.set_phone_install_sync(on)) {
+                    Ok(store) => self.store = Some(store),
+                    Err(e) => {
+                        log::error!("Couldn't save the install-from-your-phone switch: {e}");
+                        return Task::none();
+                    }
+                }
+                // Telling the helper takes up to 10 s: off the window's thread.
+                remote::on_thread(
+                    || async { crate::phone_install::apply() },
+                    |_| Message::Settings(Asked::PollRemote),
+                )
+            }
             Asked::ToggleRemindOnPhone(on) => {
                 match Self::change_settings(|s| s.set_remind_on_phone_sync(on)) {
                     Ok(store) => {

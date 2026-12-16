@@ -5,6 +5,12 @@ use std::sync::{LazyLock, RwLock};
 
 use regex::Regex;
 
+/// A Tailscale address: 100.64.0.0/10, or fd7a:115c:a1e0::/48. The IPv4 form with what's either side, so a longer
+/// number (a version, another address) isn't taken for one.
+static TAILNET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(^|[^\d.])(100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})(\.\d)?|fd7a:115c:a1e0:[0-9a-f:]*[0-9a-f]")
+        .unwrap()
+});
 static EMAIL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+").unwrap());
 static CERTIFICATE: LazyLock<Regex> = LazyLock::new(|| {
@@ -74,12 +80,34 @@ fn mask_with(line: &str, home: Option<&str>) -> String {
         out = out.replace(home, "~");
     }
     out = CERTIFICATE.replace_all(&out, "$1: <name>$2").into_owned();
+    out = TAILNET
+        .replace_all(&out, |found: &regex::Captures| {
+            match (found.get(2), found.get(3)) {
+                (Some(_), None) => format!("{}<tailnet address>", &found[1]),
+                (Some(_), Some(_)) => found[0].to_string(),
+                _ => "<tailnet address>".into(),
+            }
+        })
+        .into_owned();
     EMAIL.replace_all(&out, "<email>").into_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tailscale's addresses (100.64.0.0/10 and fd7a:115c:a1e0::/48) never reach the log; others are left alone.
+    #[test]
+    fn mask_hides_tailnet_addresses() {
+        assert_eq!(
+            mask(
+                "100.101.102.103 isn't iPad (connect to 100.64.0.1:49152 failed), fd7a:115c:a1e0::9a01:b2c"
+            ),
+            "<tailnet address> isn't iPad (connect to <tailnet address>:49152 failed), <tailnet address>"
+        );
+        let kept = "192.168.1.20, 100.63.255.1, 100.128.0.1, 1100.64.0.10, version 100.64.0.1.5";
+        assert_eq!(mask(kept), kept);
+    }
 
     #[test]
     fn mask_hides_email() {

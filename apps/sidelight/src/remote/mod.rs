@@ -72,6 +72,10 @@ pub struct Hub {
     status_failures: u32,
     /// Phones being reached through Tailscale now (`begin_reach`).
     reaching: HashSet<String>,
+    /// The phone page's port and key while its switch is on: every helper started serves it.
+    page: Option<(u16, String)>,
+    /// The helper (process ID) serving it now.
+    pub served_by: Option<u32>,
 }
 
 pub fn hub() -> &'static Mutex<Hub> {
@@ -120,6 +124,57 @@ fn start_helper() -> Option<TailnetProcess> {
     }
 }
 
+/// Serves the phone page (`Some`) or stops it, never starting or stopping the helper itself. `page` is decided under
+/// the lock, so two quick turns of the switch end as the last one left it.
+pub fn set_page(page: impl FnOnce() -> Option<(u16, String)>) {
+    let mut hub = hub_lock();
+    hub.page = page();
+    serve_page(&mut hub);
+}
+
+fn serve_page(hub: &mut Hub) {
+    let page = hub.page.clone();
+    let Some(p) = hub.process.as_mut() else {
+        hub.served_by = None;
+        return;
+    };
+    let done = match &page {
+        Some((port, key)) => p.serve(*port, key),
+        None => p.stop_serving(),
+    };
+    if let Err(e) = &done {
+        log::warn!("Phone install: {e}");
+    }
+    hub.served_by = None;
+    match after_serving(page.is_some(), done.is_ok()) {
+        Serving::By => hub.served_by = Some(p.pid()),
+        Serving::Not => {}
+        Serving::EndHelper => {
+            log::warn!(
+                "Phone install: the Tailscale helper didn't stop serving the page; ending it"
+            );
+            hub.process = None; // started again, not serving, when next needed
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Serving {
+    By,
+    Not,
+    EndHelper,
+}
+
+/// After asking the helper to serve the page (`wanted`) or stop: one that won't say it has stopped may still be
+/// serving, so it's ended.
+fn after_serving(wanted: bool, done: bool) -> Serving {
+    match (wanted, done) {
+        (true, true) => Serving::By,
+        (false, false) => Serving::EndHelper,
+        _ => Serving::Not,
+    }
+}
+
 /// Why the switch is being applied.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Switched {
@@ -148,6 +203,7 @@ pub fn apply_switch(why: Switched) {
             hub.phones.clear();
             hub.away.clear();
             hub.status_failures = 0;
+            hub.served_by = None;
             hub.process.take()
         }
     };
@@ -221,6 +277,7 @@ pub fn handle() -> Option<TailnetHandle> {
         hub.starting = true;
         hub.started_at = Some(Instant::now());
         hub.status_failures = 0;
+        hub.served_by = None;
         hub.process.take()
     };
     drop(old); // up to 2 s
@@ -230,6 +287,7 @@ pub fn handle() -> Option<TailnetHandle> {
         hub.starting = false;
         if hub.on {
             hub.process = new;
+            serve_page(&mut hub);
             return hub.process.as_ref().map(|p| p.handle());
         }
         new // switched off meanwhile
@@ -241,10 +299,14 @@ pub fn handle() -> Option<TailnetHandle> {
 /// `handle`, waiting while another thread starts the helper (up to 45 s).
 pub async fn ready_handle() -> Option<TailnetHandle> {
     for _ in 0..150 {
-        if let Some(h) = handle() {
-            return Some(h);
+        // Off the caller's thread: a start takes up to 40 s, and the hub's lock can be held up to 10 s.
+        let (h, starting) = tokio::task::spawn_blocking(|| (handle(), hub_lock().starting))
+            .await
+            .ok()?;
+        if h.is_some() {
+            return h;
         }
-        if !hub_lock().starting {
+        if !starting {
             return None;
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -337,6 +399,7 @@ pub async fn sign_out() -> Result<(), String> {
         let mut hub = hub_lock();
         hub.starting = true;
         hub.phones.clear();
+        hub.served_by = None;
         hub.process.take()
     };
     drop(old); // ends the helper (up to 2 s), so its folder is free
@@ -510,6 +573,8 @@ fn preview_snapshot(kind: &str) -> Snapshot {
         state: BackendState::Running,
         auth_url: None,
         self_name: "my-mac".into(),
+        self_ips: vec!["100.64.0.1".parse().unwrap()],
+        self_dns: String::new(),
         key_expiry: Some(now + days(150)),
         peers: vec![
             peer("ipad148", "100.64.0.2"),
@@ -616,6 +681,46 @@ mod tests {
     use super::*;
     use chrono::{Duration, TimeZone, Utc};
 
+    /// Waiting for the helper (a start takes up to 40 s, the hub's lock up to 10 s) never stops the caller's other
+    /// work: the phone page's server answers other requests meanwhile.
+    #[test]
+    fn waiting_for_the_helper_leaves_the_callers_thread_free() {
+        let (held, holding) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _hub = hub_lock();
+            held.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(600));
+        });
+        holding.recv().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let started = std::time::Instant::now();
+        let ticked = rt.block_on(async {
+            let tick = tokio::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                std::time::Instant::now()
+            });
+            let (_, ticked) = tokio::join!(ready_handle(), tick);
+            ticked.unwrap()
+        });
+        holder.join().unwrap();
+        assert!(
+            ticked - started < std::time::Duration::from_millis(300),
+            "the thread was held"
+        );
+    }
+
+    /// A helper that won't say it has stopped serving the page may still be serving it: it's ended.
+    #[test]
+    fn a_helper_that_wont_stop_serving_is_ended() {
+        assert_eq!(after_serving(true, true), Serving::By);
+        assert_eq!(after_serving(true, false), Serving::Not);
+        assert_eq!(after_serving(false, true), Serving::Not);
+        assert_eq!(after_serving(false, false), Serving::EndHelper);
+    }
+
     #[test]
     fn phone_lines() {
         let now = Utc.with_ymd_and_hms(2026, 12, 5, 12, 0, 0).unwrap();
@@ -657,7 +762,7 @@ mod tests {
     /// XDG_CONFIG_HOME=<scratch folder> `cargo test -p sidelight helper_process -- --ignored --test-threads=1`.
     #[test]
     #[ignore]
-    fn helper_process_restarts_and_stops() {
+    fn helper_process_restarts_stops_and_serves_the_page() {
         let helper = std::env::var("SIDELIGHT_TAILNET_HELPER").expect("SIDELIGHT_TAILNET_HELPER");
         let pid_of = || hub().lock().unwrap().process.as_ref().map(|p| p.pid());
         let switch = |on| {
@@ -671,6 +776,15 @@ mod tests {
         let first = pid_of().expect("helper started");
         assert!(handle().is_some());
 
+        // The phone page on, off and on: served each time, by the same helper (never restarted).
+        let served_by = || hub().lock().unwrap().served_by;
+        set_page(|| Some((9, "k3y".into())));
+        assert_eq!(served_by(), Some(first));
+        set_page(|| None);
+        assert_eq!(served_by(), None);
+        set_page(|| Some((9, "k3y".into())));
+        assert_eq!((served_by(), pid_of()), (Some(first), Some(first)));
+
         // Killed: started again once HELPER_RETRY_GAP has passed.
         std::process::Command::new("kill")
             .args(["-9", &first.to_string()])
@@ -682,6 +796,7 @@ mod tests {
         assert!(handle().is_some());
         let second = pid_of().unwrap();
         assert_ne!(first, second);
+        assert_eq!(served_by(), Some(second)); // the new helper serves the page too
 
         // Switched off: nothing left.
         switch(false);

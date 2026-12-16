@@ -9,6 +9,7 @@ use iced::{Alignment, Color, Element, Fill, Task, padding};
 use rust_i18n::t;
 use sidelight_store::{AccountStore, RefreshDevice};
 
+use super::guide::Guide;
 use super::parts;
 use super::settings::Message;
 use crate::appearance::{self, INTER_MEDIUM, Look, Symbol, style, switch, tick};
@@ -28,6 +29,8 @@ pub struct RemoteSection {
     snapshot: Option<Snapshot>,
     /// The QR picture of the link waiting now, its side in pixels.
     qr: Option<(String, image::Handle, u32)>,
+    /// The QR picture of the phone page's address (installing from the phone).
+    page_qr: Option<(String, image::Handle, u32)>,
     pub polling: bool,
     pub checking: bool,
     pub signing_out: bool,
@@ -54,12 +57,11 @@ impl RemoteSection {
             .ok()
             .and_then(|s| s.auth_url.clone());
         if url.as_ref() != self.qr.as_ref().map(|(u, ..)| u) {
-            self.qr = url.and_then(|u| {
-                let (modules, _) = qr_pixels(&u, 1, QR_INK, [0; 4])?;
-                let scale = ((QR_BOX as u32 - 2) * 2 / modules).max(1);
-                qr_pixels(&u, scale, QR_INK, [0; 4])
-                    .map(|(side, px)| (u, image::Handle::from_rgba(side, side, px), side))
-            });
+            self.qr = url.and_then(qr_picture);
+        }
+        let page = snapshot.status.as_ref().ok().and_then(page_address);
+        if page.as_ref() != self.page_qr.as_ref().map(|(u, ..)| u) {
+            self.page_qr = page.and_then(qr_picture);
         }
         let now_shown = shown(&snapshot.status);
         if now_shown != self.shown {
@@ -90,7 +92,12 @@ impl RemoteSection {
     /// the left and the devices on the right, and the reminders tick box.
     pub fn view<'a>(&'a self, look: Look, store: &'a AccountStore) -> Element<'a, Message> {
         let on = store.remote_refresh();
-        let help = container(parts::note(look, t!("remote_help"))).padding([10, 12]);
+        let help = column![
+            parts::note(look, t!("remote_help")),
+            more_help(look, Guide::Remote)
+        ]
+        .spacing(8);
+        let help = container(help).padding([10, 12]);
         let mut body = column![help];
         if on {
             let now = Utc::now();
@@ -117,6 +124,11 @@ impl RemoteSection {
             ]
             .spacing(16);
             body = body.push(container(columns).padding(parts::in_group(4.0, 12.0)));
+            body = body.push(parts::line(look)).push(self.view_phone_install(
+                look,
+                store.phone_install(),
+                ok,
+            ));
             if cfg!(target_os = "macos") {
                 let remind = store.remind_on_phone();
                 let tick = button(
@@ -145,6 +157,47 @@ impl RemoteSection {
         )
     }
 
+    /// Installing from the phone: its switch, then while on, the page's QR code and address, or why it's off.
+    fn view_phone_install<'a>(
+        &'a self,
+        look: Look,
+        on: bool,
+        status: Option<&TailnetStatus>,
+    ) -> Element<'a, Message> {
+        let heading = row![
+            column![
+                parts::words(t!("phone_install_title"), appearance::TEXT, look.text),
+                parts::help(t!("phone_install_help"), look.dim),
+            ]
+            .spacing(3)
+            .width(Fill),
+            switch(look, on, Message::TogglePhoneInstall),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+        let mut items = column![heading, more_help(look, Guide::Phone)].spacing(10);
+        let running = status.is_some_and(|s| s.state == BackendState::Running);
+        match (&self.page_qr, on && running) {
+            (_, false) if !on => {}
+            (Some(qr), true) => {
+                let words = column![
+                    parts::words(t!("phone_install_scan"), appearance::TEXT, look.text),
+                    parts::help(t!("phone_install_open", address = qr.0.as_str()), look.dim),
+                ]
+                .spacing(4)
+                .width(Fill);
+                items = items.push(row![qr_box(look, qr), words].spacing(12));
+            }
+            _ => {
+                items = items.push(parts::help(
+                    t!("phone_install_off_until_tailscale"),
+                    look.dim,
+                ))
+            }
+        }
+        container(items).padding([10, 12]).into()
+    }
+
     fn view_tailscale(
         &self,
         look: Look,
@@ -155,28 +208,8 @@ impl RemoteSection {
         match line {
             TailscaleLine::Qr(_) => {
                 let mut items = column![].spacing(10);
-                if let Some((_, handle, side)) = &self.qr {
-                    let shown = *side as f32 / 2.0;
-                    let code = image(handle.clone())
-                        .width(shown)
-                        .height(shown)
-                        .filter_method(image::FilterMethod::Nearest);
-                    let paper = if look.dark {
-                        QR_PAPER_DARK
-                    } else {
-                        QR_PAPER_LIGHT
-                    };
-                    items = items.push(container(code).center(QR_BOX).style(move |_| {
-                        container::Style {
-                            background: Some(paper.into()),
-                            border: iced::Border {
-                                color: look.line,
-                                width: 1.0,
-                                radius: 8.0.into(),
-                            },
-                            ..container::Style::default()
-                        }
-                    }));
+                if let Some(qr) = &self.qr {
+                    items = items.push(qr_box(look, qr));
                 }
                 items
                     .push(parts::words(t!("remote_scan"), appearance::TEXT, look.text))
@@ -688,6 +721,49 @@ pub fn key_warnings(
 }
 
 /// The QR code's picture: RGBA pixels, `scale` pixels a module, 4 modules of margin, square.
+/// The phone page's address, from Tailscale's status: the computer's tailnet IPv4 address.
+pub fn page_address(status: &TailnetStatus) -> Option<String> {
+    let ipv4 = status.self_ips.iter().find(|ip| ip.is_ipv4())?;
+    Some(format!("http://{ipv4}/"))
+}
+
+/// The QR picture of `data`, at whole pixels a module on Retina screens, as large as fits in its box.
+fn qr_picture(data: String) -> Option<(String, image::Handle, u32)> {
+    let (modules, _) = qr_pixels(&data, 1, QR_INK, [0; 4])?;
+    let scale = ((QR_BOX as u32 - 2) * 2 / modules).max(1);
+    qr_pixels(&data, scale, QR_INK, [0; 4])
+        .map(|(side, px)| (data, image::Handle::from_rgba(side, side, px), side))
+}
+
+/// A QR picture on its paper, with a line round it.
+fn qr_box<'a>(
+    look: Look,
+    (_, handle, side): &(String, image::Handle, u32),
+) -> Element<'a, Message> {
+    let shown = *side as f32 / 2.0;
+    let code = image(handle.clone())
+        .width(shown)
+        .height(shown)
+        .filter_method(image::FilterMethod::Nearest);
+    let paper = if look.dark {
+        QR_PAPER_DARK
+    } else {
+        QR_PAPER_LIGHT
+    };
+    container(code)
+        .center(QR_BOX)
+        .style(move |_| container::Style {
+            background: Some(paper.into()),
+            border: iced::Border {
+                color: look.line,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
 pub fn qr_pixels(data: &str, scale: u32, dark: [u8; 4], light: [u8; 4]) -> Option<(u32, Vec<u8>)> {
     const MARGIN: u32 = 2;
     let code = qrcode::QrCode::new(data.as_bytes()).ok()?;
@@ -708,6 +784,16 @@ pub fn qr_pixels(data: &str, scale: u32, dark: [u8; 4], light: [u8; 4]) -> Optio
         }
     }
     Some((side, pixels))
+}
+
+/// Show me how, under a setting's line: opens its short steps.
+fn more_help(look: Look, guide: Guide) -> Element<'static, Message> {
+    parts::small(
+        look,
+        t!("guide_show_me_how").into(),
+        None,
+        Some(Message::Guide(Some(guide))),
+    )
 }
 
 #[cfg(test)]
@@ -769,6 +855,8 @@ mod tests {
             state,
             auth_url: auth_url.map(str::to_string),
             self_name: "sidelight-macbook".into(),
+            self_ips: Vec::new(),
+            self_dns: String::new(),
             key_expiry: None,
             peers,
         }

@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Sidelight">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#eef2f8">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f1726">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="manifest" href="/manifest.json">
+<title>Sidelight</title>
+<style>
+/* Look B (the notes' design/phone-page): an iPhone look in Sidelight's colours (appearance/look.rs). One column on a
+   phone; on a wider screen the app in a big card above its settings (sideways, the settings beside the button). */
+:root { color-scheme: light dark; --bg: #eef2f8; --sf: #ffffff; --rs2: #eaeff7; --ln: #d5deeb; --tx: #17223a;
+  --dim: #5b6a84; --acc: #2c60d6; --acctx: #ffffff; --well: rgba(44,96,214,.10); --amber: #9a5408; --good: #1a7a4b; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1726; --sf: #162135; --rs2: #22324e; --ln: #25344f; --tx: #dce6f5; --dim: #8a9ab5; --acc: #86adff;
+    --acctx: #0b1527; --well: rgba(134,173,255,.12); --amber: #ffc46b; --good: #6fd3a0; }
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+[hidden] { display: none !important; }
+html { background: var(--bg); -webkit-text-size-adjust: 100%; }
+body { font: 17px/1.29 -apple-system, system-ui, sans-serif; color: var(--tx); -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent; }
+button, select, input { font: inherit; color: inherit; }
+svg.g { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round;
+  stroke-linejoin: round; flex: none; }
+svg.g.big { width: 30px; height: 30px; stroke-width: 1.6; }
+.hide { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; clip-path: inset(50%); }
+
+main { min-height: 100dvh; display: flex; flex-direction: column; gap: 16px;
+  padding: calc(env(safe-area-inset-top) + 8px) max(calc(env(safe-area-inset-right) + 18px), calc((100% - 620px) / 2))
+    calc(env(safe-area-inset-bottom) + 10px) max(calc(env(safe-area-inset-left) + 18px), calc((100% - 620px) / 2)); }
+h1 { font-size: 34px; line-height: 41px; font-weight: 700; padding: 6px 4px 0; }
+header p { font-size: 15px; color: var(--dim); padding: 8px 4px 0; }
+.panes { flex: 1; display: flex; flex-direction: column; gap: 16px; }
+.pl, .pr { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.pr { flex: 1; }
+.grow { flex: 1; }
+
+.card { background: var(--sf); border-radius: 24px; overflow: hidden; flex: none; }
+@media (prefers-color-scheme: light) { .card { box-shadow: 0 1px 0 rgba(23,34,58,.04); } }
+.rw { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 16px; position: relative; }
+.rw + .rw::before { content: ""; position: absolute; inset-inline: 16px 0; top: 0; height: 1px; background: var(--ln); }
+.rl { flex: 1 0 auto; }
+.val { color: var(--dim); display: flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; }
+.val span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rw select { position: absolute; inset: 0; width: 100%; opacity: 0; font-size: 16px; appearance: none; }
+.rw.pick:active { background: var(--rs2); }
+.sw { width: 51px; height: 31px; border-radius: 16px; background: var(--rs2); position: relative; flex: none;
+  transition: background .2s; }
+.sw i { position: absolute; top: 2px; inset-inline-start: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff;
+  box-shadow: 0 2px 5px rgba(0,0,0,.2); transition: transform .2s; }
+input:checked + .sw { background: var(--acc); }
+input:checked + .sw i { transform: translateX(20px); }
+[dir=rtl] input:checked + .sw i { transform: translateX(-20px); }
+input:focus-visible + .sw, .cap:focus-visible, .lnk:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.foot, .note { font-size: 13.5px; color: var(--dim); padding: 7px 18px 0; line-height: 1.4; text-wrap: pretty; }
+.foot.amber, .note { color: var(--amber); }
+.note { display: flex; gap: 8px; padding-top: 0; }
+.note svg.g { width: 16px; height: 16px; margin-top: 1px; }
+
+.cap { height: 54px; border-radius: 27px; display: flex; align-items: center; justify-content: center; gap: 9px;
+  font-size: 17px; font-weight: 600; flex: none; border: 0; width: 100%; cursor: pointer; transition: opacity .15s; }
+.cap.p { background: var(--acc); color: var(--acctx); }
+.cap.s { background: var(--sf); color: var(--acc); }
+.cap:disabled, .cap.off { opacity: .4; pointer-events: none; }
+.cap:active, .lnk:active { opacity: .6; }
+.acts { display: flex; flex-direction: column; gap: 16px; }
+.lnk { text-align: center; color: var(--acc); font-size: 17px; padding: 2px 0 4px; background: none; border: 0;
+  cursor: pointer; }
+/* Help: the GitHub guide, small under the buttons */
+.help { align-self: center; color: var(--acc); font-size: 15px; text-decoration: none; padding: 0 12px 2px;
+  margin-top: -6px; }
+.help:active { opacity: .6; } .help:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+
+/* The app (or what to do) in one card: centred, or a row beside its picture while sending and when ready */
+.hero { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 30px 24px 26px; gap: 6px; }
+.well { width: 72px; height: 72px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  color: var(--acc); background: var(--well); margin-bottom: 10px; flex: none; }
+.well.sq { border-radius: 22.37%; }
+.hero img { display: block; width: 80px; height: 80px; flex: none; }
+.ht { font-size: 20px; font-weight: 600; overflow-wrap: anywhere; }
+.hs { font-size: 15px; color: var(--dim); line-height: 1.38; }
+.ht, .hs { text-wrap: pretty; }
+.hs.amber { color: var(--amber); } .hs.good { color: var(--good); }
+.bar[hidden] + .hs { margin-top: 8px; }
+.bar { height: 6px; border-radius: 3px; background: var(--rs2); overflow: hidden; width: 100%; margin: 16px 0 8px; }
+.bar i { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--acc); transition: width 1s linear; }
+[data-view=installing] .hero, [data-view=ended] .hero { padding: 28px 24px 24px; }
+[data-view=installing] .hero img, [data-view=ended] .hero img { margin-bottom: 12px; }
+[data-view=sending] .hero, [data-view=ready] .hero { display: grid; grid-template-columns: auto 1fr; column-gap: 14px;
+  row-gap: 0; text-align: start; align-items: center; padding: 14px 16px; }
+[data-view=sending] .hero > :not(.pic), [data-view=ready] .hero > :not(.pic) { grid-column: 2; }
+[data-view=sending] .pic, [data-view=ready] .pic { grid-row: 1 / span 4; }
+[data-view=sending] .well { width: 56px; height: 56px; border-radius: 14px; margin: 0; }
+[data-view=sending] .well svg.g { width: 18px; height: 18px; stroke-width: 1.75; }
+[data-view=ready] .hero img { width: 64px; height: 64px; }
+[data-view=sending] .ht { font-size: 17px; }
+[data-view=sending] .bar { margin: 10px 0 4px; }
+[data-view=sending] .hs + .hs { font-size: 13.5px; }
+[data-view=ready] .hs { margin-top: 2px; }
+/* One column: no settings while sending, installing or done (the mock-ups' phone screens); the note sits under the card */
+[data-view=sending] #rows, [data-view=installing] #rows, [data-view=ended] #rows { display: none; }
+[data-view=sending] .pr, [data-view=installing] .pr, [data-view=ended] .pr { margin-top: -16px; }
+
+/* Wider screens (an iPad, the iPhone Duo open): the app's card fills its half; upright, it sits above the settings */
+@media (min-width: 640px) and (min-height: 560px) {
+  main { padding: calc(env(safe-area-inset-top) + 18px) max(calc(env(safe-area-inset-right) + 32px), calc((100% - 680px) / 2))
+      calc(env(safe-area-inset-bottom) + 16px) max(calc(env(safe-area-inset-left) + 32px), calc((100% - 680px) / 2)); }
+  .panes { display: grid; grid-template-rows: 1fr auto; }
+  .pl { min-height: 0; }
+  .pr, [data-view] .pr { flex: none; margin-top: 0; }
+  .pr .grow { flex: 0 0 8px; }
+  .hero, [data-view] .hero { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center;
+    text-align: center; gap: 8px; padding: 32px; }
+  [data-view] .well { width: 96px; height: 96px; margin: 0 0 14px; }
+  [data-view] .well.sq { border-radius: 26px; }
+  [data-view] .well svg.g { width: 30px; height: 30px; stroke-width: 1.6; }
+  [data-view] .hero img { width: 128px; height: 128px; margin: 0 0 6px; }
+  [data-view] .ht { font-size: 24px; margin-top: 6px; }
+  [data-view] .hs, [data-view] .hs + .hs { font-size: 17px; max-width: 400px; margin: 0; }
+  [data-view] .bar { max-width: 400px; margin: 18px 0 6px; }
+  [data-view=sending] #rows, [data-view=installing] #rows, [data-view=ended] #rows { display: block; }
+}
+@media (min-width: 640px) and (min-height: 560px) and (orientation: landscape) {
+  main { padding-left: max(calc(env(safe-area-inset-left) + 32px), calc((100% - 1040px) / 2));
+    padding-right: max(calc(env(safe-area-inset-right) + 32px), calc((100% - 1040px) / 2)); }
+  /* sideways: the app across the top; under it the settings on the left, the button on the right near the thumb */
+  .pr, [data-view] .pr { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; row-gap: 0; }
+  .pr > div:first-child { display: contents; }
+  #rows { grid-area: 1 / 1; } #foot { grid-area: 2 / 1; } .pr .grow { display: none; }
+  .acts { grid-area: 1 / 2; align-self: end; }
+  .help { grid-area: 2 / 2; justify-self: center; align-self: start; padding-top: 7px; margin: 0; }
+  .note { grid-area: 3 / 1 / auto / -1; padding-top: 12px; }
+}
+/* sideways under Safari's toolbars on a small iPad: a smaller picture, so the whole page fits without scrolling */
+@media (min-width: 640px) and (min-height: 560px) and (max-height: 720px) and (orientation: landscape) {
+  .hero, [data-view] .hero { padding: 20px 32px; }
+  [data-view] .hero img { width: 96px; height: 96px; }
+  [data-view] .well { width: 80px; height: 80px; margin-bottom: 8px; }
+}
+/* An iPad mini's Safari with its tab and favourites bars: about 580 points tall */
+@media (min-width: 640px) and (min-height: 560px) and (max-height: 600px) and (orientation: landscape) {
+  .hero, [data-view] .hero { padding: 16px 32px; }
+  [data-view] .hero img { width: 72px; height: 72px; }
+  [data-view] .well { width: 64px; height: 64px; }
+}
+
+/* A question from the install, as an alert */
+.ask { position: fixed; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; padding: 24px;
+  background: rgba(5,8,15,.45); }
+.ask .box { width: min(340px, 100%); max-height: 100%; overflow: auto; background: var(--sf); border-radius: 28px;
+  padding: 24px 20px 20px; text-align: center; }
+.ask h2 { font-size: 17px; font-weight: 600; text-wrap: pretty; }
+.ask p { font-size: 15px; color: var(--dim); line-height: 1.38; margin-top: 6px; text-wrap: pretty; white-space: pre-line; }
+.ask .two { display: flex; gap: 10px; margin-top: 20px; }
+.ask .cap { height: 48px; border-radius: 24px; flex: 1; width: auto; min-width: 0; }
+.ask .cap.s { background: var(--rs2); }
+
+.tests { padding: 14px 16px; font-size: 15px; } .tests a { color: var(--acc); display: block; padding: 4px 0; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body data-view="choose">
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="g-import" viewBox="0 0 24 24"><path d="M12 3.5v10.5M7.5 9.5 12 14l4.5-4.5"/><path d="M4 14.5v3a2.5 2.5 0 0 0 2.5 2.5h11a2.5 2.5 0 0 0 2.5-2.5v-3"/></symbol>
+  <symbol id="g-file" viewBox="0 0 24 24"><path d="M6.5 3.5h7l4 4v13h-11z"/><path d="M13.5 3.5v4h4"/></symbol>
+  <symbol id="g-alert" viewBox="0 0 24 24"><path d="M12 4.2 21 19.5H3z"/><path d="M12 10v4.2M12 16.9v.1"/></symbol>
+</svg>
+<main>
+  <header>
+    <h1 id="title">Sidelight</h1>
+    <p data-in="choose" data-w="phone_page_subtitle"></p>
+  </header>
+  <div class="panes">
+    <section class="pl">
+      <div class="card hero">
+        <div class="pic">
+          <div class="well" id="well"><svg class="g big"><use id="well-g" href="#g-import"/></svg></div>
+          <img id="icon" alt="" hidden>
+        </div>
+        <div class="ht" id="ht"></div>
+        <div class="hs" id="hs"></div>
+        <div class="bar" id="bar" hidden><i id="fill"></i></div>
+        <div class="hs" id="step" hidden></div>
+      </div>
+    </section>
+    <section class="pr">
+      <div>
+        <div class="card" id="rows">
+          <label class="rw" id="to">
+            <span class="rl" data-w="phone_page_install_to"></span>
+            <span class="val"><span id="to-name">…</span><svg id="updown" width="11" height="17" viewBox="0 0 11 17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6l3.5-3.5L9 6M2 11l3.5 3.5L9 11"/></svg></span>
+            <select id="phone" disabled></select>
+          </label>
+          <label class="rw" id="refresh-row" data-in="ready installing ended">
+            <span class="rl" data-w="options_auto_refresh"></span>
+            <input type="checkbox" id="refresh" class="hide" data-in="ready"><span class="sw" data-in="ready"><i></i></span>
+            <span class="val" data-in="installing ended"><span id="refresh-said"></span></span>
+          </label>
+          <div class="rw" id="signer-row" data-in="ready installing ended">
+            <span class="rl" id="signer-label"></span><span class="val"><span id="signer"></span></span>
+          </div>
+        </div>
+        <p class="foot" id="foot" hidden></p>
+      </div>
+      <p class="note" id="note" hidden><svg class="g"><use href="#g-alert"/></svg><span id="note-words"></span></p>
+      <div class="grow"></div>
+      <div class="acts">
+        <label class="lnk" for="file" data-in="ready" data-w="phone_page_choose_another"></label>
+        <label class="cap p" id="choose" for="file" data-in="choose"><svg class="g"><use href="#g-import"/></svg><span data-w="phone_page_choose"></span></label>
+        <button class="cap p" id="install" data-in="ready"><svg class="g"><use href="#g-import"/></svg><span id="install-words" data-w="install"></span></button>
+        <button class="cap s" id="cancel" data-in="sending" data-w="cancel"></button>
+        <button class="cap s" id="done" data-in="installing ended" data-w="phone_page_done"></button>
+      </div>
+      <a class="help" href="https://github.com/second-light/Sidelight/blob/main/docs/install-from-your-phone.md"
+        target="_blank" rel="noopener" data-w="phone_page_help"></a>
+    </section>
+  </div>
+  <div class="card tests" id="tests" hidden></div>
+  <input type="file" id="file" class="hide">
+</main>
+<div class="ask" id="ask" hidden>
+  <div class="box" role="alertdialog" aria-labelledby="ask-title" aria-describedby="ask-words">
+    <h2 id="ask-title"></h2><p id="ask-words"></p>
+    <div class="two"><button class="cap s" id="no" data-w="phone_page_no"></button><button class="cap p" id="yes" data-w="phone_page_yes"></button></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const H = { "X-Sidelight-Page": "1" };
+let W = {};
+// The iPad's Safari says it's a Mac; touch tells them apart.
+const ipad = /iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+let device = "";
+const say = (key, vars = {}) => (W[key] || "").replace(/%\{(\w+)\}/g, (_, k) => ({ device, ...vars })[k] ?? "");
+const post = (path, body) => fetch(path, { method: "POST", headers: H, body: JSON.stringify(body) });
+const json = (r) => r.json();
+// Every question to the computer gives up after 15 seconds: a computer asleep or off the network otherwise leaves
+// the question hanging.
+const ask = (path, how) => fetch(path, { ...how, signal: AbortSignal.timeout(15000) });
+const state = () => ask("/state").then(json);
+// Test builds: the page's own notes go into Sidelight's log.
+const tell = (what) => W.test && fetch("/log", { method: "POST", headers: H, body: what }).catch(() => {});
+const mb = (bytes, total) => (bytes / 1e6).toFixed(total < 1e6 ? 2 : total < 10e6 ? 1 : 0);
+const iconFor = (a) => "/app-icon?for=" + encodeURIComponent((a.name || "") + "-" + (a.size || 0));
+const view = () => document.body.dataset.view;
+
+function show(name, title) {
+  if (view() !== name) window.scrollTo(0, 0);
+  document.body.dataset.view = name;
+  for (const el of document.querySelectorAll("[data-in]")) el.hidden = !el.dataset.in.split(" ").includes(name);
+  $("title").textContent = title;
+}
+function note(words) {
+  $("note").hidden = !words;
+  $("note-words").textContent = words || "";
+}
+function foot(words, amber) {
+  $("foot").hidden = !words;
+  $("foot").textContent = words || "";
+  $("foot").classList.toggle("amber", !!amber);
+}
+// The card: the app's icon (else a symbol), its name and a line under it; the bar and the step under it when given.
+function hero({ symbol, square, icon, name, sub, bar, step, tone }) {
+  const pic = !!icon && $("icon").dataset.bad !== icon;
+  $("well").hidden = pic;
+  $("icon").hidden = !pic;
+  if (pic && $("icon").getAttribute("src") !== icon) $("icon").src = icon;
+  $("well").classList.toggle("sq", !!square);
+  $("well-g").setAttribute("href", "#g-" + symbol);
+  $("ht").textContent = name || "";
+  $("hs").textContent = sub || "";
+  $("bar").hidden = bar === undefined;
+  if (bar !== undefined) $("fill").style.width = Math.max(0, Math.min(100, bar)) + "%";
+  $("step").hidden = !step;
+  $("step").textContent = step || "";
+  $("step").className = "hs" + (tone ? " " + tone : "");
+}
+$("icon").addEventListener("error", () => {
+  $("icon").dataset.bad = $("icon").getAttribute("src");
+  $("icon").hidden = true;
+  $("well").hidden = false;
+});
+
+function choose() {
+  show("choose", "Sidelight");
+  hero({ symbol: "import", name: say("phone_page_choose_title"), sub: say("phone_page_choose_help") });
+  foot();
+  showPhone();
+}
+
+// ---- The phones the app can go to, the calling one first chosen; each with how the app would go to it ----
+let phones = null, phonesProblem = "", chosenUdid = "", loads = 0, checking = false;
+const chosen = () => (phones || []).find((p) => p.udid === chosenUdid);
+async function loadPhones() {
+  const n = ++loads, known = !!(phones && phones.length);
+  const a = await fetch("/phones").then(json).catch(() => ({ problem: say("phone_page_no_answer") }));
+  if (n !== loads) return; // a later list, for the app now waiting, is on its way
+  phones = a.phones || [];
+  phonesProblem = a.problem || "";
+  if (!chosen()) chosenUdid = (phones.find((p) => p.calling) || phones[0] || {}).udid || "";
+  $("phone").replaceChildren(...phones.map((p) => new Option(p.name, p.udid, false, p.udid === chosenUdid)));
+  if (phonesProblem) tell("phones: " + phonesProblem);
+  showPhone(true);
+  // A phone recognised only now (by its pairing) is shown what's going on, as on opening.
+  if (!known && phones.length && view() === "choose" && !sending) route(await state().catch(() => ({})));
+}
+// Where it goes, Auto Refresh and the Apple ID, for the chosen phone; `fresh` puts Auto Refresh where it starts.
+// While installing and after, the rows show the install's own (`installing`).
+function showPhone(fresh) {
+  if (view() === "installing" || view() === "ended") return;
+  const p = chosen(), plan = p && p.plan, several = !!phones && phones.length > 1;
+  const none = !!phones && !phones.length, certificate = !!(p && p.certificate);
+  $("to").hidden = none;
+  $("to").classList.toggle("pick", several);
+  $("to-name").textContent = p ? p.name : phones ? "" : "…";
+  $("updown").style.display = several ? "" : "none";
+  $("phone").disabled = checking || !several;
+  $("refresh").disabled = checking || !p;
+  if (fresh && plan) $("refresh").checked = plan.refresh_start;
+  $("refresh-row").style.display = certificate ? "none" : "";
+  $("signer-label").textContent = say(certificate ? "sign_with" : "apple_id");
+  $("signer").textContent = certificate ? say("certificate_none") : plan ? plan.account : p && p.refused ? say("not_signed_in") : "";
+  $("choose").classList.toggle("off", none);
+  $("install").disabled = checking || !p || !!p.refused;
+  if (view() === "choose") return note(phonesProblem);
+  if (view() !== "ready") return;
+  const second = plan && plan.second_copy ? say("phone_page_second_copy", { account: plan.account }) : "";
+  note(phonesProblem || (p && p.refused) || second);
+  if (certificate || !p) foot();
+  else if (plan && plan.last_app && !$("refresh").checked) foot(say("auto_refresh_last_app", { device: p.name }), true);
+  else foot(say("phone_page_auto_refresh_help"));
+}
+$("phone").addEventListener("change", () => { chosenUdid = $("phone").value; showPhone(true); });
+$("refresh").addEventListener("change", () => showPhone());
+
+// ---- Sending: the file goes in slices; a dropped connection asks how much arrived and goes on from there ----
+// fetch with the slice read into memory: on an iPad, Safari never finished a slice's answer when it was sent by
+// XMLHttpRequest, or straight from the file.
+const SLICE = 16 * 1024 * 1024;
+let sending = null;
+async function putSlice(id, f, from, stop) {
+  const to = Math.min(from + SLICE, f.size);
+  sending.slice = { from, to, at: performance.now() };
+  const limit = new AbortController(), give_up = () => limit.abort(), timer = setTimeout(give_up, 120000);
+  stop.addEventListener("abort", give_up);
+  try {
+    const r = await fetch("/upload/" + id, {
+      method: "PUT", body: await f.slice(from, to).arrayBuffer(), signal: limit.signal,
+      headers: { ...H, "Content-Range": "bytes " + from + "-" + (to - 1) + "/" + f.size },
+    });
+    if (r.status === 403 || r.status === 404) return { status: r.status, a: {} }; // refused, or another upload took its place
+    const a = await r.json(); // an answer that never ends is a dropped connection: asked again below
+    if (r.ok && sending) {
+      const rate = (to - from) / (performance.now() - sending.slice.at);
+      sending.rate = sending.rate ? (sending.rate + rate) / 2 : rate;
+    }
+    return { status: r.status, a };
+  } catch (_) {
+    return { status: 0, a: {} };
+  } finally {
+    clearTimeout(timer);
+    stop.removeEventListener("abort", give_up);
+  }
+}
+// The bar between answers: on at the last slices' speed (half a megabyte a second until one is timed), never past
+// the slice being sent, never back.
+function drawSending() {
+  const s = sending;
+  if (!s) return;
+  const sl = s.slice, total = s.f.size;
+  const going = sl ? Math.min((performance.now() - sl.at) * (s.rate || 0.0005), (sl.to - sl.from) * (s.rate ? 0.95 : 0.5)) : 0;
+  s.shown = Math.max(s.shown, Math.min(s.sent + going, total));
+  $("fill").style.width = (s.shown / total) * 100 + "%";
+  let words = say("phone_page_sent", { sent: mb(s.shown, total), total: mb(total, total) });
+  if (s.rate) words += " · " + say("phone_page_rate", { rate: (s.rate / 1000).toFixed(s.rate < 10000 ? 1 : 0) });
+  if ($("step").textContent !== words) $("step").textContent = words;
+  requestAnimationFrame(drawSending);
+}
+function stopSending() {
+  sending = null;
+  $("fill").style.transition = "";
+  $("file").value = ""; // the same file can be chosen again
+}
+
+$("file").addEventListener("change", async () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  if (sending) sending.stop.abort();
+  const stop = new AbortController();
+  sending = { f, sent: 0, shown: 0, rate: 0, slice: null, stop };
+  show("sending", say("phone_page_sending"));
+  hero({ symbol: "file", square: true, name: f.name, sub: say("phone_page_to_computer"), bar: 0, step: " " });
+  $("fill").style.transition = "none";
+  foot(say("phone_page_keep_open"));
+  note();
+  requestAnimationFrame(drawSending);
+  tell("upload start " + (f.size / 1e6).toFixed(1) + " MB");
+  const mine = () => sending && sending.stop === stop;
+  const end = (then) => { stopSending(); then(); };
+  const failed = (words) => end(() => { choose(); note(words || say("phone_page_no_answer")); });
+  const started = await post("/upload/start", { name: f.name, size: f.size }).catch(() => null);
+  const s = started ? await started.json().catch(() => ({})) : {};
+  if (!mine()) return;
+  if (!started || !started.ok) return failed(s.error);
+  sending.id = s.id;
+  // The whole file arrived: what it is, once the computer has opened it (a big .zip takes a while), or why not.
+  const arrived = (a) => end(() => (a.name !== undefined ? ready(a) : (choose(), note(a.error || say("phone_page_no_answer")))));
+  let from = (sending.sent = sending.shown = s.received), fails = 0, g = s;
+  for (;;) {
+    if (g && (g.name !== undefined || g.error)) { tell("upload done"); return arrived(g); }
+    if (from >= f.size) {
+      // Asked until it answers: the answer to the last slice may have been lost while the computer opened the file.
+      g = await ask("/upload/" + s.id).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+      if (!mine()) return;
+      if (!g && ++fails > 30) return failed();
+      if (!g || (g.name === undefined && !g.error)) {
+        await new Promise((go) => setTimeout(go, 1000));
+        if (!mine()) return;
+      }
+      continue;
+    }
+    const r = await putSlice(s.id, f, from, stop.signal);
+    if (!mine()) return;
+    g = r.status === 200 ? r.a : null;
+    if (r.status === 200 || r.status === 409) { from = sending.sent = r.a.received; fails = 0; note(); continue; }
+    if (r.status === 404) {
+      // No longer taking slices: all of it may have arrived, its answer lost. Asked before giving up; no answer to
+      // that is a dropped connection, tried again below.
+      const x = await ask("/upload/" + s.id).catch(() => null);
+      if (!mine()) return;
+      if (x && x.ok) { g = await x.json(); from = sending.sent = g.received; continue; }
+      if (!x) r.status = 0;
+    }
+    if (r.status !== 0 || ++fails > 30) { tell("upload stopped " + r.status); return failed(r.a.error); }
+    tell("connection dropped, retrying");
+    if (fails >= 3) note(say("phone_page_no_answer"));
+    await new Promise((go) => setTimeout(go, Math.min(fails, 10) * 1000));
+    g = await ask("/upload/" + s.id).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    if (!mine()) return;
+    if (g) { from = sending.sent = g.received; note(); }
+  }
+});
+$("cancel").addEventListener("click", () => {
+  const id = sending && sending.id;
+  if (sending) sending.stop.abort();
+  stopSending();
+  if (id) post("/discard", { id }).catch(() => {});
+  tell("upload cancelled");
+  choose();
+});
+
+// ---- Ready: the app arrived (now, or before the page was opened again), and where it can go ----
+let app = null;
+function ready(a) {
+  app = a;
+  show("ready", say("install"));
+  const size = mb(a.size || 0, a.size || 0) + " MB";
+  const sub = a.version ? say("phone_page_version", { version: a.version }) + " · " + size : size;
+  hero({ symbol: "file", square: true, icon: iconFor(a), name: a.name || "", sub });
+  phones = null; // the plans were for the app before
+  phonesProblem = "";
+  showPhone();
+  loadPhones();
+}
+
+$("install").addEventListener("click", async () => {
+  const p = chosen();
+  if (!p || checking) return;
+  checking = true;
+  showPhone();
+  $("install-words").textContent = say("phone_page_checking", { device: p.name });
+  note();
+  tell("install pressed");
+  // A quick reach first: if the phone can't be reached, say why and don't start.
+  const reach = await post("/reach", { phone: p.udid }).then(json).catch(() => ({ problem: say("phone_page_no_answer") }));
+  const back = (problem) => {
+    checking = false;
+    $("install-words").textContent = say("install");
+    showPhone();
+    note(problem);
+  };
+  if (reach.problem) return back(reach.problem);
+  const refresh = !p.certificate && $("refresh").checked;
+  const before = (await state().catch(() => ({}))).id; // the install before this one, if any
+  const r = await post("/install", { phone: p.udid, refresh }).catch(() => null);
+  if (!r || r.status !== 202) {
+    const words = (r && (await r.json().catch(() => ({}))).error) || say("phone_page_no_answer");
+    // No answer at all: the install may have started, its answer lost; shown if it's this one.
+    const s = r ? {} : await state().catch(() => ({}));
+    if (s.id && s.id !== before && s.phone && s.phone.udid === p.udid) {
+      checking = false;
+      $("install-words").textContent = say("install");
+      pressed = true;
+      return route(s);
+    }
+    return back(words);
+  }
+  checking = false;
+  $("install-words").textContent = say("install");
+  relayed = reach.note || "";
+  pressed = true;
+  installing({ running: true, words: "", percent: 5, app, phone: p, refresh });
+  watch();
+});
+
+// ---- Installing, and how it ended ----
+// pressed: this page started the install, so an install gone from the computer means Sidelight started again.
+let relayed = "", seen = "", pressed = false;
+function installing(s) {
+  const a = s.app || {}, p = s.phone || {}, ended = !s.running, worked = ended && s.percent === 100;
+  show(ended ? "ended" : "installing", say(ended ? (worked ? "progress_finished" : "progress_failed") : "phone_page_installing"));
+  $("to").hidden = false;
+  $("to").classList.remove("pick");
+  $("phone").disabled = true;
+  $("updown").style.display = "none";
+  $("to-name").textContent = p.name || "";
+  $("refresh-row").style.display = p.certificate ? "none" : "";
+  $("refresh-said").textContent = say(s.refresh ? "phone_page_on" : "phone_page_off");
+  $("signer-label").textContent = say(p.certificate ? "sign_with" : "apple_id");
+  $("signer").textContent = p.certificate ? say("certificate_none") : (p.plan && p.plan.account) || "";
+  const step = ended ? s.words : [s.words, s.percent >= 0 ? s.percent + "%" : ""].filter(Boolean).join(" · ");
+  hero({
+    symbol: "file", square: true, icon: iconFor(a), name: a.name || "", sub: say("progress_on", { device: p.name || "" }),
+    bar: ended && !worked ? undefined : Math.max(s.percent, 0), step: step || " ",
+    tone: ended ? (worked ? "good" : "amber") : "",
+  });
+  foot(ended ? "" : [say("phone_page_can_lock", { device }), relayed].filter(Boolean).join(" "));
+  note();
+  $("done").classList.toggle("p", ended);
+  $("done").classList.toggle("s", !ended);
+  $("done").disabled = !ended;
+  if (ended) seen = String(s.id);
+}
+$("done").addEventListener("click", async () => {
+  localStorage.setItem("seen", seen);
+  relayed = "";
+  pressed = false;
+  sessionStorage.removeItem("pressed");
+  route(await state().catch(() => ({})), true);
+});
+
+// Each question answered once (409: answered elsewhere, or gone); an answer that didn't arrive can be given again.
+let asking = 0, answered = 0;
+function answer(yes) {
+  const number = asking;
+  $("yes").disabled = $("no").disabled = true;
+  post("/answer", { number, yes })
+    .then((r) => {
+      if (!r.ok && r.status !== 409) throw r.status;
+      answered = number;
+      $("ask").hidden = true;
+      tell("answered " + yes);
+    })
+    .catch(() => { $("yes").disabled = $("no").disabled = false; });
+}
+$("yes").addEventListener("click", () => answer(true));
+$("no").addEventListener("click", () => answer(false));
+async function watch() {
+  for (let fails = 0, watching = 0; ; ) {
+    const s = await state().catch(() => null);
+    if (!s) { if (++fails >= 3) note(say("phone_page_no_answer")); }
+    else fails = 0;
+    if (s && !s.running && !s.id) {
+      route(s); // Sidelight started again: said by the page that pressed Install, reopened since or not
+      const ours = pressed || sessionStorage.getItem("pressed") === String(watching);
+      pressed = false;
+      sessionStorage.removeItem("pressed");
+      return ours && note(say("phone_page_install_lost"));
+    }
+    if (s && s.id) {
+      watching = s.id;
+      if (pressed) sessionStorage.setItem("pressed", s.id);
+      $("ask").hidden = !s.question || s.question.number === answered;
+      if (s.question && s.question.number !== asking) {
+        asking = s.question.number;
+        $("ask-title").textContent = s.question.title;
+        $("ask-words").textContent = s.question.words;
+        $("yes").disabled = $("no").disabled = false;
+      }
+      installing(s);
+      if (!s.running) { tell("install ended: " + s.percent); return; }
+    }
+    await new Promise((ok) => setTimeout(ok, 1000));
+  }
+}
+
+// Where the page goes: an install running, or one's end not yet seen (`after`: Done was pressed), else the app
+// waiting, else choosing one.
+function route(s, after) {
+  if (s.running) {
+    installing(s);
+    watch();
+  } else if (!after && s.id && String(s.id) !== localStorage.getItem("seen")) {
+    installing(s);
+  } else if (s.upload) {
+    ready(s.upload);
+  } else {
+    choose();
+  }
+}
+
+// ---- Opening: the words, then where things are (an install's end shown once, until Done) ----
+(async () => {
+  W = await fetch("/words").then(json).catch(() => ({}));
+  // Sidelight's language: Chinese and Japanese then take their own letter shapes, and Arabic reads right to left
+  const lang = { zh_cn: "zh-Hans", zh_tw: "zh-Hant", ua: "uk" }[W.lang] || W.lang || "en";
+  Object.assign(document.documentElement, { lang, dir: lang === "ar" ? "rtl" : "ltr" });
+  device = say(ipad ? "phone_page_device_ipad" : "phone_page_device_phone");
+  for (const el of document.querySelectorAll("[data-w]")) el.textContent = say(el.dataset.w, { device });
+  tell("opened, standalone " + (navigator.standalone === true) + ", " + innerWidth + "x" + innerHeight);
+  route(await state().catch(() => ({})));
+  if (view() !== "ready") loadPhones();
+  if (W.test) {
+    const names = await fetch("/test-files").then(json).catch(() => []);
+    $("tests").hidden = !names.length;
+    $("tests").replaceChildren(...names.map((n) => Object.assign(document.createElement("a"), {
+      href: "/test-file/" + encodeURIComponent(n), download: n, textContent: n,
+    })));
+  }
+})();
+</script>
+</body>
+</html>

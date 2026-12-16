@@ -1,6 +1,7 @@
 // sidelight-tailnet: Sidelight's Tailscale node (tsnet), started by Sidelight while
 // "Refresh from anywhere" is on. It prints one JSON line with its loopback address
-// and two passwords, then runs until its standard input closes.
+// and two passwords, then runs until its standard input closes. Lines on standard input:
+// `serve <port> <key>` and `stop` (serve.go), each answered with one JSON line.
 //
 //	sidelight-tailnet --state <folder> --hostname <name>
 //
@@ -94,7 +95,7 @@ func main() {
 
 	// Run until Sidelight's end of standard input closes (a quit or a crash), or a stop signal.
 	done := make(chan struct{}, 2)
-	go func() { io.Copy(io.Discard, os.Stdin); done <- struct{}{} }()
+	go func() { commands(srv, os.Stdin, os.Stdout); done <- struct{}{} }()
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() { <-sig; done <- struct{}{} }()
