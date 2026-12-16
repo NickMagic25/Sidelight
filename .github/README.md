@@ -309,7 +309,7 @@ reopens, with your settings and apps exactly as they were.
 | Windows 11 (x64), no install | `Sidelight-windows-x86_64-portable.zip`: unzip all of it, since the two programs inside need to stay together |
 | Command line | `sidelight-cli` for each, on the same page |
 
-Windows code signing is planned through SignPath Foundation. See the [Code signing policy](../docs/code-signing.md).
+Windows code signing has been applied for through SignPath Foundation. See the [Code signing policy](../docs/code-signing.md).
 
 The Mac app and both Windows downloads update themselves. Copies built from the source don't check for updates.
 
