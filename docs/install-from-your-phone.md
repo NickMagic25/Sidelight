@@ -1,5 +1,8 @@
 # Install from your phone
 
+> [!NOTE]
+> Coming in the next update. This isn't in Sidelight 1.0.2 yet.
+
 Sidelight can install apps you send from Safari on an iPhone or iPad, wherever you are. Switch it on and Sidelight
 serves a small page to your own devices on your Tailscale account. Open it on the phone, pick an app from Files, and
 the computer at home signs it and installs it, onto that phone or another of yours.

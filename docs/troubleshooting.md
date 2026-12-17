@@ -365,17 +365,6 @@ Wi-Fi, never on mobile data alone. Another phone's Personal Hotspot counts as Wi
 - A copy built with an ad hoc signature is a new app to macOS after every build, so macOS asks for Reminders access
   again each time ([BUILDING.md](../BUILDING.md)).
 
-## Install from your phone
-
-Every message the page shows, and what to do about it, is in
-[What the page says](install-from-your-phone.md#what-the-page-says).
-
-### Safari can't open the page
-- Cause: Tailscale is off on the phone, the computer is asleep or off, Sidelight isn't running, or Install from
-  your phone was switched off.
-- What to do: switch Tailscale on, on the phone, and check the computer. If the computer signed out of Tailscale and
-  back in, its address changed: scan the new QR code in Settings and add the page to the Home Screen again.
-
 ## Disk space
 
 ### Gigabytes of folders named `plume_*` in the temp folder

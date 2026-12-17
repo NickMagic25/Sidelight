@@ -8,7 +8,6 @@ How each part of Sidelight works: what it does, how to use it, the design behind
 | [fast-update.md](fast-update.md) | Sending only the files that changed, and when the whole app is sent instead |
 | [auto-refresh.md](auto-refresh.md) | Renewing apps before they stop opening: timing, warnings and retries |
 | [refresh-from-anywhere.md](refresh-from-anywhere.md) | Renewing apps on a phone away from home, through Tailscale |
-| [install-from-your-phone.md](install-from-your-phone.md) | Sending an app from Safari on your phone, and the computer installing it |
 | [sign-in.md](sign-in.md) | The identity Apple accepts, two-factor codes, and resetting a sign-in that goes bad |
 | [apple-changes.md](apple-changes.md) | Spotting changes on Apple's side early, and everything Sidelight contacts |
 | [keychain.md](keychain.md) | Why an app installed over another tool's copy can lose its saves, and how Sidelight keeps them |
@@ -16,7 +15,15 @@ How each part of Sidelight works: what it does, how to use it, the design behind
 | [trust.md](trust.md) | Getting the "Trust This Computer?" box onto the phone, and what the main page shows until it's answered |
 | [without-the-cable.md](without-the-cable.md) | Using a phone over Wi-Fi, and which pairing file apps get |
 | [apple-tv.md](apple-tv.md) | Pairing with an Apple TV over Wi-Fi, installing there, and renewing its apps |
-| [own-certificate.md](own-certificate.md) | Installing with your own .p12 and profiles instead of an Apple ID |
 | [windows-device-service.md](windows-device-service.md) | Finding phones again when the service restarts, and setting it up without iTunes |
 | [troubleshooting.md](troubleshooting.md) | Problems you may meet, and what to do |
 | [code-signing.md](code-signing.md) | Code signing policy: how the downloads are signed, and by whom |
+
+## Coming in the next update
+
+These features are finished but not in Sidelight 1.0.2 yet.
+
+| Document | What it covers |
+|---|---|
+| [install-from-your-phone.md](install-from-your-phone.md) | Sending an app from Safari on your phone, and the computer installing it |
+| [own-certificate.md](own-certificate.md) | Installing with your own .p12 and profiles instead of an Apple ID |

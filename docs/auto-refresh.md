@@ -22,9 +22,7 @@ What it does:
 
 An app is renewed 3 days before its profile ends. A free account's app is therefore due 4 days after it was installed.
 
-The menu bar or tray menu has an "Auto-Refresh Apps" submenu: each phone in name order, then each of its apps as "<app>: runs out in 5 days" (or "has run out"), each with "Refresh Now" and "Forget App". Refresh Now waits up to 60 seconds for the phone on the cable or the same Wi-Fi, then renews the app at once. Forget App stops refreshing the app and deletes its kept copy.
-
-On the Mac and Windows the menu is made once. Every 30 s, and after an install, Refresh Now or Forget App, its lines are brought up to date in place: each keeps its place and only its words change, and a line is added or taken away only when an app or phone is. So a line chosen just as the menu changes still does what it says. On Linux the menu is made anew each time (GTK can't change a submenu's words in place there), with the same fixed id for each line, so a choice is still found.
+The menu bar or tray menu has an "Auto-Refresh Apps" submenu: each phone, then each of its apps as "<app>: runs out in 5 days" (or "has run out"), each with "Refresh Now" and "Forget App". Refresh Now waits up to 60 seconds for the phone on the cable or the same Wi-Fi, then renews the app at once. Forget App stops refreshing the app and deletes its kept copy.
 
 Notifications:
 
@@ -164,7 +162,7 @@ In a build made with `SIDELIGHT_TEST_SWITCHES` set at compile time (`SIDELIGHT_T
 
 - `apps/sidelight/src/refresh.rs`: the checker (`Refresher`), `refresh_app()`, `renewal()`, `route()`, retries, notices, `runs_out()`, `time_left()`, `note_signing()` (Apple's block).
 - `crates/sidelight_utils/src/blocked.rs`: `signing_blocked()`, iOS's words for Apple's block.
-- `apps/sidelight/src/tray.rs`: the menu, made once and kept up to date in place (`Lines::fill`, `put`).
+- `apps/sidelight/src/tray.rs`: the Auto-Refresh Apps menu.
 - `apps/sidelight/src/startup.rs`: Launch on Startup.
 - `apps/sidelight/src/screen/mod.rs`: the checker's list of phones (`DeviceConnected`, `DeviceDisconnected`), Refresh Now, Forget App.
 - `apps/sidelight/src/install.rs`: keeping the copy and the entry after an install (`keep_for_auto_refresh`).
