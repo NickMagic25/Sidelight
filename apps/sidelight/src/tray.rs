@@ -44,9 +44,11 @@ impl Tray {
                 Icon::from_rgba(pixels, width, height).expect("the icon's pixels fill its size"),
             )
             // On the Mac, drawn in the menu bar's own colour.
-            .with_icon_as_template(true)
-            .build()
-            .expect("Failed to build tray icon");
+            .with_icon_as_template(true);
+        // On Windows a left click opens the window (subscriptions::tray); the menu comes up only on a right click.
+        #[cfg(target_os = "windows")]
+        let icon = icon.with_menu_on_left_click(false);
+        let icon = icon.build().expect("Failed to build tray icon");
         Self {
             _icon: icon,
             menu,

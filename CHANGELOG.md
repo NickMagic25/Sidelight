@@ -26,6 +26,9 @@ Newest first. Most entries link to the document that explains how the change wor
   some days of running no choice worked at all. The menu was made anew every 30 s: a choice made just before was
   looked up in the new menu, and each new line used up a number Windows passes on only up to 65,535. The menu is now
   made once and only its words change (on the Mac too). Phones in the menu are listed in name order.
+- On Windows, a left click on the tray icon opened the menu instead of the window. Now a left click opens Sidelight,
+  and the menu comes up on a right click. Opening Sidelight again, from the menu or by starting it a second time, also
+  brings back a minimised window.
 
 ## [1.0.2]
 

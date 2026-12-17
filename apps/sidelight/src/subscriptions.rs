@@ -10,7 +10,7 @@ use iced::{Subscription, window};
 use idevice::usbmuxd::UsbmuxdAddr;
 use sidelight_utils::{Device, DeviceEvent, apple_tv};
 use tray_icon::menu::MenuEvent;
-use tray_icon::{MouseButton, TrayIconEvent};
+use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
 use crate::background::{self, Threads};
 use crate::screen::{Message, general};
@@ -149,8 +149,8 @@ pub(crate) fn apple_tvs() -> Subscription<Message> {
     })
 }
 
-/// The tray's menu and a double click on its icon, looked for every 32 ms; that look also gives Linux's tray its
-/// turn and checks whether Sidelight was opened again on the Mac.
+/// The tray's menu and the clicks that open the window from its icon, looked for every 32 ms; that look also gives
+/// Linux's tray its turn and checks whether Sidelight was opened again on the Mac.
 pub(crate) fn tray() -> Subscription<Message> {
     Subscription::run(|| {
         fed_by(|send| {
@@ -158,12 +158,11 @@ pub(crate) fn tray() -> Subscription<Message> {
                 if let Ok(chosen) = MenuEvent::receiver().try_recv() {
                     let _ = send.unbounded_send(Message::TrayMenu(chosen.id));
                 }
-                if let Ok(TrayIconEvent::DoubleClick {
-                    button: MouseButton::Left,
-                    ..
-                }) = TrayIconEvent::receiver().try_recv()
-                {
-                    let _ = send.unbounded_send(Message::TrayIcon);
+                // All of them: the pointer moving over the icon sends many, which mustn't hold a click back.
+                while let Ok(event) = TrayIconEvent::receiver().try_recv() {
+                    if opens_window(&event) {
+                        let _ = send.unbounded_send(Message::TrayIcon);
+                    }
                 }
                 #[cfg(target_os = "linux")]
                 let _ = send.unbounded_send(Message::GtkTick);
@@ -173,6 +172,21 @@ pub(crate) fn tray() -> Subscription<Message> {
             }
         })
     })
+}
+
+/// Whether a click on the tray's icon opens the window: on Windows a left click does, as its button comes up (the menu
+/// comes up only on a right click, `tray::Tray::new`). A double click asks twice, which only brings the one window
+/// forward again. The Mac's icon brings up its menu, and Linux's tray sends no clicks.
+fn opens_window(event: &TrayIconEvent) -> bool {
+    cfg!(target_os = "windows")
+        && matches!(
+            event,
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+        )
 }
 
 /// The tray's menu made again every 30 s, so the time each app has left stays right.
@@ -285,4 +299,68 @@ pub(crate) fn install_progress(progress: Progress) -> Subscription<(String, i32)
         });
         received
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use tray_icon::dpi::PhysicalPosition;
+    use tray_icon::{MouseButton, MouseButtonState, Rect, TrayIconEvent, TrayIconId};
+
+    use super::opens_window;
+
+    fn click(button: MouseButton, button_state: MouseButtonState) -> TrayIconEvent {
+        TrayIconEvent::Click {
+            id: TrayIconId::new("tray"),
+            position: PhysicalPosition::new(0.0, 0.0),
+            rect: Rect::default(),
+            button,
+            button_state,
+        }
+    }
+
+    fn double(button: MouseButton) -> TrayIconEvent {
+        TrayIconEvent::DoubleClick {
+            id: TrayIconId::new("tray"),
+            position: PhysicalPosition::new(0.0, 0.0),
+            rect: Rect::default(),
+            button,
+        }
+    }
+
+    /// How many times the window is opened by the events Windows sends for these clicks, in order.
+    fn opened(events: &[TrayIconEvent]) -> usize {
+        events.iter().filter(|e| opens_window(e)).count()
+    }
+
+    fn left_click() -> Vec<TrayIconEvent> {
+        vec![
+            click(MouseButton::Left, MouseButtonState::Down),
+            click(MouseButton::Left, MouseButtonState::Up),
+        ]
+    }
+
+    /// Windows sends a double click as: down, up, double click, up.
+    fn left_double_click() -> Vec<TrayIconEvent> {
+        vec![
+            click(MouseButton::Left, MouseButtonState::Down),
+            click(MouseButton::Left, MouseButtonState::Up),
+            double(MouseButton::Left),
+            click(MouseButton::Left, MouseButtonState::Up),
+        ]
+    }
+
+    fn right_click() -> Vec<TrayIconEvent> {
+        vec![
+            click(MouseButton::Right, MouseButtonState::Down),
+            click(MouseButton::Right, MouseButtonState::Up),
+        ]
+    }
+
+    #[test]
+    fn only_a_left_click_on_windows_opens_the_window() {
+        let left = usize::from(cfg!(target_os = "windows"));
+        assert_eq!(opened(&left_click()), left);
+        assert_eq!(opened(&left_double_click()), 2 * left);
+        assert_eq!(opened(&right_click()), 0);
+    }
 }
