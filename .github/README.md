@@ -221,7 +221,7 @@ Right-to-left languages are laid out properly, and Chinese and Japanese text wra
 <div align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/languages-dark.png">
-  <img src="images/languages-light.png" width="860" alt="The install page in Japanese, Arabic and German">
+  <img src="images/languages-light.png" width="860" alt="The install page in Japanese, Arabic and German, in light and dark">
 </picture>
 </div>
 
