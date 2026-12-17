@@ -103,11 +103,16 @@ impl Sidelight {
     }
 
     /// The settings read again, and the tray's list of kept apps with them.
+    /// The icon follows Settings' switch for it; on Linux it's hidden rather than taken away (`Tray::hide`).
     pub(super) fn update_tray(&mut self) {
         let store = saved_settings();
-        match &mut self.tray {
-            Some(tray) => tray.update(&store, self.update_found.is_some()),
-            None => self.tray = Some(Tray::new(&store, self.update_found.is_some())),
+        let update = self.update_found.is_some();
+        match (&mut self.tray, store.show_icon()) {
+            (Some(tray), true) => tray.update(&store, update),
+            (None, true) => self.tray = Some(Tray::new(&store, update)),
+            #[cfg(target_os = "linux")]
+            (Some(tray), false) => tray.hide(),
+            (_, false) => self.tray = None,
         }
         self.store = Some(store);
     }

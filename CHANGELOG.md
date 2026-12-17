@@ -13,6 +13,9 @@ Newest first. Most entries link to the document that explains how the change wor
   steps in a few short lines, with a button to the full guide on GitHub.
 - **See what's new before you update.** When a new version is out, the update box now lists what's in it in a few
   short points, in your language, with a link to the full release notes.
+- **Hide the menu bar or tray icon.** Switch off Show in Menu Bar in Settings (Show in System Tray on Windows and
+  Linux) and the icon goes away, while Sidelight keeps refreshing your apps in the background. Open Sidelight again to
+  see the window. While the icon's hidden, a Quit Sidelight button sits next to the switch.
 
 ### Changed
 - **Auto Refresh on the install page** now starts on for an update of an app already on that device's Auto Refresh

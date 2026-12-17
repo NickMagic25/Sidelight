@@ -62,11 +62,19 @@ impl Tray {
     pub(crate) fn update(&mut self, store: &AccountStore, update: bool) {
         #[cfg(target_os = "linux")]
         {
+            let _ = self._icon.set_visible(true); // shown again if hidden (`hide`)
             (self.menu, self.lines) = (Menu::new(), Lines::default());
         }
         self.actions = self.lines.fill(&self.menu, store, update);
         #[cfg(target_os = "linux")]
         self._icon.set_menu(Some(Box::new(self.menu.clone())));
+    }
+
+    /// Linux: the icon hidden, but kept. One taken away there is only marked idle and its picture deleted: the tray
+    /// library never frees it on the message bus, so each icon made after it was another, the old ones left empty.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn hide(&mut self) {
+        let _ = self._icon.set_visible(false);
     }
 
     pub(crate) fn action(&self, id: &MenuId) -> Option<&TrayAction> {

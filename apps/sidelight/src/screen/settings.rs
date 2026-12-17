@@ -63,6 +63,9 @@ pub enum Message {
     Certificates(super::certificates::Message),
     // General
     ToggleAutoStart(bool),
+    /// Show in Menu Bar (Show in System Tray), and the Quit button beside it while it is off.
+    ToggleIcon(bool),
+    Quit,
     ToggleUpdates(bool),
     SelectLocale(Option<String>),
     // This device, Pairing files, Troubleshooting
@@ -89,6 +92,33 @@ pub enum Message {
     /// Show me how: its box, or none to close it.
     Guide(Option<Guide>),
     OpenGuide(Guide),
+}
+
+/// Show in Menu Bar (Show in System Tray on Windows and Linux); while it is off, a Quit button too, as the icon's
+/// menu is then the only other way to quit.
+fn show_icon<'a>(look: Look, shown: bool) -> Element<'a, Message> {
+    let name = if cfg!(target_os = "macos") {
+        t!("settings_show_in_menu_bar")
+    } else {
+        t!("settings_show_in_tray")
+    };
+    let help = Some(t!("settings_show_icon_help").to_string());
+    let switch = switch(look, shown, Message::ToggleIcon);
+    if shown {
+        return setting(look, name, help, switch);
+    }
+    let quit = small(
+        look,
+        t!("tray_quit", app = crate::APP_NAME).into(),
+        None,
+        Some(Message::Quit),
+    );
+    setting(
+        look,
+        name,
+        help,
+        row![quit, switch].spacing(12).align_y(Center),
+    )
 }
 
 /// The Apple ID at `index` in Settings' list, which runs by email from A to Z.
@@ -279,7 +309,7 @@ impl SettingsScreen {
         let mut page = column![
             self.accounts(look, store),
             self.certificates(look, certificates),
-            self.general(look, locale, any_auto_refresh, store.check_updates()),
+            self.general(look, locale, any_auto_refresh, store),
             self.remote.view(look, store),
             self.this_device(look, wifi),
         ]
@@ -442,7 +472,7 @@ impl SettingsScreen {
         look: Look,
         locale: &'a Option<String>,
         any_auto_refresh: bool,
-        check_updates: bool,
+        store: &AccountStore,
     ) -> Element<'a, Message> {
         // Auto Refresh switched it on, and renews only while Sidelight runs.
         let note =
@@ -454,11 +484,13 @@ impl SettingsScreen {
             column![
                 setting(look, t!("settings_launch_on_startup"), note, startup),
                 line(look),
+                show_icon(look, store.show_icon()),
+                line(look),
                 setting(
                     look,
                     t!("settings_check_updates"),
                     Some(t!("settings_check_updates_help").into()),
-                    switch(look, check_updates, Message::ToggleUpdates)
+                    switch(look, store.check_updates(), Message::ToggleUpdates)
                 ),
                 line(look),
                 setting(

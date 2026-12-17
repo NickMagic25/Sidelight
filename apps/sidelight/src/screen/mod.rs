@@ -318,7 +318,7 @@ enum Screen {
 impl Sidelight {
     pub fn new() -> (Self, Task<Message>) {
         let store = saved_settings();
-        let tray = Tray::new(&store, false);
+        let tray = store.show_icon().then(|| Tray::new(&store, false));
         let locale = store.locale().map(str::to_string);
         if locale.is_some() {
             crate::language::use_words(locale.as_deref());
@@ -352,7 +352,7 @@ impl Sidelight {
             untrusted: Default::default(),
             wifi: Default::default(),
             service_silent_since: None,
-            tray: Some(tray),
+            tray,
             main_window,
             store: Some(store),
             certificates: sidelight_utils::own_certificate::load_all(

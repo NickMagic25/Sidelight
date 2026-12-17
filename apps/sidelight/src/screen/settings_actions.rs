@@ -210,6 +210,14 @@ impl Sidelight {
                 }
                 page(screen.update(message))
             }
+            Asked::ToggleIcon(on) => {
+                match Self::change_settings(|s| s.set_show_icon_sync(on)) {
+                    Ok(store) => self.store = Some(store),
+                    Err(e) => log::error!("Couldn't save the menu bar or tray switch: {e}"),
+                }
+                Task::done(Message::UpdateTray)
+            }
+            Asked::Quit => Task::done(Message::Quit),
             Asked::ToggleUpdates(on) => {
                 match Self::change_settings(|s| s.set_check_updates_sync(on)) {
                     Ok(store) => self.store = Some(store),

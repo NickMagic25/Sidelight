@@ -40,6 +40,10 @@ pub struct AccountStore {
     /// Settings' "Check for Updates": on unless switched off (written only then).
     #[serde(default = "switched_on", skip_serializing_if = "is_on")]
     check_updates: bool,
+    /// Settings' "Show in Menu Bar" ("Show in System Tray" on Windows and Linux): on unless switched off (written
+    /// only then).
+    #[serde(default = "switched_on", skip_serializing_if = "is_on")]
+    show_icon: bool,
     /// Apple IDs whose apps Auto Refresh leaves alone: Apple stopped them signing apps (written only when there are some).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     signing_blocked: BTreeSet<String>,
@@ -76,6 +80,7 @@ impl Default for AccountStore {
             remind_on_phone: switched_on(),
             newer_pairing_files: false,
             check_updates: switched_on(),
+            show_icon: switched_on(),
             signing_blocked: BTreeSet::new(),
             sign_with: BTreeMap::new(),
             path: None,
@@ -332,6 +337,15 @@ impl AccountStore {
         self.save_sync()
     }
 
+    pub fn show_icon(&self) -> bool {
+        self.show_icon
+    }
+
+    pub fn set_show_icon_sync(&mut self, on: bool) -> Result<(), Error> {
+        self.show_icon = on;
+        self.save_sync()
+    }
+
     pub fn sign_with(&self, key: &str) -> Option<&str> {
         self.sign_with.get(key).map(String::as_str)
     }
@@ -421,9 +435,26 @@ mod tests {
         assert!(!store.phone_install());
         assert!(store.remind_on_phone());
         assert!(!store.newer_pairing_files());
+        assert!(store.show_icon());
         let device = store.get_refresh_device("U1").unwrap();
         assert_eq!(device.remote, RemoteLink::default());
         assert_eq!(device.apps.len(), 1);
+    }
+
+    #[test]
+    fn icon_switched_off_saved_and_read() {
+        let file = scratch("show_icon");
+        let mut store = AccountStore::load_sync(&Some(file.clone())).unwrap();
+        store.set_show_icon_sync(false).unwrap();
+        assert!(
+            !AccountStore::load_sync(&Some(file.clone()))
+                .unwrap()
+                .show_icon()
+        );
+        store.set_show_icon_sync(true).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("show_icon"));
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]
