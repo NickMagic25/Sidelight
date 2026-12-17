@@ -55,12 +55,12 @@ objc2 = "0.6"
 block2 = "0.6"
 core-foundation = "0.10"
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSCalendar", "NSDate", "NSError", "NSPredicate", "NSString", "NSSet"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow"] }
 objc2-event-kit = "0.3" # Reminders
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-registry = "0.5" # the start-at-login entry
-windows-sys = { version = "0.59", features = ["Win32_System_Power", "Win32_Foundation", "Win32_Graphics_Dwm"] } # staying awake; the title bar's colour
+windows-sys = { version = "0.59", features = ["Win32_System_Power", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] } # staying awake; the title bar's colour; the window's place
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18" # the tray

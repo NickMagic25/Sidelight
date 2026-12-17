@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::guide::Guide;
 use super::parts::{
-    group, headed, in_group, item_then_remove, line, menu, menu_row, page_list, select, setting,
-    small, words,
+    group, headed, in_group, item_then_remove, line, menu, menu_row, middle, page_list, select,
+    setting, small, words,
 };
 use super::remote::RemoteSection;
 use super::utilities::{self, UtilitiesScreen};
@@ -349,7 +349,7 @@ impl SettingsScreen {
                     .center_x(Fill)
                     .padding(padding::top(2).bottom(4)),
             );
-        page_list(look, SCROLL, page, 1.0, 1.0)
+        page_list(look, SCROLL, middle(page), 1.0, 1.0)
     }
 
     /// Each Apple ID with its "…" menu, the team picker beside the chosen one, then Add Account.

@@ -20,6 +20,9 @@ Newest first. Most entries link to the document that explains how the change wor
   date on your device by itself, with your data kept. On an iPhone or iPad an update goes in while it's plugged in;
   an App Updates menu shows each app and has Check Now. Every download is checked against GitHub's own checksum.
   ([github-updates.md](docs/github-updates.md))
+- **A bigger window.** Make Sidelight's window as big as you like, or full screen, and the old size is now the
+  smallest. Settings stays in a column down the middle and every other page fills the window. Next time it opens
+  where you left it, at the same size, or in the middle if that screen's been unplugged.
 
 ### Changed
 - **Signing in gets to the code a little sooner.** Sidelight now fetches the anisette data while you type your

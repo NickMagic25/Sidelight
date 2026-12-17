@@ -9,4 +9,4 @@ mod store;
 pub use account::{GsaAccount, account_from_session};
 pub use app_updates::{AppUpdates, AppVersion, FollowedApp, Signer, Waiting};
 pub use refresh::{RefreshApp, RefreshDevice, RemoteLink};
-pub use store::AccountStore;
+pub use store::{AccountStore, WindowPlace};

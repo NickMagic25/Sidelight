@@ -47,18 +47,32 @@ pub(crate) fn app_settings() -> iced::Settings {
     }
 }
 
-/// The main window: a 575 x 500 page, not resizable, centred. Closing it leaves Sidelight running in the tray; on the
+/// The main window: a 575 x 500 page at least, hidden until placed. Closing it leaves Sidelight in the tray; on the
 /// Mac the page also runs under the see-through title bar.
 pub(crate) fn main_window() -> window::Settings {
+    let least = iced::Size::new(575.0, 500.0 + appearance::TITLE_BAR);
     window::Settings {
-        size: iced::Size::new(575.0, 500.0 + appearance::TITLE_BAR),
+        size: preview_size().unwrap_or(least),
+        min_size: Some(least),
         position: window::Position::Centered,
         exit_on_close_request: false,
-        resizable: false,
+        resizable: true,
+        visible: false,
         icon: Some(window_icon()),
         platform_specific: platform(),
         ..Default::default()
     }
+}
+
+/// Test builds' pictures: `SIDELIGHT_PREVIEW_SIZE=<w>x<h>`.
+fn preview_size() -> Option<iced::Size> {
+    option_env!("SIDELIGHT_TEST_SWITCHES")?;
+    let size = std::env::var("SIDELIGHT_PREVIEW_SIZE").ok()?;
+    let (width, height) = size.split_once('x')?;
+    Some(iced::Size::new(
+        width.parse().ok()?,
+        height.parse::<f32>().ok()? + appearance::TITLE_BAR,
+    ))
 }
 
 #[cfg(target_os = "macos")]

@@ -51,9 +51,23 @@ pub struct AccountStore {
     /// "certificate:<fingerprint>" (written only when there are some).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     sign_with: BTreeMap<String, String>,
+    /// Where the main window was left on Windows (written once it has closed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window: Option<WindowPlace>,
     /// Where it was read from and is saved to; none for one that is never saved.
     #[serde(skip)]
     path: Option<PathBuf>,
+}
+
+/// The main window's place on Windows: its edges when not maximised, as Windows counts them, and whether it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowPlace {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub maximised: bool,
 }
 
 fn switched_on() -> bool {
@@ -83,6 +97,7 @@ impl Default for AccountStore {
             show_icon: switched_on(),
             signing_blocked: BTreeSet::new(),
             sign_with: BTreeMap::new(),
+            window: None,
             path: None,
         }
     }
@@ -346,6 +361,15 @@ impl AccountStore {
         self.save_sync()
     }
 
+    pub fn window_place(&self) -> Option<WindowPlace> {
+        self.window
+    }
+
+    pub fn set_window_place_sync(&mut self, place: WindowPlace) -> Result<(), Error> {
+        self.window = Some(place);
+        self.save_sync()
+    }
+
     pub fn sign_with(&self, key: &str) -> Option<&str> {
         self.sign_with.get(key).map(String::as_str)
     }
@@ -436,9 +460,27 @@ mod tests {
         assert!(store.remind_on_phone());
         assert!(!store.newer_pairing_files());
         assert!(store.show_icon());
+        assert_eq!(store.window_place(), None);
         let device = store.get_refresh_device("U1").unwrap();
         assert_eq!(device.remote, RemoteLink::default());
         assert_eq!(device.apps.len(), 1);
+    }
+
+    #[test]
+    fn window_place_saved_and_read() {
+        let file = scratch("window_place");
+        let mut store = AccountStore::load_sync(&Some(file.clone())).unwrap();
+        let place = WindowPlace {
+            left: -1600,
+            top: 40,
+            right: -900,
+            bottom: 640,
+            maximised: true,
+        };
+        store.set_window_place_sync(place).unwrap();
+        let read = AccountStore::load_sync(&Some(file.clone())).unwrap();
+        assert_eq!(read.window_place(), Some(place));
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]

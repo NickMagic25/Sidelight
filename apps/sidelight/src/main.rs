@@ -26,6 +26,7 @@ mod startup;
 mod subscriptions;
 mod takeover;
 mod tray;
+mod window_place;
 
 pub const APP_NAME: &str = "Sidelight";
 

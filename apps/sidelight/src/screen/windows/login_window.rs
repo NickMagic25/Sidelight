@@ -89,9 +89,12 @@ pub struct LoginWindow {
 
 impl LoginWindow {
     pub fn new() -> (Self, Task<Message>) {
-        // As the main window (on the Mac the page runs under the title bar), but closing it closes it.
+        // As the main window (on the Mac the page runs under the title bar), but a set size, and closing it closes it.
         let (id, opened) = window::open(window::Settings {
             size: iced::Size::new(400.0, HEIGHT),
+            min_size: None,
+            resizable: false,
+            visible: true,
             exit_on_close_request: true,
             ..crate::defaults::main_window()
         });

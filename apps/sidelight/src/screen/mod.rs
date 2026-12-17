@@ -360,7 +360,7 @@ impl Sidelight {
         let (main_window, mut opening) = if crate::startup::starts_in_tray() {
             (None, Task::none())
         } else {
-            let (id, opened) = window::open(defaults::main_window());
+            let (id, opened) = crate::window_place::open();
             (Some(id), Self::scale_of(id, opened))
         };
         let previewing = crate::remote::preview().is_some()
@@ -801,7 +801,7 @@ impl Sidelight {
                     // winit doesn't bring a minimised window forward: it's restored first.
                     Some(id) => window::minimize(id, false).chain(window::gain_focus(id)),
                     None => {
-                        let (id, opened) = window::open(defaults::main_window());
+                        let (id, opened) = crate::window_place::open();
                         self.main_window = Some(id);
                         // Windows can open it behind the window in front: brought forward once open, as above.
                         #[cfg(target_os = "windows")]
@@ -820,9 +820,11 @@ impl Sidelight {
                 }
                 crate::macos_app::show_in_dock(false);
                 self.let_go_of_package();
+                crate::window_place::keep();
                 window::close(id)
             }
             Message::Quit => {
+                crate::window_place::keep();
                 self.tray = None;
                 // exit runs no drops: the chosen app's work folder is removed here first
                 self.install_page = None;
@@ -1171,7 +1173,12 @@ impl Sidelight {
                 .view(self.look())
                 .map(move |message| Message::SignIn(window_id, message));
         }
-        let mut page = vec![parts::gutter(self.view_top_bar())];
+        let top = match self.screen {
+            // Settings' header keeps to its page's width.
+            Screen::Settings(_) => parts::middle(self.view_top_bar()),
+            _ => self.view_top_bar(),
+        };
+        let mut page = vec![parts::gutter(top)];
         if let (Screen::Main(_), Some(setup)) = (&self.screen, &self.device_service) {
             page.push(parts::gutter(device_service::view(self.look(), setup)));
         }

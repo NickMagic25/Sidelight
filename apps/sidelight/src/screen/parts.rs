@@ -109,6 +109,16 @@ pub(super) fn gutter<'a, M: 'a>(part: impl Into<Element<'a, M>>) -> Element<'a, 
     container(part).padding(iced::padding::right(GUTTER)).into()
 }
 
+/// The most Settings is wide, so its rows stay together in a bigger window.
+const READING_WIDTH: f32 = 680.0;
+
+/// `part` no wider than Settings' page, in the middle of a bigger window (inside the gutter, as the page is).
+pub(super) fn middle<'a, M: 'a>(part: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    container(container(part).max_width(READING_WIDTH))
+        .center_x(Fill)
+        .into()
+}
+
 /// A page that scrolls, its handle in the gutter; `thumb` and `resting` are the handle's strength (see `style::scroll`).
 pub(super) fn page_list<'a, M: 'a>(
     look: Look,

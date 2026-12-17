@@ -38,9 +38,8 @@ fn handle(look: Look, lit: bool, width: f32, height: f32, scale: f32) -> image::
         look.bg.into_rgba8()[3],
     );
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
-    if made.len() > 8 {
-        made.clear();
-    }
+    // Only the size shown, unfaded: as the window is resized each picture is a new size.
+    made.retain(|kept, _| kept.0 == w && kept.1 == h && kept.2 == key.2 && kept.5 == 255);
     made.entry(key)
         .or_insert_with(|| draw(look, lit, w, h, scale))
         .clone()
@@ -50,6 +49,9 @@ fn colour(c: Color) -> sk::Color {
     let [r, g, b, a] = c.into_rgba8();
     sk::Color::from_rgba8(r, g, b, a)
 }
+
+/// Steps in the glow's table.
+const STEPS: usize = 4096;
 
 fn draw(look: Look, lit: bool, w: u32, h: u32, scale: f32) -> image::Handle {
     let Some(mut pixmap) = sk::Pixmap::new(w.max(1), h.max(1)) else {
@@ -61,27 +63,56 @@ fn draw(look: Look, lit: bool, w: u32, h: u32, scale: f32) -> image::Handle {
     } else {
         (look.glow, 0.72, look.dash, 1.5)
     };
-    // CSS radial-gradient(120% 90% at 50% 42%, glow 0%, bg <reach>): a unit circle stretched to that ellipse.
-    let mut paint = sk::Paint::default();
-    if let Some(shader) = sk::RadialGradient::new(
-        sk::Point::zero(),
-        sk::Point::zero(),
-        1.0,
-        vec![
-            sk::GradientStop::new(0.0, colour(glow)),
-            sk::GradientStop::new(reach, colour(look.bg)),
-        ],
-        sk::SpreadMode::Pad,
-        sk::Transform::from_row(1.2 * wf, 0.0, 0.0, 0.9 * hf, 0.5 * wf, 0.42 * hf),
-    ) {
-        paint.shader = shader;
+    // CSS radial-gradient(120% 90% at 50% 42%, glow 0%, bg <reach>), each pixel's colour from a table
+    // by its squared distance (tiny-skia's own radial gradient takes 70 ms for a big window).
+    let (from, to) = (colour(glow), colour(look.bg));
+    let at = |t: f32| {
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        let c = sk::Color::from_rgba(
+            mix(from.red(), to.red()),
+            mix(from.green(), to.green()),
+            mix(from.blue(), to.blue()),
+            mix(from.alpha(), to.alpha()),
+        );
+        c.map_or(sk::PremultipliedColorU8::TRANSPARENT, |c| {
+            c.premultiply().to_color_u8()
+        })
+    };
+    let table: Vec<_> = (0..=STEPS)
+        .map(|i| at((i as f32 / STEPS as f32).sqrt()))
+        .collect();
+    let across: Vec<f32> = (0..w.max(1))
+        .map(|x| ((x as f32 + 0.5 - 0.5 * wf) / (1.2 * reach * wf)).powi(2))
+        .collect();
+    for (y, row) in pixmap
+        .pixels_mut()
+        .chunks_exact_mut(across.len())
+        .enumerate()
+    {
+        let down = ((y as f32 + 0.5 - 0.42 * hf) / (0.9 * reach * hf)).powi(2);
+        for (pixel, across) in row.iter_mut().zip(&across) {
+            *pixel = table[(((across + down) * STEPS as f32) as usize).min(STEPS)];
+        }
     }
+    // The page shows through outside the rounded corners.
     let radius = RADIUS_DROP * scale;
-    if let Some(path) = rounded(0.0, 0.0, wf, hf, radius) {
+    let mut outside = sk::PathBuilder::new();
+    if let (Some(all), Some(inside)) = (
+        sk::Rect::from_xywh(0.0, 0.0, wf, hf),
+        rounded(0.0, 0.0, wf, hf, radius),
+    ) {
+        outside.push_rect(all);
+        outside.push_path(&inside);
+    }
+    let cut = sk::Paint {
+        blend_mode: sk::BlendMode::DestinationOut,
+        ..sk::Paint::default()
+    };
+    if let Some(path) = outside.finish() {
         pixmap.fill_path(
             &path,
-            &paint,
-            sk::FillRule::Winding,
+            &cut,
+            sk::FillRule::EvenOdd,
             sk::Transform::identity(),
             None,
         );
@@ -98,14 +129,14 @@ fn draw(look: Look, lit: bool, w: u32, h: u32, scale: f32) -> image::Handle {
     if let Some(path) = rounded(b / 2.0, b / 2.0, wf - b, hf - b, radius - b / 2.0) {
         pixmap.stroke_path(&path, &pen, &stroke, sk::Transform::identity(), None);
     }
-    let rgba: Vec<u8> = pixmap
-        .pixels()
-        .iter()
-        .flat_map(|p| {
-            let c = p.demultiply();
-            [c.red(), c.green(), c.blue(), c.alpha()]
-        })
-        .collect();
+    let mut rgba = pixmap.take();
+    for pixel in rgba.as_chunks_mut::<4>().0.iter_mut() {
+        let [r, g, b, a] = *pixel;
+        if let Some(c) = sk::PremultipliedColorU8::from_rgba(r, g, b, a).filter(|_| a != 255) {
+            let c = c.demultiply();
+            *pixel = [c.red(), c.green(), c.blue(), c.alpha()];
+        }
+    }
     image::Handle::from_rgba(w.max(1), h.max(1), rgba)
 }
 
@@ -169,7 +200,9 @@ mod tests {
     fn the_same_pixels_at_another_scale_are_drawn_again() {
         let look = Look::LIGHT;
         let retina = handle(look, false, 300.0, 200.0, 2.0);
-        assert_ne!(handle(look, false, 600.0, 400.0, 1.0).id(), retina.id());
         assert_eq!(handle(look, false, 300.0, 200.0, 2.0).id(), retina.id());
+        assert_ne!(handle(look, false, 600.0, 400.0, 1.0).id(), retina.id());
+        // A size gone by isn't kept.
+        assert_ne!(handle(look, false, 300.0, 200.0, 2.0).id(), retina.id());
     }
 }
