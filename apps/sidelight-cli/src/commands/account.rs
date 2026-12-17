@@ -210,8 +210,13 @@ async fn login(args: LoginArgs) -> Result<()> {
     };
 
     println!("Logging in...");
-    let account =
-        Account::login(|| Ok((email.clone(), password.clone())), ask_code, anisette).await?;
+    let account = Account::login(
+        || Ok((email.clone(), password.clone())),
+        ask_code,
+        anisette,
+        None,
+    )
+    .await?;
     saved_accounts()
         .await?
         .accounts_add_from_session(email, account)

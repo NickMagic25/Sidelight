@@ -46,6 +46,13 @@ signing in. Sidelight gets anisette data from a remote server over SideStore's a
 (`3rdparty/omnisette/src/remote_anisette_v3.rs`). The server also reports the Mac it emulates (`/v3/client_info`),
 which a client can pass straight to Apple.
 
+The sign-in window fetches the anisette data while you type your details, through the active route
+(`AnisetteData::ahead`, `fetch_ahead` in `login_window.rs`), so Next goes straight to Apple instead of waiting about a
+second for the server. Data over 30 seconds old isn't used. If that fetch failed while Next was waiting for it, the
+sign-in goes on from the next route; a failure while you were only typing is forgotten. Next pressed while the fetch is
+still coming waits for it, so a first sign-in never sets the computer up twice. After Next the email and password stay
+in their boxes, greyed out, until Apple answers; the window's copy of the password is cleared then.
+
 The default server, `mac-ani.jkcoxson.com`, still reports `<MacBookPro13,3> <Mac OS X;10.12.6;16G29>` (December
 2026), an old MacBook Pro on macOS 10.12.6. From October 2026 Apple answers HTTP 403 to that Mac on the code
 endpoints (`gsa.apple.com/auth*`). The password step still passes, which is why the failure showed only at the code.

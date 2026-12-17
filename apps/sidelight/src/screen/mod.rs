@@ -98,7 +98,7 @@ fn poll_ticks(secs: &u64) -> futures::channel::mpsc::UnboundedReceiver<Message> 
 /// scrolls Settings to its end. `add-tv`, `code <digits>` and `pair` do the Apple TV box's steps,
 /// `open <app file>` drops a file on the window, `auto-refresh` ticks Auto Refresh, `install` presses
 /// Install, `refresh <udid> <kept app>` is the tray's Refresh Now and `choose-tv <udid>` chooses a TV.
-/// `update` and `later` press the update box's buttons.
+/// `update` and `later` press the update box's buttons; `sign-in`, `email`, `password` and `next` the sign-in's.
 fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Message> {
     let (tx, rx) = futures::channel::mpsc::unbounded();
     let path = path.clone();
@@ -140,9 +140,20 @@ fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Mes
                     "end" => Message::TestScrollEnd,
                     "update" => Message::Update(update::Message::Update),
                     "later" => Message::Update(update::Message::Later),
+                    "sign-in" => Message::TestSignIn(None),
+                    "email" => Message::TestSignIn(Some(login_window::Message::Email(rest.into()))),
+                    "password" => {
+                        Message::TestSignIn(Some(login_window::Message::Password(rest.into())))
+                    }
+                    "next" => Message::TestSignIn(Some(login_window::Message::Next)),
                     _ => continue,
                 };
-                log::info!("Test command: {}", line.trim());
+                let shown = if word == "password" {
+                    word
+                } else {
+                    line.trim()
+                };
+                log::info!("Test command: {shown}");
                 if tx.unbounded_send(message).is_err() {
                     return;
                 }
@@ -252,6 +263,8 @@ pub enum Message {
     PreviewShot(window::Screenshot),
     /// A test command: Settings scrolled to its end.
     TestScrollEnd,
+    /// A test command for the sign-in window (none opens it).
+    TestSignIn(Option<login_window::Message>),
 }
 
 pub struct Sidelight {
@@ -771,6 +784,11 @@ impl Sidelight {
                 Task::none()
             }
             Message::TestScrollEnd => iced::widget::operation::snap_to_end(settings::SCROLL),
+            Message::TestSignIn(step) => match (step, self.login_windows.keys().next().copied()) {
+                (None, _) => self.open_login(),
+                (Some(step), Some(id)) => self.sign_in(id, step),
+                (Some(_), None) => Task::none(),
+            },
             Message::PreviewShot(shot) => {
                 if let Some(path) = std::env::var_os("SIDELIGHT_PREVIEW_SHOT") {
                     let (w, h) = (shot.size.width, shot.size.height);

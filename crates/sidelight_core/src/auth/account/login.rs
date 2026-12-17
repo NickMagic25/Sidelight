@@ -16,19 +16,26 @@ use crate::auth::{
     Account, LoginState, Said, TrustedPhoneNumber, TwoFactorAction, TwoFactorMethod,
     TwoFactorRequest, VerifyBody,
 };
+use crate::routes::Route;
 use crate::{AnisetteConfiguration, Error, results, routes};
 
 /// Apple's answers at the password step that mean stale anisette data: -22410 ("could not be completed"), -45061.
 const STALE_ANISETTE: [i64; 2] = [-22410, -45061];
 
 impl Account {
-    /// A sign-in through the first route whose anisette server answers, its outcome added to the result log.
+    /// A sign-in with the anisette data fetched `ahead`, else through the first route whose anisette server answers
+    /// (after the one that failed ahead), its outcome added to the result log.
     pub async fn login(
         appleid: impl Fn() -> Result<(String, String), String>,
         code: impl Fn(TwoFactorRequest) -> Result<TwoFactorAction, String>,
         config: AnisetteConfiguration,
+        ahead: Option<Result<AnisetteData, Route>>,
     ) -> Result<Account, Error> {
-        let anisette = AnisetteData::first_answering(&config, None).await?;
+        let anisette = match ahead {
+            Some(Ok(data)) => data,
+            Some(Err(failed)) => AnisetteData::first_answering(&config, Some(&failed)).await?,
+            None => AnisetteData::first_answering(&config, None).await?,
+        };
         let account = Self::login_with_anisette(appleid, code, anisette).await;
         let outcome = account
             .as_ref()

@@ -68,21 +68,33 @@ impl AnisetteData {
             .map_or(0, |i| i + 1);
         let mut failed = Error::SignInRefused("no other route to try".into());
         for route in candidates.into_iter().skip(start) {
-            match Self::with_route(config.clone(), route.clone()).await {
+            match Self::logged(config, &route).await {
                 Ok(data) => return Ok(data),
-                Err(e) => {
-                    let outcome = results::outcome(&e);
-                    results::record(
-                        config.configuration_path(),
-                        "anisette",
-                        Some(&route),
-                        &outcome,
-                    );
-                    failed = e;
-                }
+                Err(e) => failed = e,
             }
         }
         Err(failed)
+    }
+
+    /// Fetched ahead of a sign-in, through the active route only; if it fails, the route a sign-in goes on from.
+    pub async fn ahead(config: &AnisetteConfiguration) -> Result<Self, Route> {
+        let route = Routes::load(config.configuration_path()).active();
+        Self::logged(config, &route).await.map_err(|_| route)
+    }
+
+    /// Through `route`, a failure added to the result log.
+    async fn logged(config: &AnisetteConfiguration, route: &Route) -> Result<Self, Error> {
+        let fetched = Self::with_route(config.clone(), route.clone()).await;
+        if let Err(e) = &fetched {
+            let outcome = results::outcome(e);
+            results::record(
+                config.configuration_path(),
+                "anisette",
+                Some(route),
+                &outcome,
+            );
+        }
+        fetched
     }
 
     /// Over a minute old (or the clock has gone back since).

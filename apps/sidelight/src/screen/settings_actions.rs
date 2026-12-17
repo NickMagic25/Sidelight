@@ -16,6 +16,12 @@ impl Sidelight {
         let page = |task: Task<Asked>| task.map(Message::Settings);
         match message {
             Asked::ShowLogin => self.open_login(),
+            Asked::ResetAnisetteData => {
+                self.login_windows
+                    .values_mut()
+                    .for_each(|window| window.forget_ahead());
+                page(screen.update(Asked::ResetAnisetteData))
+            }
             Asked::Certificates(message) => Task::done(Message::Certificates(message)),
             Asked::SelectAccount(place) => {
                 if let Some(store) = super::as_saved(&mut self.store)

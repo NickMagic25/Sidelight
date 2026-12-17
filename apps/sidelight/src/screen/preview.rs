@@ -374,6 +374,12 @@ impl Sidelight {
                 };
                 let login = move |m: Login| Task::done(Message::SignIn(id, m));
                 let said = std::env::var_os("SIDELIGHT_PREVIEW_SAID").is_some();
+                // Board 18 as while signing in: both fields faded, Next waiting.
+                if std::env::var_os("SIDELIGHT_PREVIEW_BUSY").is_some()
+                    && let Some(window) = self.login_windows.get_mut(&id)
+                {
+                    window.preview_busy();
+                }
                 let fill = if board == 18 {
                     let refused = match std::env::var("SIDELIGHT_PREVIEW_SAID").as_deref() {
                         Ok("locked") => sidelight_core::Error::AuthSrpWithMessage(

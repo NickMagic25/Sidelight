@@ -18,11 +18,15 @@ Newest first. Most entries link to the document that explains how the change wor
   see the window. While the icon's hidden, a Quit Sidelight button sits next to the switch.
 
 ### Changed
+- **Signing in gets to the code a little sooner.** Sidelight now fetches the anisette data while you type your
+  email and password, not after you press Next, which saves about a second. ([sign-in.md](docs/sign-in.md))
 - **Auto Refresh on the install page** now starts on for an update of an app already on that device's Auto Refresh
   list, and off for a new app. Switching it off for an app on the list takes the app off the list once it's
   installed, with a warning first if it's the device's last one.
 
 ### Fixed
+- After pressing Next in the Apple ID sign-in, the password box went blank while Sidelight talked to Apple. The
+  email and password now stay in their boxes, greyed out, until Apple answers.
 - A refresh from the menu could work on a device at the same time as a background refresh, or as an install from
   the computer. Now each device does one job at a time.
 - On Windows, a line chosen in the tray menu could do nothing: about 1 Quit in 25 left Sidelight running, and after

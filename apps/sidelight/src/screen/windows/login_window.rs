@@ -3,12 +3,15 @@ use iced::widget::{Space, button, column, container, image, operation, row, sens
 use iced::{Element, Fill, Padding, Task, padding, window};
 use rust_i18n::t;
 use sidelight_core::AnisetteConfiguration;
+use sidelight_core::auth::anisette_data::AnisetteData;
 use sidelight_core::auth::{Account, TwoFactorAction, TwoFactorMethod, TwoFactorRequest};
+use sidelight_core::routes::Route;
 use sidelight_store::{AccountStore, GsaAccount};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use crate::appearance::{self, INTER_SEMIBOLD, LINE, Look, balance, style};
-use crate::background::{Threads, run};
+use crate::background::{Threads, run, task};
 use crate::screen::code_entry::{self, DIGITS};
 use crate::screen::parts::{help, labelled, text_field};
 use crate::screen::plain_error::{said, sign_in_error};
@@ -24,6 +27,9 @@ const HEIGHT: f32 = 360.0 + appearance::TITLE_BAR;
 /// The page's top and bottom padding.
 const TOP: f32 = appearance::PAGE_TOP + 8.0;
 const BOTTOM: f32 = 16.0;
+/// Anisette data fetched ahead is used while younger than this, so it outlasts the steps up to the code (Apple's
+/// headers are made again after a minute).
+const AHEAD: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -46,6 +52,8 @@ pub enum Message {
     TextCode(u32),
     SignedIn(GsaAccount),
     Failed(String),
+    /// Anisette data fetched while the details are typed, or the route that failed.
+    Anisette(Result<AnisetteData, Route>),
 }
 
 /// The code step: how the code comes and the phones a text can go to.
@@ -71,6 +79,12 @@ pub struct LoginWindow {
     /// To the sign-in under way, for the code step's answers.
     answer: Option<mpsc::Sender<Answer>>,
     height: f32,
+    /// Anisette data fetched ahead (`fetch_ahead`).
+    ready: Option<Result<AnisetteData, Route>>,
+    asked_ahead: Option<Instant>,
+    fetching: bool,
+    /// Settings reset the anisette data while a fetch was out: what it brings is dropped.
+    forgotten: bool,
 }
 
 impl LoginWindow {
@@ -91,8 +105,17 @@ impl LoginWindow {
             asked: None,
             answer: None,
             height: HEIGHT,
+            ready: None,
+            asked_ahead: None,
+            fetching: false,
+            forgotten: false,
         };
         (window, opened.discard().chain(operation::focus(EMAIL)))
+    }
+
+    /// Test builds' board 18 while signing in (`SIDELIGHT_PREVIEW_BUSY`).
+    pub fn preview_busy(&mut self) {
+        self.waiting = true;
     }
 
     pub fn id(&self) -> window::Id {
@@ -101,13 +124,30 @@ impl LoginWindow {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Email(email) => self.email = email,
-            Message::Password(password) => self.password = password,
+            Message::Email(email) => {
+                self.email = email;
+                return self.fetch_ahead();
+            }
+            Message::Password(password) => {
+                self.password = password;
+                return self.fetch_ahead();
+            }
+            Message::Anisette(data) => {
+                self.fetching = false;
+                // A failure counts only for a Next waiting on it: a blip while typing mustn't change the route.
+                let kept = data.is_ok() || self.waiting;
+                self.ready = (!std::mem::take(&mut self.forgotten) && kept).then_some(data);
+                // Next came while it was out.
+                if self.waiting && self.answer.is_none() {
+                    return self.start();
+                }
+            }
             Message::Next => return self.next(),
             Message::Cancel => return self.close(),
             Message::AskCode { sms, phones, error } => {
                 self.asked = Some(Asked { sms, phones });
                 self.waiting = false;
+                self.password.clear();
                 self.code.clear();
                 self.error = error;
                 return operation::focus(CODE);
@@ -139,8 +179,12 @@ impl LoginWindow {
                 self.asked = None;
                 self.waiting = false;
                 self.code.clear();
+                self.password.clear();
                 self.error = Some(error);
                 self.answer = None;
+                // It may have reset the identity.
+                self.ready = None;
+                self.asked_ahead = None;
             }
             // Taller only while the words need it: the body, the two gaps, the buttons and the padding.
             Message::BodySized(body) => {
@@ -156,8 +200,12 @@ impl LoginWindow {
         Task::none()
     }
 
-    /// Starts signing in with the details typed, once both are there; the password isn't kept.
+    /// Starts signing in with the details typed, once both are there; the password stays until Apple answers.
     fn next(&mut self) -> Task<Message> {
+        // Two presses in one turn of the window's events both send Next: only one sign-in.
+        if self.waiting {
+            return Task::none();
+        }
         let email = self.email.trim().to_string();
         if email.is_empty() || self.password.is_empty() {
             self.error = Some(t!("login_required").to_string());
@@ -166,10 +214,38 @@ impl LoginWindow {
         self.waiting = true;
         self.asked = None;
         self.error = None;
-        let password = std::mem::take(&mut self.password);
+        // Never two fetches at once: both could make an identity.
+        if self.fetching {
+            return Task::none();
+        }
+        self.start()
+    }
+
+    fn start(&mut self) -> Task<Message> {
         let (answer, answers) = mpsc::channel();
         self.answer = Some(answer);
-        Task::stream(sign_in(email, password, answers))
+        let ready = self.ready.take().filter(|r| r.as_ref().map_or(true, fresh));
+        let email = self.email.trim().to_string();
+        Task::stream(sign_in(email, self.password.clone(), answers, ready))
+    }
+
+    /// Settings reset the anisette data.
+    pub fn forget_ahead(&mut self) {
+        self.ready = None;
+        self.asked_ahead = None;
+        self.forgotten = self.fetching;
+    }
+
+    /// While the details are typed, so Next goes straight to Apple: the active route only, not in tests or pictures.
+    fn fetch_ahead(&mut self) -> Task<Message> {
+        let recent = self.asked_ahead.is_some_and(|at| at.elapsed() < AHEAD);
+        if recent || self.fetching || cfg!(test) || crate::screen::preview::board().is_some() {
+            return Task::none();
+        }
+        self.asked_ahead = Some(Instant::now());
+        self.fetching = true;
+        let fetch = || async { AnisetteData::ahead(&anisette()).await };
+        task(Threads::One, fetch, Message::Anisette)
     }
 
     /// The window closes; a sign-in waiting on the code step hears it has ended.
@@ -262,9 +338,14 @@ impl LoginWindow {
             let input = text_field(look, hint, value)
                 .id(id)
                 .secure(id == PASSWORD)
-                .on_input(on_input)
+                .on_input_maybe((!self.waiting).then_some(on_input))
                 .on_submit_maybe((!self.waiting).then_some(Message::Next));
-            labelled(look, label, appearance::field_ring(look, input))
+            // Faded while signing in; the focus is kept for another try.
+            let input = match self.waiting {
+                true => appearance::ringed(false, look, appearance::RADIUS, input),
+                false => appearance::field_ring(look, input),
+            };
+            labelled(look, label, input)
         };
         let mut body = column![
             Self::head(
@@ -382,11 +463,10 @@ fn sign_in(
     email: String,
     password: String,
     answers: mpsc::Receiver<Answer>,
+    ready: Option<Result<AnisetteData, Route>>,
 ) -> impl futures::Stream<Item = Message> {
     let (tell, told) = futures::channel::mpsc::unbounded();
     let _ = run(Threads::One, move || async move {
-        let anisette = AnisetteConfiguration::default()
-            .set_configuration_path(crate::defaults::get_data_path());
         let details = || Ok((email.clone(), password.clone()));
         let ask = |request: TwoFactorRequest| {
             let phones = request
@@ -402,7 +482,7 @@ fn sign_in(
                 .recv()
                 .unwrap_or_else(|_| Err("Two-factor authentication cancelled".to_string()))
         };
-        let end = match Account::login(details, ask, anisette).await {
+        let end = match Account::login(details, ask, anisette(), ready).await {
             Ok(session) => {
                 match sidelight_store::account_from_session(email.clone(), session).await {
                     Ok(account) => Message::SignedIn(account),
@@ -416,8 +496,55 @@ fn sign_in(
     told
 }
 
+fn anisette() -> AnisetteConfiguration {
+    AnisetteConfiguration::default().set_configuration_path(crate::defaults::get_data_path())
+}
+
+/// Young enough to sign in with (`AHEAD`).
+fn fresh(data: &AnisetteData) -> bool {
+    data.generated_at.elapsed().is_ok_and(|age| age < AHEAD)
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{LoginWindow, Message};
+
+    #[test]
+    fn next_while_signing_in_does_nothing() {
+        let (mut window, _) = LoginWindow::new();
+        (window.email, window.password) = ("name@example.com".into(), "made-up".into());
+        window.waiting = true;
+        let _ = window.update(Message::Next);
+        assert!(window.answer.is_none());
+        assert_eq!(window.password, "made-up");
+    }
+
+    #[test]
+    fn next_waits_for_the_early_fetch() {
+        let (mut window, _) = LoginWindow::new();
+        (window.email, window.password) = ("name@example.com".into(), "made-up".into());
+        window.fetching = true;
+        let _ = window.update(Message::Next);
+        assert!(window.waiting && window.answer.is_none());
+    }
+
+    /// Apple's answer clears the password.
+    #[test]
+    fn password_cleared_when_apple_answers() {
+        let ask = Message::AskCode {
+            sms: false,
+            phones: Vec::new(),
+            error: None,
+        };
+        for answer in [ask, Message::Failed("refused".into())] {
+            let (mut window, _) = LoginWindow::new();
+            window.password = "made-up".into();
+            window.waiting = true;
+            let _ = window.update(answer);
+            assert!(window.password.is_empty());
+        }
+    }
+
     /// iced's headless renderer `()` exists only in debug builds, so release test runs leave this out.
     #[cfg(debug_assertions)]
     mod typing {
