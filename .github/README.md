@@ -28,18 +28,34 @@ Big updates in seconds, apps that stay signed even when your phone's not home, a
 
 | | |
 |---|---|
-| **Updates in seconds** | Only what changed gets sent. A 7.1 GB game update went across and installed in 2 seconds. |
-| **Refresh from anywhere** | Your apps get renewed while your phone's at work, in a hotel or at a friend's. Tailscale's built in. |
-| **Sign-in that works** | Verification codes actually turn up, even on accounts that only get them by text. If sign-in breaks, it fixes itself. |
-| **Windows without iTunes** | One Set up button grabs Apple's device service straight from Apple. That's it. |
-| **Apple TV** | Pair over Wi-Fi with the code on your TV, then install apps and keep them renewed. No cable. |
 | **Auto Refresh you can leave alone** | Renews apps before the 7 days are up, over cable or Wi-Fi, and tells you if it can't. |
+| **Updates in seconds** | Only what changed gets sent. A 7.1 GB game update went across and installed in 2 seconds. |
+| **Sign-in that works** | Verification codes actually turn up, even on accounts that only get them by text. If sign-in breaks, it fixes itself. |
+| **Plug in and go** | Asks your phone to trust the computer for you, then sets it up so you can ditch the cable. |
+| **Windows without iTunes** | One Set up button grabs Apple's device service straight from Apple. That's it. |
 | **Your saves stay put** | Installing over another tool's copy keeps the app's keychain, so your game progress doesn't vanish. |
 | **No gigabytes left behind** | Every temp copy of an app gets cleaned up, even ones a crash left behind. |
-| **Plug in and go** | Asks your phone to trust the computer for you, then sets it up so you can ditch the cable. |
+| **Refresh from anywhere** | Your apps get renewed while your phone's at work, in a hotel or at a friend's. Tailscale's built in. |
+| **Apple TV** | Pair over Wi-Fi with the code on your TV, then install apps and keep them renewed. No cable. |
 | **Command line too** | Prefer the terminal? `sidelight-cli` comes with every release for Mac and Windows: sign and install apps, manage your Apple ID and pair devices, Apple TV included. |
 
 ## Features
+
+### Auto Refresh you can leave alone
+
+Leave Auto Refresh on when you install an app and Sidelight renews it before the 7 days run out. Cable pulled out? It
+carries on over Wi-Fi. If a renewal fails, it tries again after 30 minutes, then less often, up to every 6 hours. Two
+days before an app would stop opening you get a notification, and on a Mac a reminder can pop up on your phone through
+the Reminders app. It'll never put an older version back over one you've installed since.
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/install-dark.png">
+  <img src="images/install-light.png" width="560" alt="The install page with Auto Refresh switched on">
+</picture>
+</div>
+
+→ [How it works](../docs/auto-refresh.md)
 
 ### Updates in seconds
 
@@ -55,6 +71,77 @@ what's already on your phone and only sends what's different.
 The rest of the update time is your computer unpacking and signing the app, which every install has to do anyway.
 There's nothing to switch on. If the copy on your phone doesn't match (say you installed it another way, or from another
 computer), Sidelight notices and sends the whole thing instead. → [How it works](../docs/fast-update.md)
+
+### Sign-in that works
+
+Apple changed what it accepts at sign-in, and for loads of people the verification code stopped turning up, or the code
+box just kept coming back. Sidelight signs in the same way a current Mac does, so codes arrive again, even on accounts
+that only get them by text. Type a wrong or late code and it asks again with Apple's reason, instead of getting stuck.
+If the computer's sign-in identity goes bad, Sidelight makes a fresh one and carries on.
+
+If Apple blocks one way of signing in, Sidelight moves on to the next one on its list and remembers the one that worked,
+so a change on Apple's end doesn't mean waiting around for an update.
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/code-dark.png">
+  <img src="images/code-light.png" width="420" alt="The Apple ID sign-in window asking for the verification code">
+</picture>
+</div>
+
+→ [How it works](../docs/sign-in.md)
+
+### Plug in and go
+
+Plug in a phone that doesn't trust your computer yet and Sidelight asks it to, then shows you what to tap. Once it's
+trusted, Sidelight switches on the phone's own setting for being found over Wi-Fi, so after that the cable's optional.
+Settings shows whether the phone's ready to go without it.
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/trust-dark.png">
+  <img src="images/trust-light.png" width="860" alt="The main page asking for Trust on the phone, and Settings showing the phone ready without the cable">
+</picture>
+</div>
+
+→ [Trust](../docs/trust.md) · [Without the cable](../docs/without-the-cable.md)
+
+### Windows without iTunes
+
+Windows needs Apple's device service to talk to an iPhone, and normally that means installing iTunes. On a PC without
+it, Sidelight shows a **Set up** button on the main page. It downloads Apple Mobile Device Support (about 40 MB)
+straight from Apple, checks Apple's signature and installs it. If the service restarts or gets swapped out later,
+Sidelight reconnects to your phone by itself. No restart needed.
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/setup-dark.png">
+  <img src="images/setup-light.png" width="560" alt="The main page on a PC without Apple's device service, with the Set up button">
+</picture>
+</div>
+
+→ [How it works](../docs/windows-device-service.md)
+
+### Your saves stay put
+
+Some apps, games especially, keep their save key in the keychain. Install over a copy another tool put there and the app
+usually can't read that key any more, so it starts from scratch. Sidelight signs the new copy so it still can. If the
+copy on your phone came from a different Apple ID, Sidelight checks with you first.
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/other-id-dark.png">
+  <img src="images/other-id-light.png" width="560" alt="Sidelight asking before installing over a copy from another Apple ID">
+</picture>
+</div>
+
+→ [How it works](../docs/keychain.md)
+
+### No gigabytes left behind
+
+Every install unpacks the app into a temp folder first, and for a big game that copy can be 12 to 16 GB. Sidelight
+deletes each one as soon as the install's done, and clears out any that a crash left lying around. → [How it
+works](../docs/work-folders.md)
 
 ### Refresh from anywhere
 
@@ -83,99 +170,12 @@ the whole time.
 
 → [How it works](../docs/refresh-from-anywhere.md)
 
-### Auto Refresh you can leave alone
-
-Leave Auto Refresh on when you install an app and Sidelight renews it before the 7 days run out. Cable pulled out? It
-carries on over Wi-Fi. If a renewal fails, it tries again after 30 minutes, then less often, up to every 6 hours. Two
-days before an app would stop opening you get a notification, and on a Mac a reminder can pop up on your phone through
-the Reminders app. It'll never put an older version back over one you've installed since.
-
-<div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/install-dark.png">
-  <img src="images/install-light.png" width="560" alt="The install page with Auto Refresh switched on">
-</picture>
-</div>
-
-→ [How it works](../docs/auto-refresh.md)
-
-### Sign-in that works
-
-Apple changed what it accepts at sign-in, and for loads of people the verification code stopped turning up, or the code
-box just kept coming back. Sidelight signs in the same way a current Mac does, so codes arrive again, even on accounts
-that only get them by text. Type a wrong or late code and it asks again with Apple's reason, instead of getting stuck.
-If the computer's sign-in identity goes bad, Sidelight makes a fresh one and carries on.
-
-If Apple blocks one way of signing in, Sidelight moves on to the next one on its list and remembers the one that worked,
-so a change on Apple's end doesn't mean waiting around for an update.
-
-<div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/code-dark.png">
-  <img src="images/code-light.png" width="420" alt="The Apple ID sign-in window asking for the verification code">
-</picture>
-</div>
-
-→ [How it works](../docs/sign-in.md)
-
-### Windows without iTunes
-
-Windows needs Apple's device service to talk to an iPhone, and normally that means installing iTunes. On a PC without
-it, Sidelight shows a **Set up** button on the main page. It downloads Apple Mobile Device Support (about 40 MB)
-straight from Apple, checks Apple's signature and installs it. If the service restarts or gets swapped out later,
-Sidelight reconnects to your phone by itself. No restart needed.
-
-<div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/setup-dark.png">
-  <img src="images/setup-light.png" width="560" alt="The main page on a PC without Apple's device service, with the Set up button">
-</picture>
-</div>
-
-→ [How it works](../docs/windows-device-service.md)
-
 ### Apple TV
 
 On your Apple TV, go to Settings, then Remotes and Devices, then Remote App and Devices. In Sidelight, pick **Add an
 Apple TV…** from the device menu and type in the code the TV shows. After that the TV shows up in the device menu just
 like a phone: drop a tvOS app on the window to install it, and Auto Refresh keeps it renewed, even while the TV's
 asleep. The TV and the computer need to be on the same Wi-Fi. → [How it works](../docs/apple-tv.md)
-
-### Your saves stay put
-
-Some apps, games especially, keep their save key in the keychain. Install over a copy another tool put there and the app
-usually can't read that key any more, so it starts from scratch. Sidelight signs the new copy so it still can. If the
-copy on your phone came from a different Apple ID, Sidelight checks with you first.
-
-<div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/other-id-dark.png">
-  <img src="images/other-id-light.png" width="560" alt="Sidelight asking before installing over a copy from another Apple ID">
-</picture>
-</div>
-
-→ [How it works](../docs/keychain.md)
-
-### Plug in and go
-
-Plug in a phone that doesn't trust your computer yet and Sidelight asks it to, then shows you what to tap. Once it's
-trusted, Sidelight switches on the phone's own setting for being found over Wi-Fi, so after that the cable's optional.
-Settings shows whether the phone's ready to go without it.
-
-<div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/trust-dark.png">
-  <img src="images/trust-light.png" width="860" alt="The main page asking for Trust on the phone, and Settings showing the phone ready without the cable">
-</picture>
-</div>
-
-→ [Trust](../docs/trust.md) · [Without the cable](../docs/without-the-cable.md)
-
-### No gigabytes left behind
-
-Every install unpacks the app into a temp folder first, and for a big game that copy can be 12 to 16 GB. Sidelight
-deletes each one as soon as the install's done, and clears out any that a crash left lying around. → [How it
-works](../docs/work-folders.md)
 
 ## Make it yours
 
