@@ -425,6 +425,7 @@ login_locked = "Apple on lukinnut tämän Apple ID:n liian monen kirjautumisyrit
 update_title = "Sidelight %{version} on saatavilla"
 update_message = "Haluatko päivittää nyt?"
 update_whats_new = "Uutta"
+update_release_notes = "Julkaisutiedot"
 update_later = "Myöhemmin"
 update_now = "Päivitä"
 update_downloading = "Ladataan…"

@@ -66,6 +66,31 @@ fn a_newer_release_offers_this_copys_file_with_its_checksum() {
 }
 
 #[test]
+fn a_newer_release_brings_its_notes_summary() {
+    let mut answer: serde_json::Value =
+        serde_json::from_slice(&release("v1.1.0", every_file("v1.1.0"))).unwrap();
+    answer["body"] =
+        "Notes.\r\n<!-- update-summary\r\nen:\r\n- Install from your phone\r\n-->".into();
+    let offered = newer(
+        &answer.to_string().into_bytes(),
+        "1.0.0",
+        Kind::Mac,
+        &Source::github(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(offered.summary.points("de"), ["Install from your phone"]);
+    // A release without notes has no summary.
+    let plain = newer(
+        &release("v1.1.0", every_file("v1.1.0")),
+        "1.0.0",
+        Kind::Mac,
+        &Source::github(),
+    );
+    assert_eq!(plain.unwrap().unwrap().summary, Summary::default());
+}
+
+#[test]
 fn the_same_or_an_older_version_or_an_unfinished_release_is_not_offered() {
     let answer = release("v1.1.0", every_file("v1.1.0"));
     for have in ["1.1.0", "1.2.0", "2.0.0"] {
@@ -318,6 +343,7 @@ fn a_failed_download_changes_nothing() {
             size: 5_000_000,
             sha256: [0; 32],
         },
+        summary: Summary::default(),
     };
     let mut steps = Vec::new();
     let failed = update(

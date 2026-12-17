@@ -7,7 +7,8 @@ mod widgets;
 
 pub(crate) use drop::drop_back;
 pub(crate) use fonts::{
-    HACK, INTER, INTER_MEDIUM, INTER_SEMIBOLD, balance, fit, load_fonts, text_width,
+    HACK, INTER, INTER_MEDIUM, INTER_SEMIBOLD, balance, chinese_or_japanese, fit, load_fonts,
+    text_width,
 };
 pub(crate) use look::Look;
 pub(crate) use symbols::{Symbol, symbol, symbol_stroke};

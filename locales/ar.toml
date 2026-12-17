@@ -425,6 +425,7 @@ login_locked = "قفلت Apple معرّف Apple هذا بعد محاولات ت�
 update_title = "يتوفّر Sidelight %{version}"
 update_message = "هل تريد التحديث الآن؟"
 update_whats_new = "ما الجديد"
+update_release_notes = "ملاحظات الإصدار"
 update_later = "لاحقًا"
 update_now = "تحديث"
 update_downloading = "جارٍ التنزيل…"

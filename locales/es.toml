@@ -425,6 +425,7 @@ login_locked = "Apple ha bloqueado este ID de Apple tras demasiados intentos de 
 update_title = "Sidelight %{version} está disponible"
 update_message = "¿Quieres actualizar ahora?"
 update_whats_new = "Novedades"
+update_release_notes = "Notas de la versión"
 update_later = "Más tarde"
 update_now = "Actualizar"
 update_downloading = "Descargando…"

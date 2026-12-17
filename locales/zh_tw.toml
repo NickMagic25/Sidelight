@@ -425,6 +425,7 @@ login_locked = "由於登入嘗試次數過多，Apple 已鎖定此 Apple 帳號
 update_title = "Sidelight %{version} 現已推出"
 update_message = "要立即更新嗎？"
 update_whats_new = "新功能"
+update_release_notes = "版本資訊"
 update_later = "稍後"
 update_now = "更新"
 update_downloading = "正在下載…"

@@ -425,6 +425,7 @@ login_locked = "Apple a verrouillé cet identifiant Apple après trop de tentati
 update_title = "Sidelight %{version} est disponible"
 update_message = "Voulez-vous mettre à jour maintenant ?"
 update_whats_new = "Nouveautés"
+update_release_notes = "Notes de version"
 update_later = "Plus tard"
 update_now = "Mettre à jour"
 update_downloading = "Téléchargement…"

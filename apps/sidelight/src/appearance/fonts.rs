@@ -190,7 +190,7 @@ fn positions(text: &str, size: f32, font: Font) -> HashMap<usize, f32> {
 }
 
 /// A Chinese or Japanese letter or mark: Han, kana, their punctuation and full-width forms.
-fn chinese_or_japanese(c: char) -> bool {
+pub(crate) fn chinese_or_japanese(c: char) -> bool {
     matches!(c as u32, 0x3000..=0x30FF | 0x31F0..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
         | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF)
 }

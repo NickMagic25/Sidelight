@@ -430,6 +430,7 @@ login_locked = "Apple has locked this Apple ID after too many sign-in attempts. 
 update_title = "Sidelight %{version} is available"
 update_message = "Would you like to update now?"
 update_whats_new = "What's New"
+update_release_notes = "Release Notes"
 update_later = "Later"
 update_now = "Update"
 update_downloading = "Downloading…"

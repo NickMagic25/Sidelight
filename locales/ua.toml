@@ -425,6 +425,7 @@ login_locked = "Apple заблокувала цей Apple ID після заба
 update_title = "Доступний Sidelight %{version}"
 update_message = "Оновити зараз?"
 update_whats_new = "Що нового"
+update_release_notes = "Примітки до випуску"
 update_later = "Пізніше"
 update_now = "Оновити"
 update_downloading = "Завантаження…"

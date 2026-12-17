@@ -425,6 +425,7 @@ login_locked = "Apple zablokowało to Apple ID po zbyt wielu próbach logowania.
 update_title = "Dostępny jest Sidelight %{version}"
 update_message = "Czy chcesz teraz zaktualizować?"
 update_whats_new = "Co nowego"
+update_release_notes = "Informacje o wydaniu"
 update_later = "Później"
 update_now = "Aktualizuj"
 update_downloading = "Pobieranie…"

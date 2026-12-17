@@ -425,6 +425,7 @@ login_locked = "Apple đã khóa Apple ID này sau quá nhiều lần đăng nh�
 update_title = "Đã có Sidelight %{version}"
 update_message = "Bạn có muốn cập nhật ngay không?"
 update_whats_new = "Có gì mới"
+update_release_notes = "Ghi chú phát hành"
 update_later = "Để sau"
 update_now = "Cập nhật"
 update_downloading = "Đang tải xuống…"

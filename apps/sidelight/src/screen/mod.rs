@@ -365,9 +365,12 @@ impl Sidelight {
             questions: VecDeque::new(),
             tv_pairing: None,
             update: update::preview().or_else(|| {
-                crate::self_update::unfinished().map(|version| update::UpdateBox {
-                    version,
-                    stage: update::Stage::Failed(t!("update_failed_installer").into()),
+                crate::self_update::unfinished().map(|version| {
+                    update::UpdateBox::new(
+                        version,
+                        Vec::new(),
+                        update::Stage::Failed(t!("update_failed_installer").into()),
+                    )
                 })
             }),
             update_found: None,
@@ -1216,10 +1219,11 @@ impl Sidelight {
                 if let Some(release) = &self.update_found
                     && self.update.is_none()
                 {
-                    self.update = Some(update::UpdateBox {
-                        version: release.version.clone(),
-                        stage: update::Stage::Offered,
-                    });
+                    self.update = Some(update::UpdateBox::new(
+                        release.version.clone(),
+                        update::summary_in_use(&release.summary),
+                        update::Stage::Offered,
+                    ));
                 }
                 return Task::done(Message::ShowWindow);
             }
@@ -1256,10 +1260,11 @@ impl Sidelight {
         if busy || crate::self_update::waiting_after_later() {
             return;
         }
-        self.update = Some(update::UpdateBox {
-            version: release.version.clone(),
-            stage: update::Stage::Offered,
-        });
+        self.update = Some(update::UpdateBox::new(
+            release.version.clone(),
+            update::summary_in_use(&release.summary),
+            update::Stage::Offered,
+        ));
         if crate::self_update::first_telling(&release.version) && self.main_window.is_none() {
             let title = t!("update_title", version = &release.version);
             notify_rust::Notification::new()

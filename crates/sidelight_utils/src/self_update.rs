@@ -11,6 +11,9 @@ use sha2::{Digest, Sha256};
 
 pub use crate::device_service_setup::Step;
 
+mod summary;
+pub use summary::{MOST_POINTS, Summary};
+
 #[cfg(target_os = "macos")]
 mod on_mac;
 #[cfg(windows)]
@@ -120,6 +123,8 @@ pub fn version(text: &str) -> Option<(u64, u64, u64)> {
 pub struct Release {
     pub version: String,
     pub file: Download,
+    /// What it brings, in short, from its notes.
+    pub summary: Summary,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -205,6 +210,7 @@ pub fn newer(
                 size,
                 sha256,
             },
+            summary: Summary::read(answer["body"].as_str().unwrap_or_default()),
         })),
         _ => Err(unreadable("the file's address, size or checksum")),
     }
