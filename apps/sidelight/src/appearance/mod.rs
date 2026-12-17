@@ -12,9 +12,11 @@ pub(crate) use fonts::{
 };
 pub(crate) use look::Look;
 pub(crate) use symbols::{Symbol, symbol, symbol_stroke};
+#[cfg(all(test, debug_assertions))]
+pub(crate) use widgets::flip;
 pub(crate) use widgets::{
-    Align, MENU_GAP, MENU_GAP_NEAR, dot, field_ring, nudge, popover, radio, ringed, shift, standby,
-    switch, tick,
+    Align, MENU_GAP, MENU_GAP_NEAR, dot, field_ring, left_to_right, nudge, popover, radio,
+    reading_order, ringed, shift, standby, switch, tick,
 };
 
 /// The Mac's title bar, which the page runs under; Windows draws its own above the page.
@@ -27,7 +29,7 @@ pub(crate) const PAGE_TOP: f32 = if cfg!(target_os = "macos") {
     12.0
 };
 pub(crate) const GAP: f32 = 12.0;
-/// Room at the page's right edge for a list's scroll handle: lists run into it, everything else stops short of it.
+/// Room at the page's right edge (the left in a mirrored window) for a list's scroll handle: lists run into it, everything else stops short of it.
 pub(crate) const GUTTER: f32 = 10.0;
 pub(crate) const INNER: f32 = 8.0;
 pub(crate) const RADIUS: f32 = 10.0;

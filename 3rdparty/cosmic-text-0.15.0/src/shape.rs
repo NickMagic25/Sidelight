@@ -946,7 +946,7 @@ impl ShapeLine {
         cached_spans.clear();
         cached_spans.extend(spans.drain(..).rev());
 
-        let bidi = unicode_bidi::BidiInfo::new(line, None);
+        let bidi = unicode_bidi::BidiInfo::new(line, crate::bidi_para::paragraph_level(line));
         let rtl = if bidi.paragraphs.is_empty() {
             false
         } else {

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use iced::Alignment::Center;
 use iced::padding;
-use iced::widget::{Column, column, container, image, progress_bar, text};
+use iced::widget::{Column, column, container, image, text};
 use iced::{Color, Element, Fill, Font, Task};
 use rust_i18n::t;
 use sidelight_utils::Device;
@@ -174,10 +174,8 @@ impl ProgressScreen {
             Some(percent) => percent,
             None => self.status.clone(),
         };
-        let bar = progress_bar(0.0..=100.0, self.progress.clamp(0, 100) as f32)
-            .length(BAR_W)
-            .girth(6.0)
-            .style(move |_| style::bar(look, 6.0));
+        let bar =
+            super::parts::progress(look, self.progress.clamp(0, 100) as f32 / 100.0, BAR_W, 6.0);
         let note = balance(
             &t!("progress_keep_connected"),
             NOTE_W,

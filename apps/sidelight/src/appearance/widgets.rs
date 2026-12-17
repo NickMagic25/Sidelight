@@ -1,5 +1,6 @@
 //! The few controls iced 0.14 has no exact match for: the 30 x 18 switch, the tick box and radio as in the design, the
-//! status dot, a menu anchored under its button, and a shift that stays inside its parent's clip.
+//! status dot, a menu anchored under its button, a shift that stays inside its parent's clip, and a window mirrored for
+//! a language read from the right.
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, mouse, overlay, renderer};
@@ -122,6 +123,12 @@ pub(crate) fn popover<'a, M: Clone + 'a>(
     on_dismiss: M,
 ) -> Element<'a, M> {
     let open = menu.is_some();
+    // A mirrored window opens the menu from its button's other end.
+    let align = match (crate::language::right_to_left(), align) {
+        (true, Align::Left) => Align::Right,
+        (true, Align::Right) => Align::Left,
+        (false, align) => align,
+    };
     Element::new(Popover {
         anchor: anchor.into(),
         menu: menu.unwrap_or_else(|| Space::new().into()),
@@ -301,6 +308,11 @@ impl<M: Clone> overlay::Overlay<M, Theme, Renderer> for Menu<'_, '_, M> {
         } else {
             self.anchor.y - MENU_GAP_NEAR - size.height
         };
+        // Its place follows its mirrored button; only its inside is mirrored here.
+        let node = match crate::language::right_to_left() {
+            true => flip(&node),
+            false => node,
+        };
         node.move_to(Point::new(
             x.clamp(0.0, (bounds.width - size.width).max(0.0)),
             y.max(0.0),
@@ -376,8 +388,12 @@ pub(crate) fn shift<'a, M: 'a>(dy: f32, content: impl Into<Element<'a, M>>) -> E
     nudge(Vector::new(0.0, dy), content)
 }
 
-/// As `shift`, any way: a badge drawn hanging over its picture's corner.
+/// As `shift`, any way: a badge drawn hanging over its picture's corner (the other way across in a mirrored window).
 pub(crate) fn nudge<'a, M: 'a>(by: Vector, content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    let by = match crate::language::right_to_left() {
+        true => Vector::new(-by.x, by.y),
+        false => by,
+    };
     Element::new(Shift {
         by,
         ..Shift::new(content)
@@ -435,6 +451,8 @@ struct Shift<'a, M> {
     /// The ring only while the text field inside is being typed in.
     on_focus: bool,
     live: bool,
+    /// Laid out mirrored (`reading_order`).
+    mirror: bool,
     content: Element<'a, M>,
 }
 
@@ -445,6 +463,7 @@ impl<'a, M> Shift<'a, M> {
             ring: None,
             on_focus: false,
             live: true,
+            mirror: false,
             content: content.into(),
         }
     }
@@ -473,9 +492,14 @@ impl<M> Widget<M, Theme, Renderer> for Shift<'_, M> {
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        self.content
+        let node = self
+            .content
             .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
+            .layout(&mut tree.children[0], renderer, limits);
+        match self.mirror {
+            true => flip(&node),
+            false => node,
+        }
     }
 
     fn update(
@@ -616,6 +640,35 @@ impl<M> Widget<M, Theme, Renderer> for Shift<'_, M> {
     }
 }
 
+/// The window: in a language read from the right (Arabic), laid out as for English, then every part moved to its
+/// mirror place in its parent. Words, symbols and pictures are drawn as they are.
+pub(crate) fn reading_order<'a, M: 'a>(content: Element<'a, M>) -> Element<'a, M> {
+    mirrored(crate::language::right_to_left(), content)
+}
+
+/// The same shape mirrored or not, so a language change keeps what the window holds (a list's place, typing).
+fn mirrored<'a, M: 'a>(mirror: bool, content: Element<'a, M>) -> Element<'a, M> {
+    Element::new(Shift {
+        mirror,
+        ..Shift::new(content)
+    })
+}
+
+/// Reads from the left in every language (a code's digits).
+pub(crate) fn left_to_right<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    reading_order(content.into())
+}
+
+/// `node`'s parts, and theirs, moved to their mirror places; `node` itself stays put.
+pub(crate) fn flip(node: &layout::Node) -> layout::Node {
+    let width = node.size().width;
+    let parts = node.children().iter().map(|part| {
+        let at = part.bounds();
+        flip(part).move_to(Point::new(width - at.x - at.width, at.y))
+    });
+    layout::Node::with_children(node.size(), parts.collect()).move_to(node.bounds().position())
+}
+
 /// An operation as a hidden view takes it: its fields are let go of and never offered, so Tab can't land in them.
 struct Hidden<'a>(&'a mut dyn widget::Operation);
 
@@ -701,6 +754,57 @@ mod tests {
         }
         fn focusable(&mut self, _: Option<&widget::Id>, _: Rectangle, _: &mut dyn Focusable) {
             self.fields += 1;
+        }
+    }
+
+    /// Parts swap ends, theirs too; the node stays put, and mirroring twice undoes it.
+    #[test]
+    fn a_mirror_swaps_every_part_across_its_parent() {
+        use layout::Node;
+        let label = Node::new(Size::new(60.0, 20.0)).move_to(Point::new(10.0, 4.0));
+        let icon = Node::new(Size::new(16.0, 16.0)).move_to(Point::new(80.0, 6.0));
+        let button = Node::with_children(Size::new(100.0, 28.0), vec![label, icon])
+            .move_to(Point::new(20.0, 0.0));
+        let row =
+            Node::with_children(Size::new(300.0, 28.0), vec![button]).move_to(Point::new(5.0, 9.0));
+        let mirrored = flip(&row);
+        let places = |node: &Node| -> Vec<Rectangle> {
+            let button = &node.children()[0];
+            [button.bounds()]
+                .into_iter()
+                .chain(button.children().iter().map(Node::bounds))
+                .collect()
+        };
+        assert_eq!(mirrored.bounds(), row.bounds());
+        let [button, label, icon] = places(&mirrored)[..] else {
+            panic!()
+        };
+        assert_eq!((button.x, button.y), (180.0, 0.0));
+        assert_eq!((label.x, label.y, label.width), (30.0, 4.0, 60.0));
+        assert_eq!((icon.x, icon.y), (4.0, 6.0));
+        assert_eq!(places(&flip(&mirrored)), places(&row));
+    }
+
+    #[test]
+    fn a_language_change_keeps_what_the_window_holds() {
+        type Input = iced::widget::text_input::State<
+            <Renderer as iced::advanced::text::Renderer>::Paragraph,
+        >;
+        fn input(tree: &mut Tree) -> Option<&mut Input> {
+            let here = matches!(&tree.state, widget::tree::State::Some(s) if s.downcast_ref::<Input>().is_some());
+            match (&mut tree.state, here) {
+                (widget::tree::State::Some(state), true) => state.downcast_mut::<Input>(),
+                _ => tree.children.iter_mut().find_map(input),
+            }
+        }
+        let page = || -> Element<'static, ()> {
+            iced::widget::container(iced::widget::text_input("", "")).into()
+        };
+        let mut tree = Tree::new(&mirrored(false, page()));
+        input(&mut tree).unwrap().focus();
+        for mirror in [true, false] {
+            tree.diff(&mirrored(mirror, page()));
+            assert!(input(&mut tree).unwrap().is_focused(), "{mirror}");
         }
     }
 

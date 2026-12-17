@@ -13,8 +13,8 @@ use sidelight_utils::own_certificate::{self, ImportRefusal, OwnCertificate};
 use zeroize::Zeroizing;
 
 use super::parts::{
-    self, choices, group, help, in_group, item_then_remove, labelled, line, lined, reading,
-    setting_with, small, text_field, words,
+    self, choices, group, help, in_group, item_then_remove, labelled, line, lined, setting_with,
+    small, text_field, words,
 };
 use super::{Message as App, Sidelight};
 use crate::appearance::{self, Align, Look, MENU_GAP_NEAR, Symbol, popover, ringed, style, symbol};
@@ -131,11 +131,10 @@ impl AddBox {
             let chosen = container(lined(words(shown, appearance::TEXT, look.text)))
                 .width(Fill)
                 .center_y(appearance::FIELD_H)
-                .padding(parts::from_start(11.0))
+                .padding(padding::left(11))
                 .style(move |_| style::group(look));
             let pick = small(look, t!("certificate_choose").into(), None, Some(choose));
-            let line = reading(vec![chosen.into(), pick]);
-            column![line.spacing(8).align_y(Center)]
+            column![row![chosen, pick].spacing(8).align_y(Center)]
                 .push(refusal(field))
                 .spacing(4)
         };
@@ -144,7 +143,7 @@ impl AddBox {
             1 => t!("certificate_one_profile").to_string(),
             count => t!("certificate_profiles_count", count = count).to_string(),
         };
-        let labelled = |name, control| labelled(look, name, control).align_x(parts::start());
+        let labelled = |name, control| labelled(look, name, control);
         let profiles = labelled(
             t!("certificate_field_profiles"),
             file(profiles, Message::ChooseProfiles, Field::Profiles),

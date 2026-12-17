@@ -1,0 +1,70 @@
+Subject: [PATCH] Vertical scroll bars on the left for a mirrored app
+
+An app laid out from the right (Sidelight in Arabic mirrors its whole
+window) wants its lists' scroll bars on the left edge, where the page
+starts. set_bars_on_left(true) moves a vertical bar, its track and its
+handle to their mirror places across the list, for every scrollable;
+the handle is dragged up and down only, so nothing else changes.
+Horizontal bars are left as they are, so a list scrolling both ways
+keeps the corner between its bars, and the square filling it, on the
+right. Off by default, so nothing moves unless the app asks.
+---
+ src/scrollable.rs | 27 +++++++++++++++++++++++----
+ 1 file changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/src/scrollable.rs b/src/scrollable.rs
+index 91d6c02..3ebaefe 100644
+--- a/src/scrollable.rs
++++ b/src/scrollable.rs
+@@ -1278,7 +1278,8 @@ where
+                             renderer.fill_quad(
+                                 renderer::Quad {
+                                     bounds: Rectangle {
+-                                        x: y.bounds.x,
++                                        // The corner where the bars meet, on the right even with bars on the left.
++                                        x: on_left(y.bounds, bounds).x,
+                                         y: x.bounds.y,
+                                         width: y.bounds.width,
+                                         height: x.bounds.height,
+@@ -1936,6 +1937,24 @@ struct Scrollbars {
+     x: Option<internals::Scrollbar>,
+ }
+ 
++static BARS_ON_LEFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// For an app laid out from the right (its window mirrored): vertical scroll bars on the left edge.
++pub fn set_bars_on_left(on: bool) {
++    BARS_ON_LEFT.store(on, std::sync::atomic::Ordering::Relaxed);
++}
++
++/// `part` moved to its mirror place across `bounds`, while bars go on the left.
++fn on_left(part: Rectangle, bounds: Rectangle) -> Rectangle {
++    match BARS_ON_LEFT.load(std::sync::atomic::Ordering::Relaxed) {
++        true => Rectangle {
++            x: 2.0 * bounds.x + bounds.width - part.x - part.width,
++            ..part
++        },
++        false => part,
++    }
++}
++
+ impl Scrollbars {
+     /// Create y and/or x scrollbar(s) if content is overflowing the [`Scrollable`] bounds.
+     fn new(
+@@ -2010,13 +2029,13 @@ impl Scrollbars {
+                 };
+ 
+                 Some(internals::Scroller {
+-                    bounds: scroller_bounds,
++                    bounds: on_left(scroller_bounds, bounds),
+                 })
+             };
+ 
+             Some(internals::Scrollbar {
+-                total_bounds: total_scrollbar_bounds,
+-                bounds: scrollbar_bounds,
++                total_bounds: on_left(total_scrollbar_bounds, bounds),
++                bounds: on_left(scrollbar_bounds, bounds),
+                 scroller,
+                 alignment: vertical.alignment,
+                 disabled: content_bounds.height <= bounds.height,

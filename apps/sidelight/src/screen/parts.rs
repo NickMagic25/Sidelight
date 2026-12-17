@@ -88,20 +88,12 @@ pub(super) fn help<'a>(content: impl Into<String>, color: Color) -> text::Text<'
         .line_height(1.35)
 }
 
-/// Where a box's lines start: the right in Arabic, which reads from the right (the pages keep their layout).
+/// Where a line of words starts in its own room: the right in Arabic (the window itself is mirrored as a whole).
 pub(super) fn start() -> Horizontal {
-    match rust_i18n::locale().starts_with("ar") {
+    match crate::language::right_to_left() {
         true => Horizontal::Right,
         false => Horizontal::Left,
     }
-}
-
-/// A box's row in reading order: from the right in Arabic.
-pub(super) fn reading<'a, M: 'a>(mut parts: Vec<Element<'a, M>>) -> Row<'a, M> {
-    if start() == Horizontal::Right {
-        parts.reverse();
-    }
-    Row::with_children(parts)
 }
 
 /// A box's words as a block set where reading starts, each line too.
@@ -119,48 +111,52 @@ pub(super) fn box_words<'a>(look: Look, words: String) -> text::Text<'a> {
     )
 }
 
-/// `room` before reading starts.
-pub(super) fn from_start(room: f32) -> Padding {
-    match start() {
-        Horizontal::Right => Padding::ZERO.right(room),
-        _ => Padding::ZERO.left(room),
-    }
-}
-
 /// Room before a box's words, in line with its title's.
 pub(super) const INDENT: f32 = 25.0;
 pub(super) fn indent(top: f32, bottom: f32) -> Padding {
-    from_start(INDENT).top(top).bottom(bottom)
+    Padding::ZERO.left(INDENT).top(top).bottom(bottom)
 }
 
 /// A part of a box set where reading starts.
 pub(super) fn at_start<'a, M: 'a>(part: impl Into<Element<'a, M>>) -> Element<'a, M> {
-    container(part).width(Fill).align_x(start()).into()
+    container(part).width(Fill).into()
 }
 
 /// A box's title: its mark, then the title, from where reading starts.
 pub(super) fn box_title<'a, M: 'a>(mark: Symbol, tint: Color, title: String) -> Element<'a, M> {
     let title = text(title).size(14).font(INTER_SEMIBOLD);
-    let line = reading(vec![symbol(mark, 16.0, tint).into(), title.into()]);
-    at_start(line.spacing(9).align_y(Center))
+    at_start(
+        row![symbol(mark, 16.0, tint), title]
+            .spacing(9)
+            .align_y(Center),
+    )
 }
 
-/// A box's 6-point progress bar, filling from where reading starts.
-pub(super) fn progress<'a, M: 'a>(look: Look, done: f32) -> Element<'a, M> {
-    let bar = style::bar(look, 6.0);
-    match start() {
-        Horizontal::Right => from_right(bar, done),
-        _ => progress_bar(0.0..=1.0, done)
-            .girth(6.0)
+/// A progress bar `girth` points high, its share `done` (0 to 1) filled from where reading starts.
+pub(super) fn progress<'a, M: 'a>(
+    look: Look,
+    done: f32,
+    length: impl Into<Length>,
+    girth: f32,
+) -> Element<'a, M> {
+    let bar = style::bar(look, girth);
+    match crate::language::right_to_left() {
+        true => in_parts(bar, done, length.into(), girth),
+        false => progress_bar(0.0..=1.0, done)
+            .length(length)
+            .girth(girth)
             .style(move |_| bar)
             .into(),
     }
 }
 
-/// iced's bar fills only from the left: for Arabic the same two rounded pieces, the fill set on the right.
-fn from_right<'a, M: 'a, R: iced::advanced::Renderer + 'a>(
+/// iced's bar is drawn whole, so a mirrored window can't turn it: for Arabic the same two rounded pieces, laid out
+/// fill first, which the mirror sets on the right.
+fn in_parts<'a, M: 'a, R: iced::advanced::Renderer + 'a>(
     bar: progress_bar::Style,
     done: f32,
+    length: Length,
+    girth: f32,
 ) -> Element<'a, M, iced::Theme, R> {
     let piece = move |fill| {
         move |_: &_| container::Style {
@@ -172,13 +168,13 @@ fn from_right<'a, M: 'a, R: iced::advanced::Renderer + 'a>(
     // A share of 0 shrinks to nothing: iced lays out FillPortion(0) as all the room, and drops a Fixed(0.0) part.
     let share = |n| if n == 0 { Shrink } else { FillPortion(n) };
     let filled = (done.clamp(0.0, 1.0) * 1000.0).round() as u16;
-    let fill = container(Space::new()).width(share(filled)).height(6);
+    let fill = container(Space::new()).width(share(filled)).height(girth);
     let track = row![
-        Space::new().width(share(1000 - filled)),
-        fill.style(piece(bar.bar))
+        fill.style(piece(bar.bar)),
+        Space::new().width(share(1000 - filled))
     ];
     container(track)
-        .width(Fill)
+        .width(length)
         .style(piece(bar.background))
         .into()
 }
@@ -255,7 +251,7 @@ pub(super) fn headed<'a, M: 'a>(
         words(title, appearance::TEXT_HELP, look.dim)
     };
     let head = Row::new()
-        .push(name.font(INTER_SEMIBOLD).width(Fill))
+        .push(name.font(INTER_SEMIBOLD).width(Fill).align_x(start()))
         .push(control)
         .align_y(Center);
     let gap = if strong { 8.0 } else { 6.0 };
@@ -422,7 +418,9 @@ pub(super) fn select<M: Clone + 'static>(
         (look.fill, RADIUS, appearance::TEXT, appearance::FIELD_H)
     };
     let inside = row![
-        words(value, size, look.text).width(if mini { Shrink } else { Fill }),
+        words(value, size, look.text)
+            .width(if mini { Shrink } else { Fill })
+            .align_x(start()),
         symbol(Symbol::Chev, 14.0, look.dim)
     ]
     .spacing(8)
@@ -486,17 +484,22 @@ mod tests {
     use iced::advanced::layout::Limits;
     use iced::advanced::widget::Tree;
 
-    /// Arabic's bar is filled from the right by its share: none, part, all.
+    /// Arabic's bar, in its mirrored window, is filled from the right by its share: none, part, all.
     #[test]
     fn the_bar_fills_from_the_right() {
         let look = crate::appearance::Look::DARK;
         for (done, width) in [(0.0, 0.0), (0.25, 175.0), (1.0, 700.0)] {
-            let mut bar: iced::Element<'_, (), iced::Theme, ()> =
-                super::from_right(crate::appearance::style::bar(look, 6.0), done);
+            let mut bar: iced::Element<'_, (), iced::Theme, ()> = super::in_parts(
+                crate::appearance::style::bar(look, 6.0),
+                done,
+                iced::Fill,
+                6.0,
+            );
             let mut tree = Tree::new(&bar);
             let limits = Limits::new(Size::ZERO, Size::new(700.0, 100.0));
-            let node = bar.as_widget_mut().layout(&mut tree, &(), &limits);
-            let fill = node.children()[0].children()[1].bounds();
+            let node =
+                crate::appearance::flip(&bar.as_widget_mut().layout(&mut tree, &(), &limits));
+            let fill = node.children()[0].children()[0].bounds();
             assert_eq!((fill.width, fill.x + fill.width), (width, 700.0), "{done}");
             assert_eq!(node.bounds().height, 6.0, "{done}");
         }

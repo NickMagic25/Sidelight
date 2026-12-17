@@ -1,0 +1,95 @@
+Subject: [PATCH] A text box's selection covers right-to-left text
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A selection was drawn from the cursor place at its start to the place at
+its end. Where text reads right to left those places run leftwards (see
+iced_graphics' 0002), so the highlight came out with no width or a
+negative one and wasn't drawn: in a box holding "iPhone أحمد", selecting
+all lit only "iPhone ", and selecting the Arabic word lit nothing. When
+the text holds right-to-left letters it now spans from the leftmost to
+the rightmost of every place across the selection, then out over every
+letter a place inside it reaches, within the text: the first letter of a
+part reading the other way has no place at its outer edge, so without
+this, all of "iPhone أحمد" lit all but its alef (selection_across).
+Otherwise it is drawn from its two ends as before, so long English text
+costs no more. It is still one rectangle, so a selection crossing a
+change of direction (the end of an English name and the start of an
+Arabic word) can light a little more than is selected.
+
+The copy in 3rdparty leaves out assets/ (a logo the build never reads)
+and adds iced's MIT licence.
+---
+ src/text_input.rs | 46 ++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 44 insertions(+), 2 deletions(-)
+
+diff --git a/src/text_input.rs b/src/text_input.rs
+index 9c80dfd..86a6989 100644
+--- a/src/text_input.rs
++++ b/src/text_input.rs
+@@ -555,13 +555,22 @@ where
+                             right,
+                         );
+ 
+-                    let width = right_position - left_position;
++                    // Where the text reads right to left, the places run leftwards: see `selection_across`.
++                    let text = value.to_string();
++                    let (from, to) = if text.chars().any(|c| {
++                        matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}')
++                    }) {
++                        selection_across(state.value.raw(), &text, left, right)
++                    } else {
++                        (left_position, right_position)
++                    };
++                    let width = to - from;
+ 
+                     (
+                         Some((
+                             renderer::Quad {
+                                 bounds: Rectangle {
+-                                    x: text_bounds.x + left_position,
++                                    x: text_bounds.x + from,
+                                     y: text_bounds.y,
+                                     width,
+                                     height: text_bounds.height,
+@@ -1634,6 +1643,39 @@ fn measure_cursor_and_scroll_offset(
+     (grapheme_position.x, offset)
+ }
+ 
++/// Where a selection of graphemes `left` to `right` is drawn across a line holding right-to-left letters: from the
++/// leftmost to the rightmost cursor place across it, then out over every letter a place inside it reaches (the first
++/// letter of a part reading the other way has no place at its outer edge), within the text.
++#[doc(hidden)]
++pub fn selection_across<P: text::Paragraph>(
++    paragraph: &P,
++    text: &str,
++    left: usize,
++    right: usize,
++) -> (f32, f32) {
++    let place = |index| paragraph.grapheme_position(0, index).map_or(0.0, |at| at.x);
++    let (mut from, mut to) = (left..=right)
++        .map(place)
++        .fold((f32::INFINITY, f32::NEG_INFINITY), |(from, to), x| {
++            (from.min(x), to.max(x))
++        });
++    let inside = |x: f32| {
++        let hit = paragraph.hit_test(Point::new(x, paragraph.min_height() / 2.0));
++        hit.map(text::Hit::cursor).is_some_and(|at| {
++            let before = &text[..at.min(text.len())];
++            (left..=right).contains(&unicode_segmentation::UnicodeSegmentation::graphemes(before, true).count())
++        })
++    };
++    let width = paragraph.min_width();
++    while from > 0.0 && inside(from - 0.5) {
++        from -= 1.0;
++    }
++    while to < width && inside(to + 0.5) {
++        to += 1.0;
++    }
++    (from.max(0.0), to.min(width))
++}
++
+ /// Computes the position of the text cursor at the given X coordinate of
+ /// a [`TextInput`].
+ fn find_cursor_position<P: text::Paragraph>(

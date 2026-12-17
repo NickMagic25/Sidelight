@@ -539,9 +539,20 @@ pub fn date(at: DateTime<Utc>) -> String {
 
 /// A date a year or so away in `lang`, with its year (when a certificate runs out).
 pub fn date_with_year(at: DateTime<Utc>, lang: &str) -> String {
-    at.with_timezone(&Local)
-        .format_localized(&t!("date_year", locale = lang), names_for(lang))
-        .to_string()
+    let order = t!("date_year", locale = lang);
+    let date = at
+        .with_timezone(&Local)
+        .format_localized(&order, names_for(lang));
+    whole(date.to_string(), lang)
+}
+
+/// In Arabic, a date set apart by marks drawn as nothing, so a name before it can't take its day. The older
+/// embedding marks: Windows' own menus (the tray) draw the newer isolate marks as boxes.
+fn whole(date: String, lang: &str) -> String {
+    match crate::language::reads_from_right(lang) {
+        true => format!("\u{202B}{date}\u{202C}"),
+        false => date,
+    }
 }
 
 /// A date in words in `lang`: the order its locale file gives (`date_long` with the weekday,
@@ -552,9 +563,10 @@ pub fn in_words(at: DateTime<Utc>, long: bool, lang: &str) -> String {
     } else {
         t!("date_short", locale = lang)
     };
-    at.with_timezone(&Local)
-        .format_localized(&order, names_for(lang))
-        .to_string()
+    let date = at
+        .with_timezone(&Local)
+        .format_localized(&order, names_for(lang));
+    whole(date.to_string(), lang)
 }
 
 /// The date library's month and day names for one of Sidelight's `locales/` files (English otherwise).
@@ -813,7 +825,10 @@ mod tests {
 
     #[test]
     fn every_language_says_when_the_certificate_runs_out() {
-        let ends = Utc.with_ymd_and_hms(2027, 6, 28, 12, 0, 0).unwrap();
+        let ends = Local
+            .with_ymd_and_hms(2027, 6, 28, 12, 0, 0)
+            .unwrap()
+            .to_utc();
         for lang in rust_i18n::available_locales!() {
             let date = date_with_year(ends, &lang);
             let asked = crate::certificate_reset::message_in(ends.into(), &lang);
@@ -1156,7 +1171,10 @@ mod tests {
 
     #[test]
     fn dates_in_each_language() {
-        let at = Utc.with_ymd_and_hms(2026, 12, 15, 12, 0, 0).unwrap();
+        let at = Local
+            .with_ymd_and_hms(2026, 12, 15, 12, 0, 0)
+            .unwrap()
+            .to_utc();
         assert_eq!(in_words(at, true, "en"), "Tuesday 15 December");
         assert_eq!(in_words(at, false, "en-GB"), "15 December");
         assert_eq!(in_words(at, true, "de"), "Dienstag, 15. Dezember");

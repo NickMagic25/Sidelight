@@ -6,7 +6,7 @@ use iced::widget::{Column, Space, button, column, container, hover, row, text};
 use iced::{Element, Padding};
 use rust_i18n::t;
 
-use super::parts::{self, INDENT, reading};
+use super::parts::{self, INDENT};
 use crate::appearance::{
     self, INTER, INTER_SEMIBOLD, Look, Symbol, balance, chinese_or_japanese, fit, style, symbol,
 };
@@ -148,7 +148,7 @@ impl UpdateBox {
                 .spacing(10)
                 .align_x(Center);
                 if let Some(done) = bar {
-                    going = going.push(parts::progress(look, done));
+                    going = going.push(parts::progress(look, done, iced::Fill, 6.0));
                 }
                 let going = going.push(text(below).size(12.5).color(look.dim));
                 (
@@ -235,10 +235,8 @@ fn points<'a>(look: Look, summary: &[String]) -> Column<'a, Message> {
             .color(look.dim)
     };
     let points = summary.iter().map(|point| {
-        let dot = container(line("•".into()))
-            .width(DOT)
-            .align_x(parts::start());
-        reading(vec![dot.into(), parts::lined(line(point.clone())).into()]).into()
+        let dot = container(line("•".into())).width(DOT);
+        row![dot, parts::lined(line(point.clone()))].into()
     });
     Column::with_children(points).spacing(4)
 }
@@ -269,11 +267,11 @@ fn said<'a>(look: Look, words: String) -> Element<'a, Message> {
 /// the pointer.
 fn notes_link(look: Look, label: String) -> Element<'static, Message> {
     let drawn = move |colour| {
-        let link = vec![
-            symbol(Symbol::Link, 13.0, colour).into(),
-            text(label.clone()).size(12).into(),
+        let link = row![
+            symbol(Symbol::Link, 13.0, colour),
+            text(label.clone()).size(12)
         ];
-        button(reading(link).spacing(6).align_y(Center))
+        button(link.spacing(6).align_y(Center))
             .padding(0)
             .style(move |_, status| button::Style {
                 text_color: colour,

@@ -30,6 +30,9 @@ Newest first. Most entries link to the document that explains how the change wor
 - **Auto Refresh on the install page** now starts on for an update of an app already on that device's Auto Refresh
   list, and off for a new app. Switching it off for an app on the list takes the app off the list once it's
   installed, with a warning first if it's the device's last one.
+- **Sidelight in Arabic reads from the right.** The whole window is now a mirror image of the English one: pages,
+  menus, boxes and switches start on the right, the Back arrow points right, progress bars fill from the right and
+  scroll bars sit on the left. Codes still read left to right.
 
 ### Fixed
 - After pressing Next in the Apple ID sign-in, the password box went blank while Sidelight talked to Apple. The
@@ -47,12 +50,13 @@ Newest first. Most entries link to the document that explains how the change wor
   sit only between devices.
 - When an update to Sidelight didn't finish, its box came up a little smaller, so the window jumped. The box now
   keeps one size from the offer to the end, in every language.
-- In Arabic, the boxes that open over the window (an update, a question, Apple TV pairing, Add certificate and
-  Install from GitHub) now read from the right, as Show me how already did, and their download bars fill from the
-  right.
 - A cable pulled during an install showed "Install error: Idevice error: device socket io failed". A device that
   stops answering partway now gets plain words, in every language, on the install screen, the phone page and in
   refresh and update notices.
+- In Arabic, a line that starts with an app, file or device name read from the left, so a date after the name came
+  out in the wrong order. Such lines now read from the right, and dates read day, month, year.
+- In text boxes, the cursor moved the wrong way across Arabic letters, and selecting them often showed no highlight.
+  Both now follow the letters.
 
 ## [1.0.2]
 

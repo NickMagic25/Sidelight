@@ -1,6 +1,6 @@
 //! Show me how: a setting's short steps in a box over Settings, and its full guide on GitHub.
 use iced::Length::{Fill, Fixed};
-use iced::widget::{Column, column, container, scrollable, text};
+use iced::widget::{Column, column, container, row, scrollable, text};
 use iced::{Element, Padding};
 use rust_i18n::t;
 
@@ -125,7 +125,7 @@ pub fn view<'a>(look: Look, guide: Guide) -> Element<'a, Message> {
             let mark = parts::words(mark, appearance::TEXT, look.dim)
                 .width(Fixed(16.0))
                 .align_x(parts::start());
-            lines = lines.push(parts::reading(vec![mark.into(), said(line).into()]));
+            lines = lines.push(row![mark, said(line)]);
         }
         steps = steps.push(lines);
     }

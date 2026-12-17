@@ -4,14 +4,14 @@ use std::sync::{Arc, Mutex};
 
 use futures::channel::oneshot;
 use iced::Alignment::Center;
-use iced::widget::{Column, Space, column, container, text};
+use iced::widget::{Column, Space, column, container, row, text};
 use iced::{Element, Fill, Task, padding};
 use rust_i18n::t;
 use sidelight_utils::Device;
 use sidelight_utils::apple_tv::{self, Waiting};
 
 use super::code_entry::{self, DIGITS};
-use super::parts::{self, choices, help, lined, menu_item, reading};
+use super::parts::{self, choices, help, lined, menu_item};
 use crate::appearance::{INTER_SEMIBOLD, Look, Symbol, style, symbol};
 use crate::background::{self, Threads};
 
@@ -178,10 +178,10 @@ impl Pairing {
             ))
         };
         let tv_row = |place: usize, tv: &Waiting| {
-            let name = reading(vec![
-                symbol(Symbol::Tv, 16.0, look.accent).into(),
-                text(tv.name.clone()).font(INTER_SEMIBOLD).into(),
-            ]);
+            let name = row![
+                symbol(Symbol::Tv, 16.0, look.accent),
+                text(tv.name.clone()).font(INTER_SEMIBOLD),
+            ];
             let name = parts::at_start(name.spacing(8).align_y(Center));
             menu_item(look, false, name, Message::Chosen(place))
         };

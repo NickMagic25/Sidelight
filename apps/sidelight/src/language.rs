@@ -13,6 +13,18 @@ pub fn use_words(chosen: Option<&str>) {
         code.as_deref().unwrap_or("none")
     );
     rust_i18n::set_locale(&file);
+    iced::advanced::graphics::text::set_right_to_left(right_to_left());
+    iced::widget::scrollable::set_bars_on_left(right_to_left());
+}
+
+/// Whether the app's words read from the right (Arabic).
+pub fn right_to_left() -> bool {
+    reads_from_right(&rust_i18n::locale())
+}
+
+/// Whether `lang`'s words (a `locales/` file's name) read from the right.
+pub fn reads_from_right(lang: &str) -> bool {
+    lang.starts_with("ar")
 }
 
 /// The `locales/` file for a language code from the computer or Settings (`zh-Hant-TW`, `uk_UA`, `zh_cn`); English if none.

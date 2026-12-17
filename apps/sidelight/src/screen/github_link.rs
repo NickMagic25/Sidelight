@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
-use iced::widget::{Column, Space, button, column, container};
+use iced::widget::{Column, Space, button, column, container, row};
 use iced::{Center, Element, Fill, Padding, padding};
 use rust_i18n::t;
 use sidelight_utils::Package;
@@ -15,7 +15,7 @@ use sidelight_utils::github_releases::{
 };
 use sidelight_utils::self_update::Download;
 
-use super::parts::{self, at_start, choices, help, labelled, lined, reading, text_field, words};
+use super::parts::{self, at_start, choices, help, labelled, lined, text_field, words};
 use crate::appearance::{self, INTER_MEDIUM, Look, Symbol, radio, style, tick};
 
 #[derive(Debug, Clone)]
@@ -305,7 +305,7 @@ impl LinkBox {
         let said = |words: String| {
             container(parts::box_words(look, words)).padding(parts::indent(8.0, 0.0))
         };
-        let labelled = |name, field| labelled(look, name, field).align_x(parts::start());
+        let labelled = |name, field| labelled(look, name, field);
         let refused = |refusal: Option<String>| refusal.map(|r| lined(help(r, look.red)));
         let mut body = Column::new().spacing(12);
         let mut top = column![title];
@@ -350,14 +350,13 @@ impl LinkBox {
                     // Once ticked, the line above names the test version already.
                     let note = (!self.use_tests)
                         .then(|| lined(words(newer, appearance::TEXT_HELP, look.dim)));
-                    let line = reading(vec![
+                    let line = row![
                         button(tick(look, self.use_tests))
                             .padding(0)
                             .style(move |_, s| style::bare(look, s))
-                            .on_press(Message::UseTests(!self.use_tests))
-                            .into(),
-                        words(t!("github_box_use_tests"), appearance::TEXT, look.text).into(),
-                    ]);
+                            .on_press(Message::UseTests(!self.use_tests)),
+                        words(t!("github_box_use_tests"), appearance::TEXT, look.text),
+                    ];
                     let line = at_start(line.spacing(9).align_y(Center));
                     body = body.push(Column::new().push(note).push(line).spacing(8));
                 }
@@ -367,11 +366,11 @@ impl LinkBox {
                         list = list.push(super::parts::line(look));
                     }
                     let on = i == self.chosen;
-                    let entry = reading(vec![
-                        radio(look, on).into(),
-                        lined(words(file.name.clone(), appearance::TEXT, look.text)).into(),
-                        words(mb(file.file.size), appearance::TEXT_HELP, look.dim).into(),
-                    ])
+                    let entry = row![
+                        radio(look, on),
+                        lined(words(file.name.clone(), appearance::TEXT, look.text)),
+                        words(mb(file.file.size), appearance::TEXT_HELP, look.dim),
+                    ]
                     .spacing(10)
                     .align_y(Center);
                     list = list.push(
@@ -401,19 +400,17 @@ impl LinkBox {
                 top = top.push(said(release.unwrap_or_default()));
                 let name = self.files().get(self.chosen).map(|f| f.name.clone());
                 let going = column![
-                    reading(vec![
+                    row![
                         lined(words(name.unwrap_or_default(), appearance::TEXT, look.text))
-                            .font(INTER_MEDIUM)
-                            .into(),
+                            .font(INTER_MEDIUM),
                         words(
                             t!("github_box_of", done = mb(*done), total = mb(*total)),
                             appearance::TEXT_HELP,
                             look.dim
-                        )
-                        .into(),
-                    ])
+                        ),
+                    ]
                     .align_y(Center),
-                    parts::progress(look, *done as f32 / (*total).max(1) as f32),
+                    parts::progress(look, *done as f32 / (*total).max(1) as f32, Fill, 6.0),
                 ]
                 .spacing(8);
                 body = body.push(going);

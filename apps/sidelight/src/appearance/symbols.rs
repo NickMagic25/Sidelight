@@ -99,7 +99,13 @@ pub(crate) fn symbol<'a>(s: Symbol, size: f32, color: Color) -> Svg<'a> {
 /// A symbol with its own stroke (the design uses 1.6 at 28 px, 2.2 at 10 px, 2.4 for a tick box's tick).
 pub(crate) fn symbol_stroke<'a>(s: Symbol, size: f32, stroke: f32, color: Color) -> Svg<'a> {
     // iced tints a symbol with the colour's red, green and blue only: its alpha goes in as the opacity.
+    // Back points the way the window reads from: to the right in a mirrored one.
+    let turn = match s == Symbol::Back && crate::language::right_to_left() {
+        true => std::f32::consts::PI,
+        false => 0.0,
+    };
     svg(handle(s, stroke))
+        .rotation(iced::Radians(turn))
         .width(size)
         .height(size)
         .opacity(color.a)

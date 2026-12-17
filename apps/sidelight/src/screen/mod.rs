@@ -9,7 +9,7 @@ use iced::Length::{Fill, Shrink};
 use iced::event::{self, Event, Status};
 use iced::keyboard::{self, Key, key};
 use iced::widget::operation::{focus_next, focus_previous};
-use iced::widget::{Space, button, column, container, scrollable, stack, text};
+use iced::widget::{Space, button, column, container, row, scrollable, stack, text};
 use iced::{Element, Subscription, Task, window};
 use rust_i18n::t;
 use sidelight_store::AccountStore;
@@ -1168,6 +1168,10 @@ impl Sidelight {
     }
 
     pub fn view(&self, window_id: window::Id) -> Element<'_, Message> {
+        appearance::reading_order(self.view_window(window_id))
+    }
+
+    fn view_window(&self, window_id: window::Id) -> Element<'_, Message> {
         if let Some(login_window) = self.login_windows.get(&window_id) {
             return login_window
                 .view(self.look())
@@ -1331,8 +1335,7 @@ impl Sidelight {
                     ),
                 ]
                 .spacing(2);
-                let row = parts::reading(vec![ring.into(), words.into()]);
-                button(row.spacing(12).align_y(iced::Center))
+                button(row![ring, words].spacing(12).align_y(iced::Center))
                     .width(Fill)
                     .padding([9, 12])
                     .style(move |_, status| style::menu_row(look, picked, status))

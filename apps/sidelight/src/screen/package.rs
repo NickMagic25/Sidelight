@@ -18,8 +18,8 @@ use crate::app_updates::follow::Following;
 use tiny_skia::{FillRule, Mask, PathBuilder, Transform};
 
 use super::parts::{
-    group, gutter, help, in_group, labelled, line, main_button, menu, menu_item, menu_row, note,
-    page_list, select, setting, setting_with, small, text_field, words,
+    group, gutter, help, in_group, labelled, line, lined, main_button, menu, menu_item, menu_row,
+    note, page_list, select, setting, setting_with, small, text_field, words,
 };
 use crate::appearance::{
     self, Align, GAP, INTER_SEMIBOLD, Look, MENU_GAP_NEAR, Symbol, nudge, popover, ringed, shift,
@@ -797,7 +797,7 @@ impl PackageScreen {
             body = body.push(
                 row![
                     symbol(Symbol::File, 16.0, look.dim),
-                    words(name, appearance::TEXT, look.text).width(Fill),
+                    lined(words(name, appearance::TEXT, look.text)),
                     small(
                         look,
                         String::new(),

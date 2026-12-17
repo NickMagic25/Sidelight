@@ -1,0 +1,133 @@
+Subject: [PATCH] Shape again when the text direction changes; the cursor in right-to-left text
+
+Two changes that go with cosmic-text's 0002 (lines holding right-to-left
+letters read right to left in a right-to-left app):
+
+text::set_right_to_left sets cosmic-text's switch and, when it changes
+after the font system is made, counts as a new font system version, as
+loading a font does, so every paragraph is shaped again: after the app's
+language changes, a line the same in both (a device's name mixing Latin
+and Arabic) is not left in its old direction. It makes no font system of
+its own, so setting it at start-up loads no fonts.
+
+grapheme_position counted graphemes along a line's glyphs in drawing
+order. Where part of a line reads the other way from the line (Arabic in
+an English line, a name in an Arabic one) that order is reversed, so a
+text box's cursor moved the wrong way across it, and in a right-to-left
+line it stayed one letter behind. It now finds the grapheme before the
+cursor by its place in the text, takes all the glyphs of its cluster (a
+letter and its marks, whatever their order) where they are drawn, and
+puts the cursor on the side where that grapheme's reading ends; a place
+past the end goes after the last grapheme. Ordinary left-to-right text gets the same positions as
+before; a grapheme drawn as several glyphs (as in some Indic scripts) now
+puts the cursor after all of them.
+
+---
+ src/text.rs           | 15 +++++++++++--
+ src/text/paragraph.rs | 62 ++++++++++++++++++++++++++-------------------------
+ 2 files changed, 45 insertions(+), 32 deletions(-)
+
+diff --git a/src/text.rs b/src/text.rs
+index 9a48a9a..05f367b 100644
+--- a/src/text.rs
++++ b/src/text.rs
+@@ -112,10 +112,21 @@ impl Text {
+ pub const FIRA_SANS_REGULAR: &[u8] =
+     include_bytes!("../fonts/FiraSans-Regular.ttf").as_slice();
+ 
++static FONT_SYSTEM: OnceLock<RwLock<FontSystem>> = OnceLock::new();
++
++/// Lays out lines holding right-to-left letters right to left (cosmic-text's `set_right_to_left`); when that changes
++/// after text was shaped, counts as a new version of the [`FontSystem`], so every paragraph is shaped again.
++pub fn set_right_to_left(on: bool) {
++    if cosmic_text::set_right_to_left(on) != on {
++        if let Some(fonts) = FONT_SYSTEM.get() {
++            let mut fonts = fonts.write().expect("Write font system");
++            fonts.version = Version(fonts.version.0 + 1);
++        }
++    }
++}
++
+ /// Returns the global [`FontSystem`].
+ pub fn font_system() -> &'static RwLock<FontSystem> {
+-    static FONT_SYSTEM: OnceLock<RwLock<FontSystem>> = OnceLock::new();
+-
+     FONT_SYSTEM.get_or_init(|| {
+         RwLock::new(FontSystem {
+             raw: cosmic_text::FontSystem::new_with_fonts([
+diff --git a/src/text/paragraph.rs b/src/text/paragraph.rs
+index 99c592e..f71f0e5 100644
+--- a/src/text/paragraph.rs
++++ b/src/text/paragraph.rs
+@@ -353,39 +353,41 @@ impl core::text::Paragraph for Paragraph {
+ 
+         let run = self.internal().buffer.layout_runs().nth(line)?;
+ 
+-        // index represents a grapheme, not a glyph
+-        // Let's find the first glyph for the given grapheme cluster
+-        let mut last_start = None;
+-        let mut last_grapheme_count = 0;
+-        let mut graphemes_seen = 0;
+-
+-        let glyph = run
+-            .glyphs
+-            .iter()
+-            .find(|glyph| {
+-                if Some(glyph.start) != last_start {
+-                    last_grapheme_count = run.text[glyph.start..glyph.end]
+-                        .graphemes(false)
+-                        .count();
+-                    last_start = Some(glyph.start);
+-                    graphemes_seen += last_grapheme_count;
+-                }
+-
+-                graphemes_seen >= index
+-            })
+-            .or_else(|| run.glyphs.last())?;
+-
+-        let advance = if index == 0 {
+-            0.0
+-        } else {
+-            glyph.w
+-                * (1.0
+-                    - graphemes_seen.saturating_sub(index) as f32
+-                        / last_grapheme_count.max(1) as f32)
++        // index counts graphemes in reading order, glyphs are in drawing order (reversed where a part of the line
++        // reads the other way): the cursor goes just after the grapheme before it, on the side its reading ends.
++        let first = run.glyphs.iter().map(|glyph| glyph.start).min()?;
++        let end = run.glyphs.iter().map(|glyph| glyph.end).max()?;
++        let graphemes = || run.text[first..end].grapheme_indices(false);
++        let at = graphemes().nth(index).map_or(end, |(i, _)| first + i);
++        let before = match index {
++            0 => first,
++            _ => graphemes()
++                .nth(index - 1)
++                .or_else(|| graphemes().last())
++                .map_or(first, |(i, _)| first + i),
++        };
++        // Every glyph of the grapheme's cluster (a letter and its marks) where it is drawn, the widest giving its
++        // direction and height.
++        let cluster = || {
++            run.glyphs
++                .iter()
++                .filter(|glyph| (glyph.start..glyph.end).contains(&before))
++        };
++        let glyph = cluster().max_by(|a, b| a.w.total_cmp(&b.w))?;
++        let drawn = |glyph: &cosmic_text::LayoutGlyph| glyph.x + glyph.x_offset * glyph.font_size;
++        let left = cluster().map(drawn).fold(f32::INFINITY, f32::min);
++        let right = cluster()
++            .map(|glyph| drawn(glyph) + glyph.w)
++            .fold(f32::NEG_INFINITY, f32::max);
++        let count = |range: std::ops::Range<usize>| {
++            run.text[range].graphemes(false).count() as f32
+         };
++        let done = count(glyph.start..at.clamp(glyph.start, glyph.end))
++            / count(glyph.start..glyph.end).max(1.0);
++        let done = if glyph.level.is_rtl() { 1.0 - done } else { done };
+ 
+         Some(Point::new(
+-            glyph.x + glyph.x_offset * glyph.font_size + advance,
++            left + (right - left) * done,
+             glyph.y - glyph.y_offset * glyph.font_size,
+         ))
+     }

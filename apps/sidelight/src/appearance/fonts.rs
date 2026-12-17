@@ -410,4 +410,158 @@ mod tests {
             }
         }
     }
+
+    /// Runs `check` with lines holding Arabic laid out from the right (as in Arabic) or not, one test at a time, and
+    /// sets it back to off even if `check` fails.
+    fn laid_out_from_right<T>(on: bool, check: impl FnOnce() -> T) -> T {
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        struct Back;
+        impl Drop for Back {
+            fn drop(&mut self) {
+                right_to_left(false);
+            }
+        }
+        fn right_to_left(on: bool) {
+            iced::advanced::graphics::text::set_right_to_left(on);
+        }
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        right_to_left(on);
+        let _back = Back;
+        check()
+    }
+
+    /// `content` on one line as a text box holds it.
+    fn one_line(content: &str) -> iced::advanced::graphics::text::Paragraph {
+        use iced::advanced::text::{self, Paragraph as _};
+        iced::advanced::graphics::text::Paragraph::with_text(text::Text {
+            content,
+            bounds: iced::Size::new(600.0, f32::INFINITY),
+            size: 13.0.into(),
+            line_height: text::LineHeight::Relative(1.45),
+            font: INTER,
+            align_x: text::Alignment::Default,
+            align_y: iced::alignment::Vertical::Top,
+            shaping: text::Shaping::Advanced,
+            wrapping: text::Wrapping::Word,
+        })
+    }
+
+    /// In Arabic a line starting with a name still reads from the right: the name first, on the right, then the date
+    /// as day, month, year (3rdparty cosmic-text's `set_right_to_left`, and dates kept whole by `remote::date_with_year`).
+    #[test]
+    fn arabic_lines_starting_with_a_name_read_from_the_right() {
+        // Whether the line reads from the right, and where each of `words` starts across it.
+        let laid_out = |content: &str, words: &[&str]| {
+            let paragraph = one_line(content);
+            let run = paragraph.buffer().layout_runs().next().unwrap();
+            let x = |word: &str| {
+                let at = content.find(word).unwrap();
+                let glyph = run.glyphs.iter().find(|g| (g.start..g.end).contains(&at));
+                glyph.unwrap().x
+            };
+            (run.rtl, words.iter().map(|w| x(w)).collect::<Vec<_>>())
+        };
+        use chrono::TimeZone;
+        let noon = chrono::Local
+            .with_ymd_and_hms(2026, 12, 16, 12, 0, 0)
+            .unwrap();
+        let date = crate::screen::remote::date_with_year(noon.to_utc(), "ar");
+        let line = format!("Provenance alpha · {date}");
+        let words = ["Provenance", "16", "ديسمبر", "2026"];
+        let ((rtl, x), english) = laid_out_from_right(true, || {
+            let english = laid_out("Provenance alpha · 16 December 2026", &[]).0;
+            (laid_out(&line, &words), english)
+        });
+        let off = laid_out_from_right(false, || laid_out(&line, &[]).0);
+        // From the right: the name, the day, the month, the year.
+        let read_from_right = x.windows(2).all(|pair| pair[0] > pair[1]);
+        assert!(rtl && read_from_right, "{line}: {words:?} at {x:?}");
+        assert!(
+            !english,
+            "a line with no Arabic in it keeps reading from the left"
+        );
+        assert!(!off, "the switch off: from the first letter, as before");
+    }
+
+    /// A text box's cursor sits just after the letter before it, whichever way its part of the line reads (3rdparty
+    /// iced_graphics' `grapheme_position`): across "iPhone" from the left, across "أحمد" from the right.
+    #[test]
+    fn the_cursor_follows_the_letters_in_either_direction() {
+        use iced::advanced::text::Paragraph as _;
+        let name = "iPhone أحمد";
+        let places = || {
+            let paragraph = one_line(name);
+            let at = |i| paragraph.grapheme_position(0, i).unwrap().x;
+            (0..=name.chars().count()).map(at).collect::<Vec<_>>()
+        };
+        for arabic in [false, true] {
+            let x = laid_out_from_right(arabic, places);
+            let rises = |range: std::ops::Range<usize>| x[range].windows(2).all(|p| p[0] < p[1]);
+            let falls = |range: std::ops::Range<usize>| x[range].windows(2).all(|p| p[0] > p[1]);
+            assert!(rises(0..7) && falls(8..12), "in Arabic {arabic}: {x:?}");
+        }
+        // A letter with a vowel mark: after it is past the whole letter, and so is any place past the end.
+        let marked = one_line("iPhone بَ");
+        let run = marked.buffer().layout_runs().next().unwrap();
+        let letter = run.glyphs.iter().filter(|g| g.start >= 7);
+        let drawn = letter.map(|g| g.x + g.x_offset * g.font_size);
+        let left = drawn.fold(f32::INFINITY, f32::min);
+        let after = marked.grapheme_position(0, 8).unwrap().x;
+        assert!(
+            (after - left).abs() < 0.5,
+            "after بَ at {after}, the letter from {left}"
+        );
+        assert_eq!(
+            marked.grapheme_position(0, 50),
+            marked.grapheme_position(0, 8)
+        );
+    }
+
+    /// A text box's selection over "iPhone أحمد" lights every letter it holds, in either direction (3rdparty
+    /// iced_widget's `selection_across`): all of it from its leftmost to its rightmost letter, "iPhone " alone
+    /// stopping where the Arabic starts.
+    #[test]
+    fn a_selection_lights_all_it_holds() {
+        use iced::widget::text_input::selection_across;
+        let name = "iPhone أحمد";
+        let spans = || {
+            let paragraph = one_line(name);
+            let run = paragraph.buffer().layout_runs().next().unwrap();
+            let drawn = |g: &iced::advanced::graphics::text::cosmic_text::LayoutGlyph| {
+                g.x + g.x_offset * g.font_size
+            };
+            let ink = run.glyphs.iter().fold((f32::INFINITY, 0f32), |(l, r), g| {
+                (l.min(drawn(g)), r.max(drawn(g) + g.w))
+            });
+            let words = run
+                .glyphs
+                .iter()
+                .filter(|g| g.start < 6)
+                .map(|g| drawn(g) + g.w);
+            let arabic = run.glyphs.iter().filter(|g| g.start >= 7).map(drawn);
+            let all = selection_across(&paragraph, name, 0, 11);
+            let start = selection_across(&paragraph, name, 0, 7);
+            (
+                ink,
+                all,
+                start,
+                words.fold(0f32, f32::max),
+                arabic.fold(f32::INFINITY, f32::min),
+            )
+        };
+        for arabic in [false, true] {
+            let (ink, all, start, iphone, arabic_at) = laid_out_from_right(arabic, spans);
+            let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+            assert!(
+                near(all.0, ink.0) && near(all.1, ink.1),
+                "in Arabic {arabic}: all {all:?}, ink {ink:?}"
+            );
+            if !arabic {
+                assert!(
+                    start.1 >= iphone && start.1 < arabic_at + 1.0,
+                    "{start:?}: iPhone to {iphone}, Arabic from {arabic_at}"
+                );
+            }
+        }
+    }
 }

@@ -3,7 +3,7 @@ use iced::Alignment::Center;
 use iced::widget::{Space, column, container, row, stack, text, text_input};
 use iced::{Color, Element, Fill, Padding, padding};
 
-use crate::appearance::{INTER_SEMIBOLD, Look};
+use crate::appearance::{INTER_SEMIBOLD, Look, left_to_right};
 
 pub const DIGITS: usize = 6;
 
@@ -58,12 +58,12 @@ pub fn view<'a, M: Clone + 'a>(
         ]);
     }
     let input = field(code, id, typed, submit);
-    // Six slots and the dash, with the gaps between them.
+    // Six slots and the dash, with the gaps between them; a code reads from the left in every language.
     let wide = DIGITS as f32 * SLOT + 16.0 + DIGITS as f32 * 10.0;
-    container(stack![
+    container(left_to_right(stack![
         slots,
         container(input).width(wide).center_y(HIGH + 2.0)
-    ])
+    ]))
     .center_x(Fill)
     .into()
 }

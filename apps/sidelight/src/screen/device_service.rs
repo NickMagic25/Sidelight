@@ -1,7 +1,7 @@
 //! The main page's line on a PC without Apple's device service: the offer to set it up, and how that goes
 //! (docs/windows-device-service.md).
 
-use iced::widget::{Space, container, progress_bar, row};
+use iced::widget::{Space, container, row};
 use iced::{Alignment, Element, Fill, Padding};
 use rust_i18n::t;
 use sidelight_utils::device_service_setup::{SetupError, Step};
@@ -225,10 +225,7 @@ pub fn view(look: Look, setup: &Setup) -> Element<'_, Message> {
     if let Setup::Downloading { done, total } = *setup
         && total > 0
     {
-        let bar = progress_bar(0.0..=total as f32, done as f32)
-            .length(BAR_W)
-            .girth(BAR_H)
-            .style(move |_| style::bar(look, BAR_H));
+        let bar = parts::progress(look, done as f32 / total as f32, BAR_W, BAR_H);
         line = line.push(bar);
     }
     line = line.push(Space::new().width(Fill));
