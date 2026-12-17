@@ -320,8 +320,8 @@ impl Sidelight {
         let store = saved_settings();
         let tray = Tray::new(&store, false);
         let locale = store.locale().map(str::to_string);
-        if let Some(chosen) = &locale {
-            rust_i18n::set_locale(chosen);
+        if locale.is_some() {
+            crate::language::use_words(locale.as_deref());
         }
         let (main_window, mut opening) = if crate::startup::starts_in_tray() {
             (None, Task::none())

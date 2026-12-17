@@ -9,6 +9,7 @@ mod busy;
 mod certificate_reset;
 mod defaults;
 mod install;
+mod language;
 mod macos_app;
 mod motion;
 mod phone_install;
@@ -32,13 +33,7 @@ fn main() -> iced::Result {
     rustls::crypto::ring::default_provider()
         .install_default()
         .ok();
-    match current_locale::current_locale() {
-        Ok(locale) => {
-            log::info!("Language: {locale}");
-            rust_i18n::set_locale(&locale);
-        }
-        Err(e) => log::info!("Language not found, English it is: {e}"),
-    }
+    language::use_words(None);
 
     // Notifications as Sidelight, found by its bundle ID. (2.7.3 also looked the app up by name first, through
     // AppleScript, and threw the answer away; macOS asks "Where is ...?" and start-up waits when the name isn't known.)

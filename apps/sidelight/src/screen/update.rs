@@ -228,18 +228,9 @@ fn shown(point: &str) -> String {
     format!("{}\n{kept}…", fitted(first))
 }
 
-/// The language the app's words are in: the `locales/` file `locale` reads from (English when none).
-fn in_use_for(locale: &str) -> String {
-    let name = t!("_language_name", locale = locale);
-    rust_i18n::available_locales!()
-        .into_iter()
-        .find(|code| t!("_language_name", locale = code) == name)
-        .map_or("en".into(), |code| code.to_string())
-}
-
-/// The summary's points in the language of the app's words.
+/// The summary's points in the language of the app's words (always a `locales/` file's name: `language::use_words`).
 pub(crate) fn summary_in_use(summary: &sidelight_utils::self_update::Summary) -> Vec<String> {
-    summary.points(&in_use_for(&rust_i18n::locale())).to_vec()
+    summary.points(&rust_i18n::locale()).to_vec()
 }
 
 /// The summary: a dot before each point.
@@ -495,16 +486,6 @@ mod tests {
         assert_eq!(summary_in_use(&summary), [long]);
         let update = UpdateBox::new("1.1.0".into(), summary_in_use(&summary), Stage::Offered);
         assert_eq!(update.points_shown(), [shown(long)]);
-    }
-
-    /// The summary comes in the language of the box's own words.
-    #[test]
-    fn the_summary_is_in_the_words_language() {
-        for code in rust_i18n::available_locales!() {
-            assert_eq!(in_use_for(&code), code.as_ref());
-        }
-        assert_eq!(in_use_for("de-AT"), "de");
-        assert_eq!(in_use_for("xx"), "en");
     }
 
     /// At each release: `SIDELIGHT_RELEASE_NOTES=<the draft notes> cargo test -p sidelight release_summary --

@@ -100,11 +100,7 @@ impl Sidelight {
                 page(screen.update(message))
             }
             Asked::SelectLocale(chosen) => {
-                // None follows the computer's language, English if it can't be read.
-                let shown = chosen
-                    .clone()
-                    .or_else(|| current_locale::current_locale().ok());
-                rust_i18n::set_locale(shown.as_deref().unwrap_or("en"));
+                crate::language::use_words(chosen.as_deref());
                 if let Some(store) = super::as_saved(&mut self.store)
                     && let Err(e) = store.set_locale_sync(chosen.clone())
                 {

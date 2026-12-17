@@ -557,33 +557,26 @@ pub fn in_words(at: DateTime<Utc>, long: bool, lang: &str) -> String {
         .to_string()
 }
 
-/// The date library's month and day names for one of Sidelight's languages (English otherwise).
+/// The date library's month and day names for one of Sidelight's `locales/` files (English otherwise).
 fn names_for(lang: &str) -> chrono::Locale {
     use chrono::Locale::*;
-    let lang = lang.to_ascii_lowercase().replace('-', "_");
-    let starts = |p: &str| lang == p || lang.starts_with(&format!("{p}_"));
-    if lang == "zh_tw" || lang.starts_with("zh_hant") || lang == "zh_hk" {
-        return zh_TW;
+    match lang {
+        "de" => de_DE,
+        "es" => es_ES,
+        "fr" => fr_FR,
+        "it" => it_IT,
+        "ja" => ja_JP,
+        "zh_cn" => zh_CN,
+        "zh_tw" => zh_TW,
+        "ru" => ru_RU,
+        "ua" => uk_UA,
+        "pl" => pl_PL,
+        "tr" => tr_TR,
+        "fi" => fi_FI,
+        "vi" => vi_VN,
+        "ar" => ar_SA,
+        _ => en_GB,
     }
-    [
-        ("de", de_DE),
-        ("es", es_ES),
-        ("fr", fr_FR),
-        ("it", it_IT),
-        ("ja", ja_JP),
-        ("zh", zh_CN),
-        ("ru", ru_RU),
-        ("ua", uk_UA),
-        ("uk", uk_UA),
-        ("pl", pl_PL),
-        ("tr", tr_TR),
-        ("fi", fi_FI),
-        ("vi", vi_VN),
-        ("ar", ar_SA),
-    ]
-    .into_iter()
-    .find(|(p, _)| starts(p))
-    .map_or(en_GB, |(_, l)| l)
 }
 
 /// What's typed in a phone's name box, as it's stored: trimmed, or nothing.
