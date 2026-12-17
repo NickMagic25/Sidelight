@@ -20,6 +20,27 @@ const NOT_TRUSTED: [&str; 3] = [
     "device does not have pairing file",
 ];
 
+/// The device stopped answering partway: unplugged, off the Wi-Fi, or asleep.
+const CONNECTION_LOST: [&str; 5] = [
+    "device socket io failed",
+    "bad device",
+    "device went to sleep",
+    "heartbeat timeout",
+    "no established connection",
+];
+
+pub fn connection_lost(raw: &str) -> bool {
+    CONNECTION_LOST.iter().any(|words| raw.contains(words))
+}
+
+/// A failure inside a notice's sentence, a lost connection in plain words.
+pub fn notice_error(raw: &str) -> String {
+    match connection_lost(raw) {
+        true => t!("notice_connection_lost").to_string(),
+        false => raw.to_string(),
+    }
+}
+
 /// An install's failure in plain words; Apple's signing block keeps its own words for your own certificate.
 pub fn failure(raw: &str, apple_id_signed: bool) -> PlainError {
     let mut failure = plain_error(raw);
@@ -41,6 +62,9 @@ pub fn plain_error(raw: &str) -> PlainError {
     }
     if sidelight_utils::signing_blocked(raw) {
         return plain("progress_signing_blocked");
+    }
+    if connection_lost(raw) {
+        return plain("progress_connection_lost");
     }
     if raw.contains(&format!("error {}:", sidelight_core::ACCOUNT_LOCKED)) {
         return plain("login_locked");
@@ -112,6 +136,19 @@ pub fn percent_text(progress: i32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_connection_in_plain_words() {
+        let raw = "Install error: Idevice error: device socket io failed";
+        assert_eq!(plain_error(raw).body, t!("progress_connection_lost"));
+        assert_eq!(notice_error(raw), t!("notice_connection_lost"));
+        assert_eq!(notice_error("Anything else"), "Anything else");
+        let between_steps = "Install error: Idevice error: bad device";
+        assert_eq!(
+            plain_error(between_steps).body,
+            t!("progress_connection_lost")
+        );
+    }
 
     #[test]
     fn percent_text_hides_minus_one() {

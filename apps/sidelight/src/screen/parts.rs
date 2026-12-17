@@ -1,11 +1,12 @@
 //! Pieces the screens share: groups and their rows, the buttons, typed fields, fields you choose from and their menus.
 use iced::Alignment::Center;
-use iced::Length::{Fill, Fixed, Shrink};
+use iced::Length::{Fill, FillPortion, Fixed, Shrink};
+use iced::alignment::Horizontal;
 use iced::{
     Color, Element, Length, Padding,
     widget::{
-        Button, Column, Row, Space, TextInput, button, column, container, row, rule, scrollable,
-        text, text::LineHeight, text_input,
+        Button, Column, Row, Space, TextInput, button, column, container, progress_bar, row, rule,
+        scrollable, text, text::LineHeight, text_input,
     },
 };
 
@@ -85,6 +86,101 @@ pub(super) fn help<'a>(content: impl Into<String>, color: Color) -> text::Text<'
         .size(appearance::TEXT_HELP)
         .color(color)
         .line_height(1.35)
+}
+
+/// Where a box's lines start: the right in Arabic, which reads from the right (the pages keep their layout).
+pub(super) fn start() -> Horizontal {
+    match rust_i18n::locale().starts_with("ar") {
+        true => Horizontal::Right,
+        false => Horizontal::Left,
+    }
+}
+
+/// A box's row in reading order: from the right in Arabic.
+pub(super) fn reading<'a, M: 'a>(mut parts: Vec<Element<'a, M>>) -> Row<'a, M> {
+    if start() == Horizontal::Right {
+        parts.reverse();
+    }
+    Row::with_children(parts)
+}
+
+/// A box's words as a block set where reading starts, each line too.
+pub(super) fn lined<'a>(words: text::Text<'a>) -> text::Text<'a> {
+    words.width(Fill).align_x(start())
+}
+
+/// A box's dim words.
+pub(super) fn box_words<'a>(look: Look, words: String) -> text::Text<'a> {
+    lined(
+        text(words)
+            .size(appearance::TEXT)
+            .line_height(1.45)
+            .color(look.dim),
+    )
+}
+
+/// `room` before reading starts.
+pub(super) fn from_start(room: f32) -> Padding {
+    match start() {
+        Horizontal::Right => Padding::ZERO.right(room),
+        _ => Padding::ZERO.left(room),
+    }
+}
+
+/// Room before a box's words, in line with its title's.
+pub(super) const INDENT: f32 = 25.0;
+pub(super) fn indent(top: f32, bottom: f32) -> Padding {
+    from_start(INDENT).top(top).bottom(bottom)
+}
+
+/// A part of a box set where reading starts.
+pub(super) fn at_start<'a, M: 'a>(part: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    container(part).width(Fill).align_x(start()).into()
+}
+
+/// A box's title: its mark, then the title, from where reading starts.
+pub(super) fn box_title<'a, M: 'a>(mark: Symbol, tint: Color, title: String) -> Element<'a, M> {
+    let title = text(title).size(14).font(INTER_SEMIBOLD);
+    let line = reading(vec![symbol(mark, 16.0, tint).into(), title.into()]);
+    at_start(line.spacing(9).align_y(Center))
+}
+
+/// A box's 6-point progress bar, filling from where reading starts.
+pub(super) fn progress<'a, M: 'a>(look: Look, done: f32) -> Element<'a, M> {
+    let bar = style::bar(look, 6.0);
+    match start() {
+        Horizontal::Right => from_right(bar, done),
+        _ => progress_bar(0.0..=1.0, done)
+            .girth(6.0)
+            .style(move |_| bar)
+            .into(),
+    }
+}
+
+/// iced's bar fills only from the left: for Arabic the same two rounded pieces, the fill set on the right.
+fn from_right<'a, M: 'a, R: iced::advanced::Renderer + 'a>(
+    bar: progress_bar::Style,
+    done: f32,
+) -> Element<'a, M, iced::Theme, R> {
+    let piece = move |fill| {
+        move |_: &_| container::Style {
+            background: Some(fill),
+            border: bar.border,
+            ..Default::default()
+        }
+    };
+    // A share of 0 shrinks to nothing: iced lays out FillPortion(0) as all the room, and drops a Fixed(0.0) part.
+    let share = |n| if n == 0 { Shrink } else { FillPortion(n) };
+    let filled = (done.clamp(0.0, 1.0) * 1000.0).round() as u16;
+    let fill = container(Space::new()).width(share(filled)).height(6);
+    let track = row![
+        Space::new().width(share(1000 - filled)),
+        fill.style(piece(bar.bar))
+    ];
+    container(track)
+        .width(Fill)
+        .style(piece(bar.background))
+        .into()
 }
 
 pub(super) fn note<'a>(look: Look, words: impl Into<String>) -> text::Text<'a> {
@@ -382,4 +478,27 @@ pub(super) fn menu<'a, M: 'a>(
         .width(width)
         .style(move |_| style::menu_box(look, appearance::RADIUS_GROUP))
         .into()
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use iced::Size;
+    use iced::advanced::layout::Limits;
+    use iced::advanced::widget::Tree;
+
+    /// Arabic's bar is filled from the right by its share: none, part, all.
+    #[test]
+    fn the_bar_fills_from_the_right() {
+        let look = crate::appearance::Look::DARK;
+        for (done, width) in [(0.0, 0.0), (0.25, 175.0), (1.0, 700.0)] {
+            let mut bar: iced::Element<'_, (), iced::Theme, ()> =
+                super::from_right(crate::appearance::style::bar(look, 6.0), done);
+            let mut tree = Tree::new(&bar);
+            let limits = Limits::new(Size::ZERO, Size::new(700.0, 100.0));
+            let node = bar.as_widget_mut().layout(&mut tree, &(), &limits);
+            let fill = node.children()[0].children()[1].bounds();
+            assert_eq!((fill.width, fill.x + fill.width), (width, 700.0), "{done}");
+            assert_eq!(node.bounds().height, 6.0, "{done}");
+        }
+    }
 }

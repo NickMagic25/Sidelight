@@ -9,7 +9,7 @@ use iced::Length::{Fill, Shrink};
 use iced::event::{self, Event, Status};
 use iced::keyboard::{self, Key, key};
 use iced::widget::operation::{focus_next, focus_previous};
-use iced::widget::{Space, button, column, container, row, scrollable, stack, text};
+use iced::widget::{Space, button, column, container, scrollable, stack, text};
 use iced::{Element, Subscription, Task, window};
 use rust_i18n::t;
 use sidelight_store::AccountStore;
@@ -1254,18 +1254,10 @@ impl Sidelight {
 
     /// A question before going on (a certificate reset, an app from another Apple ID), over the page it came from.
     fn view_question<'a>(&self, question: &'a ConfirmationRequest) -> Element<'a, Message> {
-        use appearance::{INTER_SEMIBOLD, Symbol, style, symbol};
+        use appearance::{Symbol, style};
         let look = self.look();
-        let title = row![
-            symbol(Symbol::Alert, 16.0, look.amber_dot),
-            text(&question.title).size(14).font(INTER_SEMIBOLD),
-        ]
-        .spacing(9)
-        .align_y(iced::Center);
-        let words = text(&question.message)
-            .size(appearance::TEXT)
-            .line_height(1.45)
-            .color(look.dim);
+        let title = parts::box_title(Symbol::Alert, look.amber_dot, question.title.clone());
+        let words = parts::box_words(look, question.message.clone());
         // A question with rows: Revoke once one is picked.
         let go = match question.choices.is_empty() {
             true => (t!("continue").into(), Some(Message::Answered(true))),
@@ -1279,10 +1271,7 @@ impl Sidelight {
             (t!("cancel").into(), Some(Message::Answered(false))),
             go,
         );
-        let mut body = column![
-            title,
-            container(words).padding(iced::padding::top(8).bottom(16).left(25)),
-        ];
+        let mut body = column![title, container(words).padding(parts::indent(8.0, 16.0)),];
         if !question.choices.is_empty() {
             body = body.push(
                 container(Self::view_choices(look, question)).padding(iced::padding::bottom(16)),
@@ -1330,15 +1319,20 @@ impl Sidelight {
                     ..Default::default()
                 });
                 let words = column![
-                    text(name.as_str())
-                        .size(appearance::TEXT)
-                        .font(INTER_MEDIUM),
-                    text(below.as_str())
-                        .size(appearance::TEXT_HELP)
-                        .color(look.dim),
+                    parts::lined(
+                        text(name.as_str())
+                            .size(appearance::TEXT)
+                            .font(INTER_MEDIUM)
+                    ),
+                    parts::lined(
+                        text(below.as_str())
+                            .size(appearance::TEXT_HELP)
+                            .color(look.dim)
+                    ),
                 ]
                 .spacing(2);
-                button(row![ring, words].spacing(12).align_y(iced::Center))
+                let row = parts::reading(vec![ring.into(), words.into()]);
+                button(row.spacing(12).align_y(iced::Center))
                     .width(Fill)
                     .padding([9, 12])
                     .style(move |_, status| style::menu_row(look, picked, status))

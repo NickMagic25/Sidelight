@@ -430,7 +430,10 @@ impl Reader {
         }
         let moved_to = match moved {
             true => Some(moved_page(&answer, &self.web)?),
-            false => None,
+            // Typed in another case: GitHub's own spelling, from its app files' addresses.
+            false => moved_page(&answer, &self.web)
+                .ok()
+                .filter(|named| named != page && named.path().eq_ignore_ascii_case(&page.path())),
         };
         let list = read_releases(&answer, &self.downloads(moved_to.as_ref().unwrap_or(page)))?;
         Ok(Releases { list, moved_to })
@@ -857,8 +860,8 @@ mod tests {
         assert!(moved(&[]).is_err());
     }
 
-    #[tokio::test]
-    async fn releases_read_from_a_local_github() {
+    /// Page `asked`'s releases from a made-up GitHub whose one app file is on page `files_on`.
+    async fn read_locally(asked: &str, files_on: &str) -> Releases {
         let body = serde_json::to_vec(&vec![json!({
             "tag_name": "1.0", "prerelease": false, "published_at": "2026-12-14T03:00:00Z",
             "assets": [{ "name": "A.ipa", "size": 2_000, "digest": format!("sha256:{}", "ab".repeat(32)),
@@ -869,7 +872,7 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let body = String::from_utf8(body).unwrap().replace(
             "PLACEHOLDER",
-            &format!("{base}/o/n/releases/download/1.0/A.ipa"),
+            &format!("{base}/{files_on}/releases/download/1.0/A.ipa"),
         );
         let response = crate::test_web::answer("200 OK", Some(body.len()), body.as_bytes());
         tokio::spawn(async move {
@@ -879,9 +882,24 @@ mod tests {
             let _ = socket.read(&mut buf).await;
             let _ = socket.write_all(&response).await;
         });
-        let page = page_from_link("o/n").unwrap();
-        let read = Reader::local(&base).releases(&page).await.unwrap();
+        let page = page_from_link(asked).unwrap();
+        Reader::local(&base).releases(&page).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn releases_read_from_a_local_github() {
+        let read = read_locally("o/n", "o/n").await;
         assert!(read.moved_to.is_none());
+        assert_eq!(read.list[0].apps[0].name, "A.ipa");
+    }
+
+    #[tokio::test]
+    async fn a_page_typed_in_another_case_takes_github_s_own() {
+        let read = read_locally("livecontainer/livecontainer", "LiveContainer/LiveContainer").await;
+        assert_eq!(
+            read.moved_to.map(|p| p.path()).as_deref(),
+            Some("LiveContainer/LiveContainer")
+        );
         assert_eq!(read.list[0].apps[0].name, "A.ipa");
     }
 

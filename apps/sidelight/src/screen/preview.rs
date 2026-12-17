@@ -3,7 +3,8 @@
 //! `SIDELIGHT_PREVIEW_MODE` = `dark` or `light`, `SIDELIGHT_PREVIEW_LONG` = 1 for 40-character names,
 //! `_THREE` = 1 for screen 13's 3-app limit, `_PHONES` = how many trusted phones screen 19 has, `_TRUST` the Trust
 //! line. Also `_WIFI` (Settings' Wi-Fi row), `_MENU` (screen 14's open menu), `_SAID` (18 and 19's longest messages, or
-//! `locked`), `_BLOCKED` (13 failed by Apple's block), `_TV` (an Apple TV listed) and `_PAIRING` (its pairing box).
+//! `locked`), `_BLOCKED` (13 failed by Apple's block), `_LOST` (13's cable pulled), `_TV` (an Apple TV listed) and
+//! `_PAIRING` (its pairing box).
 //! `_CERT`: your own certificate, made up: `empty`, `box`, `one` on 14; `menu`, `chosen`, `missing` on 7 (with `_TV`),
 //! and the other refusals there: `notv`, `otherapps`, `revoked`.
 use iced::Task;
@@ -78,6 +79,7 @@ fn long() -> bool {
 }
 
 const EXPIRED: &str = "Error: Developer API error 1100: Your session has expired. Please log in.";
+const LOST: &str = "Install error: Idevice error: device socket io failed";
 const NOT_TRUSTED: &str = "Idevice error: unexpected response from device: missing PairRecordData in pair record response";
 const BLOCKED: &str = "Install error: Idevice error: Operation failed: Failed to verify code signature of \
     /private/var/installd/Library/Caches/temp.Ab12/extracted/Payload/App.app : 0xe8008024 (The provisioning profile is \
@@ -293,6 +295,8 @@ impl Sidelight {
                         NOT_TRUSTED
                     } else if std::env::var_os("SIDELIGHT_PREVIEW_BLOCKED").is_some() {
                         BLOCKED
+                    } else if std::env::var_os("SIDELIGHT_PREVIEW_LOST").is_some() {
+                        LOST
                     } else {
                         EXPIRED
                     }

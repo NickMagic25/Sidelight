@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
-use iced::widget::{Column, Space, button, column, container, progress_bar, row, text};
+use iced::widget::{Column, Space, button, column, container};
 use iced::{Center, Element, Fill, Padding, padding};
 use rust_i18n::t;
 use sidelight_utils::Package;
@@ -15,10 +15,8 @@ use sidelight_utils::github_releases::{
 };
 use sidelight_utils::self_update::Download;
 
-use super::parts::{choices, help, labelled, text_field, words};
-use crate::appearance::{
-    self, INTER_MEDIUM, INTER_SEMIBOLD, Look, Symbol, radio, style, symbol, tick,
-};
+use super::parts::{self, at_start, choices, help, labelled, lined, reading, text_field, words};
+use crate::appearance::{self, INTER_MEDIUM, Look, Symbol, radio, style, tick};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -155,6 +153,12 @@ impl LinkBox {
         self.offered().map_or(&[], |o| &o.release.apps)
     }
 
+    /// A test version newer than the stable release, ticked or not: the tick shows (and stays to untick) only then.
+    /// Never on a page with test versions only, where there is nothing to switch.
+    fn newer_test(&self) -> Option<&GhRelease> {
+        offer(&self.releases, false).and_then(|o| o.newer_test)
+    }
+
     /// The page puts its app out only as test versions.
     pub fn tests_only(&self) -> bool {
         offer(&self.releases, false).is_some_and(|o| o.tests_only)
@@ -237,7 +241,7 @@ impl LinkBox {
     /// The releases are in: refused, the files shown, or (one file and nothing to choose) the download started.
     fn read(&mut self, free_space: impl Fn() -> Option<u64>) -> Action {
         self.stage = Stage::Enter;
-        let Some(offered) = self.offered() else {
+        let Some(offered) = offer(&self.releases, false) else {
             self.refusal = Some(t!("github_refused_no_app").into());
             return Action::Nothing;
         };
@@ -297,21 +301,12 @@ impl LinkBox {
     }
 
     pub fn view(&self, look: Look) -> Element<'_, Message> {
-        let title = row![
-            symbol(Symbol::Link, 16.0, look.accent),
-            text(t!("github_box_title")).size(14).font(INTER_SEMIBOLD),
-        ]
-        .spacing(9)
-        .align_y(Center);
+        let title = parts::box_title(Symbol::Link, look.accent, t!("github_box_title").into());
         let said = |words: String| {
-            container(
-                text(words)
-                    .size(appearance::TEXT)
-                    .line_height(1.45)
-                    .color(look.dim),
-            )
-            .padding(padding::top(8).left(25))
+            container(parts::box_words(look, words)).padding(parts::indent(8.0, 0.0))
         };
+        let labelled = |name, field| labelled(look, name, field).align_x(parts::start());
+        let refused = |refusal: Option<String>| refusal.map(|r| lined(help(r, look.red)));
         let mut body = Column::new().spacing(12);
         let mut top = column![title];
         let next = match &self.stage {
@@ -321,9 +316,9 @@ impl LinkBox {
                     .on_input(Message::Typed)
                     .width(Fill);
                 let field = column![appearance::field_ring(look, field)]
-                    .push(self.refusal.clone().map(|r| help(r, look.red)))
+                    .push(refused(self.refusal.clone()))
                     .spacing(4);
-                body = body.push(labelled(look, t!("github_box_field"), field));
+                body = body.push(labelled(t!("github_box_field"), field));
                 match self.stage {
                     Stage::Reading => (t!("github_box_reading").to_string(), None),
                     _ => (
@@ -337,35 +332,34 @@ impl LinkBox {
                 let offered = self.offered();
                 let release = offered.as_ref().map(|o| self.release_line(o.release));
                 top = top.push(said(release.unwrap_or_default()));
-                let newer_test = offered.as_ref().and_then(|o| o.newer_test).map(|newer| {
-                    let name = self.page.as_ref().map_or("", |p| p.name.as_str());
-                    t!(
-                        "github_box_newer_test",
-                        name = release_title(name, &newer.tag),
-                        date = day(&newer.published)
-                    )
-                    .to_string()
-                });
-                let note = if self.tests_only() {
-                    Some(words(
+                if self.tests_only() {
+                    let note = words(
                         t!("github_box_tests_only"),
                         appearance::TEXT_HELP,
                         look.amber_text,
-                    ))
-                } else {
-                    newer_test.map(|newer| words(newer, appearance::TEXT_HELP, look.dim))
-                };
-                if let Some(note) = note {
-                    let line = row![
+                    );
+                    body = body.push(lined(note));
+                }
+                if let Some(newer) = self.newer_test() {
+                    let name = self.page.as_ref().map_or("", |p| p.name.as_str());
+                    let newer = t!(
+                        "github_box_newer_test",
+                        name = release_title(name, &newer.tag),
+                        date = day(&newer.published)
+                    );
+                    // Once ticked, the line above names the test version already.
+                    let note = (!self.use_tests)
+                        .then(|| lined(words(newer, appearance::TEXT_HELP, look.dim)));
+                    let line = reading(vec![
                         button(tick(look, self.use_tests))
                             .padding(0)
                             .style(move |_, s| style::bare(look, s))
-                            .on_press(Message::UseTests(!self.use_tests)),
-                        words(t!("github_box_use_tests"), appearance::TEXT, look.text),
-                    ]
-                    .spacing(9)
-                    .align_y(Center);
-                    body = body.push(column![note, line].spacing(8));
+                            .on_press(Message::UseTests(!self.use_tests))
+                            .into(),
+                        words(t!("github_box_use_tests"), appearance::TEXT, look.text).into(),
+                    ]);
+                    let line = at_start(line.spacing(9).align_y(Center));
+                    body = body.push(Column::new().push(note).push(line).spacing(8));
                 }
                 let mut list = Column::new();
                 for (i, file) in self.files().iter().enumerate() {
@@ -373,11 +367,11 @@ impl LinkBox {
                         list = list.push(super::parts::line(look));
                     }
                     let on = i == self.chosen;
-                    let entry = row![
-                        radio(look, on),
-                        words(file.name.clone(), appearance::TEXT, look.text).width(Fill),
-                        words(mb(file.file.size), appearance::TEXT_HELP, look.dim),
-                    ]
+                    let entry = reading(vec![
+                        radio(look, on).into(),
+                        lined(words(file.name.clone(), appearance::TEXT, look.text)).into(),
+                        words(mb(file.file.size), appearance::TEXT_HELP, look.dim).into(),
+                    ])
                     .spacing(10)
                     .align_y(Center);
                     list = list.push(
@@ -391,15 +385,13 @@ impl LinkBox {
                 let list = container(list)
                     .padding(1)
                     .style(move |_| style::group(look));
+                let which_help =
+                    words(t!("github_box_which_help"), appearance::TEXT_HELP, look.dim);
                 body = body.push(labelled(
-                    look,
                     t!("github_box_which"),
-                    column![
-                        list,
-                        words(t!("github_box_which_help"), appearance::TEXT_HELP, look.dim)
-                    ]
-                    .push(self.refusal.clone().map(|r| help(r, look.red)))
-                    .spacing(6),
+                    column![list, lined(which_help)]
+                        .push(refused(self.refusal.clone()))
+                        .spacing(6),
                 ));
                 (t!("github_box_next").to_string(), Some(Message::Next))
             }
@@ -409,20 +401,19 @@ impl LinkBox {
                 top = top.push(said(release.unwrap_or_default()));
                 let name = self.files().get(self.chosen).map(|f| f.name.clone());
                 let going = column![
-                    row![
-                        words(name.unwrap_or_default(), appearance::TEXT, look.text)
+                    reading(vec![
+                        lined(words(name.unwrap_or_default(), appearance::TEXT, look.text))
                             .font(INTER_MEDIUM)
-                            .width(Fill),
+                            .into(),
                         words(
                             t!("github_box_of", done = mb(*done), total = mb(*total)),
                             appearance::TEXT_HELP,
                             look.dim
-                        ),
-                    ]
+                        )
+                        .into(),
+                    ])
                     .align_y(Center),
-                    progress_bar(0.0..=1.0, *done as f32 / (*total).max(1) as f32)
-                        .girth(6.0)
-                        .style(move |_| style::bar(look, 6.0)),
+                    parts::progress(look, *done as f32 / (*total).max(1) as f32),
                 ]
                 .spacing(8);
                 body = body.push(going);
@@ -703,6 +694,30 @@ mod tests {
                 "Provenance-tvOS.ipa"
             ]
         );
+    }
+
+    #[test]
+    fn use_tests_can_be_unticked() {
+        let (mut b, _) = opened(false, provenance());
+        b.update(Message::UseTests(true), PLENTY);
+        assert_eq!(b.newer_test().map(|r| r.tag.as_str()), Some("alpha"));
+        b.update(Message::UseTests(false), PLENTY);
+        assert_eq!(b.offered().unwrap().release.tag, "3.3.0");
+    }
+
+    #[test]
+    fn no_tick_with_test_versions_only() {
+        let nightly = release(
+            "nightly",
+            true,
+            vec![
+                asset("A.ipa", 30_000_000, true),
+                asset("B.ipa", 30_000_000, true),
+            ],
+        );
+        let (b, _) = opened(false, read(vec![nightly]));
+        assert!(b.tests_only());
+        assert!(b.newer_test().is_none());
     }
 
     #[test]

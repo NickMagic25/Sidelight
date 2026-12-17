@@ -2,11 +2,11 @@
 //! its download and install, or why it stopped.
 use iced::Alignment::Center;
 use iced::Length::Fill;
-use iced::widget::{Column, button, column, container, hover, progress_bar, row, text};
+use iced::widget::{Column, Space, button, column, container, hover, row, text};
 use iced::{Element, Padding};
 use rust_i18n::t;
 
-use super::parts;
+use super::parts::{self, INDENT, reading};
 use crate::appearance::{
     self, INTER, INTER_SEMIBOLD, Look, Symbol, balance, chinese_or_japanese, fit, style, symbol,
 };
@@ -14,7 +14,6 @@ use crate::appearance::{
 /// The box's width, and the room its words have beside the title's mark.
 const WIDTH: f32 = 400.0;
 const PAD: f32 = 18.0;
-const INDENT: f32 = 25.0;
 pub(crate) const WORDS_W: f32 = WIDTH - 2.0 * PAD - INDENT;
 /// The offered box's title and words, so the working steps keep the box the same size.
 const BODY_H: f32 = 69.0;
@@ -149,11 +148,7 @@ impl UpdateBox {
                 .spacing(10)
                 .align_x(Center);
                 if let Some(done) = bar {
-                    going = going.push(
-                        progress_bar(0.0..=1.0, done)
-                            .girth(6.0)
-                            .style(move |_| style::bar(look, 6.0)),
-                    );
+                    going = going.push(parts::progress(look, done));
                 }
                 let going = going.push(text(below).size(12.5).color(look.dim));
                 (
@@ -172,13 +167,11 @@ impl UpdateBox {
                 )
             }
         };
-        // A summary's words take the room the working steps are given, so the box keeps its size.
-        let top = match self.stage {
-            Stage::Offered if !self.summary.is_empty() => {
-                container(top).height(self.body_height()).into()
-            }
-            _ => top,
-        };
+        // Never shorter than the offered words, so the box keeps its size from offer to install, or why it stopped.
+        let top = row![
+            container(top).width(Fill),
+            Space::new().height(self.body_height())
+        ];
         let dialog = container(column![top, answers].spacing(16).width(Fill))
             .width(WIDTH)
             .padding(Padding::new(PAD).bottom(16.0))
@@ -241,9 +234,12 @@ fn points<'a>(look: Look, summary: &[String]) -> Column<'a, Message> {
             .line_height(1.45)
             .color(look.dim)
     };
-    let points = summary
-        .iter()
-        .map(|point| row![container(line("•".into())).width(DOT), line(point.clone())].into());
+    let points = summary.iter().map(|point| {
+        let dot = container(line("•".into()))
+            .width(DOT)
+            .align_x(parts::start());
+        reading(vec![dot.into(), parts::lined(line(point.clone())).into()]).into()
+    });
     Column::with_children(points).spacing(4)
 }
 
@@ -254,13 +250,8 @@ fn headed<'a>(
     words: Column<'a, Message>,
 ) -> Element<'a, Message> {
     column![
-        row![
-            symbol(mark, 16.0, tint),
-            text(title).size(14).font(INTER_SEMIBOLD),
-        ]
-        .spacing(9)
-        .align_y(Center),
-        container(words).padding(Padding::ZERO.top(8).left(INDENT)),
+        parts::box_title(mark, tint, title),
+        container(words).padding(parts::indent(8.0, 0.0)),
     ]
     .into()
 }
@@ -271,33 +262,26 @@ fn said<'a>(look: Look, words: String) -> Element<'a, Message> {
         .lines()
         .map(|line| balance(line, WORDS_W, appearance::TEXT, INTER))
         .collect();
-    text(lines.join("\n"))
-        .size(appearance::TEXT)
-        .line_height(1.45)
-        .color(look.dim)
-        .into()
+    parts::box_words(look, lines.join("\n")).into()
 }
 
 /// The release's page on GitHub ("What's New", or "Release Notes" under a summary), dim, and the text colour under
 /// the pointer.
 fn notes_link(look: Look, label: String) -> Element<'static, Message> {
     let drawn = move |colour| {
-        button(
-            row![
-                symbol(Symbol::Link, 13.0, colour),
-                text(label.clone()).size(12)
-            ]
-            .spacing(6)
-            .align_y(Center),
-        )
-        .padding(0)
-        .style(move |_, status| button::Style {
-            text_color: colour,
-            ..style::bare(look, status)
-        })
-        .on_press(Message::WhatsNew)
+        let link = vec![
+            symbol(Symbol::Link, 13.0, colour).into(),
+            text(label.clone()).size(12).into(),
+        ];
+        button(reading(link).spacing(6).align_y(Center))
+            .padding(0)
+            .style(move |_, status| button::Style {
+                text_color: colour,
+                ..style::bare(look, status)
+            })
+            .on_press(Message::WhatsNew)
     };
-    hover(drawn(look.dim), drawn(look.text))
+    parts::at_start(hover(drawn(look.dim), drawn(look.text)))
 }
 
 /// Test builds: `SIDELIGHT_PREVIEW_UPDATE` = `offered`, `downloading`, `allow`, `installing` or `failed` shows the
@@ -315,9 +299,14 @@ pub(crate) fn preview() -> Option<UpdateBox> {
         "failed" => Stage::Failed(t!("update_failed_download").into()),
         _ => return None,
     };
-    // SIDELIGHT_PREVIEW_SUMMARY: example points, English or German.
+    // SIDELIGHT_PREVIEW_SUMMARY: example points, English, German or Arabic.
     let summary = match std::env::var_os("SIDELIGHT_PREVIEW_SUMMARY") {
         None => Vec::new(),
+        Some(_) if &*rust_i18n::locale() == "ar" => vec![
+            "ثبّت التطبيقات مباشرةً من iPhone أو iPad".into(),
+            "وقّع التطبيقات بشهادة المطوّر الخاصة بك".into(),
+            "يعمل Sidelight الآن على Linux".into(),
+        ],
         Some(_) if &*rust_i18n::locale() == "de" => vec![
             "Apps direkt vom iPhone oder iPad installieren".into(),
             "Apps mit deinem eigenen Entwicklerzertifikat signieren".into(),
@@ -348,9 +337,9 @@ mod tests {
             );
     }
 
-    /// Every language keeps the box one size from offer to install (titles, the question and each step's two lines
-    /// on one line each, every label inside its button) and says why it stopped in at most two lines a sentence:
-    /// measured in Inter, with 4 points spare for Windows' rendering.
+    /// Every language keeps the box one size from offer to install, or why it stopped (titles, the question and each
+    /// step's two lines on one line each, every label inside its button, why it stopped in two lines): measured in
+    /// Inter, with 4 points spare for Windows' rendering.
     #[test]
     fn every_translation_keeps_the_box_its_size() {
         use appearance::TEXT;
@@ -405,11 +394,12 @@ mod tests {
                     wrong.push(format!("{locale} {key}: {width:.0} > {room:.0}: {words}"));
                 }
             }
+            // Why it stopped, and the tray's and notice's words, fit in the offered words' two lines.
             for key in failures.into_iter().chain(["update_tray", "update_notice"]) {
                 let words = said(key);
-                let long = words
-                    .lines()
-                    .any(|line| balance(line, WORDS_W - SPARE, TEXT, INTER).lines().count() > 2);
+                let lines = |line| balance(line, WORDS_W - SPARE, TEXT, INTER).lines().count();
+                let long = words.lines().any(|line| lines(line) > 2)
+                    || failures.contains(&key) && words.lines().map(lines).sum::<usize>() > 2;
                 if long || words.contains(key) {
                     wrong.push(format!("{locale} {key}: {words}"));
                 }

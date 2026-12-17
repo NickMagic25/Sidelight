@@ -65,7 +65,7 @@ impl Sidelight {
                             "notice_refresh_failed",
                             app = name,
                             phone = phone_name,
-                            error = e
+                            error = super::plain_error::notice_error(&e)
                         )
                         .to_string(),
                     };

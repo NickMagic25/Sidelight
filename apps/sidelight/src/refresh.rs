@@ -17,6 +17,7 @@ use sidelight_utils::{Bundle, Device, Signer, SignerMode, SignerOptions};
 use crate::busy::Holder;
 use crate::defaults::get_data_path;
 use crate::remote::notice;
+use crate::screen::plain_error;
 
 /// The devices on the cable or the same Wi-Fi now, by UDID (kept up to date by the window's device listener).
 pub type ConnectedDevices = Arc<Mutex<HashMap<String, Device>>>;
@@ -271,7 +272,7 @@ impl Refresher {
             "notice_refresh_failed_again",
             app = app_name(app),
             phone = phone.name,
-            error = error.trim_end_matches('.'),
+            error = plain_error::notice_error(error).trim_end_matches('.'),
             time = time
         );
         self.notice(&app.path, &text);
@@ -541,6 +542,11 @@ impl Refresher {
             let signed_again = self.sign_again(app, device, &session, team, identity, max_send);
             signed_again.await.map_err(|e| match &refused {
                 Some(reason) if e != FULL_INSTALL => {
+                    // Each part in plain words before they're joined, so one lost connection can't hide the other.
+                    let (reason, e) = (
+                        plain_error::notice_error(reason),
+                        plain_error::notice_error(&e),
+                    );
                     t!("reason_signing_again_failed", reason = reason, error = e).to_string()
                 }
                 _ => e,

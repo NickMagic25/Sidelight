@@ -45,6 +45,14 @@ Newest first. Most entries link to the document that explains how the change wor
   brings back a minimised window.
 - The Auto Refresh menu in the menu bar and tray ended on a grey divider line with nothing after it. Dividers now
   sit only between devices.
+- When an update to Sidelight didn't finish, its box came up a little smaller, so the window jumped. The box now
+  keeps one size from the offer to the end, in every language.
+- In Arabic, the boxes that open over the window (an update, a question, Apple TV pairing, Add certificate and
+  Install from GitHub) now read from the right, as Show me how already did, and their download bars fill from the
+  right.
+- A cable pulled during an install showed "Install error: Idevice error: device socket io failed". A device that
+  stops answering partway now gets plain words, in every language, on the install screen, the phone page and in
+  refresh and update notices.
 
 ## [1.0.2]
 

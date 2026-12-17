@@ -20,6 +20,7 @@ use sidelight_utils::{PlistInfoTrait, SignerOptions};
 use crate::background::{Threads, run};
 use crate::install::SignWith;
 use crate::remote::{self, reach, setup};
+use crate::screen::plain_error;
 use server::{Progress, Shared};
 
 /// Serves the page while Settings' switch is on (off the window's thread: telling the helper takes up to 10 s).
@@ -210,7 +211,11 @@ fn install(
         tell_window(Heard::Ended);
         // The window words its failure itself; the phone and the notice get the same plain words.
         let words = match words.strip_prefix("Error: ") {
-            Some(raw) => crate::screen::plain_error::failure(raw, apple_id_signed).body,
+            // The phone is reached over Tailscale, so its own advice, not the cable's.
+            Some(raw) if plain_error::connection_lost(raw) => {
+                t!("phone_page_connection_lost").into()
+            }
+            Some(raw) => plain_error::failure(raw, apple_id_signed).body,
             None => words,
         };
         remote::notice(&match &result {

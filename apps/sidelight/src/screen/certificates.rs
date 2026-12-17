@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use iced::Alignment::Center;
-use iced::widget::{Column, Space, column, container, row, text};
+use iced::widget::{Column, Space, column, container, row};
 use iced::{Element, Fill, Task, padding};
 use rust_i18n::t;
 use sidelight_core::MobileProvision;
@@ -13,13 +13,11 @@ use sidelight_utils::own_certificate::{self, ImportRefusal, OwnCertificate};
 use zeroize::Zeroizing;
 
 use super::parts::{
-    choices, group, help, in_group, item_then_remove, labelled, line, setting_with, small,
-    text_field, words,
+    self, choices, group, help, in_group, item_then_remove, labelled, line, lined, reading,
+    setting_with, small, text_field, words,
 };
 use super::{Message as App, Sidelight};
-use crate::appearance::{
-    self, Align, INTER_SEMIBOLD, Look, MENU_GAP_NEAR, Symbol, popover, ringed, style, symbol,
-};
+use crate::appearance::{self, Align, Look, MENU_GAP_NEAR, Symbol, popover, ringed, style, symbol};
 use crate::background::{Threads, task};
 use crate::defaults::get_data_path;
 use crate::install::long_date;
@@ -122,26 +120,22 @@ impl AddBox {
             Some(cert) => cert.summary.name.clone(),
             None => t!("certificate_add").to_string(),
         };
-        let title = row![
-            symbol(Symbol::File, 16.0, look.accent),
-            text(name).size(14).font(INTER_SEMIBOLD),
-        ]
-        .spacing(9)
-        .align_y(Center);
+        let title = parts::box_title(Symbol::File, look.accent, name);
         let refusal = |field: Field| {
             self.refusal
                 .as_ref()
                 .filter(|(at, _)| *at == field)
-                .map(|(_, said)| help(said.clone(), look.red))
+                .map(|(_, said)| lined(help(said.clone(), look.red)))
         };
         let file = |shown: String, choose: Message, field: Field| {
-            let chosen = container(words(shown, appearance::TEXT, look.text))
+            let chosen = container(lined(words(shown, appearance::TEXT, look.text)))
                 .width(Fill)
                 .center_y(appearance::FIELD_H)
-                .padding(padding::left(11))
+                .padding(parts::from_start(11.0))
                 .style(move |_| style::group(look));
             let pick = small(look, t!("certificate_choose").into(), None, Some(choose));
-            column![row![chosen, pick].spacing(8).align_y(Center)]
+            let line = reading(vec![chosen.into(), pick]);
+            column![line.spacing(8).align_y(Center)]
                 .push(refusal(field))
                 .spacing(4)
         };
@@ -150,8 +144,8 @@ impl AddBox {
             1 => t!("certificate_one_profile").to_string(),
             count => t!("certificate_profiles_count", count = count).to_string(),
         };
+        let labelled = |name, control| labelled(look, name, control).align_x(parts::start());
         let profiles = labelled(
-            look,
             t!("certificate_field_profiles"),
             file(profiles, Message::ChooseProfiles, Field::Profiles),
         );
@@ -171,16 +165,12 @@ impl AddBox {
                 .spacing(4);
             fields = fields
                 .push(labelled(
-                    look,
                     t!("certificate_field_file"),
                     file(p12, Message::ChooseP12, Field::Certificate),
                 ))
-                .push(labelled(look, t!("certificate_field_password"), password));
-            let line = text(t!("certificate_box_text").to_string())
-                .size(appearance::TEXT)
-                .line_height(1.45)
-                .color(look.dim);
-            said = Some(container(line).padding(padding::top(8).left(25)));
+                .push(labelled(t!("certificate_field_password"), password));
+            let line = parts::box_words(look, t!("certificate_box_text").into());
+            said = Some(container(line).padding(parts::indent(8.0, 0.0)));
         }
         let add = self.ready().then_some(Message::Add);
         let dialog = container(

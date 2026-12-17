@@ -360,7 +360,7 @@ async fn install<W: World>(state: &mut State, world: &W, app: &FollowedApp, now_
                 "notice_update_failed",
                 app = app.name,
                 device = app.device_name,
-                reason = e,
+                reason = crate::screen::plain_error::notice_error(&e).trim_end_matches('.'),
                 time =
                     crate::refresh::time_left(chrono::Duration::from_std(next).unwrap_or_default())
             ));
