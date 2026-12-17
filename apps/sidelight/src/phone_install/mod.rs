@@ -342,7 +342,7 @@ fn phone_entry(
 /// How the phone is reached.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Route {
+pub(crate) enum Route {
     /// By cable or on the computer's own network.
     Local,
     Direct,
@@ -351,7 +351,7 @@ pub(super) enum Route {
 
 /// Finds the phone: connected here if it is, else through Tailscale (the link saved, as a refresh does), holding it
 /// meanwhile against a refresh reaching it too. The error is the words to show.
-async fn find(
+pub(crate) async fn find(
     phone: &sidelight_store::RefreshDevice,
 ) -> Result<(sidelight_utils::Device, Route, Option<remote::Reaching>), String> {
     // Test builds: `SIDELIGHT_PHONE_ROUTE=tailscale` goes through Tailscale even when the phone is here.
@@ -499,8 +499,8 @@ async fn install_to(
         &steps,
     )
     .await;
-    if let Ok(notes) = &installed {
-        for note in notes {
+    if let Ok(installed) = &installed {
+        for note in &installed.notes {
             let _ = steps.send((note.clone(), crate::screen::progress::NOTE));
         }
     }

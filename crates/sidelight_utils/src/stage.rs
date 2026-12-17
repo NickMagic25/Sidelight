@@ -63,7 +63,11 @@ impl Drop for Stage {
 
 /// The bytes free on the disk holding the temp folder, where work folders go; `None` if it can't be read.
 pub fn free_space() -> Option<u64> {
-    let dir = env::temp_dir();
+    free_space_at(&env::temp_dir())
+}
+
+/// The bytes free on the disk holding `dir` (which must exist); `None` if it can't be read.
+pub fn free_space_at(dir: &std::path::Path) -> Option<u64> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;

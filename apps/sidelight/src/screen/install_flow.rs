@@ -200,12 +200,24 @@ impl Sidelight {
             return Task::none();
         };
         let options = page.install_options();
+        let following = page.following();
         let (name, icon) = page.face();
         let device = self.selected_device.clone();
         let mut store = self.store.clone();
         let sign_with = self.store.as_ref().and_then(|store| {
             crate::sign_with::sign_with(store, &self.certificates, device.as_ref())
         });
+        let signer = match &sign_with {
+            Some(crate::install::SignWith::AppleId(account)) => {
+                sidelight_store::Signer::AppleId(account.email().clone())
+            }
+            Some(crate::install::SignWith::Certificate(own)) => {
+                sidelight_store::Signer::Certificate(crate::app_updates::hex_of(
+                    &own.summary.serial,
+                ))
+            }
+            None => Default::default(),
+        };
         // The Apple ID only when it signs: Apple's block on an Apple ID can't come from your own certificate.
         let account = match &sign_with {
             Some(crate::install::SignWith::AppleId(account)) => Some(account.clone()),
@@ -257,9 +269,21 @@ impl Sidelight {
                     installed.as_ref().map(|_| ()),
                 );
             }
+            // Updates from GitHub start, carry on or stop with an install to a device, This Mac too (the row).
+            let installed_on = device
+                .as_ref()
+                .filter(|_| options.install_mode == SignerInstallMode::Install);
+            if let (Ok(done), Some(device), Some(following)) = (&installed, installed_on, following)
+            {
+                use crate::app_updates::{folder, follow, list_path};
+                let install = follow::Install::new(device, &app_file, &options, done, signer);
+                if let Err(e) = follow::apply(following, &install, &list_path(), &folder()) {
+                    log::warn!("Couldn't note the app's updates from GitHub: {e}");
+                }
+            }
             let last = match installed {
-                Ok(notes) => {
-                    for note in notes {
+                Ok(installed) => {
+                    for note in installed.notes {
                         let _ = steps.send((note, progress::NOTE));
                     }
                     (t!("progress_complete").to_string(), 100)

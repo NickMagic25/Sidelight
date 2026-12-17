@@ -2,6 +2,7 @@
 
 rust_i18n::i18n!("../../locales", fallback = "en");
 
+mod app_updates;
 mod appearance;
 mod awake;
 mod background;
@@ -94,6 +95,7 @@ fn main() -> iced::Result {
     for device in store.iter().flat_map(|s| s.refreshes().values()) {
         sidelight_utils::log_mask::hide(&device.name);
     }
+    app_updates::hide_device_names(&app_updates::list_path());
     let (remote_on, phone_on) = store
         .map(|s| (s.remote_refresh(), s.phone_install()))
         .unwrap_or_default();
@@ -110,6 +112,7 @@ fn main() -> iced::Result {
 
     let (_refresher, connected) = refresh::start();
     screen::share_connected(connected);
+    let _updater = app_updates::start();
 
     #[cfg(target_os = "linux")]
     choose_renderer();

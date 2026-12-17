@@ -1,5 +1,5 @@
 //! One guard for the whole app: one install or refresh at a time on each device, and one install at a time in all.
-//! Held by Auto Refresh's passes, Refresh Now, installs from the computer and installs from the phone.
+//! Held by Auto Refresh's passes, Refresh Now, installs from the computer and the phone, and apps updating from GitHub.
 
 use rust_i18n::t;
 use std::sync::{Mutex, PoisonError};
@@ -11,11 +11,16 @@ pub(crate) enum Holder {
     RefreshNow,
     ComputerInstall,
     PhoneInstall,
+    /// An app updated from its GitHub page.
+    AppUpdate,
 }
 
 impl Holder {
     fn installs(self) -> bool {
-        matches!(self, Holder::ComputerInstall | Holder::PhoneInstall)
+        matches!(
+            self,
+            Holder::ComputerInstall | Holder::PhoneInstall | Holder::AppUpdate
+        )
     }
 }
 
@@ -77,6 +82,7 @@ pub(crate) fn refused(holder: Holder) -> String {
         Holder::Pass | Holder::RefreshNow => t!("busy_refreshing").to_string(),
         Holder::ComputerInstall => t!("busy_computer_installing").to_string(),
         Holder::PhoneInstall => t!("busy_phone_installing").to_string(),
+        Holder::AppUpdate => t!("busy_updating_app").to_string(),
     }
 }
 
@@ -137,5 +143,16 @@ mod tests {
         });
         assert_eq!(holder("t4-phone"), None);
         assert!(hold("t4-phone", Holder::Pass).is_ok());
+    }
+
+    #[test]
+    fn app_update_waits_for_a_computer_install() {
+        let computer = hold("t5-phone", Holder::ComputerInstall).unwrap();
+        // Another device, but one install at a time in all.
+        assert!(hold("t5-pad", Holder::AppUpdate).unwrap_err().installs());
+        drop(computer);
+        let _update = hold("t5-pad", Holder::AppUpdate).unwrap();
+        assert_eq!(blocked("t5-pad", Holder::Pass), Some(Holder::AppUpdate));
+        assert_eq!(refused(Holder::AppUpdate), t!("busy_updating_app"));
     }
 }

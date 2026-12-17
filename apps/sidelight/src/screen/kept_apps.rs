@@ -107,9 +107,10 @@ impl Sidelight {
     pub(super) fn update_tray(&mut self) {
         let store = saved_settings();
         let update = self.update_found.is_some();
+        let apps = sidelight_store::AppUpdates::load(&crate::app_updates::list_path());
         match (&mut self.tray, store.show_icon()) {
-            (Some(tray), true) => tray.update(&store, update),
-            (None, true) => self.tray = Some(Tray::new(&store, update)),
+            (Some(tray), true) => tray.update(&store, &apps, update),
+            (None, true) => self.tray = Some(Tray::new(&store, &apps, update)),
             #[cfg(target_os = "linux")]
             (Some(tray), false) => tray.hide(),
             (_, false) => self.tray = None,

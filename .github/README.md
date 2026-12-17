@@ -234,7 +234,7 @@ Here's what's on the way in the next release. None of it is in 1.0.2 yet.
 
 - **Linux.** Sidelight on Linux, with everything the Mac and Windows versions have.
 - **Updates from GitHub.** Paste an app's GitHub page into Sidelight once and it installs the newest version, then keeps
-  it up to date on your device by itself, wirelessly, with your data kept.
+  it up to date on your device by itself, with your data kept. iPhones and iPads update while they're plugged in.
 - **Install from your phone.** Found an app while you're out? Send it from Safari on your phone and your computer at
   home signs it and installs it, onto that phone or another one of yours. It uses the same Tailscale set-up as Refresh
   from anywhere, and only your own devices can open the page.
@@ -338,9 +338,10 @@ week. Those limits are Apple's, not Sidelight's. A paid developer account signs 
 Sidelight talks to Apple, the anisette server it signs in through, and your own devices. If you switch them on, it also
 talks to your own Tailscale account (Refresh from anywhere) and, on a Mac, Reminders. On Windows it only reaches Apple's
 download servers when you hit Set up. When it starts, and once a day after that, it asks GitHub if there's a newer
-version, without sending anything about you or your devices (Settings, **Check for Updates**, turns this off). No usage
-tracking, no crash reporting, and Sidelight's own log leaves out emails, your home folder, certificate names and phone
-names. → [What Sidelight contacts](../docs/apple-changes.md#what-sidelight-contacts)
+version, without sending anything about you or your devices (Settings, **Check for Updates**, turns this off). For
+apps you install from a GitHub page, it reads that page's releases from GitHub every few hours, again with nothing
+about you or your devices. No usage tracking, no crash reporting, and Sidelight's own log leaves out emails, your home
+folder, certificate names and phone names. → [What Sidelight contacts](../docs/apple-changes.md#what-sidelight-contacts)
 
 ## More
 

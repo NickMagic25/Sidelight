@@ -1,13 +1,15 @@
 //! The icon in the menu bar (Mac) or the notification area (Windows, Linux), and its menu: Open, Update Available,
 //! each app kept for Auto Refresh with when it runs out (Refresh Now, Forget), and Quit.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rust_i18n::t;
-use sidelight_store::{AccountStore, RefreshApp};
+use sidelight_store::{AccountStore, AppUpdates, FollowedApp, RefreshApp};
 use tray_icon::menu::{
     IsMenuItem, Menu, MenuId, MenuItem, MenuItemKind, PredefinedMenuItem, Result, Submenu,
 };
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+use crate::app_updates::{Line, Why};
 
 #[cfg(target_os = "windows")]
 const PICTURE: &[u8] = include_bytes!("tray_colored.png");
@@ -22,6 +24,9 @@ pub enum TrayAction {
     Quit,
     RefreshApp { udid: String, app_path: String },
     ForgetApp { udid: String, app_path: String },
+    CheckNow { id: String },
+    OpenPage { page: String },
+    StopUpdating { id: String },
 }
 
 pub(crate) struct Tray {
@@ -32,10 +37,10 @@ pub(crate) struct Tray {
 }
 
 impl Tray {
-    pub(crate) fn new(store: &AccountStore, update: bool) -> Self {
+    pub(crate) fn new(store: &AccountStore, apps: &AppUpdates, update: bool) -> Self {
         let menu = Menu::new();
         let mut lines = Lines::default();
-        let actions = lines.fill(&menu, store, update);
+        let actions = lines.fill(&menu, store, apps, update);
         let (pixels, width, height) = crate::defaults::png_pixels(PICTURE);
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu.clone()))
@@ -59,13 +64,13 @@ impl Tray {
 
     /// The menu brought up to date from the saved apps (one added or forgotten, or the time left changed), in place.
     /// On Linux made anew: GTK can't change a submenu's words there.
-    pub(crate) fn update(&mut self, store: &AccountStore, update: bool) {
+    pub(crate) fn update(&mut self, store: &AccountStore, apps: &AppUpdates, update: bool) {
         #[cfg(target_os = "linux")]
         {
             let _ = self._icon.set_visible(true); // shown again if hidden (`hide`)
             (self.menu, self.lines) = (Menu::new(), Lines::default());
         }
-        self.actions = self.lines.fill(&self.menu, store, update);
+        self.actions = self.lines.fill(&self.menu, store, apps, update);
         #[cfg(target_os = "linux")]
         self._icon.set_menu(Some(Box::new(self.menu.clone())));
     }
@@ -96,12 +101,14 @@ impl Lines {
         &mut self,
         menu: &Menu,
         store: &AccountStore,
+        apps: &AppUpdates,
         update: bool,
     ) -> HashMap<MenuId, TrayAction> {
         let mut making = Making {
             last: &mut self.0,
             lines: HashMap::new(),
             actions: HashMap::new(),
+            renamed: HashSet::new(),
         };
         let mut top = vec![making.item("open", &t!("tray_open"), TrayAction::Show)];
         if update {
@@ -124,6 +131,9 @@ impl Lines {
                 let mut name = phone.name.clone();
                 if crate::busy::holder(udid) == Some(crate::busy::Holder::PhoneInstall) {
                     name = format!("{name} · {}", t!("tray_installing_from_phone"));
+                }
+                if !under.is_empty() {
+                    under.push(making.separator(&format!("separator-{udid}")));
                 }
                 let heading = making.line(&format!("header-{udid}"), &name, |id, name| {
                     MenuItemKind::MenuItem(MenuItem::with_id(id, name, false, None))
@@ -154,18 +164,72 @@ impl Lines {
                         &t!("tray_forget"),
                         forget,
                     );
-                    put(entry.as_submenu_unchecked(), &[refresh, forget]);
+                    put(
+                        entry.as_submenu_unchecked(),
+                        &[refresh, forget],
+                        &making.renamed,
+                    );
                     under.push(entry);
                 }
-                under.push(making.separator(&format!("separator-{udid}")));
             }
-            put(auto_refresh.as_submenu_unchecked(), &under);
+            put(auto_refresh.as_submenu_unchecked(), &under, &making.renamed);
             top.extend([auto_refresh, making.separator("separator-end")]);
+        }
+
+        // The followed apps, by device in the order they were followed.
+        if !apps.apps.is_empty() {
+            let updates = making.submenu("app-updates", &t!("tray_app_updates"));
+            let mut devices: Vec<&str> = Vec::new();
+            for app in &apps.apps {
+                if !devices.contains(&app.udid.as_str()) {
+                    devices.push(&app.udid);
+                }
+            }
+            let mut under = Vec::new();
+            for udid in devices {
+                let on_device: Vec<&FollowedApp> =
+                    apps.apps.iter().filter(|a| a.udid == udid).collect();
+                if !under.is_empty() {
+                    under.push(making.separator(&format!("updates-separator-{udid}")));
+                }
+                let heading = making.line(
+                    &format!("updates-header-{udid}"),
+                    &on_device[0].device_name,
+                    |id, name| MenuItemKind::MenuItem(MenuItem::with_id(id, name, false, None)),
+                );
+                under.push(heading);
+                for app in on_device {
+                    let id = &app.id;
+                    let line = update_line(app, &crate::app_updates::line(app));
+                    let entry = making.submenu(&format!("update {id}"), &line);
+                    let check = TrayAction::CheckNow { id: id.clone() };
+                    let check =
+                        making.item(&format!("check-now {id}"), &t!("tray_check_now"), check);
+                    let page = TrayAction::OpenPage {
+                        page: app.page.clone(),
+                    };
+                    let page = making.item(&format!("open-page {id}"), &t!("tray_open_page"), page);
+                    let stop = TrayAction::StopUpdating { id: id.clone() };
+                    let stop = making.item(
+                        &format!("stop-updating {id}"),
+                        &t!("tray_stop_updating"),
+                        stop,
+                    );
+                    put(
+                        entry.as_submenu_unchecked(),
+                        &[check, page, stop],
+                        &making.renamed,
+                    );
+                    under.push(entry);
+                }
+            }
+            put(updates.as_submenu_unchecked(), &under, &making.renamed);
+            top.extend([updates, making.separator("updates-separator-end")]);
         }
 
         let quit = t!("tray_quit", app = crate::APP_NAME);
         top.push(making.item("quit", &quit, TrayAction::Quit));
-        put(menu, &top);
+        put(menu, &top, &making.renamed);
         let Making { lines, actions, .. } = making;
         self.0 = lines; // the lines no longer in the menu go
         actions
@@ -177,6 +241,8 @@ struct Making<'a> {
     last: &'a mut HashMap<MenuId, MenuItemKind>,
     lines: HashMap<MenuId, MenuItemKind>,
     actions: HashMap<MenuId, TrayAction>,
+    /// The lines whose words changed, for `put`.
+    renamed: HashSet<MenuId>,
 }
 
 impl Making<'_> {
@@ -190,10 +256,23 @@ impl Making<'_> {
         let id = MenuId::new(id);
         let line = match self.last.remove(&id) {
             Some(line) => {
-                match &line {
-                    MenuItemKind::MenuItem(l) if l.text() != text => l.set_text(text),
-                    MenuItemKind::Submenu(l) if l.text() != text => l.set_text(text),
-                    _ => {}
+                let renamed = match &line {
+                    MenuItemKind::MenuItem(l) => {
+                        l.text() != text && {
+                            l.set_text(text);
+                            true
+                        }
+                    }
+                    MenuItemKind::Submenu(l) => {
+                        l.text() != text && {
+                            l.set_text(text);
+                            true
+                        }
+                    }
+                    _ => false,
+                };
+                if renamed {
+                    self.renamed.insert(id.clone());
                 }
                 line
             }
@@ -225,13 +304,16 @@ impl Making<'_> {
 }
 
 /// Puts `lines` in `into`, unless it holds just these already, in this order: then it's left as it is, so a menu on
-/// screen keeps its lines and only their words change.
-fn put(into: &impl Holder, lines: &[MenuItemKind]) {
-    if into
-        .items()
-        .iter()
-        .map(|l| l.id())
-        .eq(lines.iter().map(|l| l.id()))
+/// screen keeps its lines and only their words change. Windows keeps a menu as wide as the longest words it has
+/// shown, so there a line renamed is put in again, with its number, to fit the words it has now.
+fn put(into: &impl Holder, lines: &[MenuItemKind], renamed: &HashSet<MenuId>) {
+    let refit = cfg!(windows) && lines.iter().any(|l| renamed.contains(l.id()));
+    if !refit
+        && into
+            .items()
+            .iter()
+            .map(|l| l.id())
+            .eq(lines.iter().map(|l| l.id()))
     {
         return;
     }
@@ -298,6 +380,52 @@ fn app_line(udid: &str, app: &RefreshApp) -> String {
         String::new()
     };
     format!("{}: {state}{away}", crate::refresh::app_name(app))
+}
+
+/// "LiveContainer: 3.9.0 next time iPhone is charging": a followed app's line, with a test build's release and day.
+fn update_line(app: &FollowedApp, line: &Line) -> String {
+    let (name, device) = (&app.name, &app.device_name);
+    let shown = |version: &str, tag: &str, date: &str| {
+        let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok();
+        match day
+            .and_then(|d| d.and_hms_opt(12, 0, 0))
+            .filter(|_| app.use_tests)
+        {
+            Some(at) => t!(
+                "app_update_test_build",
+                version = version,
+                tag = tag,
+                date = crate::screen::remote::date(at.and_utc())
+            )
+            .to_string(),
+            None => version.to_string(),
+        }
+    };
+    match line {
+        Line::UpToDate => {
+            let version = shown(&app.installed.short, &app.last_tag, &app.last_date);
+            t!("app_update_up_to_date", app = name, version = version)
+        }
+        Line::Waiting { version, why } => {
+            let version = match &app.waiting {
+                Some(w) => shown(version, &w.tag, &w.date),
+                None => version.clone(),
+            };
+            let key = match why {
+                Why::Reach => "app_update_next_reach",
+                Why::Charging => "app_update_next_charging",
+                Why::ChargeUnknown => "app_update_charge_unknown",
+                Why::Room => "app_update_room",
+                Why::OtherTeam => "app_update_other_team",
+                Why::SignIn => "app_update_sign_in",
+                Why::ByHand => "app_update_by_hand",
+            };
+            t!(key, app = name, version = version, device = device)
+        }
+        Line::CouldntCheck => t!("app_update_couldnt_check", app = name),
+        Line::NoApp => t!("app_update_no_app", app = name),
+    }
+    .to_string()
 }
 
 #[cfg(all(test, target_os = "windows"))]
@@ -372,24 +500,24 @@ mod tests {
                 .as_submenu_unchecked()
                 .text()
         };
-        lines.fill(&menu, &kept(2), false);
+        lines.fill(&menu, &kept(2), &AppUpdates::default(), false);
         let (before, soon, every) = (
             numbers(menu.hpopupmenu() as _),
             app(&menu),
             ids(menu.items()),
         );
         assert_eq!(before.len(), 5); // Open, the phone's heading, Refresh Now, Forget, Quit
-        lines.fill(&menu, &kept(20), false);
+        lines.fill(&menu, &kept(20), &AppUpdates::default(), false);
         assert_eq!(numbers(menu.hpopupmenu() as _), before);
         assert_eq!(ids(menu.items()), every);
         assert_ne!(app(&menu), soon);
-        lines.fill(&menu, &kept(20), true);
+        lines.fill(&menu, &kept(20), &AppUpdates::default(), true);
         let offered = numbers(menu.hpopupmenu() as _);
         assert_eq!(
             (offered.len(), offered[0], &offered[2..]),
             (6, before[0], &before[1..])
         );
-        let actions = lines.fill(&menu, &kept(0), true);
+        let actions = lines.fill(&menu, &kept(0), &AppUpdates::default(), true);
         assert_eq!(
             numbers(menu.hpopupmenu() as _),
             [before[0], offered[1], before[4]]
@@ -397,12 +525,73 @@ mod tests {
         assert_eq!(actions.len(), 3);
     }
 
+    /// A followed app's lines, made again, are the same lines (Open, the device's heading, Check Now, Open GitHub
+    /// Page, Stop Updating, Quit), so a choice among them is heard as Auto Refresh's are.
+    #[test]
+    fn followed_apps_keep_their_lines_when_the_menu_is_made_again() {
+        let (menu, mut lines) = (Menu::new(), Lines::default());
+        let mut apps = AppUpdates::default();
+        apps.apps
+            .push(crate::app_updates::check::tests::followed("a", "U1"));
+        lines.fill(&menu, &kept(0), &apps, false);
+        let before = numbers(menu.hpopupmenu() as _);
+        assert_eq!(before.len(), 6);
+        let actions = lines.fill(&menu, &kept(0), &apps, false);
+        assert_eq!(numbers(menu.hpopupmenu() as _), before);
+        assert_eq!(actions.len(), 5);
+    }
+
+    /// An update line whose words get shorter (waiting, then up to date) is put in again to fit them, as the same
+    /// lines with the same numbers: Windows kept the menu as wide as the longer words.
+    #[test]
+    fn a_followed_app_s_shorter_words_keep_its_lines() {
+        let (menu, mut lines) = (Menu::new(), Lines::default());
+        let mut apps = AppUpdates::default();
+        let mut app = crate::app_updates::check::tests::followed("a", "U1");
+        app.waiting = Some(sidelight_store::Waiting::default());
+        apps.apps.push(app);
+        let line = |menu: &Menu| {
+            menu.items()[2].as_submenu_unchecked().items()[1]
+                .as_submenu_unchecked()
+                .text()
+        };
+        lines.fill(&menu, &kept(0), &apps, false);
+        let (before, long) = (numbers(menu.hpopupmenu() as _), line(&menu));
+        apps.apps[0].waiting = None;
+        lines.fill(&menu, &kept(0), &apps, false);
+        assert_eq!(numbers(menu.hpopupmenu() as _), before);
+        assert!(line(&menu).len() < long.len());
+    }
+
+    /// Dividers only between devices' groups, never closing a submenu.
+    #[test]
+    fn dividers_only_between_devices() {
+        let (menu, mut lines) = (Menu::new(), Lines::default());
+        let mut apps = AppUpdates::default();
+        let followed = crate::app_updates::check::tests::followed;
+        apps.apps.push(followed("a", "U1"));
+        // Open, a divider, Auto Refresh (2), a divider, App Updates (4).
+        let dividers = |menu: &Menu, at: usize| -> Vec<bool> {
+            let lines = menu.items()[at].as_submenu_unchecked().items();
+            lines
+                .iter()
+                .map(|l| matches!(l, MenuItemKind::Predefined(_)))
+                .collect()
+        };
+        lines.fill(&menu, &kept(2), &apps, false);
+        assert_eq!(dividers(&menu, 2), [false, false]);
+        assert_eq!(dividers(&menu, 4), [false, false]);
+        apps.apps.push(followed("b", "U2"));
+        lines.fill(&menu, &kept(2), &apps, false);
+        assert_eq!(dividers(&menu, 4), [false, false, true, false, false]);
+    }
+
     /// The choice as Windows gives it once the menu closes (WM_COMMAND with the line's number), from a menu made
     /// again since it opened: heard, and Quit. It used to be found nowhere and dropped.
     #[test]
     fn a_choice_from_a_menu_made_again_since_it_opened_is_heard() {
         let (menu, mut lines) = (Menu::new(), Lines::default());
-        lines.fill(&menu, &kept(2), false);
+        lines.fill(&menu, &kept(2), &AppUpdates::default(), false);
         let quit = *numbers(menu.hpopupmenu() as _).last().unwrap();
         let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
         let none = std::ptr::null_mut();
@@ -425,7 +614,7 @@ mod tests {
         assert!(!window.is_null());
         unsafe { menu.attach_menu_subclass_for_hwnd(window as _) };
         // With an Update line, so the lines are taken out and put back.
-        let actions = lines.fill(&menu, &kept(20), true);
+        let actions = lines.fill(&menu, &kept(20), &AppUpdates::default(), true);
         unsafe { SendMessageW(window, WM_COMMAND, quit as usize, 0) };
         let chosen = MenuEvent::receiver()
             .try_recv()
@@ -435,5 +624,96 @@ mod tests {
             menu.detach_menu_subclass_from_hwnd(window as _);
             DestroyWindow(window);
         }
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+    use crate::app_updates::check::tests::followed;
+    use crate::app_updates::{Line, Why};
+    use sidelight_store::{AppVersion, Waiting};
+
+    fn live_container() -> FollowedApp {
+        let mut app = followed("a", "U1");
+        (app.name, app.device_name) = ("LiveContainer".into(), "iPhone".into());
+        app.installed = AppVersion {
+            short: "3.8.0".into(),
+            build: "1".into(),
+        };
+        app.waiting = Some(Waiting {
+            version: AppVersion {
+                short: "3.9.0".into(),
+                build: "1".into(),
+            },
+            ..Default::default()
+        });
+        app
+    }
+
+    #[test]
+    fn menu_lines() {
+        let app = live_container();
+        let waiting = |why| Line::Waiting {
+            version: "3.9.0".into(),
+            why,
+        };
+        let cases = [
+            (Line::UpToDate, "LiveContainer: 3.8.0, up to date"),
+            (
+                waiting(Why::Reach),
+                "LiveContainer: 3.9.0 next time iPhone is in reach",
+            ),
+            (
+                waiting(Why::Charging),
+                "LiveContainer: 3.9.0 next time iPhone is charging",
+            ),
+            (
+                waiting(Why::ChargeUnknown),
+                "LiveContainer: 3.9.0 waiting, can't tell if iPhone is charging",
+            ),
+            (
+                waiting(Why::Room),
+                "LiveContainer: 3.9.0 waiting for room on this computer",
+            ),
+            (
+                waiting(Why::OtherTeam),
+                "LiveContainer: waiting, iPhone signs with another account",
+            ),
+            (
+                waiting(Why::SignIn),
+                "LiveContainer: 3.9.0 waiting, sign in again in Settings",
+            ),
+            (
+                waiting(Why::ByHand),
+                "LiveContainer: 3.9.0 to install from Sidelight's window",
+            ),
+            (Line::CouldntCheck, "LiveContainer: couldn't check"),
+            (Line::NoApp, "LiveContainer: no app in its newest releases"),
+        ];
+        for (line, words) in cases {
+            assert_eq!(update_line(&app, &line), words);
+        }
+    }
+
+    #[test]
+    fn test_builds_show_their_release() {
+        let mut app = live_container();
+        app.use_tests = true;
+        (app.last_tag, app.last_date) = ("nightly".into(), "2026-12-14".into());
+        assert_eq!(
+            update_line(&app, &Line::UpToDate),
+            "LiveContainer: 3.8.0, nightly of 14 December, up to date"
+        );
+        app.waiting.as_mut().unwrap().tag = "nightly".into();
+        app.waiting.as_mut().unwrap().date = "2026-12-16".into();
+        let line = Line::Waiting {
+            version: "3.9.0".into(),
+            why: Why::Charging,
+        };
+        assert_eq!(
+            update_line(&app, &line),
+            "LiveContainer: 3.9.0, nightly of 16 December next time iPhone is charging"
+        );
     }
 }

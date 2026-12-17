@@ -1,7 +1,7 @@
 //! The main page: the drop area for an app file, and the links under it.
 use std::path::PathBuf;
 
-use iced::widget::{button, column, container, hover, mouse_area, row, stack, text};
+use iced::widget::{Space, button, column, container, hover, mouse_area, row, stack, text};
 use iced::{Center, Element, Fill, Task, mouse, padding};
 use rust_i18n::t;
 use sidelight_utils::Package;
@@ -26,6 +26,8 @@ pub enum Message {
     Opened(Package),
     GitHub,
     Support,
+    /// Paste a GitHub link: the Install from GitHub box opens (screen/mod.rs).
+    PasteLink,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -82,12 +84,13 @@ impl GeneralScreen {
                 let _ = open::that(DONATE_URL);
                 Task::none()
             }
-            Message::Opened(_) => Task::none(),
+            Message::Opened(_) | Message::PasteLink => Task::none(),
         }
     }
 
     /// The drop area and, under it, the quiet links; the area lights up while a file is held over it.
-    pub fn view(&self, look: Look, scale: f32) -> Element<'_, Message> {
+    /// `paste` false: the Install from GitHub box is open, so its button keeps its room but isn't drawn.
+    pub fn view(&self, look: Look, scale: f32, paste: bool) -> Element<'_, Message> {
         let lit = self.lit;
         let filled = lit || self.pointed;
         let (title, help) = if lit {
@@ -113,6 +116,12 @@ impl GeneralScreen {
                 .size(12.5)
                 .color(look.dim)
                 .line_height(appearance::LINE),
+            container(if paste {
+                paste_link(look)
+            } else {
+                Space::new().height(appearance::SMALL_H).into()
+            })
+            .padding(padding::top(10)),
         ]
         .spacing(6)
         .align_x(Center);
@@ -153,4 +162,10 @@ impl GeneralScreen {
 
         column![area, foot].spacing(appearance::GAP).into()
     }
+}
+
+/// The quiet button under the drop area's words: Paste a GitHub link.
+fn paste_link(look: Look) -> Element<'static, Message> {
+    let label = t!("github_paste_link").to_string();
+    super::parts::small(look, label, Some(Symbol::Link), Some(Message::PasteLink))
 }

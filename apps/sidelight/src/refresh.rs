@@ -31,7 +31,7 @@ const RETRY_MAX: Duration = Duration::from_secs(6 * 60 * 60);
 const NOTICE_GAP: Duration = Duration::from_secs(12 * 60 * 60);
 /// Through Tailscale: the longest a renewal may take (new profiles only), and with a re-sign.
 const REMOTE_PROFILE_LIMIT: Duration = Duration::from_secs(5 * 60);
-const REMOTE_RESIGN_LIMIT: Duration = Duration::from_secs(30 * 60);
+pub(crate) const REMOTE_RESIGN_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// The error a refresh through Tailscale gives when the whole app would have to be sent and is
 /// too big for the connection: not a failure, it waits for the cable or the same Wi-Fi.
 const FULL_INSTALL: &str = "needs a full install";

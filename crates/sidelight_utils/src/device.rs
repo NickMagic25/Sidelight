@@ -210,6 +210,24 @@ impl Device {
             .map(crate::update::version))
     }
 
+    /// The copy of `bundle_id` on the device: its short version and build, if it's there.
+    pub async fn installed_short_and_build(
+        &self,
+        bundle_id: &str,
+    ) -> Result<Option<(String, String)>, Error> {
+        let info = match self.is_mac {
+            true => mac_installed_info(Path::new(MAC_APPS), bundle_id),
+            false => self.installed_info(bundle_id).await?,
+        };
+        Ok(info.map(|info| {
+            let get = |key| info.get(key).and_then(Value::as_string).unwrap_or_default();
+            (
+                get("CFBundleShortVersionString").into(),
+                get("CFBundleVersion").into(),
+            )
+        }))
+    }
+
     /// The team and keychain groups the copy of `bundle_id` on the device was signed with, if there is one.
     pub async fn installed_keychain(
         &self,
@@ -582,6 +600,19 @@ pub async fn get_device_for_id(device_id: &str) -> Result<Device, Error> {
     Ok(Device::new(found).await)
 }
 
+/// Where this Mac keeps the iPhone apps installed on it.
+const MAC_APPS: &str = "/Applications/iOS";
+
+/// The Info.plist of the app with `bundle_id` among those installed on this Mac in `root`, if there is one.
+fn mac_installed_info(root: &Path, bundle_id: &str) -> Option<Dictionary> {
+    std::fs::read_dir(root).ok()?.flatten().find_map(|entry| {
+        let info = plist::from_file::<_, Dictionary>(entry.path().join("WrappedBundle/Info.plist"))
+            .ok()?;
+        let id = info.get("CFBundleIdentifier").and_then(Value::as_string);
+        (id == Some(bundle_id)).then_some(info)
+    })
+}
+
 /// Installs an iPhone app on this Mac (Apple silicon) in `/Applications/iOS`, wrapped the way macOS runs
 /// them: `<name>/Wrapper/<name>`, with `<name>/WrappedBundle` a link to it.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -601,8 +632,8 @@ pub async fn install_app_mac(app_path: &PathBuf) -> Result<(), Error> {
     )
     .await?;
 
-    let installed = Path::new("/Applications/iOS").join(name);
-    fs::create_dir_all("/Applications/iOS").await?;
+    let installed = Path::new(MAC_APPS).join(name);
+    fs::create_dir_all(MAC_APPS).await?;
     fs::remove_dir_all(&installed).await.ok();
     let failed = |_| Error::BundleFailedToCopy(installed.to_string_lossy().into_owned());
     fs::rename(&wrapped, &installed).await.map_err(failed)?;
@@ -617,7 +648,34 @@ pub async fn install_app_mac(_app_path: &PathBuf) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::folders_above;
+    use super::{folders_above, mac_installed_info};
+
+    /// An iPhone app installed on this Mac is found by its bundle ID in `/Applications/iOS`, inside its wrapper.
+    #[test]
+    fn an_app_on_this_mac_is_found_by_its_bundle_id() {
+        let root = std::env::temp_dir().join(format!("sidelight-mac-apps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (name, id) in [
+            ("Other.app", "com.example.other"),
+            ("Tiny.app", "com.example.tiny"),
+        ] {
+            let inside = root.join(name).join("WrappedBundle");
+            std::fs::create_dir_all(&inside).unwrap();
+            let plist = format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{id}</string><key>CFBundleShortVersionString</key><string>1.2</string></dict></plist>"#
+            );
+            std::fs::write(inside.join("Info.plist"), plist).unwrap();
+        }
+        let found = mac_installed_info(&root, "com.example.tiny").unwrap();
+        assert_eq!(
+            found
+                .get("CFBundleShortVersionString")
+                .and_then(|v| v.as_string()),
+            Some("1.2")
+        );
+        assert!(mac_installed_info(&root, "com.example.gone").is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn folders_made_for_a_pairing_file() {

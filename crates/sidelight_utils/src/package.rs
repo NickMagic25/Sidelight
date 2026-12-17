@@ -113,6 +113,14 @@ impl Package {
         *settings = SignerOptions::new_for_app(app);
     }
 
+    /// Made for the Apple TV: Xcode's `DTPlatformName`, or 3 (Apple TV) in `UIDeviceFamily`.
+    pub fn for_apple_tv(&self) -> bool {
+        let family = self.info.get("UIDeviceFamily").and_then(Value::as_array);
+        let tv = |v: &Value| v.as_unsigned_integer() == Some(3);
+        self.platform() == sidelight_core::developer::Platform::Tvos
+            || family.is_some_and(|f| f.iter().any(tv))
+    }
+
     fn payload(&self) -> PathBuf {
         self.stage.path().join("Payload")
     }
@@ -131,9 +139,17 @@ pub fn app_info_plist(entries: &[String]) -> Option<&str> {
     })
 }
 
+/// The most an Info.plist or icon may unpack to: real ones are well under 1 MB.
+const ENTRY_LIMIT: u64 = 8 << 20;
+
 fn read_entry(zip: &mut ZipArchive<fs::File>, name: &str) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
-    zip.by_name(name)?.read_to_end(&mut bytes)?;
+    zip.by_name(name)?
+        .take(ENTRY_LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > ENTRY_LIMIT {
+        return Err(Error::PackageNotAsDescribed);
+    }
     Ok(bytes)
 }
 
@@ -371,6 +387,23 @@ mod tests {
     }
 
     /// An install tried again unpacks the same package a second time: the first try's links mustn't be in the way.
+    /// An Info.plist or icon that swells when unpacked is refused before it fills the memory.
+    #[test]
+    fn an_info_plist_too_big_to_be_real_is_refused() {
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>a.b</string><key>Pad</key><string>{}</string></dict></plist>"#,
+            "a".repeat(9 * MB)
+        );
+        let (stage, path) = zip_of(
+            &[("Payload/A.app/Info.plist", plist.as_bytes(), 0o644)],
+            &[],
+        );
+        assert!(matches!(
+            Package::from_stage(stage, path),
+            Err(Error::PackageNotAsDescribed)
+        ));
+    }
+
     #[test]
     fn an_app_with_links_unpacks_again_for_a_second_try() {
         let plist = br#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>a.b</string></dict></plist>"#;

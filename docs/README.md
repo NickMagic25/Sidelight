@@ -27,3 +27,4 @@ These features are finished but not in Sidelight 1.0.2 yet.
 |---|---|
 | [install-from-your-phone.md](install-from-your-phone.md) | Sending an app from Safari on your phone, and the computer installing it |
 | [own-certificate.md](own-certificate.md) | Installing with your own .p12 and profiles instead of an Apple ID |
+| [github-updates.md](github-updates.md) | Installing from an app's GitHub page, and keeping it up to date by itself |

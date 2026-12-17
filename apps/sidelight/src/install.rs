@@ -48,6 +48,15 @@ pub(crate) enum SignWith {
     Certificate(OwnCertificate),
 }
 
+/// What an install did: the finished page's notes, and the app as it went on: its bundle ID and the team that signed
+/// it (for an app that updates from GitHub).
+#[derive(Debug, Default)]
+pub(crate) struct Installed {
+    pub notes: Vec<String>,
+    pub bundle_id: Option<String>,
+    pub team: Option<String>,
+}
+
 /// Signs, installs or saves the app, sending each step to `steps` as its words and how far it has got. Gives the
 /// finished page's notes (add-ons left out, a step on the device before the app opens).
 pub(crate) async fn run_installation(
@@ -57,7 +66,7 @@ pub(crate) async fn run_installation(
     sign_with: Option<&SignWith>,
     mut store: Option<&mut AccountStore>,
     steps: &Sender<(String, i32)>,
-) -> Result<Vec<String>, String> {
+) -> Result<Installed, String> {
     let step = |key: &str, done: i32| {
         let _ = steps.send((t!(key).to_string(), done));
     };
@@ -85,17 +94,21 @@ pub(crate) async fn run_installation(
         Some(SignWith::Certificate(cert)) if options.mode == SignerMode::Pem => Some(cert),
         _ => None,
     };
-    let (mut notes, mut until) = (Vec::new(), None);
+    let (mut notes, mut until, mut team) = (Vec::new(), None, None);
     let (app, options) = match options.mode {
         SignerMode::Pem if let Some(cert) = certificate => {
             let (app, options, left, runs_out) =
                 sign_with_certificate(package, device, options, cert, steps).await?;
             (notes, until) = (left, Some(runs_out));
+            team = cert.summary.team.clone();
             (app, options)
         }
         SignerMode::Pem => {
             let account = account.ok_or_else(|| t!("error_sign_in_first").to_string())?;
-            sign_with_apple_id(package, device, options, account, steps).await?
+            let (app, options, used) =
+                sign_with_apple_id(package, device, options, account, steps).await?;
+            team = Some(used);
+            (app, options)
         }
         SignerMode::Adhoc => {
             step("progress_extracting", 50);
@@ -170,7 +183,11 @@ pub(crate) async fn run_installation(
     }
 
     step("progress_finished", 100);
-    Ok(notes)
+    Ok(Installed {
+        notes,
+        bundle_id: app.get_bundle_identifier(),
+        team,
+    })
 }
 
 /// Signs with your own certificate: Apple asked whether it's revoked (an answer within 5 s, else it goes ahead), the
@@ -323,7 +340,7 @@ async fn sign_with_apple_id(
     options: &SignerOptions,
     account: &GsaAccount,
     steps: &Sender<(String, i32)>,
-) -> Result<(Bundle, SignerOptions), String> {
+) -> Result<(Bundle, SignerOptions, String), String> {
     let step = |words: String, done: i32| {
         let _ = steps.send((words, done));
     };
@@ -374,7 +391,7 @@ async fn sign_with_apple_id(
         .await
         .map_err(|e| e.to_string())?;
     signer.sign_bundle(&app).await.map_err(|e| e.to_string())?;
-    Ok((app, signer.options))
+    Ok((app, signer.options, team.clone()))
 }
 
 /// Puts the signed app on the device: a phone or tablet gets only what changed since this computer last sent it

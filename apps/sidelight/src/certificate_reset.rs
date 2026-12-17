@@ -75,6 +75,10 @@ pub fn ask(title: &str, message: &str) -> bool {
 
 /// Asks for one of `choices` and waits; Cancel, or no answer, gives none.
 pub fn choose(title: &str, message: &str, choices: Vec<(String, String)>) -> Option<usize> {
+    if let Ok(met) = NOBODY.try_with(Arc::clone) {
+        met.store(true, Ordering::Relaxed);
+        return None;
+    }
     if let Ok(page) = PAGE.try_with(Arc::clone) {
         return page.ask(title, message, !choices.is_empty());
     }
@@ -86,6 +90,15 @@ pub fn choose(title: &str, message: &str, choices: Vec<(String, String)>) -> Opt
 tokio::task_local! {
     /// Set for the work of an install from the phone: its questions go to the page, never the window.
     static PAGE: Arc<OnPage>;
+    /// Set for an automatic update, which nobody may be watching: every question is no at once, and noted.
+    static NOBODY: Arc<AtomicBool>;
+}
+
+/// Runs `work` with every question answered no at once; says whether one was met.
+pub async fn unattended<F: Future>(work: F) -> (F::Output, bool) {
+    let met = Arc::new(AtomicBool::new(false));
+    let output = NOBODY.scope(met.clone(), work).await;
+    (output, met.load(Ordering::Relaxed))
 }
 
 /// A yes or no left unanswered on the page counts as no after this.
@@ -231,7 +244,7 @@ mod tests {
 
     use sidelight_core::developer::qh::certs::CertsResponse;
 
-    use super::{ConfirmationRequest, OnPage, ask, choose, questions};
+    use super::{ConfirmationRequest, OnPage, ask, choose, questions, unattended};
 
     /// Questions during a phone install go to its page: a yes or no waits for the page's answer and counts as no
     /// when none comes; a list is never asked anywhere; nothing reaches the window.
@@ -318,5 +331,22 @@ mod tests {
             assert!(rows.iter().all(|r| !r.1.contains("%{")), "{lang}: {rows:?}");
         }
         assert_eq!(super::rows(&certs, "en")[1].0, "No name");
+    }
+
+    /// An automatic update has nobody to ask: every question is no at once, nothing reaches the window, and the
+    /// update learns that one was met.
+    #[test]
+    fn unattended_questions_are_no_at_once() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let start = std::time::Instant::now();
+        let ((yes, picked), met) = rt.block_on(unattended(async {
+            let rows = vec![("Mac".to_string(), "Made today".to_string())];
+            (ask("Revoke?", "Words"), choose("Pick", "Words", rows))
+        }));
+        assert!(!yes && picked.is_none() && met);
+        assert!(start.elapsed() < std::time::Duration::from_millis(100));
+        let ((), met) = rt.block_on(unattended(async {}));
+        assert!(!met);
+        assert!(questions().waiting.lock().unwrap().try_recv().is_err());
     }
 }

@@ -2,7 +2,10 @@
 
 use std::{fmt, path::PathBuf};
 
-#[derive(Clone, Debug, Default)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SignerOptions {
     pub custom_name: Option<String>,
     pub custom_identifier: Option<String>,
@@ -36,7 +39,8 @@ impl SignerOptions {
 }
 
 /// Changes to the app's Info.plist and program, each off unless chosen.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SignerFeatures {
     pub support_minimum_os_version: bool,
     pub support_file_sharing: bool,
@@ -48,14 +52,15 @@ pub struct SignerFeatures {
     pub remove_url_schemes: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SignerEmbedding {
     /// One profile, the main app's, signs every part.
     pub single_profile: bool,
 }
 
 /// Whether the signed app goes onto a device or into a file.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SignerInstallMode {
     #[default]
     Install,
@@ -72,7 +77,7 @@ impl fmt::Display for SignerInstallMode {
 }
 
 /// How the app is signed: with the Apple ID's certificate, ad hoc, or left exactly as it came.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SignerMode {
     #[default]
     Pem,
@@ -111,7 +116,7 @@ impl SignerAppReal {
 }
 
 /// The apps that get special handling: a pairing file, a certificate inside, or one profile for all.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SignerApp {
     #[default]
     Default,
@@ -235,5 +240,31 @@ impl fmt::Display for SignerApp {
             Self::AutoCapture => f.write_str("Dev Auto Capture"),
             other => fmt::Debug::fmt(other, f),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_round_trip() {
+        let mut options = SignerOptions::new_for_app(SignerApp::LiveContainer);
+        options.custom_name = Some("Games".into());
+        options.custom_icon = Some(PathBuf::from("/x/icon.png"));
+        options.tweaks = Some(vec![PathBuf::from("/x/a.deb"), PathBuf::from("/x/b.dylib")]);
+        options.features.support_file_sharing = true;
+        options.mode = SignerMode::default();
+        let back: SignerOptions =
+            serde_json::from_str(&serde_json::to_string(&options).unwrap()).unwrap();
+        assert_eq!(back.custom_name.as_deref(), Some("Games"));
+        assert_eq!(back.custom_icon, options.custom_icon);
+        assert_eq!(back.tweaks, options.tweaks);
+        assert!(back.features.support_file_sharing);
+        assert_eq!(back.app, SignerApp::LiveContainer);
+        assert_eq!(back.install_mode, options.install_mode);
+        let empty: SignerOptions = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty.app, SignerApp::Default);
+        assert!(empty.custom_name.is_none() && !empty.refresh);
     }
 }

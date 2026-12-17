@@ -16,6 +16,10 @@ Newest first. Most entries link to the document that explains how the change wor
 - **Hide the menu bar or tray icon.** Switch off Show in Menu Bar in Settings (Show in System Tray on Windows and
   Linux) and the icon goes away, while Sidelight keeps refreshing your apps in the background. Open Sidelight again to
   see the window. While the icon's hidden, a Quit Sidelight button sits next to the switch.
+- **Updates from GitHub.** Paste an app's GitHub page and Sidelight installs its newest version, then keeps it up to
+  date on your device by itself, with your data kept. On an iPhone or iPad an update goes in while it's plugged in;
+  an App Updates menu shows each app and has Check Now. Every download is checked against GitHub's own checksum.
+  ([github-updates.md](docs/github-updates.md))
 
 ### Changed
 - **Signing in gets to the code a little sooner.** Sidelight now fetches the anisette data while you type your
@@ -36,6 +40,8 @@ Newest first. Most entries link to the document that explains how the change wor
 - On Windows, a left click on the tray icon opened the menu instead of the window. Now a left click opens Sidelight,
   and the menu comes up on a right click. Opening Sidelight again, from the menu or by starting it a second time, also
   brings back a minimised window.
+- The Auto Refresh menu in the menu bar and tray ended on a grey divider line with nothing after it. Dividers now
+  sit only between devices.
 
 ## [1.0.2]
 

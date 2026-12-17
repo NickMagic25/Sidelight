@@ -12,6 +12,9 @@ use rust_i18n::t;
 use sidelight_store::RefreshDevice;
 use sidelight_utils::own_certificate::Refusal;
 use sidelight_utils::{Package, PlistInfoTrait, SignerInstallMode, SignerMode, SignerOptions};
+
+use super::github_link::FollowSetup;
+use crate::app_updates::follow::Following;
 use tiny_skia::{FillRule, Mask, PathBuilder, Transform};
 
 use super::parts::{
@@ -57,6 +60,8 @@ pub enum Message {
     AddAppleId,
     /// The device's ID, for whoever makes the profile.
     CopyId,
+    /// Updates from GitHub switched on or off.
+    FollowGitHub(bool),
     Back,
     RequestInstallation,
 }
@@ -146,6 +151,20 @@ pub struct PackageScreen {
     refresh_touched: bool,
     /// The app is on the chosen device's Auto Refresh list: the device's name, if it's the last app there.
     last_on: Option<String>,
+    /// Updates from GitHub, for an app from a GitHub link or one followed on the chosen device.
+    pub github: Option<GitHubRow>,
+    /// The device the row was looked up for (`github_for`).
+    github_device: Option<Option<String>>,
+}
+
+/// The row Updates from GitHub: what it follows and whether it will.
+#[derive(Debug, Clone)]
+pub struct GitHubRow {
+    /// From the Install from GitHub box; `None` for an app followed already.
+    pub setup: Option<FollowSetup>,
+    /// Under the row's name: the page, and the file when it's known.
+    pub said: String,
+    pub on: bool,
 }
 
 impl PackageScreen {
@@ -165,6 +184,52 @@ impl PackageScreen {
             menu: None,
             refresh_touched: false,
             last_on: None,
+            github: None,
+            github_device: None,
+        }
+    }
+
+    /// The row for an app downloaded by the Install from GitHub box: on.
+    pub fn github_from(&mut self, setup: FollowSetup) {
+        let said = format!("{} · {}", setup.page.path(), setup.file_name);
+        self.github = Some(GitHubRow {
+            setup: Some(setup),
+            said,
+            on: true,
+        });
+    }
+
+    /// Whether the row needs looking up for the chosen device `udid`.
+    pub fn github_stale(&self, udid: Option<&str>) -> bool {
+        self.github_device.as_ref().map(Option::as_deref) != Some(udid)
+    }
+
+    /// The row for a dropped app already followed on the chosen device `udid`, from the followed list.
+    pub fn github_for(&mut self, list: &sidelight_store::AppUpdates, udid: Option<&str>) {
+        self.github_device = Some(udid.map(str::to_owned));
+        if self.github.as_ref().is_some_and(|row| row.setup.is_some()) {
+            return;
+        }
+        let id = self
+            .selected_package
+            .as_ref()
+            .and_then(|p| p.get_bundle_identifier());
+        let followed = udid.zip(id).and_then(|(udid, id)| list.find(udid, &id));
+        self.github = followed.map(|app| GitHubRow {
+            setup: None,
+            said: app.page.clone(),
+            on: true,
+        });
+    }
+
+    /// What installing to a device does to the app's updates from GitHub.
+    pub fn following(&self) -> Option<Following> {
+        let row = self.github.as_ref()?;
+        match (&row.setup, row.on) {
+            (Some(setup), true) => Some(Following::Start(setup.clone())),
+            (Some(_), false) => None,
+            (None, true) => Some(Following::Keep),
+            (None, false) => Some(Following::Stop),
         }
     }
 
@@ -253,6 +318,11 @@ impl PackageScreen {
             Message::Set(flag, on) => {
                 self.refresh_touched |= flag == Flag::AutoRefresh;
                 *self.flag(flag) = on;
+            }
+            Message::FollowGitHub(on) => {
+                if let Some(row) = &mut self.github {
+                    row.on = on;
+                }
             }
             Message::Signing(mode) => {
                 self.options.mode = mode;
@@ -513,6 +583,9 @@ impl PackageScreen {
         if let Some(first) = first {
             rows = rows.push(first).push(line(look));
         }
+        if let Some(followed) = self.github_row(look) {
+            rows = rows.push(followed).push(line(look));
+        }
         rows = rows.push(self.sign_with_row(look, sign_with));
         if let Some((refusal, device)) = refusal {
             rows = rows
@@ -530,6 +603,32 @@ impl PackageScreen {
         container(column![ident, rows, warning].spacing(22).align_x(Center))
             .center(Fill)
             .into()
+    }
+
+    /// Updates from GitHub: the page (and file) under its name, and its switch. A test build shows it made up with
+    /// SIDELIGHT_PREVIEW_GITHUB=row or =rowoff.
+    fn github_row(&self, look: Look) -> Option<Element<'static, Message>> {
+        let made_up = || {
+            option_env!("SIDELIGHT_TEST_SWITCHES")?;
+            let on = match std::env::var("SIDELIGHT_PREVIEW_GITHUB").ok()?.as_str() {
+                "row" => true,
+                "rowoff" => false,
+                _ => return None,
+            };
+            let said = "example/PixelArcade · PixelArcade.ipa".to_string();
+            Some(GitHubRow {
+                setup: None,
+                said,
+                on,
+            })
+        };
+        let row = self.github.clone().or_else(made_up)?;
+        Some(setting(
+            look,
+            t!("github_row"),
+            Some(row.said),
+            switch(look, row.on, Message::FollowGitHub),
+        ))
     }
 
     /// Sign with: the Apple ID or certificate, and Change with its menu; with nothing to sign with, Sign in.
@@ -1288,6 +1387,58 @@ mod tests {
 
     fn screen() -> PackageScreen {
         PackageScreen::new(None, SignerOptions::default())
+    }
+
+    #[test]
+    fn row_shows_for_a_followed_app() {
+        use crate::app_updates::follow::{Following, apply, tests};
+        let dir = std::env::temp_dir().join(format!("row-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (list, root) = (dir.join("app_updates.json"), dir.join("app_updates"));
+        let options = SignerOptions::default();
+        apply(
+            Following::Start(tests::setup()),
+            &tests::install(&options),
+            &list,
+            &root,
+        )
+        .unwrap();
+        let file = dir.join("tiny.ipa");
+        std::fs::write(&file, crate::phone_install::files::tests::tiny_ipa()).unwrap();
+        let mut s = PackageScreen::new(Some(Package::new(file).unwrap()), options.clone());
+
+        s.github_for(&sidelight_store::AppUpdates::load(&list), Some("U2")); // not followed on this device
+        assert!(s.github.is_none() && s.following().is_none());
+        s.github_for(&sidelight_store::AppUpdates::load(&list), Some("U1"));
+        assert!(
+            s.github
+                .as_ref()
+                .is_some_and(|row| row.on && row.said == "o/n")
+        );
+        assert_eq!(s.following(), Some(Following::Keep));
+        let _ = s.update(Message::FollowGitHub(false));
+        assert_eq!(s.following(), Some(Following::Stop));
+        apply(Following::Stop, &tests::install(&options), &list, &root).unwrap();
+        assert!(sidelight_store::AppUpdates::load(&list).apps.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_github_install_follows_unless_switched_off() {
+        let setup = crate::app_updates::follow::tests::setup();
+        let mut s = screen();
+        s.github_from(setup.clone());
+        assert!(
+            s.github
+                .as_ref()
+                .is_some_and(|row| row.said == "o/n · Tiny.ipa")
+        );
+        assert_eq!(
+            s.following(),
+            Some(crate::app_updates::follow::Following::Start(setup))
+        );
+        let _ = s.update(Message::FollowGitHub(false));
+        assert_eq!(s.following(), None); // installs once
     }
 
     #[test]

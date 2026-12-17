@@ -184,7 +184,7 @@ fn update(
 }
 
 /// Why the update stopped, for its box; none for Cancel.
-fn words(error: &UpdateError) -> Option<String> {
+pub(crate) fn words(error: &UpdateError) -> Option<String> {
     let key = match error {
         UpdateError::Cancelled => return None,
         UpdateError::Download(_) | UpdateError::WrongSize { .. } => "update_failed_download",

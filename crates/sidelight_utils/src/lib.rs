@@ -1,12 +1,14 @@
 //! The signing tools: reading an app, changing and signing it, and putting it on a phone, an iPad or this Mac.
 
 pub mod apple_tv;
+mod battery;
 mod blocked;
 mod bundle;
 mod cgbi;
 mod device;
 pub mod device_service_setup;
 mod device_watch;
+pub mod github_releases;
 pub mod link;
 pub mod log_mask;
 mod options;
@@ -35,7 +37,7 @@ pub use options::{
 };
 pub use package::{Package, app_info_plist};
 pub use signer::Signer;
-pub use stage::{Stage, free_space, remove_left_stages};
+pub use stage::{Stage, free_space, free_space_at, remove_left_stages};
 pub use tweak::Tweak;
 
 /// `Error::PackageNotAsDescribed`'s words, for the app to find.
