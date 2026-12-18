@@ -62,7 +62,7 @@ the Reminders app. It'll never put an older version back over one you've install
 <div align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/install-dark.png">
-  <img src="images/install-light.png" width="560" alt="The install page with Auto Refresh switched on">
+  <img src="images/install-light.png" width="628" alt="The install page with Auto Refresh switched on">
 </picture>
 </div>
 
@@ -80,7 +80,7 @@ yours.
 <div align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/github-dark.png">
-  <img src="images/github-light.png" width="860" alt="Installing from a GitHub page: picking the app's file, then the install page with Updates from GitHub switched on">
+  <img src="images/github-light.png" width="880" alt="Installing from a GitHub page: picking the app's file, then the install page with Updates from GitHub switched on">
 </picture>
 </div>
 
@@ -114,7 +114,7 @@ so a change on Apple's end doesn't mean waiting around for an update.
 <div align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/code-dark.png">
-  <img src="images/code-light.png" width="420" alt="The Apple ID sign-in window asking for the verification code">
+  <img src="images/code-light.png" width="490" alt="The Apple ID sign-in window asking for the verification code">
 </picture>
 </div>
 
@@ -129,7 +129,7 @@ Settings shows whether the phone's ready to go without it.
 <div align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/trust-dark.png">
-  <img src="images/trust-light.png" width="860" alt="The main page asking for Trust on the phone, and Settings showing the phone ready without the cable">
+  <img src="images/trust-light.png" width="880" alt="The main page asking for Trust on the phone, and Settings showing the phone ready without the cable">
 </picture>
 </div>
 
@@ -145,7 +145,7 @@ Sidelight reconnects to your phone by itself. No restart needed.
 <div align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/setup-dark.png">
-  <img src="images/setup-light.png" width="560" alt="The main page on a PC without Apple's device service, with the Set up button">
+  <img src="images/setup-light.png" width="628" alt="The main page on a PC without Apple's device service, with the Set up button">
 </picture>
 </div>
 
@@ -160,7 +160,7 @@ copy on your phone came from a different Apple ID, Sidelight checks with you fir
 <div align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/other-id-dark.png">
-  <img src="images/other-id-light.png" width="560" alt="Sidelight asking before installing over a copy from another Apple ID">
+  <img src="images/other-id-light.png" width="628" alt="Sidelight asking before installing over a copy from another Apple ID">
 </picture>
 </div>
 
@@ -187,7 +187,7 @@ the menu bar or tray.
 <div align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/anywhere-dark.png">
-  <img src="images/anywhere-light.png" width="860" alt="Refresh from anywhere in Settings: the QR code to sign in to Tailscale, then signed in with two phones">
+  <img src="images/anywhere-light.png" width="880" alt="Refresh from anywhere in Settings: the QR code to sign in to Tailscale, then signed in with two phones">
 </picture>
 </div>
 
@@ -265,7 +265,7 @@ which, with the device's ID ready to copy.
 <div align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/certificate-dark.png">
-  <img src="images/certificate-light.png" width="860" alt="A certificate and its two profiles in Settings, then the install page signing with it">
+  <img src="images/certificate-light.png" width="880" alt="A certificate and its two profiles in Settings, then the install page signing with it">
 </picture>
 </div>
 
@@ -284,7 +284,7 @@ which, with the device's ID ready to copy.
 <div align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/options-dark.png">
-  <img src="images/options-light.png" width="560" alt="More options: name, identifier, version, entitlements, tweaks and every switch">
+  <img src="images/options-light.png" width="628" alt="More options: name, identifier, version, entitlements, tweaks and every switch">
 </picture>
 </div>
 
@@ -297,7 +297,7 @@ pairing files on your phone for the apps that need them. Don't want the icon in 
 <div align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/settings-dark.png">
-  <img src="images/settings-light.png" width="860" alt="Settings, from the top and scrolled to the end">
+  <img src="images/settings-light.png" width="880" alt="Settings, from the top and scrolled to the end">
 </picture>
 </div>
 
@@ -310,7 +310,7 @@ Right-to-left languages are laid out properly, and Chinese and Japanese text wra
 <div align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/languages-dark.png">
-  <img src="images/languages-light.png" width="860" alt="The install page in Japanese, Arabic and German, in light and dark">
+  <img src="images/languages-light.png" width="880" alt="The install page in Japanese, Arabic and German, in light and dark">
 </picture>
 </div>
 
