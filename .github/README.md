@@ -14,7 +14,7 @@ Big updates in seconds, apps that stay signed even when your phone's not home, a
 [![Latest release](https://img.shields.io/github/v/release/second-light/sidelight?style=flat&labelColor=2d333b&color=2c60d6&label=release)](https://github.com/second-light/sidelight/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/second-light/sidelight/total?style=flat&labelColor=2d333b&color=2c60d6)](https://github.com/second-light/sidelight/releases)
 [![Licence: GPL-3.0](https://img.shields.io/github/license/second-light/sidelight?style=flat&labelColor=2d333b&color=2c60d6&label=licence)](../LICENSE)
-[![Support on Ko-fi](https://img.shields.io/badge/support-%E2%99%A5-2c60d6?style=flat&labelColor=2d333b&logo=kofi&logoColor=white)](https://ko-fi.com/secondlight)
+[![Support on Ko-fi](images/support-badge.svg)](https://ko-fi.com/secondlight)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/hero-dark.png">
@@ -27,37 +27,40 @@ Big updates in seconds, apps that stay signed even when your phone's not home, a
 
 ## At a glance
 
-**No certificate to buy.** Most people pay for a certificate or a developer account just to get away from the free
-Apple ID's 7 days. Sidelight renews your apps by itself before the 7 days are up, over the cable or Wi-Fi at home, and
-with Refresh from anywhere while your phone's at work, in a hotel or at a friend's. So with a free Apple ID your apps
-just keep working. Nothing to pay Apple, and no shared certificate that can get revoked and take every app it signed
-down with it. All it takes is your computer left on with Sidelight running, Tailscale set up once, and your phone on
-Wi-Fi. Apple's limit of 3 apps at a time still applies.
+> [!TIP]
+> **No certificate to buy.** Most people pay for a certificate or a developer account just to get past the free Apple
+> ID's 7 days. Sidelight renews your apps by itself before the 7 days are up, over cable or Wi-Fi at home, and with
+> Refresh from anywhere while your phone's at work, in a hotel or at a friend's. So with a free Apple ID your apps just
+> keep working. There's nothing to pay Apple, and no shared certificate that can get revoked and take every app it
+> signed down with it. All it needs is your computer left on with Sidelight running, Tailscale set up once, and your
+> phone on Wi-Fi. Apple's limit of 3 apps at a time still applies.
 
-| | |
-|---|---|
-| **Auto Refresh you can leave alone** | Renews apps before the 7 days are up, over cable or Wi-Fi, and tells you if it can't. |
-| **Updates from GitHub** | Paste an app's GitHub page once. Sidelight installs it, then keeps it up to date by itself, with your data kept. |
-| **Updates in seconds** | Only what changed gets sent. A 7.1 GB game update went across and installed in 2 seconds. |
-| **Sign-in that works** | Verification codes actually turn up, even on accounts that only get them by text. If sign-in breaks, it fixes itself. |
-| **Plug in and go** | Asks your phone to trust the computer for you, then sets it up so you can ditch the cable. |
-| **Windows without iTunes** | One Set up button grabs Apple's device service straight from Apple. That's it. |
-| **Your saves stay put** | Installing over another tool's copy keeps the app's keychain, so your game progress doesn't vanish. |
-| **No gigabytes left behind** | Every temp copy of an app gets cleaned up, even ones a crash left behind. |
-| **Refresh from anywhere** | Your apps get renewed while your phone's at work, in a hotel or at a friend's. Tailscale's built in. |
-| **Install from your phone** | Found an app while you're out? Send it from Safari on your phone and your computer at home installs it. |
-| **Apple TV** | Pair over Wi-Fi with the code on your TV, then install apps and keep them renewed. No cable. |
-| **Your own certificate** | Got a .p12 and a profile? Install with them on your Apple devices, Macs included. No Apple ID, no 7-day renewals. |
-| **Command line too** | Prefer the terminal? `sidelight-cli` comes with every release for Mac and Windows: sign and install apps, manage your Apple ID and pair devices, Apple TV included. |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | | |
+|:-:|---|---|
+| <a href="#auto-refresh-you-can-leave-alone"><img src="images/icon-auto-refresh.svg" width="24" alt=""></a> | [**Auto Refresh you can leave alone**](#auto-refresh-you-can-leave-alone) | Renews your apps before the 7 days are up, over cable or Wi-Fi, and tells you if it can't. |
+| <a href="#updates-from-github"><img src="images/icon-github-updates.svg" width="24" alt=""></a> | [**Updates from GitHub**](#updates-from-github) | Paste an app's GitHub page once. Sidelight installs it, then keeps it up to date by itself, and your app data stays as it was. |
+| <a href="#updates-in-seconds"><img src="images/icon-fast-update.svg" width="24" alt=""></a> | [**Updates in seconds**](#updates-in-seconds) | Only what changed gets sent. A 7.1 GB game update went across and installed in 2 seconds. |
+| <a href="#sign-in-that-works"><img src="images/icon-sign-in.svg" width="24" alt=""></a> | [**Sign-in that works**](#sign-in-that-works) | Verification codes actually turn up, even on accounts that only get them by text. If sign-in breaks, it fixes itself. |
+| <a href="#plug-in-and-go"><img src="images/icon-plug-in.svg" width="24" alt=""></a> | [**Plug in and go**](#plug-in-and-go) | Asks your phone to trust your computer for you, then sets it up so you can ditch the cable. |
+| <a href="#windows-without-itunes"><img src="images/icon-windows-setup.svg" width="24" alt=""></a> | [**Windows without iTunes**](#windows-without-itunes) | One Set up button grabs Apple's device service straight from Apple. That's it. |
+| <a href="#your-saves-stay-put"><img src="images/icon-saves.svg" width="24" alt=""></a> | [**Your saves stay put**](#your-saves-stay-put) | Installing over another sideloader's copy keeps the app's keychain, so you don't lose your progress. |
+| <a href="#no-gigabytes-left-behind"><img src="images/icon-clean-up.svg" width="24" alt=""></a> | [**No gigabytes left behind**](#no-gigabytes-left-behind) | Every temporary copy of an app gets deleted, even ones a crash left lying around. |
+| <a href="#refresh-from-anywhere"><img src="images/icon-anywhere.svg" width="24" alt=""></a> | [**Refresh from anywhere**](#refresh-from-anywhere) | Your apps get renewed while your phone's at work, in a hotel or at a friend's. Tailscale's built in. |
+| <a href="#install-from-your-phone"><img src="images/icon-phone-install.svg" width="24" alt=""></a> | [**Install from your phone**](#install-from-your-phone) | Found an app while you're out? Send it straight to your computer at home and it'll install it on your phone. |
+| <a href="#apple-tv"><img src="images/icon-apple-tv.svg" width="24" alt=""></a> | [**Apple TV**](#apple-tv) | Pair over Wi-Fi, then install apps and keep them renewed. No cable needed. |
+| <a href="#your-own-certificate"><img src="images/icon-certificate.svg" width="24" alt=""></a> | [**Your own certificate**](#your-own-certificate) | Install with your own .p12 and profile on any of your Apple devices, Macs included. |
+| <a href="#command-line-too"><img src="images/icon-command-line.svg" width="24" alt=""></a> | [**Command line too**](#command-line-too) | `sidelight-cli` comes with every release for Mac and Windows. It signs and installs apps, manages your Apple ID and pairs devices, Apple TV included. |
 
 ## Features
 
 ### Auto Refresh you can leave alone
 
 Leave Auto Refresh on when you install an app and Sidelight renews it before the 7 days run out. Cable pulled out? It
-carries on over Wi-Fi. If a renewal fails, it tries again after 30 minutes, then less often, up to every 6 hours. Two
-days before an app would stop opening you get a notification, and on a Mac a reminder can pop up on your phone through
-the Reminders app. It'll never put an older version back over one you've installed since.
+carries on over Wi-Fi. If a renewal fails, it tries again after 30 minutes, then less often, until it's trying every 6
+hours. Two days before an app would stop opening you get a notification, and on a Mac a reminder can pop up on your
+phone through the Reminders app. It'll never put an older version back over one you've installed since.
+
+<a href="../docs/auto-refresh.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
 <picture>
@@ -66,16 +69,16 @@ the Reminders app. It'll never put an older version back over one you've install
 </picture>
 </div>
 
-→ [How it works](../docs/auto-refresh.md)
-
 ### Updates from GitHub
 
 Loads of sideloaded apps put their new versions on GitHub. Hit **Paste a GitHub link** under the drop area, paste the
-app's page, and Sidelight installs the newest version. After that it keeps an eye on the page and puts each new version
-on by itself, with your data kept. iPhones and iPads update while they're plugged in to charge, so an app you're using
-doesn't get closed on you, and the **App Updates** menu in the menu bar or tray lets you check right away or stop.
-Every download is checked against GitHub's own checksum, and it never puts an older version or a different app over
-yours.
+app's page, and Sidelight installs the newest version for you. From then on it keeps an eye on the page and puts every
+new version on by itself, and your app data stays as it was. Your phone only updates while it's plugged in to charge,
+so an app you're using doesn't get closed on you, and the **App Updates** menu in the menu bar or tray lets you check
+right away or stop. Every download is checked against GitHub's own checksum, and Sidelight never puts an older version
+or a different app over yours.
+
+<a href="../docs/github-updates.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
 <picture>
@@ -84,12 +87,10 @@ yours.
 </picture>
 </div>
 
-→ [How it works](../docs/github-updates.md)
-
 ### Updates in seconds
 
 Most sideloaders send the whole app every single time, even if only a couple of files changed. Sidelight remembers
-what's already on your phone and only sends what's different.
+what's already on your phone and only sends what's different. There's nothing to switch on.
 
 | A 7.1 GB game on an iPad Air | Time |
 |---|---|
@@ -97,19 +98,23 @@ what's already on your phone and only sends what's different.
 | Update after a small change | 1 min 39 s |
 | ...of which sending and installing | **2 s** |
 
-The rest of the update time is your computer unpacking and signing the app, which every install has to do anyway.
-There's nothing to switch on. If the copy on your phone doesn't match (say you installed it another way, or from another
-computer), Sidelight notices and sends the whole thing instead. → [How it works](../docs/fast-update.md)
+The rest of the update time is your computer unpacking and signing the app, which every install has to do anyway. If
+the copy on your phone doesn't match (say you installed it another way, or from another computer), Sidelight notices
+and sends the whole thing instead.
+
+<a href="../docs/fast-update.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 ### Sign-in that works
 
 Apple changed what it accepts at sign-in, and for loads of people the verification code stopped turning up, or the code
-box just kept coming back. Sidelight signs in the same way a current Mac does, so codes arrive again, even on accounts
-that only get them by text. Type a wrong or late code and it asks again with Apple's reason, instead of getting stuck.
-If the computer's sign-in identity goes bad, Sidelight makes a fresh one and carries on.
+box just kept coming back. Sidelight signs in the same way a current Mac does, so codes turn up again, even on accounts
+that only get them by text. Type a wrong or expired code and it asks again with Apple's reason, instead of getting
+stuck. If your computer's sign-in identity goes bad, Sidelight makes a fresh one and carries on.
 
 If Apple blocks one way of signing in, Sidelight moves on to the next one on its list and remembers the one that worked,
 so a change on Apple's end doesn't mean waiting around for an update.
+
+<a href="../docs/sign-in.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
 <picture>
@@ -118,13 +123,14 @@ so a change on Apple's end doesn't mean waiting around for an update.
 </picture>
 </div>
 
-→ [How it works](../docs/sign-in.md)
-
 ### Plug in and go
 
 Plug in a phone that doesn't trust your computer yet and Sidelight asks it to, then shows you what to tap. Once it's
-trusted, Sidelight switches on the phone's own setting for being found over Wi-Fi, so after that the cable's optional.
-Settings shows whether the phone's ready to go without it.
+trusted, Sidelight switches on the phone's own setting for being
+[found over Wi-Fi](../docs/without-the-cable.md), so from then on the cable's optional. Settings shows whether each
+phone's ready to go without it.
+
+<a href="../docs/trust.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
 <picture>
@@ -133,14 +139,14 @@ Settings shows whether the phone's ready to go without it.
 </picture>
 </div>
 
-→ [Trust](../docs/trust.md) · [Without the cable](../docs/without-the-cable.md)
-
 ### Windows without iTunes
 
-Windows needs Apple's device service to talk to an iPhone, and normally that means installing iTunes. On a PC without
+Windows needs Apple's device service to talk to your phone, and normally that means installing iTunes. On a PC without
 it, Sidelight shows a **Set up** button on the main page. It downloads Apple Mobile Device Support (about 40 MB)
 straight from Apple, checks Apple's signature and installs it. If the service restarts or gets swapped out later,
-Sidelight reconnects to your phone by itself. No restart needed.
+Sidelight reconnects to your phone by itself, with no restart needed.
+
+<a href="../docs/windows-device-service.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
 <picture>
@@ -149,13 +155,13 @@ Sidelight reconnects to your phone by itself. No restart needed.
 </picture>
 </div>
 
-→ [How it works](../docs/windows-device-service.md)
-
 ### Your saves stay put
 
-Some apps, games especially, keep their save key in the keychain. Install over a copy another tool put there and the app
-usually can't read that key any more, so it starts from scratch. Sidelight signs the new copy so it still can. If the
-copy on your phone came from a different Apple ID, Sidelight checks with you first.
+Some apps, games especially, keep the key to your progress in the keychain. Install over a copy another sideloader put
+there and the app usually can't read that key any more, so it starts from scratch. Sidelight signs the new copy so it
+still can. If the copy on your phone came from a different Apple ID, Sidelight checks with you first.
+
+<a href="../docs/keychain.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
 <picture>
@@ -164,13 +170,12 @@ copy on your phone came from a different Apple ID, Sidelight checks with you fir
 </picture>
 </div>
 
-→ [How it works](../docs/keychain.md)
-
 ### No gigabytes left behind
 
 Every install unpacks the app into a temp folder first, and for a big game that copy can be 12 to 16 GB. Sidelight
-deletes each one as soon as the install's done, and clears out any that a crash left lying around. → [How it
-works](../docs/work-folders.md)
+deletes each one as soon as the install's done, and clears out any that a crash left lying around.
+
+<a href="../docs/work-folders.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 ### Refresh from anywhere
 
@@ -179,17 +184,9 @@ computer before then. Sidelight renews them while you're out.
 
 It uses Apple's own RemotePairing connection (the one Xcode uses), sent over the internet by
 [Tailscale](https://tailscale.com), which comes built into Sidelight. No server to run, no Docker, no router settings
-and no addresses to type in. Switch it on in Settings, scan the QR code with Tailscale on your phone, and tap Trust
-(**Show me how**, right beside it, walks you through it).
-After that your phone just needs Tailscale and any Wi-Fi, and your computer stays on at home with Sidelight sitting in
-the menu bar or tray.
-
-<div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/anywhere-dark.png">
-  <img src="images/anywhere-light.png" width="880" alt="Refresh from anywhere in Settings: the QR code to sign in to Tailscale, then signed in with two phones">
-</picture>
-</div>
+and no addresses to type in. Switch it on in Settings, scan the QR code with Tailscale on your phone, and tap Trust.
+**Show me how**, right beside the switch, walks you through it. After that your phone just needs Tailscale and any
+Wi-Fi, and your computer stays on at home with Sidelight sitting in the menu bar or tray.
 
 In testing, a renewal from another network took 16 seconds from opening Sidelight, and 11 seconds with the phone locked
 the whole time.
@@ -198,16 +195,24 @@ the whole time.
 > Mobile data on its own won't do it: iOS only opens the connection Sidelight needs while the phone's on Wi-Fi.
 > Any Wi-Fi works though, even another phone's hotspot.
 
-→ [How it works](../docs/refresh-from-anywhere.md)
+<a href="../docs/refresh-from-anywhere.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/anywhere-dark.png">
+  <img src="images/anywhere-light.png" width="880" alt="Refresh from anywhere in Settings: the QR code to sign in to Tailscale, then signed in with two phones">
+</picture>
+</div>
 
 ### Install from your phone
 
 Found an app you want while you're away from your computer? Switch on Install from your phone and Sidelight puts a
 small page on your own Tailscale network. Pick the app on your phone, and your computer at home signs it and installs
-it, onto that phone or another of yours.
+it, onto that phone or any of your other devices.
 
-**1. Switch it on.** In Settings, under Refresh from anywhere, switch on **Install from your phone**. Then scan the QR
-code with your iPhone or iPad's camera.
+<a href="#install-from-your-phone"><img src="images/step-1.svg" width="24" align="absmiddle" alt="1"></a> **Switch it
+on.** In Settings, under Refresh from anywhere, switch on **Install from your phone**. Then scan the QR code with your
+phone's camera.
 
 <div align="center">
 <picture>
@@ -216,27 +221,30 @@ code with your iPhone or iPad's camera.
 </picture>
 </div>
 
-**2. Sidelight's page opens in Safari.**
+<a href="#install-from-your-phone"><img src="images/step-2.svg" width="24" align="absmiddle" alt="2"></a> **Sidelight's
+page opens in Safari.**
 
 <div align="center">
 <img src="images/phone-step-page.png" width="300" alt="Sidelight's page on an iPhone: Choose an app to install">
 </div>
 
-**3. Put it on your Home Screen.** Tap Share, then **Add to Home Screen**. It gets Sidelight's icon and opens full
-screen, like an app.
+<a href="#install-from-your-phone"><img src="images/step-3.svg" width="24" align="absmiddle" alt="3"></a> **Put it on
+your Home Screen.** Tap Share, then **Add to Home Screen**. It gets Sidelight's icon and opens full screen, like an app.
 
 <div align="center">
 <img src="images/phone-step-home.png" width="300" alt="Sidelight's icon on an iPhone's Home Screen">
 </div>
 
-**4. Pick the app.** Download the app in Safari first. Then tap **Choose App…** on Sidelight's page and pick it in Files.
+<a href="#install-from-your-phone"><img src="images/step-4.svg" width="24" align="absmiddle" alt="4"></a> **Pick the
+app.** Download the app in Safari first, then tap **Choose App…** on Sidelight's page and pick it in Files.
 
 <div align="center">
 <img src="images/phone-step-files.png" width="300" alt="Files open from Sidelight's page, showing two apps to pick from">
 </div>
 
-**5. Install it.** Check where it's going and tap **Install**. Your computer does the rest, and you can lock the phone
-while it works. An update to an app Sidelight installed replaces it, so your data stays.
+<a href="#install-from-your-phone"><img src="images/step-5.svg" width="24" align="absmiddle" alt="5"></a> **Install
+it.** Check where it's going and tap **Install**. Your computer does the rest, and you can lock your phone while it
+works. If Sidelight installed the app before, the new version replaces it and your app data stays as it was.
 
 <div align="center">
 <picture>
@@ -246,21 +254,27 @@ while it works. An update to an app Sidelight installed replaces it, so your dat
 </div>
 
 Only your own devices on your Tailscale account can open the page, and it uses the same set-up as Refresh from
-anywhere, so there's nothing else to install. → [How it works](../docs/install-from-your-phone.md)
+anywhere, so there's nothing else to install.
+
+<a href="../docs/install-from-your-phone.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 ### Apple TV
 
 On your Apple TV, go to Settings, then Remotes and Devices, then Remote App and Devices. In Sidelight, pick **Add an
-Apple TV…** from the device menu and type in the code the TV shows. After that the TV shows up in the device menu just
-like a phone: drop a tvOS app on the window to install it, and Auto Refresh keeps it renewed, even while the TV's
-asleep. The TV and the computer need to be on the same Wi-Fi. → [How it works](../docs/apple-tv.md)
+Apple TV…** from the device menu and type in the code it shows. From then on it's in the device menu just like a
+phone. Drop a tvOS app on the window to install it, and Auto Refresh keeps it renewed, even while it's asleep. Your
+Apple TV and your computer need to be on the same Wi-Fi.
+
+<a href="../docs/apple-tv.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 ### Your own certificate
 
 Got your own signing certificate (a `.p12` and its profile), from a paid developer account or a seller? Add it in
-Settings and Sidelight installs with it on your Apple devices, Macs included, with no Apple ID and nothing to renew
-until it runs out, usually a year. It picks the right profile for each device, and if one's missing it tells you
-which, with the device's ID ready to copy.
+Settings and Sidelight installs with it on your Apple devices, Macs included, with nothing to renew until it runs out,
+usually after a year. It picks the right profile for each device, and if one's missing it tells you which, with the
+device's ID ready to copy.
+
+<a href="../docs/own-certificate.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
 <picture>
@@ -269,11 +283,16 @@ which, with the device's ID ready to copy.
 </picture>
 </div>
 
-→ [How it works](../docs/own-certificate.md)
+### Command line too
+
+Prefer the terminal? `sidelight-cli` comes with every release for Mac and Windows. It signs and installs apps, manages
+your Apple ID and pairs devices, Apple TV included, and its `check` commands catch changes on Apple's side early. Run
+`sidelight-cli --help` to see everything it can do.
 
 ## Make it yours
 
-**More options** on the install page lets you tweak an app before it goes on:
+Sidelight installs any `.ipa` or `.tipa` on your Apple devices, Apple-silicon Macs included. **More options** on the
+install page lets you tweak an app before it goes on:
 
 - Rename it, or change its bundle ID and version.
 - Force File Sharing, iPad full screen, Game Mode, ProMotion or Liquid Glass, and add your own entitlements.
@@ -289,10 +308,12 @@ which, with the device's ID ready to copy.
 </div>
 
 **Settings** is where your Apple IDs, teams and certificates live, along with Launch on Startup, the language, Refresh
-from anywhere and installing from your phone, each phone's details and pairing files, and a reset for when sign-in keeps
+from anywhere and Install from your phone, each phone's details and pairing files, and a reset for when sign-in keeps
 failing. You can also export a P12 of your certificate from there for SideStore, AltStore and LiveContainer, and put
-pairing files on your phone for the apps that need them. Don't want the icon in your menu bar or tray? Switch off
-**Show in Menu Bar** (**Show in System Tray** on Windows) and Sidelight keeps refreshing in the background with no icon.
+pairing files on your phone for the apps that need them.
+
+If you'd rather not have the icon in your menu bar or tray, switch off **Show in Menu Bar** (**Show in System Tray** on
+Windows) and Sidelight keeps refreshing in the background with no icon.
 
 <div align="center">
 <picture>
@@ -314,9 +335,6 @@ Right-to-left languages are laid out properly, and Chinese and Japanese text wra
 </picture>
 </div>
 
-It installs any `.ipa` or `.tipa` on your Apple devices, Apple-silicon Macs included. If you'd rather use a terminal,
-`sidelight-cli` does the same, plus `check` commands that catch changes on Apple's side early.
-
 ## Linux is coming soon
 
 Sidelight for Linux is on the way, with everything the Mac and Windows versions have.
@@ -328,12 +346,12 @@ things Sidelight does that most others don't. Checked against each one in Decemb
 
 | | Renews apps on a phone away from home | Works on Windows without iTunes |
 |---|---|---|
-| **Sidelight** | Yes, from the desktop app, with Tailscale built in | Yes, Set up installs Apple's device service |
-| **SideStore** | Refreshes on the phone itself, on any Wi-Fi, with no computer needed (it uses one of a free Apple ID's 3 app slots) | Not needed: it runs on the phone |
-| **atvloadly** | Yes, over Tailscale, as a web service run in Docker on a server, with the device's address typed in | Not needed: it runs on a server |
-| **AltServer** | No (it finds devices by Bonjour, which Tailscale doesn't carry) | No, it needs iTunes and iCloud from Apple's website |
-| **Sideloadly** | No | No, it needs iTunes and iCloud from Apple's website |
-| **iLoader** | No (it installs SideStore and pairing files) | No, it needs iTunes from the Microsoft Store |
+| **Sidelight** | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> From the desktop app, with Tailscale built in | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> Set up installs Apple's device service |
+| **SideStore** | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> On the phone itself, on any Wi-Fi, with no computer needed (it takes up one of your 3 app slots) | <a href="#how-it-compares"><img src="images/mark-not-needed.svg" width="16" align="absmiddle" alt="Not needed"></a> Not needed, it runs on the phone |
+| **atvloadly** | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> Over Tailscale, as a web service run in Docker on a server, with the device's address typed in | <a href="#how-it-compares"><img src="images/mark-not-needed.svg" width="16" align="absmiddle" alt="Not needed"></a> Not needed, it runs on a server |
+| **AltServer** | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> It finds devices by Bonjour, which Tailscale doesn't carry | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> It needs iTunes and iCloud from Apple's website |
+| **Sideloadly** | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> It needs iTunes and iCloud from Apple's website |
+| **iLoader** | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> It installs SideStore and pairing files | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> It needs iTunes from the Microsoft Store |
 
 ## How it's tested
 
@@ -343,28 +361,39 @@ Every change gets built and tested on a Mac with Apple silicon (macOS 27) and a 
 |---|---|
 | **547 automated tests** | Apple's sign-in and developer replies (recorded, so they run without an account), the file formats Sidelight reads and writes, signing, saved accounts, update planning, Auto Refresh's timing, and the connection to a phone away from home. |
 | **Every screen, picture by picture** | Every screen and box in the app is drawn in dark and light, in English and German, and compared with reference screenshots whenever a change could touch it. The longest languages get checked to make sure they fit. |
-| **Real devices** | Everything that touches a phone was tried on a real iPad Air on iOS 27.2.1: installs, updates, Auto Refresh with and without the cable, and Refresh from anywhere from another network, locked and unlocked. Install from your phone was tried from the iPad and an iPhone, to a Mac and to a Windows PC. Apple TV pairing, installs and Auto Refresh were tried on an Apple TV 4K, and Sidelight updating itself on both computers. |
+| **Real devices** | Everything that touches a phone was tried on a real iPad Air on iOS 27.2.1: installs, updates, Auto Refresh over cable and over Wi-Fi, and Refresh from anywhere from another network, locked and unlocked. Install from your phone was tried from the iPad and an iPhone, to a Mac and to a Windows PC. Apple TV pairing, installs and Auto Refresh were tried on an Apple TV 4K, and Sidelight updating itself on both computers. |
 
 Each feature's [document](../docs/README.md) says exactly how it was tested and what was measured. Every time and size
 on this page was actually measured.
 
 ## Getting started
 
-1. Download Sidelight and open it. On Windows without iTunes, hit **Set up** on the main page first. The Windows
-   downloads aren't code-signed yet, so Windows might say "Windows protected your PC" the first time. Click
-   **More info**, then **Run anyway** ([Code signing policy](../docs/code-signing.md)).
-2. Plug in your iPhone or iPad and tap **Trust** on it.
-3. Drop an `.ipa` on the window (or click it to pick one), and sign in with your Apple ID when it asks.
-4. Leave **Auto Refresh** on and hit **Install**.
-5. On iOS 16 and later, turn on Developer Mode the first time: Settings, Privacy & Security, Developer Mode.
+<a href="#getting-started"><img src="images/step-1.svg" width="24" align="absmiddle" alt="1"></a> Download Sidelight
+and open it. On Windows without iTunes, hit **Set up** on the main page first.
 
-Want your apps kept signed while your phone's out and about? Open Settings and switch on **Refresh from anywhere**.
-Then switch on **Install from your phone** under it to send apps from your phone too.
+<a href="#getting-started"><img src="images/step-2.svg" width="24" align="absmiddle" alt="2"></a> Plug in your phone and
+tap **Trust** on it.
 
-Prefer the terminal? Grab `sidelight-cli` from the same release page and run `sidelight-cli --help` to see everything it can do.
+<a href="#getting-started"><img src="images/step-3.svg" width="24" align="absmiddle" alt="3"></a> Drop an `.ipa` on the
+window (or click it to pick one), and sign in with your Apple ID when it asks.
 
-When a new version comes out, Sidelight lets you know, with a quick summary of what's new. Hit **Update** and it downloads it from GitHub, checks it and
-reopens, with your settings and apps exactly as they were.
+<a href="#getting-started"><img src="images/step-4.svg" width="24" align="absmiddle" alt="4"></a> Leave **Auto Refresh**
+on and hit **Install**.
+
+<a href="#getting-started"><img src="images/step-5.svg" width="24" align="absmiddle" alt="5"></a> The first time, on iOS
+16 or later, turn on Developer Mode on your phone: Settings, Privacy & Security, Developer Mode.
+
+> [!NOTE]
+> The Windows downloads aren't code-signed yet, so the first time you open one, Windows will say "Windows protected
+> your PC". Click **More info**, then **Run anyway**. The [Code signing policy](../docs/code-signing.md) has the details.
+
+To keep your apps signed while your phone's out and about, switch on **Refresh from anywhere** in Settings. Then
+switch on **Install from your phone** under it to send apps from your phone too.
+
+For the terminal, grab `sidelight-cli` from the same release page and run `sidelight-cli --help`.
+
+When a new version comes out, Sidelight lets you know, with a quick summary of what's new. Hit **Update** and it
+downloads it from GitHub, checks it and reopens, with your settings and apps exactly as they were.
 
 <details>
 <summary><b>Downloads in full</b></summary>
@@ -393,17 +422,17 @@ it was keeping signed, paired phones and Launch on Startup, so there's nothing t
 
 ## Apple ID and Apple's limits
 
+With a free Apple ID, apps are signed for 7 days, you can have 3 apps on a device at once, and you get 10 new App IDs a
+week. Those limits are Apple's, not Sidelight's. A paid developer account signs apps for a year, but you don't need one
+just for that: Auto Refresh and Refresh from anywhere do the 7-day renewals for you.
+
 > [!IMPORTANT]
 > Sidelight signs apps with your Apple ID, the same way Xcode does, and Apple decides what that Apple ID's allowed to
 > do. In 2026 Apple has stopped some free Apple IDs from signing apps ("The provisioning profile is banned"), with every
-> sideloading tool and even Xcode itself, and hasn't said why. Sidelight keeps its requests to Apple to a minimum, but it
+> sideloader and even Xcode itself, and hasn't said why. Sidelight keeps its requests to Apple to a minimum, but it
 > can't stop this happening, and nobody outside Apple can undo it. If you don't want to risk your main Apple ID, use a
 > separate one just for sideloading. Too many failed sign-ins in a short time will get an account locked by Apple. If
 > that happens, stop trying and unlock it at iforgot.apple.com.
-
-With a free Apple ID, apps are signed for 7 days, you can have 3 apps on a device at once, and you get 10 new App IDs a
-week. Those limits are Apple's, not Sidelight's. A paid developer account signs apps for a year. You don't need one just for that: Auto Refresh and Refresh from anywhere do the 7-day
-renewals for you.
 
 ## Privacy
 
@@ -411,12 +440,13 @@ Sidelight talks to Apple, the anisette server it signs in through, and your own 
 talks to your own Tailscale account (Refresh from anywhere) and, on a Mac, Reminders. Install from your phone's page
 can only be opened by your own devices on your Tailscale account, and nothing is opened on your home network or the
 internet. If you add your own certificate, it asks Apple whether it's been revoked, the same question an iPhone asks
-when an app opens. On Windows it only reaches Apple's
-download servers when you hit Set up. When it starts, and once a day after that, it asks GitHub if there's a newer
-version, without sending anything about you or your devices (Settings, **Check for Updates**, turns this off). For
-apps you install from a GitHub page, it reads that page's releases from GitHub every few hours, again with nothing
-about you or your devices. No usage tracking, no crash reporting, and Sidelight's own log leaves out emails, your home
-folder, certificate names and phone names. → [What Sidelight contacts](../docs/apple-changes.md#what-sidelight-contacts)
+when an app opens. On Windows it only reaches Apple's download servers when you hit Set up.
+
+When it starts, and once a day after that, it asks GitHub if there's a newer version, without sending anything about
+you or your devices (Settings, **Check for Updates**, turns this off). For apps you install from a GitHub page, it
+reads that page's releases from GitHub every few hours, again with nothing about you or your devices. No usage
+tracking, no crash reporting, and Sidelight's own log leaves out emails, your home folder, certificate names and phone
+names. → [What Sidelight contacts](../docs/apple-changes.md#what-sidelight-contacts)
 
 ## More
 
