@@ -2,6 +2,14 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
+## [Unreleased]
+
+### Fixed
+- **Updates from GitHub keeps finding an app's file when its name changes.** Apps that put a random code in their
+  file name each release (like `<uuid>App.ipa`) stopped updating after the first install. A release with only one app
+  file for your device is taken too, even if it's been renamed; it's still checked to be the same app.
+  ([github-updates.md](docs/github-updates.md))
+
 ## [1.1.0] - 2026-12-17
 
 Re-released on 18 December with two small fixes to the phone page: Choose App opens Files straight away, and the

@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use rust_i18n::t;
 use sidelight_store::{AppUpdates, FollowedApp, Waiting};
 use sidelight_utils::github_releases::{
-    Asset, Followed, GhRelease, Page, ReadError, Releases, followed_file, page_from_link,
+    Asset, Followed, GhRelease, Page, ReadError, Releases, followed_file, page_from_link, shape,
 };
 
 use super::{Line, Why};
@@ -213,7 +213,7 @@ async fn consider<W: World>(
         super::let_go_in(list, &waiting.file);
     }
     let app = &app;
-    let line = match followed_file(releases, app.use_tests, &app.shape) {
+    let line = match followed_file(releases, app.use_tests, &app.shape, app.apple_tv) {
         Followed::NoApp => Line::NoApp,
         Followed::Unchecked(release) => {
             log::warn!(
@@ -310,6 +310,8 @@ fn seen<W: World>(
         a.checked_at = Some(Utc::now());
         if refused {
             a.noticed = Some(tag);
+        } else {
+            a.shape = shape(&asset.name);
         }
         if waiting.is_some() {
             replaced = a.waiting.take().map(|w| w.file);
@@ -756,7 +758,11 @@ pub(crate) mod tests {
     fn no_file_like_the_one_chosen_noticed_once() {
         let dir = scratch("no-shape");
         let list = list_with(&dir, vec![followed("a", "U1")]);
-        let fake = answered(listed(&[("2.0", false, &[("Other.ipa", Some("c"))])]));
+        let fake = answered(listed(&[(
+            "2.0",
+            false,
+            &[("Other.ipa", Some("c")), ("Else.ipa", Some("d"))],
+        )]));
         run(look(
             &mut after_first_minute(),
             &fake,
@@ -775,6 +781,46 @@ pub(crate) mod tests {
         ));
         assert_eq!(fake.notices.borrow().len(), 1);
         assert!(fake.fetched.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_renamed_file_is_taken_and_its_new_name_kept() {
+        let dir = scratch("renamed");
+        let list = list_with(&dir, vec![followed("a", "U1")]);
+        let fake = answered(listed(&[(
+            "2.0",
+            false,
+            &[("3f2a9c1e5b7dTinier.ipa", Some("c"))],
+        )]));
+        run(look(
+            &mut after_first_minute(),
+            &fake,
+            &list,
+            &mut HashSet::new(),
+        ));
+        assert_eq!(*fake.fetched.borrow(), ["2.0"]);
+        assert_eq!(AppUpdates::load(&list).apps[0].shape, "tinier.ipa");
+    }
+
+    #[test]
+    fn a_renamed_file_of_another_app_is_refused_once() {
+        let dir = scratch("renamed-other");
+        let list = list_with(&dir, vec![followed("a", "U1")]);
+        let fake = answered(listed(&[("2.0", false, &[("Other.ipa", Some("c"))])]));
+        *fake.fetch.borrow_mut() = Some(Err(Refused::OtherApp));
+        for _ in 0..2 {
+            run(look(
+                &mut after_first_minute(),
+                &fake,
+                &list,
+                &mut HashSet::new(),
+            ));
+        }
+        assert_eq!(
+            (fake.fetched.borrow().len(), fake.notices.borrow().len()),
+            (1, 1)
+        );
+        assert_eq!(AppUpdates::load(&list).apps[0].shape, "tiny.ipa");
     }
 
     #[test]

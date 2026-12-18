@@ -2,6 +2,9 @@
 //! file to take and whether its version is newer. Downloads use `self_update`'s client, download and checksum.
 
 use std::cmp::Ordering;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::self_update::{Download, Source, web_client};
 pub use sidelight_store::AppVersion;
@@ -171,9 +174,25 @@ pub fn read_releases(answer: &[u8], downloads: &str) -> Result<Vec<GhRelease>, R
     Ok(releases)
 }
 
-/// A file name's shape, the same across versions: its letters only, case ignored, then its ending
-/// (`Delta_1_6.ipa` and `Delta_1_7.ipa` match, `LiveContainer+SideStore.ipa` and `LiveContainer.ipa` don't).
+/// Runs of 8 or more hex letters in one case, dashes allowed: a UUID, a commit or a build number.
+static CODE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("(?:[0-9a-f]-?){8,}|(?:[0-9A-F]-?){8,}").unwrap());
+
+/// A file name's shape, the same across versions: its letters only, case ignored, then its ending, with random
+/// codes left out (`Delta_1_6.ipa` and `Delta_1_7.ipa` match, `LiveContainer+SideStore.ipa` and `LiveContainer.ipa`
+/// don't, nor `<uuid>App.ipa` from one release to the next).
 pub fn shape(file_name: &str) -> String {
+    let codes_out = CODE.replace_all(file_name, |code: &regex::Captures| {
+        match code[0].contains(|c: char| c.is_ascii_digit()) {
+            true => String::new(),
+            false => code[0].to_string(),
+        }
+    });
+    letters(&codes_out)
+}
+
+/// The shape before codes were left out, as saved by Sidelight 1.1.0 and earlier.
+fn letters(file_name: &str) -> String {
     let (stem, ending) = file_name.rsplit_once('.').unwrap_or((file_name, ""));
     let letters: String = stem.chars().filter(|c| c.is_alphabetic()).collect();
     format!("{}.{}", letters.to_lowercase(), ending.to_lowercase())
@@ -248,11 +267,12 @@ pub enum Followed<'a> {
 }
 
 /// The followed app's file: in the newest release with an app (test ones only with `use_tests`), the first file of
-/// its shape.
+/// its shape, or else the only one for the device (renamed; the download's bundle ID check stops another app).
 pub fn followed_file<'a>(
     releases: &'a [GhRelease],
     use_tests: bool,
     shape_of: &str,
+    apple_tv: bool,
 ) -> Followed<'a> {
     let Some(release) = releases
         .iter()
@@ -260,12 +280,29 @@ pub fn followed_file<'a>(
     else {
         return Followed::NoApp;
     };
-    if let Some(asset) = release.apps.iter().find(|a| shape(&a.name) == shape_of) {
+    let fits = |name: &str| shape(name) == shape_of || letters(name) == shape_of;
+    if let Some(asset) = release.apps.iter().find(|a| fits(&a.name)) {
         return Followed::File(release, asset);
     }
-    match release.unchecked.iter().any(|name| shape(name) == shape_of) {
-        true => Followed::Unchecked(release),
-        false => Followed::NoShape(release),
+    if release.unchecked.iter().any(|name| fits(name)) {
+        return Followed::Unchecked(release);
+    }
+    let for_device = |name: &&str| fits_apple_tv(name) == apple_tv;
+    let checked: Vec<_> = release
+        .apps
+        .iter()
+        .filter(|a| for_device(&a.name.as_str()))
+        .collect();
+    let unchecked = release
+        .unchecked
+        .iter()
+        .map(String::as_str)
+        .filter(for_device)
+        .count();
+    match (checked.as_slice(), unchecked) {
+        ([only], 0) => Followed::File(release, only),
+        ([], 1) => Followed::Unchecked(release),
+        _ => Followed::NoShape(release),
     }
 }
 
@@ -644,6 +681,40 @@ mod tests {
     }
 
     #[test]
+    fn random_codes_in_names_are_left_out() {
+        assert_eq!(
+            shape("3f2a9c1e-4b5d-4e6f-8a9b-0c1d2e3f4a5bApp.ipa"),
+            shape("8d0e7b2f-1a3c-4c5d-9e8f-7a6b5c4d3e2fApp.ipa")
+        );
+        assert_eq!(
+            shape("8D0E7B2F1A3C4C5D9E8F7A6B5C4D3E2FApp.ipa"),
+            shape("1C2B3A4D5E6F7A8B9C0D1E2F3A4B5C6DApp.ipa")
+        );
+        assert_eq!(
+            shape("citra_ios_ci_4865233241_Release_5af330c0e6cac9c183a432d5839cf78780873951.ipa"),
+            shape("citra_ios_ci_4901112233_Release_0bd9e1f2a3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8.ipa")
+        );
+        assert_eq!(shape("Feed-1.2.ipa"), "feed.ipa");
+        assert_ne!(shape("Cafe.ipa"), shape("Bead.ipa"));
+    }
+
+    #[test]
+    fn a_shape_saved_by_the_old_rule_still_matches() {
+        let name = "Tool-ab12cd34ef.ipa";
+        let old = "toolabcdef.ipa";
+        assert_ne!(shape(name), old);
+        let list = read(vec![release(
+            "2",
+            false,
+            vec![asset(name, 2_000, true), asset("Other.ipa", 2_000, true)],
+        )]);
+        let Followed::File(_, a) = followed_file(&list, false, old, false) else {
+            panic!()
+        };
+        assert_eq!(a.name, name);
+    }
+
+    #[test]
     fn titles() {
         assert_eq!(release_title("Provenance", "alpha"), "Provenance alpha");
         assert_eq!(
@@ -690,7 +761,7 @@ mod tests {
         ]);
         assert!(offer(&list, true).is_none());
         assert!(matches!(
-            followed_file(&list, true, &shape("A.ipa")),
+            followed_file(&list, true, &shape("A.ipa"), false),
             Followed::NoApp
         ));
     }
@@ -699,14 +770,14 @@ mod tests {
     fn the_followed_file_is_found_by_shape() {
         let list = provenance();
         let ios = shape("Provenance-iOS.ipa");
-        let Followed::File(r, a) = followed_file(&list, false, &ios) else {
+        let Followed::File(r, a) = followed_file(&list, false, &ios, false) else {
             panic!()
         };
         assert_eq!(
             (r.tag.as_str(), a.name.as_str()),
             ("3.3.0", "Provenance-3.3.0-iOS.ipa")
         );
-        let Followed::File(r, a) = followed_file(&list, true, &ios) else {
+        let Followed::File(r, a) = followed_file(&list, true, &ios, false) else {
             panic!()
         };
         assert_eq!(
@@ -721,7 +792,7 @@ mod tests {
                 asset("App-2.ipa", 3_000, true),
             ],
         )]);
-        let Followed::File(_, a) = followed_file(&twice, false, &shape("App.ipa")) else {
+        let Followed::File(_, a) = followed_file(&twice, false, &shape("App.ipa"), false) else {
             panic!()
         };
         assert_eq!(a.name, "App-1.ipa");
@@ -730,13 +801,49 @@ mod tests {
     #[test]
     fn a_newer_release_without_the_shape_is_noted() {
         let list = read(vec![
-            release("2.0", false, vec![asset("Other.ipa", 2_000, true)]),
+            release(
+                "2.0",
+                false,
+                vec![
+                    asset("Other.ipa", 2_000, true),
+                    asset("Else.ipa", 2_000, true),
+                ],
+            ),
             release("1.0", false, vec![asset("App.ipa", 2_000, true)]),
         ]);
-        let Followed::NoShape(r) = followed_file(&list, false, &shape("App.ipa")) else {
+        let Followed::NoShape(r) = followed_file(&list, false, &shape("App.ipa"), false) else {
             panic!()
         };
         assert_eq!(r.tag, "2.0");
+    }
+
+    #[test]
+    fn the_only_file_for_the_device_is_taken_when_renamed() {
+        let list = read(vec![release(
+            "2.0",
+            false,
+            vec![
+                asset("Renamed-iOS.ipa", 2_000, true),
+                asset("Renamed-tvOS.ipa", 2_000, true),
+            ],
+        )]);
+        let Followed::File(_, a) = followed_file(&list, false, &shape("App.ipa"), false) else {
+            panic!()
+        };
+        assert_eq!(a.name, "Renamed-iOS.ipa");
+        let Followed::File(_, a) = followed_file(&list, false, &shape("App.tipa"), true) else {
+            panic!()
+        };
+        assert_eq!(a.name, "Renamed-tvOS.ipa");
+        let unchecked = read(vec![release(
+            "2.0",
+            false,
+            vec![asset("Renamed.ipa", 2_000, false)],
+        )]);
+        assert!(matches!(
+            followed_file(&unchecked, false, &shape("App.ipa"), false),
+            Followed::Unchecked(_)
+        ));
     }
 
     #[test]
@@ -746,7 +853,7 @@ mod tests {
             false,
             vec![asset("App.ipa", 2_000, false)],
         )]);
-        let Followed::Unchecked(r) = followed_file(&list, false, &shape("App.ipa")) else {
+        let Followed::Unchecked(r) = followed_file(&list, false, &shape("App.ipa"), false) else {
             panic!()
         };
         assert_eq!(r.tag, "2.0");

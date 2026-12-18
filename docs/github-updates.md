@@ -10,7 +10,8 @@ the newest version, then keeps that app up to date on your device by itself, wit
    the link copied. A link to the page, its releases or one release all work, and so does just `owner/app`.
 3. Press **Next**. Sidelight reads the page's releases and shows the newest one.
 4. If the release has more than one app file, pick the one you want. Sidelight picks the same kind of file for every
-   update after that. For an Apple TV, the Apple TV file is picked first.
+   update after that, even when its name gets a new random code each release. If a later release has only one app
+   file for your device under a new name, that one is taken. For an Apple TV, the Apple TV file is picked first.
 5. The file downloads, then the install page opens as it does for a file you drop. Its **Updates from GitHub** row is
    on. Press **Install**.
 
