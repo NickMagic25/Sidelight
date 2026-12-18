@@ -2,17 +2,10 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
-## [Unreleased]
-
-### Changed
-- **Choose App goes straight to Files.** On the phone page, Choose App opens Files right away instead of asking about
-  photos and the camera first.
-
-### Fixed
-- **Sidelight's icon on the Home Screen, every time.** Adding the phone page to the Home Screen could give a plain
-  letter instead of Sidelight's icon if your computer couldn't be reached right then.
-
 ## [1.1.0] - 2026-12-17
+
+Re-released on 18 December with two small fixes to the phone page: Choose App opens Files straight away, and the
+page always gets Sidelight's icon on the Home Screen.
 
 ### Added
 - **Updates from GitHub.** Paste an app's GitHub page and Sidelight installs its newest version, then keeps it up to

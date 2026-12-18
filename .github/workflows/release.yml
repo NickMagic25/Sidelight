@@ -244,8 +244,9 @@ jobs:
             dist/Sidelight-macos-universal.dmg
             dist/sidelight-cli-macos-universal
 
+  # A tag makes a draft release; a run started by hand only keeps the same files as one artifact, ready to check.
   release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name != 'schedule'
     needs: [windows-installer, macos]
     runs-on: ubuntu-24.04
     permissions:
@@ -274,7 +275,22 @@ jobs:
       - name: Version
         id: version
         run: echo "version=$(sed -nE '/^\[workspace.package\]/,/^\[/s/^version *= *"(.*)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release
+          path: upload/*
+      # On a published release (a tag moved), the next step would rename it and swap its files one at a time, live.
+      - name: Not a published release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft -q .isDraft 2>/dev/null)" = false ]; then
+            echo "$GITHUB_REF_NAME is already published: run this by hand and swap its files instead"; exit 1
+          fi
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v3.0.2
+        if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: v${{ steps.version.outputs.version }}
           tag_name: v${{ steps.version.outputs.version }}
