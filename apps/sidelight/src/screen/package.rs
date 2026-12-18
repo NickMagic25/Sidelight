@@ -13,7 +13,7 @@ use sidelight_store::RefreshDevice;
 use sidelight_utils::own_certificate::Refusal;
 use sidelight_utils::{Package, PlistInfoTrait, SignerInstallMode, SignerMode, SignerOptions};
 
-use super::github_link::FollowSetup;
+use super::github_link::{FollowSetup, Origin};
 use crate::app_updates::follow::Following;
 use tiny_skia::{FillRule, Mask, PathBuilder, Transform};
 
@@ -162,8 +162,10 @@ pub struct PackageScreen {
 pub struct GitHubRow {
     /// From the Install from GitHub box; `None` for an app followed already.
     pub setup: Option<FollowSetup>,
-    /// Under the row's name: the page, and the file when it's known.
+    /// Under the row's name: the page, and the file when it's known; or the app and its source's host.
     pub said: String,
+    /// The source's name, for an app from a source.
+    pub source: Option<String>,
     pub on: bool,
 }
 
@@ -191,10 +193,21 @@ impl PackageScreen {
 
     /// The row for an app downloaded by the Install from GitHub box: on.
     pub fn github_from(&mut self, setup: FollowSetup) {
-        let said = format!("{} · {}", setup.page.path(), setup.file_name);
+        let (said, source) = match &setup.from {
+            Origin::Page(page) => (format!("{} · {}", page.path(), setup.file_name), None),
+            Origin::Source { url, name, .. } => {
+                let app = self.selected_package.as_ref().and_then(|p| p.get_name());
+                let host = super::link_source::host(url);
+                (
+                    format!("{} · {host}", app.unwrap_or_default()),
+                    Some(name.clone()),
+                )
+            }
+        };
         self.github = Some(GitHubRow {
             setup: Some(setup),
             said,
+            source,
             on: true,
         });
     }
@@ -217,7 +230,11 @@ impl PackageScreen {
         let followed = udid.zip(id).and_then(|(udid, id)| list.find(udid, &id));
         self.github = followed.map(|app| GitHubRow {
             setup: None,
-            said: app.page.clone(),
+            said: match app.source.is_empty() {
+                true => app.page.clone(),
+                false => format!("{} · {}", app.name, super::link_source::host(&app.source)),
+            },
+            source: (!app.source.is_empty()).then(|| app.source_name.clone()),
             on: true,
         });
     }
@@ -610,22 +627,34 @@ impl PackageScreen {
     fn github_row(&self, look: Look) -> Option<Element<'static, Message>> {
         let made_up = || {
             option_env!("SIDELIGHT_TEST_SWITCHES")?;
-            let on = match std::env::var("SIDELIGHT_PREVIEW_GITHUB").ok()?.as_str() {
-                "row" => true,
+            let state = std::env::var("SIDELIGHT_PREVIEW_GITHUB").ok()?;
+            let on = match state.as_str() {
+                "row" | "source-row" => true,
                 "rowoff" => false,
                 _ => return None,
             };
-            let said = "example/PixelArcade · PixelArcade.ipa".to_string();
+            let (said, source) = match state.as_str() {
+                "source-row" => (
+                    "Pixel Arcade · apps.harbourlabs.dev".to_string(),
+                    Some("Harbour Labs".to_string()),
+                ),
+                _ => ("example/PixelArcade · PixelArcade.ipa".to_string(), None),
+            };
             Some(GitHubRow {
                 setup: None,
                 said,
+                source,
                 on,
             })
         };
         let row = self.github.clone().or_else(made_up)?;
+        let named = match &row.source {
+            Some(name) => t!("source_row", source = super::link_source::short_name(name)),
+            None => t!("github_row"),
+        };
         Some(setting(
             look,
-            t!("github_row"),
+            named,
             Some(row.said),
             switch(look, row.on, Message::FollowGitHub),
         ))
@@ -1181,7 +1210,7 @@ fn more_label(look: Look, parts: Parts) -> Element<'static, Message> {
 }
 
 /// An app's icon at `size`, faded to `alpha`, or the grid when it has none.
-pub(super) fn icon_picture<M: 'static>(
+pub(crate) fn icon_picture<M: 'static>(
     look: Look,
     icon: Option<image::Handle>,
     size: f32,
@@ -1248,6 +1277,22 @@ const CORNER: [(f32, f32); 10] = [
 /// An app's own icon (its picture file's bytes) in the iOS shape.
 pub(crate) fn icon_handle_from_bytes(data: &[u8]) -> Option<image::Handle> {
     in_icon_shape(::image::load_from_memory(data).ok()?).map(handle)
+}
+
+/// An icon a source names, fetched from its own site: read with limits, made small, in the icon's shape.
+pub(crate) fn small_icon_handle(data: &[u8]) -> Option<image::Handle> {
+    let mut reader = ::image::ImageReader::new(std::io::Cursor::new(data))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = ::image::Limits::default();
+    (limits.max_image_width, limits.max_image_height) = (Some(4096), Some(4096));
+    limits.max_alloc = Some(128 << 20);
+    reader.limits(limits);
+    let small = reader
+        .decode()
+        .ok()?
+        .resize_exact(96, 96, ::image::imageops::FilterType::Lanczos3);
+    in_icon_shape(small).map(handle)
 }
 
 /// The same as a PNG, for the phone's page.

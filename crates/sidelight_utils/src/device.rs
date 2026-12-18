@@ -406,11 +406,20 @@ impl Device {
 
     /// The phone's model (`ProductType`, such as `iPad14,8`).
     pub async fn product_type(&self) -> Result<String, Error> {
+        self.text_value("ProductType").await
+    }
+
+    /// The system's version (`ProductVersion`, such as `26.2`).
+    pub async fn os_version(&self) -> Result<String, Error> {
+        self.text_value("ProductVersion").await
+    }
+
+    async fn text_value(&self, key: &str) -> Result<String, Error> {
         let provider = self.lockdown(CONNECTION_LABEL, NOT_CONNECTED)?;
         let mut lockdown = LockdownClient::connect(&*provider).await?;
-        match lockdown.get_value(Some("ProductType"), None).await? {
-            Value::String(model) => Ok(model),
-            other => Err(Error::Other(format!("unexpected ProductType: {other:?}"))),
+        match lockdown.get_value(Some(key), None).await? {
+            Value::String(text) => Ok(text),
+            other => Err(Error::Other(format!("unexpected {key}: {other:?}"))),
         }
     }
 

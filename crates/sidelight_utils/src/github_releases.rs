@@ -163,7 +163,8 @@ pub fn read_releases(answer: &[u8], downloads: &str) -> Result<Vec<GhRelease>, R
                     file: Download {
                         url: url.into(),
                         size,
-                        sha256,
+                        sha256: Some(sha256),
+                        version: String::new(),
                     },
                 }),
                 None => found.unchecked.push(name.into()),
@@ -314,7 +315,7 @@ pub enum Verdict {
 }
 
 /// The runs of digits in a version, letters ignored ("3.8.0-beta2" is 3, 8, 0, 2).
-fn numbers(version: &str) -> Vec<u64> {
+pub(crate) fn numbers(version: &str) -> Vec<u64> {
     version
         .split(|c: char| !c.is_ascii_digit())
         .filter_map(|run| run.parse().ok())
@@ -322,7 +323,7 @@ fn numbers(version: &str) -> Vec<u64> {
 }
 
 /// Compares two lists of numbers one by one, a missing one counting 0.
-fn compare(a: &[u64], b: &[u64]) -> Ordering {
+pub(crate) fn compare(a: &[u64], b: &[u64]) -> Ordering {
     (0..a.len().max(b.len()))
         .map(|i| a.get(i).unwrap_or(&0).cmp(b.get(i).unwrap_or(&0)))
         .find(|o| o.is_ne())
@@ -594,7 +595,7 @@ mod tests {
         let names: Vec<_> = list[0].apps.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["LiveContainer.ipa", "LiveContainer+SideStore.ipa"]);
         assert_eq!(list[0].published, "2026-12-14");
-        assert_eq!(list[0].apps[0].file.sha256, [0xab; 32]);
+        assert_eq!(list[0].apps[0].file.sha256, Some([0xab; 32]));
         assert!(!list[0].test && list[1].test);
         assert_eq!(list[1].apps[0].name, "LC.IPA");
         assert!(list[2].apps.is_empty());

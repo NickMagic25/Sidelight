@@ -32,6 +32,8 @@ pub(crate) enum Why {
     SignIn,
     /// The install met a question: it's to be installed from the window.
     ByHand,
+    /// Its source gave a checksum before and gives none now: held, never downloaded.
+    NoChecksum,
 }
 
 use sidelight_utils::github_releases::Reader;
@@ -69,7 +71,7 @@ pub(crate) fn hex_of(bytes: &[u8]) -> String {
 
 /// `<checksum>.<ending>` in `into`.
 pub(crate) fn kept_as(into: &Path, file: &Download, ending: &str) -> PathBuf {
-    into.join(format!("{}.{ending}", hex(&file.sha256)))
+    into.join(format!("{}.{ending}", hex(&file.key())))
 }
 
 /// Why a download stopped, as the self-update box says it.
@@ -90,7 +92,7 @@ pub(crate) async fn fetch(
     }
     use sidelight_utils::self_update::UpdateError::{Download as Stopped, Saving};
     std::fs::create_dir_all(into).map_err(|e| said(Saving(e.to_string())))?;
-    let part = into.join(format!("{}.part", hex(&file.sha256)));
+    let part = into.join(format!("{}.part", hex(&file.key())));
     let _ = std::fs::remove_file(&part);
     let source = Source {
         latest: file.url.clone(),
@@ -165,6 +167,12 @@ struct Updater {
 impl check::World for Updater {
     async fn releases(&self, page: &Page) -> Result<Releases, ReadError> {
         reader().releases(page).await
+    }
+    async fn source(
+        &self,
+        url: &str,
+    ) -> Result<sidelight_utils::app_sources::Source, sidelight_utils::app_sources::ReadError> {
+        sidelight_utils::app_sources::fetch_source(url).await
     }
     async fn fetch(
         &self,
@@ -402,7 +410,7 @@ mod tests {
     /// Read from the files themselves: a missing phrase would fall back to English unseen.
     #[test]
     fn every_language_has_the_github_words() {
-        const PREFIXES: [&str; 8] = [
+        const PREFIXES: [&str; 11] = [
             "github_",
             "app_update",
             "notice_update",
@@ -410,6 +418,9 @@ mod tests {
             "tray_app_update",
             "tray_check_now",
             "tray_open_page",
+            "tray_open_website",
+            "source_",
+            "notice_source",
             "tray_stop_updating",
         ];
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");

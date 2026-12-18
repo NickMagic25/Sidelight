@@ -55,6 +55,8 @@ pub(crate) struct Installed {
     pub notes: Vec<String>,
     pub bundle_id: Option<String>,
     pub team: Option<String>,
+    /// The device's iOS as the app went on, so an app followed from a source is judged against the iOS it has now.
+    pub os_version: Option<String>,
 }
 
 /// Signs, installs or saves the app, sending each step to `steps` as its words and how far it has got. Gives the
@@ -182,11 +184,18 @@ pub(crate) async fn run_installation(
         ListStep::Nothing => {}
     }
 
+    let os_version = match device {
+        Some(device) if options.install_mode == SignerInstallMode::Install && !device.is_mac => {
+            device.os_version().await.ok()
+        }
+        _ => None,
+    };
     step("progress_finished", 100);
     Ok(Installed {
         notes,
         bundle_id: app.get_bundle_identifier(),
         team,
+        os_version,
     })
 }
 

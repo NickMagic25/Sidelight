@@ -1,12 +1,13 @@
-# Updates from GitHub
+# App Updates
 
-Many sideloaded apps put their new versions on GitHub. Paste an app's GitHub page into Sidelight once: it installs
-the newest version, then keeps that app up to date on your device by itself, with your data kept.
+Many sideloaded apps put their new versions on GitHub, or list them in an AltStore, SideStore or Feather source. Paste
+the app's GitHub page or the source's link into Sidelight once: it installs the newest version, then keeps that app up
+to date on your device by itself, with your data kept.
 
 ## Installing from a GitHub page
 
 1. Pick the device at the top of the window.
-2. Press **Paste a GitHub link** under the drop area, or press Cmd+V (Ctrl+V on Windows and Linux) on the window with
+2. Press **Paste a link** under the drop area, or press Cmd+V (Ctrl+V on Windows and Linux) on the window with
    the link copied. A link to the page, its releases or one release all work, and so does just `owner/app`.
 3. Press **Next**. Sidelight reads the page's releases and shows the newest one.
 4. If the release has more than one app file, pick the one you want. Sidelight picks the same kind of file for every
@@ -19,7 +20,34 @@ Only `.ipa` and `.tipa` files are installed. Every file is checked against the c
 it's used. A release without one is refused, and you can download it yourself from the page and drop it on the window
 instead.
 
-### Test versions
+## Installing from a source
+
+A source is a list of apps that a developer or a group keeps on their own website, made for AltStore, SideStore or
+Feather. Sidelight reads the same lists.
+
+1. Pick the device at the top of the window.
+2. Press **Paste a link**, or press Cmd+V (Ctrl+V on Windows and Linux) on the window with the source's link copied.
+   The link has to start with `https://`.
+3. Press **Next**. The box lists the source's apps, each with its icon, developer, version and size. An app that
+   can't go on the device you picked is greyed out, with the reason (for example "Needs iOS 17 or later", or "Only
+   for Apple TV"). A long list has a search field.
+4. Pick one app and press **Next**. It downloads, then the install page opens with an **Updates from** row named
+   after the source, already on. Press **Install**.
+
+Sidelight takes the newest version that fits the device. An app that only ever puts out test versions gets those;
+otherwise test versions are left out.
+
+### Checksums
+
+Most sources give a checksum for each file, and Sidelight checks every download against it. Some sources don't. For
+an app without one, the box says so once, and you can press **Install Anyway**. Every download, with a checksum or
+without, is still checked to be the app the source lists (the same bundle ID), and never an older version.
+
+If a source gave a checksum for an app before and its newest version comes without one, Sidelight doesn't download
+that version. It shows a notice, and the menu line says the update is held. Install the app again from the source's
+link to take it anyway.
+
+### Test versions on GitHub
 
 Some apps put out test versions (GitHub calls them pre-releases). They're left out unless you tick **Use test
 versions**. If an app only ever puts out test versions, the box says so and ticks it for you. If a newer test version
@@ -28,7 +56,7 @@ is out than the version you're getting, the box says that too.
 ## Keeping it up to date
 
 Once installed, the app is followed. About a minute after Sidelight starts, and every 6 hours after that, Sidelight
-looks at the app's page. When a newer version is out, it downloads it and installs it over the one on your device, with
+looks at the app's GitHub page or source. When a newer version is out, it downloads it and installs it over the one on your device, with
 the same choices you made on the install page. Your data stays.
 
 - **On an iPhone or iPad,** an update installs only while the device is plugged in to charge (a full battery still on
@@ -54,11 +82,13 @@ In the menu bar (Mac) or the system tray (Windows and Linux), **App Updates** li
 device, with a line saying where it stands, for example "LiveContainer: 3.9.0 next time iPhone is charging". Each app
 has:
 
-- **Check Now:** looks at the page at once and installs a waiting update now, plugged in or not.
-- **Open GitHub Page:** opens the app's page in your browser.
+- **Check Now:** looks at the page or source at once and installs a waiting update now, plugged in or not. A GitHub
+  page is read at most once every 10 minutes, because GitHub limits how often it can be asked; a source is read again
+  after a minute.
+- **Open GitHub Page**, or **Open Source's Website** for an app from a source: opens it in your browser.
 - **Stop Updating:** the app stays on your device; Sidelight just stops following it.
 
-Turning the **Updates from GitHub** row off on the install page also stops following that app on that device.
+Turning the **Updates from** row off on the install page also stops following that app on that device.
 
 ## What it says
 
@@ -69,15 +99,23 @@ Turning the **Updates from GitHub** row off on the install page also stops follo
 | The box | This page's releases have no .ipa or .tipa file to install | Nothing to install. Some apps only offer their source code. |
 | The box | GitHub has no checksum for this release's file | Older releases often have none. Download the file yourself and drop it on the window. |
 | The box | GitHub asks Sidelight to wait before reading more pages | GitHub allows 60 page reads an hour from each computer. Try again after the time shown. |
+| The box | That link starts with http:// | Anyone along the way could change the apps in it. Use the source's https:// link. |
+| The box | There's no source at that link / This source lists no apps | The link is wrong, or the source is empty. |
+| The box | (source) gives no checksum for (app) | See Checksums above. Press Install Anyway to go ahead. |
+| The box | The file downloaded isn't the app (source) lists | The source points to a different app's file. Nothing was installed. |
 | The menu | next time (device) is charging | The update is downloaded and goes in when the iPhone or iPad is next plugged in. |
 | The menu | next time (device) is in reach | The device isn't connected or on the same Wi-Fi right now. |
 | The menu | (device) signs with another account | The device now installs with a different Apple ID or certificate. Install the app again from its link. |
 | The menu | sign in again in Settings | The Apple ID that installed it needs signing in again. |
+| The menu | held, its source no longer gives a checksum | See Checksums above. Nothing was downloaded. |
 | A notice | it's another app / it's made for another kind of device | The newest release's file isn't the same app, or isn't for this device. Nothing was installed. |
 | A notice | it isn't an app Sidelight can open | The file downloaded whole, but it isn't a working app. Nothing was installed, and it isn't downloaded again. |
 
 ## Privacy
 
-Sidelight reads each followed app's page from GitHub (`api.github.com`), with nothing about you or your devices, and
-downloads app files from GitHub's download servers. Downloads are kept in Sidelight's data folder only until they're
-installed, and any left over are cleared when Sidelight starts. GitHub sees your computer's IP address, as any website does.
+Sidelight reads each followed app's page from GitHub (`api.github.com`), or its source from the source's own website,
+with nothing about you or your devices, and downloads app files from GitHub's download servers or from wherever the
+source says the file is. While a source's list is open in the box, each app's icon is fetched from the address the
+source gives; icons are never saved. Downloads are kept in Sidelight's data folder only until they're
+installed, and any left over are cleared when Sidelight starts. GitHub and each source's website see your computer's
+IP address, as any website does.

@@ -50,7 +50,7 @@ impl Source {
 
     /// Plain http only for a made-up release on this computer.
     fn on_this_computer(&self) -> bool {
-        self.latest.starts_with("http://127.0.0.1:")
+        crate::app_sources::on_this_computer(&self.latest)
     }
 }
 
@@ -130,9 +130,24 @@ pub struct Release {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Download {
     pub url: String,
+    /// 0 when not known.
     pub size: u64,
-    pub sha256: [u8; 32],
+    pub sha256: Option<[u8; 32]>,
+    /// Its version, when the list it's in gives one (a source): one address may serve each new version in turn.
+    pub version: String,
 }
+
+impl Download {
+    /// Its checksum, or else its address, size and version hashed.
+    pub fn key(&self) -> [u8; 32] {
+        self.sha256.unwrap_or_else(|| {
+            Sha256::digest(format!("{} {} {}", self.url, self.size, self.version)).into()
+        })
+    }
+}
+
+/// The most an unsized download may be.
+const LARGEST_UNSIZED: u64 = 20_000_000_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
@@ -208,7 +223,8 @@ pub fn newer(
             file: Download {
                 url: url.into(),
                 size,
-                sha256,
+                sha256: Some(sha256),
+                version: String::new(),
             },
             summary: Summary::read(answer["body"].as_str().unwrap_or_default()),
         })),
@@ -279,6 +295,12 @@ async fn download_to(
 ) -> Result<(), UpdateError> {
     let expected = file.size;
     let wrong = |got| UpdateError::WrongSize { expected, got };
+    // Unsized: no more than half the room left, so an endless answer can't fill the disk.
+    let room = to.parent().and_then(crate::free_space_at);
+    let most = match expected {
+        0 => room.map_or(LARGEST_UNSIZED, |r| (r / 2).min(LARGEST_UNSIZED)),
+        _ => expected,
+    };
     let mut response = client
         .get(&file.url)
         .send()
@@ -286,7 +308,7 @@ async fn download_to(
         .and_then(|r| r.error_for_status())
         .map_err(failed)?;
     if let Some(got) = response.content_length()
-        && got != expected
+        && (got > most || expected > 0 && got != expected)
     {
         return Err(wrong(got));
     }
@@ -296,7 +318,7 @@ async fn download_to(
     let mut done = 0;
     while let Some(chunk) = response.chunk().await.map_err(failed)? {
         done += chunk.len() as u64;
-        if done > expected {
+        if done > most {
             return Err(wrong(done));
         }
         std::io::Write::write_all(&mut saved, &chunk).map_err(saving)?;
@@ -305,11 +327,11 @@ async fn download_to(
             return Err(UpdateError::Cancelled);
         }
     }
-    if done != expected {
+    if expected > 0 && done != expected {
         return Err(wrong(done));
     }
     saved.sync_all().map_err(saving)?;
-    match sum.finalize()[..] == file.sha256 {
+    match file.sha256.is_none_or(|sha| sum.finalize()[..] == sha) {
         true => Ok(()),
         false => Err(UpdateError::WrongChecksum),
     }
@@ -339,6 +361,10 @@ pub fn update(
     before: impl FnOnce(),
     asking: &str,
 ) -> Result<(), UpdateError> {
+    // Sidelight's own file always has its checksum: without one nothing is downloaded.
+    if release.file.sha256.is_none() {
+        return Err(UpdateError::WrongChecksum);
+    }
     let saving = |error: std::io::Error| UpdateError::Saving(error.to_string());
     let work = crate::stage::Stage::new("self_update")
         .map_err(|error| UpdateError::Saving(error.to_string()))?;
@@ -375,7 +401,7 @@ pub fn update(
         Kind::WindowsInstalled => {
             // Held open from the check until the installer has started, so nothing can change it in between.
             let held = on_windows::hold(&file).map_err(saving)?;
-            if checksum(&mut &held).map_err(saving)? != release.file.sha256 {
+            if Some(checksum(&mut &held).map_err(saving)?) != release.file.sha256 {
                 return Err(UpdateError::WrongChecksum);
             }
             before();

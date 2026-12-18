@@ -1,4 +1,4 @@
-//! A look at the followed apps: each page asked when due, a new file fetched and checked, waiting updates installed.
+//! A look at the followed apps: each page or source asked when due, a new file fetched and checked, waiting updates installed.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -7,8 +7,10 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{DateTime, Utc};
 use rust_i18n::t;
 use sidelight_store::{AppUpdates, FollowedApp, Waiting};
+use sidelight_utils::app_sources::{ReadError as SourceError, Source};
 use sidelight_utils::github_releases::{
-    Asset, Followed, GhRelease, Page, ReadError, Releases, followed_file, page_from_link, shape,
+    Asset, Followed, GhRelease, Page, ReadError, Releases, Verdict, followed_file, judge,
+    page_from_link, shape,
 };
 
 use super::{Line, Why};
@@ -19,6 +21,8 @@ pub(crate) const FIRST_LOOK: Duration = Duration::from_secs(60);
 const EVERY: chrono::TimeDelta = chrono::TimeDelta::hours(6);
 /// A page is never asked twice within this, Check Now included.
 const PAGE_GAP: Duration = Duration::from_secs(10 * 60);
+/// Check Now asks a source (no GitHub limit to keep) again after this.
+const SOURCE_GAP: Duration = Duration::from_secs(60);
 
 /// Why a new file wasn't taken.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,9 +46,10 @@ pub(crate) enum Done {
     NotYet(Why),
 }
 
-/// What a look needs from outside: GitHub, the download, the device, the notices.
+/// What a look needs from outside: GitHub, the sources, the download, the device, the notices.
 pub(crate) trait World {
     async fn releases(&self, page: &Page) -> Result<Releases, ReadError>;
+    async fn source(&self, url: &str) -> Result<Source, SourceError>;
     /// `Ok(None)`: not newer, left without a word.
     async fn fetch(
         &self,
@@ -59,7 +64,7 @@ pub(crate) trait World {
 /// What the updater remembers between looks.
 pub(crate) struct State {
     pub started: Instant,
-    /// When each page (`owner/name`) was last asked.
+    /// When each page (`owner/name`) or source (its address) was last asked.
     pub asked: HashMap<String, Instant>,
     /// GitHub's limit: nothing asked before this.
     pub limit_until: Option<SystemTime>,
@@ -82,7 +87,7 @@ impl State {
 }
 
 /// Whether `app`'s page is due: a minute after start, then every 6 hours, Check Now at once, but never within 10
-/// minutes of the page's last request.
+/// minutes of the page's last request (a minute, for Check Now on a source with nothing waiting).
 pub(crate) fn due(
     app: &FollowedApp,
     now: DateTime<Utc>,
@@ -90,7 +95,11 @@ pub(crate) fn due(
     asked: Option<Instant>,
     now_marked: bool,
 ) -> bool {
-    if asked.is_some_and(|at| at.elapsed() < PAGE_GAP) {
+    let gap = match now_marked && !app.source.is_empty() && app.waiting.is_none() {
+        true => SOURCE_GAP,
+        false => PAGE_GAP,
+    };
+    if asked.is_some_and(|at| at.elapsed() < gap) {
         return false;
     }
     if now_marked {
@@ -124,57 +133,20 @@ pub(crate) async fn look<W: World>(
 ) {
     let saved = AppUpdates::load(list);
     let now = Utc::now();
-    let mut pages: Vec<String> = Vec::new();
+    let mut places: Vec<&str> = Vec::new();
     for app in &saved.apps {
-        let asked = state.asked.get(&app.page).copied();
+        let asked = state.asked.get(app.place()).copied();
         if due(app, now, state.started, asked, marked.contains(&app.id))
-            && !pages.contains(&app.page)
+            && !places.contains(&app.place())
         {
-            pages.push(app.page.clone());
+            places.push(app.place());
         }
     }
-    for path in pages {
-        let on_page: Vec<&FollowedApp> = saved.apps.iter().filter(|a| a.page == path).collect();
-        let limited = state
-            .limit_until
-            .is_some_and(|until| until > SystemTime::now());
-        let Some(page) = page_from_link(&path).filter(|_| !limited) else {
-            for app in &on_page {
-                state.lines.insert(app.id.clone(), Line::CouldntCheck);
-            }
-            continue;
-        };
-        state.asked.insert(path.clone(), Instant::now());
-        let read = match world.releases(&page).await {
-            Ok(read) => read,
-            Err(why) => {
-                if let ReadError::Limit { until } = why {
-                    state.limit_until = Some(until);
-                }
-                log::warn!("Couldn't read {path}'s releases: {why}");
-                // GitHub answered (taken down, private, an odd answer): asked again at the usual time.
-                let answered = !matches!(why, ReadError::Unreachable(_) | ReadError::Limit { .. });
-                for app in &on_page {
-                    state.lines.insert(app.id.clone(), Line::CouldntCheck);
-                    if answered {
-                        save(list, app, |a| a.checked_at = Some(now));
-                    }
-                }
-                continue;
-            }
-        };
-        if let Some(moved) = &read.moved_to {
-            let to = moved.path();
-            log::info!("{path} moved to {to}");
-            let _ = AppUpdates::change(list, |l| {
-                for app in l.apps.iter_mut().filter(|a| a.page == path) {
-                    app.page = to.clone();
-                }
-            });
-            state.asked.insert(to, Instant::now());
-        }
-        for app in on_page {
-            consider(state, world, app, &read.list, list).await;
+    for place in places {
+        let here: Vec<&FollowedApp> = saved.apps.iter().filter(|a| a.place() == place).collect();
+        match here[0].source.is_empty() {
+            true => read_page(state, world, place, &here, list, now).await,
+            false => read_source(state, world, place, &here, list, now).await,
         }
     }
 
@@ -191,12 +163,129 @@ pub(crate) async fn look<W: World>(
     });
 }
 
-/// An app's page read: the file it follows fetched if it's new.
+/// A GitHub page asked, and each app following it considered.
+async fn read_page<W: World>(
+    state: &mut State,
+    world: &W,
+    path: &str,
+    on_page: &[&FollowedApp],
+    list: &Path,
+    now: DateTime<Utc>,
+) {
+    let limited = state
+        .limit_until
+        .is_some_and(|until| until > SystemTime::now());
+    let Some(page) = page_from_link(path).filter(|_| !limited) else {
+        for app in on_page {
+            state.lines.insert(app.id.clone(), Line::CouldntCheck);
+        }
+        return;
+    };
+    state.asked.insert(path.into(), Instant::now());
+    let read = match world.releases(&page).await {
+        Ok(read) => read,
+        Err(why) => {
+            if let ReadError::Limit { until } = why {
+                state.limit_until = Some(until);
+            }
+            log::warn!("Couldn't read {path}'s releases: {why}");
+            // GitHub answered (taken down, private, an odd answer): asked again at the usual time.
+            let answered = !matches!(why, ReadError::Unreachable(_) | ReadError::Limit { .. });
+            couldnt_check(state, on_page, answered, list, now);
+            return;
+        }
+    };
+    if let Some(moved) = &read.moved_to {
+        let to = moved.path();
+        log::info!("{path} moved to {to}");
+        let _ = AppUpdates::change(list, |l| {
+            for app in l.apps.iter_mut().filter(|a| a.page == path) {
+                app.page = to.clone();
+            }
+        });
+        state.asked.insert(to, Instant::now());
+    }
+    for &app in on_page {
+        let followed = followed_file(&read.list, app.use_tests, &app.shape, app.apple_tv);
+        consider(state, world, app, &read.list, followed, list).await;
+    }
+}
+
+/// A source asked, and each app following it considered: its newest version for the device, as one release.
+async fn read_source<W: World>(
+    state: &mut State,
+    world: &W,
+    url: &str,
+    here: &[&FollowedApp],
+    list: &Path,
+    now: DateTime<Utc>,
+) {
+    state.asked.insert(url.into(), Instant::now());
+    let source = match world.source(url).await {
+        Ok(source) => source,
+        Err(why) => {
+            log::warn!("Couldn't read the source {url}: {why:?}");
+            let answered = !matches!(why, SourceError::Unreachable(_));
+            couldnt_check(state, here, answered, list, now);
+            return;
+        }
+    };
+    for &app in here {
+        let website = source.website.clone().unwrap_or_default();
+        if app.source_name != source.name || app.source_website != website {
+            let name = source.name.clone();
+            save(list, app, |a| {
+                (a.source_name, a.source_website) = (name, website)
+            });
+        }
+        let os = Some(app.os_version.as_str()).filter(|os| !os.is_empty());
+        let newest = source
+            .apps
+            .iter()
+            .find(|a| a.bundle_id == app.original_id)
+            .and_then(|a| a.newest(os, app.apple_tv, app.use_tests).ok());
+        let newer = newest.as_ref().is_some_and(|c| {
+            judge(&app.installed, &c.version.version, app.use_tests) == Verdict::Install
+        });
+        let releases: Vec<GhRelease> = newest.map(|c| c.release()).into_iter().collect();
+        let followed = match releases.first() {
+            // A checksum the source gave before and no longer gives: held, if it's newer than the copy installed.
+            Some(r) if app.checksummed && r.apps[0].file.sha256.is_none() && !newer => {
+                save(list, app, |a| a.checked_at = Some(Utc::now()));
+                state.lines.insert(app.id.clone(), settled(app, state));
+                continue;
+            }
+            Some(r) if app.checksummed && r.apps[0].file.sha256.is_none() => Followed::Unchecked(r),
+            Some(r) => Followed::File(r, &r.apps[0]),
+            None => Followed::NoApp,
+        };
+        consider(state, world, app, &releases, followed, list).await;
+    }
+}
+
+/// A page or source not read: its apps' lines say so; one that answered is asked again at the usual time.
+fn couldnt_check(
+    state: &mut State,
+    apps: &[&FollowedApp],
+    answered: bool,
+    list: &Path,
+    now: DateTime<Utc>,
+) {
+    for app in apps {
+        state.lines.insert(app.id.clone(), Line::CouldntCheck);
+        if answered {
+            save(list, app, |a| a.checked_at = Some(now));
+        }
+    }
+}
+
+/// An app's page or source read: the file it follows fetched if it's new.
 async fn consider<W: World>(
     state: &mut State,
     world: &W,
     app: &FollowedApp,
     releases: &[GhRelease],
+    followed: Followed<'_>,
     list: &Path,
 ) {
     let mut app = app.clone();
@@ -213,8 +302,31 @@ async fn consider<W: World>(
         super::let_go_in(list, &waiting.file);
     }
     let app = &app;
-    let line = match followed_file(releases, app.use_tests, &app.shape, app.apple_tv) {
+    let line = match followed {
         Followed::NoApp => Line::NoApp,
+        Followed::Unchecked(release) if !app.source.is_empty() => {
+            log::warn!(
+                "{} gives no checksum for {} {} now: held",
+                app.source,
+                app.name,
+                release.tag
+            );
+            if app.noticed.as_deref() != Some(release.tag.as_str()) {
+                world.notice(&t!(
+                    "notice_source_checksum_gone",
+                    source = app.source_name,
+                    app = app.name,
+                    version = release.tag,
+                    device = app.device_name
+                ));
+                let tag = release.tag.clone();
+                save(list, app, |a| a.noticed = Some(tag));
+            }
+            Line::Waiting {
+                version: release.tag.clone(),
+                why: Why::NoChecksum,
+            }
+        }
         Followed::Unchecked(release) => {
             log::warn!(
                 "{}'s file in {} has no checksum on GitHub: not downloaded",
@@ -237,7 +349,7 @@ async fn consider<W: World>(
             settled(app, state)
         }
         Followed::File(release, asset) => {
-            if super::hex(&asset.file.sha256) == app.last_sha256 {
+            if super::hex(&asset.file.key()) == app.last_sha256 {
                 save(list, app, |a| a.checked_at = Some(Utc::now()));
                 state.lines.insert(app.id.clone(), settled(app, state));
                 return;
@@ -255,7 +367,7 @@ async fn consider<W: World>(
                     return; // not seen yet: the next look tries again
                 }
                 Err(Refused::Download(why)) => {
-                    log::warn!("{}'s download from {} failed: {why}", app.name, app.page);
+                    log::warn!("{}'s download from {} failed: {why}", app.name, app.place());
                     state.lines.insert(app.id.clone(), Line::CouldntCheck);
                     return;
                 }
@@ -298,7 +410,7 @@ fn seen<W: World>(
     }
     let waiting = fetched.ok().flatten();
     let (sha, tag, date) = (
-        super::hex(&asset.file.sha256),
+        super::hex(&asset.file.key()),
         release.tag.clone(),
         release.published.clone(),
     );
@@ -308,6 +420,7 @@ fn seen<W: World>(
         a.last_tag = tag.clone();
         a.last_date = date;
         a.checked_at = Some(Utc::now());
+        a.checksummed = asset.file.sha256.is_some();
         if refused {
             a.noticed = Some(tag);
         } else {
@@ -394,7 +507,7 @@ fn still_offered(releases: &[GhRelease], use_tests: bool, sha: &str) -> bool {
         .iter()
         .filter(|r| use_tests || !r.test)
         .flat_map(|r| &r.apps)
-        .any(|a| super::hex(&a.file.sha256) == sha)
+        .any(|a| super::hex(&a.file.key()) == sha)
 }
 
 fn save(list: &Path, app: &FollowedApp, edit: impl FnOnce(&mut FollowedApp)) {
@@ -452,6 +565,7 @@ pub(crate) mod tests {
     pub(crate) struct Fake {
         pub pages: RefCell<Vec<String>>,
         pub answer: RefCell<Option<Result<Releases, ReadError>>>,
+        pub source: RefCell<Option<Result<Source, SourceError>>>,
         pub fetched: RefCell<Vec<String>>,
         pub fetch: RefCell<Option<Result<Option<Waiting>, Refused>>>,
         pub installs: Cell<u32>,
@@ -463,6 +577,10 @@ pub(crate) mod tests {
         async fn releases(&self, page: &Page) -> Result<Releases, ReadError> {
             self.pages.borrow_mut().push(page.path());
             self.answer.borrow().clone().unwrap()
+        }
+        async fn source(&self, url: &str) -> Result<Source, SourceError> {
+            self.pages.borrow_mut().push(url.into());
+            self.source.borrow().clone().unwrap()
         }
         async fn fetch(
             &self,
@@ -562,6 +680,40 @@ pub(crate) mod tests {
             asked,
             true
         ));
+    }
+
+    #[test]
+    fn check_now_asks_a_source_again_after_a_minute() {
+        let (source, _) = from_source(&[]);
+        let started = Instant::now() - FIRST_LOOK;
+        let asked = Some(Instant::now() - Duration::from_secs(90));
+        assert!(due(&source, Utc::now(), started, asked, true));
+        assert!(
+            !due(&source, Utc::now(), started, asked, false),
+            "only for Check Now"
+        );
+        let page = followed("a", "U");
+        assert!(
+            !due(&page, Utc::now(), started, asked, true),
+            "GitHub pages keep 10 minutes"
+        );
+        let just = Some(Instant::now() - Duration::from_secs(20));
+        assert!(!due(&source, Utc::now(), started, just, true));
+        let mut waiting = source.clone();
+        waiting.waiting = Some(Waiting {
+            file: "bb.ipa".into(),
+            sha256: "bb".repeat(32),
+            tag: "1.1".into(),
+            date: "2026-12-16".into(),
+            version: sidelight_store::AppVersion {
+                short: "1.1".into(),
+                build: "2".into(),
+            },
+        });
+        assert!(
+            !due(&waiting, Utc::now(), started, asked, true),
+            "an update already waiting only needs installing"
+        );
     }
 
     #[test]
@@ -752,6 +904,110 @@ pub(crate) mod tests {
         let mut after = AppUpdates::load(&list).apps;
         after[0].checked_at = None;
         assert_eq!(after, before);
+    }
+
+    /// An app followed from a source, and a source answering with the given versions of it (version, checksum).
+    fn from_source(versions: &[(&str, Option<u8>)]) -> (FollowedApp, Fake) {
+        let mut app = followed("s", "U1");
+        (app.page, app.source) = (String::new(), "https://apps.example.com/s.json".into());
+        app.source_name = "Old name".into();
+        let versions: Vec<serde_json::Value> = versions
+            .iter()
+            .map(|(v, sum)| {
+                let mut entry = serde_json::json!({ "version": v, "date": "2026-12-14",
+                    "size": 5000, "downloadURL": format!("https://apps.example.com/Tiny-{v}.ipa") });
+                if let Some(sum) = sum {
+                    entry["sha256"] = format!("{sum:02x}").repeat(32).into();
+                }
+                entry
+            })
+            .collect();
+        let answer = serde_json::json!({ "name": "Example Apps", "website": "https://example.com",
+            "apps": [{ "name": "Tiny", "bundleIdentifier": "com.example.tiny", "versions": versions }] });
+        let source =
+            sidelight_utils::app_sources::read_source(&serde_json::to_vec(&answer).unwrap());
+        let fake = Fake::default();
+        *fake.source.borrow_mut() = Some(Ok(source.unwrap()));
+        (app, fake)
+    }
+
+    #[test]
+    fn a_source_s_newest_version_is_fetched_and_its_name_kept() {
+        let dir = scratch("source");
+        let (app, fake) = from_source(&[("1.2", Some(0xbb)), ("1.1", Some(0xcc))]);
+        let list = list_with(&dir, vec![app]);
+        run(look(
+            &mut after_first_minute(),
+            &fake,
+            &list,
+            &mut HashSet::new(),
+        ));
+        assert_eq!(*fake.pages.borrow(), ["https://apps.example.com/s.json"]);
+        assert_eq!(*fake.fetched.borrow(), ["1.2"]);
+        let app = AppUpdates::load(&list).apps.remove(0);
+        assert_eq!((app.last_tag.as_str(), app.checksummed), ("1.2", true));
+        assert_eq!(
+            (app.source_name.as_str(), app.source_website.as_str()),
+            ("Example Apps", "https://example.com")
+        );
+    }
+
+    #[test]
+    fn a_source_s_app_with_no_checksum_is_taken_unless_it_had_one() {
+        for had in [false, true] {
+            let dir = scratch("source-sum");
+            let (mut app, fake) = from_source(&[("1.2", None)]);
+            app.checksummed = had;
+            let list = list_with(&dir, vec![app]);
+            let mut state = after_first_minute();
+            for _ in 0..2 {
+                state = after_first_minute();
+                run(look(&mut state, &fake, &list, &mut HashSet::new()));
+            }
+            if had {
+                let held = Line::Waiting {
+                    version: "1.2".into(),
+                    why: Why::NoChecksum,
+                };
+                assert_eq!(state.lines.get("s"), Some(&held), "the menu says it's held");
+            }
+            let fetched = fake.fetched.borrow().len();
+            assert_eq!(fetched, usize::from(!had), "had a checksum: {had}");
+            assert_eq!(
+                fake.notices.borrow().len(),
+                usize::from(had),
+                "noticed once"
+            );
+        }
+    }
+
+    #[test]
+    fn the_installed_version_losing_its_checksum_holds_nothing() {
+        let dir = scratch("source-sum-installed");
+        let (mut app, fake) = from_source(&[("1.2", None)]);
+        app.checksummed = true;
+        app.installed = sidelight_store::AppVersion {
+            short: "1.2".into(),
+            build: String::new(),
+        };
+        let list = list_with(&dir, vec![app]);
+        let mut state = after_first_minute();
+        run(look(&mut state, &fake, &list, &mut HashSet::new()));
+        assert_eq!(state.lines.get("s"), Some(&Line::UpToDate));
+        assert!(fake.notices.borrow().is_empty());
+        assert!(fake.fetched.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_app_gone_from_its_source_is_left() {
+        let dir = scratch("source-gone");
+        let (mut app, fake) = from_source(&[("1.2", Some(0xbb))]);
+        app.original_id = "com.example.other".into();
+        let list = list_with(&dir, vec![app]);
+        let mut state = after_first_minute();
+        run(look(&mut state, &fake, &list, &mut HashSet::new()));
+        assert!(fake.fetched.borrow().is_empty());
+        assert_eq!(state.lines.get("s"), Some(&Line::NoApp));
     }
 
     #[test]

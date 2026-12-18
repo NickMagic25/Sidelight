@@ -61,7 +61,7 @@ fn a_newer_release_offers_this_copys_file_with_its_checksum() {
                 .ends_with(&format!("/v1.1.0/{}", kind.file_name()))
         );
         assert_eq!(offered.file.size, 36_634_939);
-        assert_eq!(hex::encode(offered.file.sha256), SUM);
+        assert_eq!(hex::encode(offered.file.sha256.unwrap()), SUM);
     }
 }
 
@@ -237,7 +237,8 @@ fn listed(url: String, contents: &[u8]) -> Download {
     Download {
         url,
         size: contents.len() as u64,
-        sha256: checksum(&mut &contents[..]).unwrap(),
+        sha256: Some(checksum(&mut &contents[..]).unwrap()),
+        version: String::new(),
     }
 }
 
@@ -341,7 +342,8 @@ fn a_failed_download_changes_nothing() {
         file: Download {
             url: "http://127.0.0.1:1/download/x".into(),
             size: 5_000_000,
-            sha256: [0; 32],
+            sha256: Some([0; 32]),
+            version: String::new(),
         },
         summary: Summary::default(),
     };
@@ -367,6 +369,54 @@ fn a_failed_download_changes_nothing() {
         }]
     );
     assert!(copy.place.is_dir());
+}
+
+#[test]
+fn sidelight_s_own_file_without_a_checksum_is_never_taken() {
+    for kind in [Kind::Mac, Kind::WindowsInstalled, Kind::WindowsPortable] {
+        let mut one = file(kind.file_name(), "v1.1.0");
+        one["digest"] = json!(null);
+        let answer = release("v1.1.0", json!([one]));
+        assert!(newer(&answer, "1.0.0", kind, &Source::github()).is_err());
+        let offered = newer(
+            &release("v1.1.0", every_file("v1.1.0")),
+            "1.0.0",
+            kind,
+            &Source::github(),
+        );
+        assert!(offered.unwrap().unwrap().file.sha256.is_some());
+
+        let scratch = Scratch::new();
+        let copy = ThisCopy {
+            kind,
+            place: scratch.0.join("Sidelight"),
+        };
+        let release = Release {
+            version: "9.0.0".into(),
+            file: Download {
+                url: "http://127.0.0.1:1/download/x".into(),
+                size: 5_000_000,
+                sha256: None,
+                version: String::new(),
+            },
+            summary: Summary::default(),
+        };
+        let mut steps = Vec::new();
+        let refused = update(
+            &Source::local("http://127.0.0.1:1"),
+            &release,
+            &copy,
+            |step| steps.push(step),
+            &AtomicBool::new(true),
+            || panic!("nothing is changed"),
+            "",
+        );
+        assert!(
+            matches!(refused, Err(UpdateError::WrongChecksum)),
+            "{refused:?}"
+        );
+        assert!(steps.is_empty(), "nothing is downloaded");
+    }
 }
 
 // ---- The portable copy, swapped beside itself.
@@ -565,4 +615,48 @@ fn a_new_app_whose_program_cant_be_run_is_refused() {
     assert!(!on_mac::runnable(&app));
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(on_mac::runnable(&app));
+}
+
+/// A source's file with no checksum, and one with no size either, are taken as they come; each has its own key.
+#[tokio::test]
+async fn a_file_without_a_checksum_or_size_is_taken_and_named_by_its_address() {
+    let (scratch, size) = (Scratch::new(), 200_000);
+    let contents = body(size);
+    let to = scratch.0.join("App.ipa");
+    let client = web_client(&Source::local("http://127.0.0.1:1")).unwrap();
+    for listed_size in [size as u64, 0] {
+        let url = serve_once(answer("200 OK", None, &contents)).await;
+        let file = Download {
+            url,
+            size: listed_size,
+            sha256: None,
+            version: String::new(),
+        };
+        download(&client, &file, &to, |_| true).await.unwrap();
+        assert_eq!(fs::read(&to).unwrap(), contents);
+        fs::remove_file(&to).unwrap();
+    }
+    let at = |url: &str, size| Download {
+        url: url.into(),
+        size,
+        sha256: None,
+        version: String::new(),
+    };
+    let key = at("https://x.io/a.ipa", 5).key();
+    assert_ne!(key, at("https://x.io/b.ipa", 5).key());
+    assert_ne!(key, at("https://x.io/a.ipa", 6).key());
+    let next = Download {
+        version: "1.1 2".into(),
+        ..at("https://x.io/a.ipa", 5)
+    };
+    assert_ne!(key, next.key(), "one address serving a new version");
+    let sum = [7; 32];
+    assert_eq!(
+        Download {
+            sha256: Some(sum),
+            ..at("https://x.io/a.ipa", 5)
+        }
+        .key(),
+        sum
+    );
 }

@@ -7,7 +7,7 @@ use sidelight_store::{AppUpdates, AppVersion, FollowedApp, Signer};
 use sidelight_utils::github_releases::{Verdict, judge};
 use sidelight_utils::{Package, PlistInfoTrait, SignerOptions};
 
-use crate::screen::github_link::FollowSetup;
+use crate::screen::github_link::{FollowSetup, Origin};
 
 /// What an install to a device does to its updates from GitHub (the install page's row).
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +32,8 @@ pub(crate) struct Install<'a> {
     pub team: String,
     pub signer: Signer,
     pub options: &'a SignerOptions,
+    /// The device's iOS as the app went on, when it was read.
+    pub os_version: Option<String>,
 }
 
 impl<'a> Install<'a> {
@@ -60,6 +62,7 @@ impl<'a> Install<'a> {
             team: installed.team.clone().unwrap_or_default(),
             signer,
             options,
+            os_version: installed.os_version.clone(),
         }
     }
 }
@@ -109,7 +112,14 @@ pub(crate) fn apply(
                 app.device_name = install.device_name.into();
                 app.apple_tv = install.apple_tv;
                 app.name = install.name.clone();
-                app.page = setup.page.path();
+                (app.page, app.source, app.source_name, app.source_website) = match setup.from {
+                    Origin::Page(page) => {
+                        (page.path(), String::new(), String::new(), String::new())
+                    }
+                    Origin::Source { url, name, website } => (String::new(), url, name, website),
+                };
+                app.checksummed = setup.checksummed;
+                app.os_version = setup.os_version;
                 app.shape = sidelight_utils::github_releases::shape(&setup.file_name);
                 app.use_tests = setup.use_tests;
                 app.original_id = install.original_id.clone();
@@ -139,6 +149,9 @@ fn noted(app: &mut FollowedApp, install: &Install) -> Option<PathBuf> {
     app.team = install.team.clone();
     app.signer = install.signer.clone();
     app.other_team = false;
+    if let Some(os) = &install.os_version {
+        app.os_version = os.clone();
+    }
     let (installed, tests) = (&app.installed, app.use_tests);
     app.waiting
         .take_if(|w| judge(installed, &w.version, tests) == Verdict::Leave)
@@ -200,12 +213,14 @@ pub(crate) mod tests {
 
     pub(crate) fn setup() -> FollowSetup {
         FollowSetup {
-            page: page_from_link("o/n").unwrap(),
+            from: Origin::Page(page_from_link("o/n").unwrap()),
             tag: "1.2".into(),
             date: "2026-12-14".into(),
             file_name: "Tiny.ipa".into(),
             sha256: [0xab; 32],
+            checksummed: true,
             use_tests: false,
+            os_version: String::new(),
         }
     }
 
@@ -224,6 +239,7 @@ pub(crate) mod tests {
             team: "ABCDE12345".into(),
             signer: Signer::AppleId("someone".into()),
             options,
+            os_version: None,
         }
     }
 

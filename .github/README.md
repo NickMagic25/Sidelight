@@ -38,7 +38,7 @@ Big updates in seconds, apps that stay signed even when your phone's not home, a
 | Feature&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | In short |
 |:--|:--|
 | <a href="#auto-refresh-you-can-leave-alone"><img src="images/icon-auto-refresh.svg" width="24" alt="More about Auto Refresh you can leave alone" title="More about Auto Refresh you can leave alone" align="top"></a>&nbsp;&nbsp;**Auto Refresh you can leave alone** | Renews your apps before the 7 days are up, over cable or Wi-Fi, and tells you if it can't. |
-| <a href="#updates-from-github"><img src="images/icon-github-updates.svg" width="24" alt="More about Updates from GitHub" title="More about Updates from GitHub" align="top"></a>&nbsp;&nbsp;**Updates from GitHub** | Paste an app's GitHub page once. Sidelight installs it, then keeps it up to date by itself, and your app data stays as it was. |
+| <a href="#app-updates"><img src="images/icon-app-updates.svg" width="24" alt="More about App Updates" title="More about App Updates" align="top"></a>&nbsp;&nbsp;**App Updates** | Paste an app's GitHub page, or an AltStore, SideStore or Feather source, once. Sidelight installs the app, then keeps it up to date by itself, and your app data stays as it was. |
 | <a href="#updates-in-seconds"><img src="images/icon-fast-update.svg" width="24" alt="More about Updates in seconds" title="More about Updates in seconds" align="top"></a>&nbsp;&nbsp;**Updates in seconds** | Only what changed gets sent. A 7.1 GB game update went across and installed in 2 seconds. |
 | <a href="#sign-in-that-works"><img src="images/icon-sign-in.svg" width="24" alt="More about Sign-in that works" title="More about Sign-in that works" align="top"></a>&nbsp;&nbsp;**Sign-in that works** | Verification codes actually turn up, even on accounts that only get them by text. If sign-in breaks, it fixes itself. |
 | <a href="#plug-in-and-go"><img src="images/icon-plug-in.svg" width="24" alt="More about Plug in and go" title="More about Plug in and go" align="top"></a>&nbsp;&nbsp;**Plug in and&nbsp;go** | Asks your phone to trust your computer for you, then sets it up so you can ditch the cable. |
@@ -69,16 +69,17 @@ phone through the Reminders app. It'll never put an older version back over one 
 </picture>
 </div>
 
-### Updates from GitHub
+### App Updates
 
-Loads of sideloaded apps put their new versions on GitHub. Hit **Paste a GitHub link** under the drop area, paste the
-app's page, and Sidelight installs the newest version for you. From then on it keeps an eye on the page and puts every
-new version on by itself, and your app data stays as it was. Your phone only updates while it's plugged in to charge,
-so an app you're using doesn't get closed on you, and the **App Updates** menu in the menu bar or tray lets you check
-right away or stop. Every download is checked against GitHub's own checksum, and Sidelight never puts an older version
-or a different app over yours.
+Loads of sideloaded apps put their new versions on GitHub, or list them in an AltStore, SideStore or Feather source.
+Hit **Paste a link** under the drop area and paste the app's GitHub page or the source's link. For a source, pick the
+app from its list; apps that won't run on your device are greyed out with the reason. Sidelight installs the newest
+version for you, then keeps an eye on the page or source and puts every new version on by itself, and your app data
+stays as it was. Your phone only updates while it's plugged in to charge, so an app you're using doesn't get closed on
+you, and the **App Updates** menu in the menu bar or tray lets you check right away or stop. Every download is checked
+against GitHub's or the source's checksum, and Sidelight never puts an older version or a different app over yours.
 
-<a href="../docs/github-updates.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
+<a href="../docs/app-updates.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
 <picture>
@@ -443,8 +444,9 @@ internet. If you add your own certificate, it asks Apple whether it's been revok
 when an app opens. On Windows it only reaches Apple's download servers when you hit Set up.
 
 When it starts, and once a day after that, it asks GitHub if there's a newer version, without sending anything about
-you or your devices (Settings, **Check for Updates**, turns this off). For apps you install from a GitHub page, it
-reads that page's releases from GitHub every few hours, again with nothing about you or your devices. No usage
+you or your devices (Settings, **Check for Updates**, turns this off). For apps you install from a GitHub page or a
+source, it reads that page's releases or the source's list every few hours, again with nothing about you or your
+devices, and a source's app icons are fetched only while its list is open. No usage
 tracking, no crash reporting, and Sidelight's own log leaves out emails, your home folder, certificate names and phone
 names. → [What Sidelight contacts](../docs/apple-changes.md#what-sidelight-contacts)
 

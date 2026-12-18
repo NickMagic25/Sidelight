@@ -4,11 +4,18 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ## [Unreleased]
 
+### Added
+- **Apps from AltStore, SideStore and Feather sources.** Paste a source's link into the same box as a GitHub page,
+  pick an app from its list, and Sidelight installs it and keeps it up to date from that source. Apps that can't go
+  on the chosen device are greyed out with the reason. Downloads are checked against the source's checksum; an app
+  without one is installed only after a warning, and an update whose checksum has disappeared is held, never
+  downloaded. Updates from GitHub is now called App Updates. ([app-updates.md](docs/app-updates.md))
+
 ### Fixed
 - **Updates from GitHub keeps finding an app's file when its name changes.** Apps that put a random code in their
   file name each release (like `<uuid>App.ipa`) stopped updating after the first install. A release with only one app
   file for your device is taken too, even if it's been renamed; it's still checked to be the same app.
-  ([github-updates.md](docs/github-updates.md))
+  ([app-updates.md](docs/app-updates.md))
 
 ## [1.1.0] - 2026-12-17
 
@@ -19,7 +26,7 @@ page always gets Sidelight's icon on the Home Screen.
 - **Updates from GitHub.** Paste an app's GitHub page and Sidelight installs its newest version, then keeps it up to
   date on your device by itself, with your data kept. On an iPhone or iPad an update goes in while it's plugged in;
   an App Updates menu shows each app and has Check Now. Every download is checked against GitHub's own checksum.
-  ([github-updates.md](docs/github-updates.md))
+  ([app-updates.md](docs/app-updates.md))
 - **Install from your phone.** Send an app from Safari on an iPhone or iPad, wherever you are, and Sidelight on the
   computer at home signs it and installs it. Switch it on in Settings under Refresh from anywhere and scan the QR
   code; the page goes on the Home Screen with Sidelight's icon. Only your own devices on your Tailscale account can

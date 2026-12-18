@@ -56,6 +56,12 @@ pub struct FollowedApp {
     pub name: String,
     /// `owner/name`.
     pub page: String,
+    pub source: String,
+    pub source_name: String,
+    pub source_website: String,
+    /// The last file had a checksum.
+    pub checksummed: bool,
+    pub os_version: String,
     /// The shape of the file picked (`github_releases::shape`).
     pub shape: String,
     pub use_tests: bool,
@@ -87,6 +93,16 @@ pub struct AppUpdates {
     /// The file couldn't be read when loaded, and was kept aside as `app_updates.unreadable.json`.
     #[serde(skip)]
     pub set_aside: bool,
+}
+
+impl FollowedApp {
+    /// The source, or else the page.
+    pub fn place(&self) -> &str {
+        match self.source.is_empty() {
+            true => &self.page,
+            false => &self.source,
+        }
+    }
 }
 
 impl AppUpdates {

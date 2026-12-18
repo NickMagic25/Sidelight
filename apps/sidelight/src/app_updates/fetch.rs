@@ -57,7 +57,7 @@ pub(crate) async fn fetch_into(
     };
     Ok(Some(Waiting {
         file,
-        sha256: super::hex(&asset.file.sha256),
+        sha256: super::hex(&asset.file.key()),
         tag: release.tag.clone(),
         date: release.published.clone(),
         version,
@@ -148,7 +148,8 @@ mod tests {
             file: Download {
                 url: "https://github.com/o/n/releases/download/1.1/Tiny.ipa".into(),
                 size: bytes.len() as u64,
-                sha256: sha,
+                sha256: Some(sha),
+                version: String::new(),
             },
         };
         std::fs::write(

@@ -85,6 +85,7 @@ pub(crate) fn team_check(app: &FollowedApp, now: &Now) -> Check {
 pub(crate) struct Put {
     pub bundle_id: Option<String>,
     pub team: Option<String>,
+    pub os_version: Option<String>,
 }
 
 /// Why an install stopped: a question no one is there to answer, or what went wrong.
@@ -279,6 +280,9 @@ pub(crate) async fn install_waiting_with<R: Reach>(
             if let Some(team) = put.team {
                 a.team = team;
             }
+            if let Some(os) = put.os_version {
+                a.os_version = os;
+            }
         }
     });
     if let Err(e) = saved {
@@ -458,6 +462,7 @@ impl Reach for Devices {
             Ok(done) => Ok(Put {
                 bundle_id: done.bundle_id,
                 team: done.team,
+                os_version: done.os_version,
             }),
             Err(_) if asked => Err(Stopped::Question),
             Err(e) => Err(failed(e)),
@@ -527,6 +532,7 @@ mod tests {
                 put: Ok(Put {
                     bundle_id: Some("com.example.tiny.T1".into()),
                     team: Some("T1".into()),
+                    os_version: None,
                 }),
                 puts: Cell::new(0),
                 ready: Ok(()),
@@ -923,11 +929,16 @@ mod tests {
             put: Ok(Put {
                 bundle_id: Some("com.example.tiny.T1".into()),
                 team: Some("T1".into()),
+                os_version: Some("26.2".into()),
             }),
             ..Default::default()
         };
         assert_eq!(go(&fake, &app, false, &list), Ok(Done::Updated));
         let saved = AppUpdates::load(&list).apps.remove(0);
+        assert_eq!(
+            saved.os_version, "26.2",
+            "the device's iOS as the update went on"
+        );
         assert_eq!(
             (saved.installed.short.as_str(), saved.waiting),
             ("1.1", None)
