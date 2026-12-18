@@ -86,11 +86,20 @@ pub(crate) fn refused(holder: Holder) -> String {
     }
 }
 
+/// Tests holding or asking for an install take turns with this, since one install anywhere refuses another.
+#[cfg(test)]
+pub(crate) fn installs_in_turn() -> std::sync::MutexGuard<'static, ()> {
+    static ONE_INSTALL_AT_A_TIME: Mutex<()> = Mutex::new(());
+    ONE_INSTALL_AT_A_TIME
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // The guard is the whole app's: each test uses its own made-up devices.
+    // The guard is the whole app's: each test uses its own made-up devices, and takes turns for installs.
 
     #[test]
     fn refresh_now_during_a_pass_waits() {
@@ -106,6 +115,7 @@ mod tests {
 
     #[test]
     fn computer_install_during_phone_install_is_refused() {
+        let _turn = installs_in_turn();
         let _phone = hold("t2-ipad", Holder::PhoneInstall).unwrap();
         // The same device, and another one: one install at a time in all.
         assert_eq!(
@@ -123,10 +133,10 @@ mod tests {
     #[test]
     fn blocked_says_what_holds_without_holding() {
         // No install held: the tests run at once.
-        let _pass = hold("t5-phone", Holder::Pass).unwrap();
-        assert_eq!(blocked("t5-phone", Holder::RefreshNow), Some(Holder::Pass));
-        assert_eq!(blocked("t5-ipad", Holder::RefreshNow), None);
-        assert_eq!(holder("t5-ipad"), None);
+        let _pass = hold("t6-phone", Holder::Pass).unwrap();
+        assert_eq!(blocked("t6-phone", Holder::RefreshNow), Some(Holder::Pass));
+        assert_eq!(blocked("t6-ipad", Holder::RefreshNow), None);
+        assert_eq!(holder("t6-ipad"), None);
     }
 
     #[test]
@@ -147,6 +157,7 @@ mod tests {
 
     #[test]
     fn app_update_waits_for_a_computer_install() {
+        let _turn = installs_in_turn();
         let computer = hold("t5-phone", Holder::ComputerInstall).unwrap();
         // Another device, but one install at a time in all.
         assert!(hold("t5-pad", Holder::AppUpdate).unwrap_err().installs());

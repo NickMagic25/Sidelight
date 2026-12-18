@@ -14,7 +14,8 @@ and "Apple has stopped this Apple ID from signing apps" (installing).
 
 ## Getting more detail
 - Sidelight writes its log to standard error, at the level set by `RUST_LOG`. Quit Sidelight from the menu bar or tray
-  first (only one copy runs at a time), then start it from a terminal:
+  (or with the Quit Sidelight button in Settings, when the icon is hidden) first (only one copy runs at a time), then
+  start it from a terminal:
 
   ```sh
   # macOS
@@ -275,9 +276,9 @@ Apple doesn't publish these numbers; they are what sideloading tools consistentl
 ## Auto Refresh
 Auto Refresh needs Sidelight running, the computer on and awake, and the phone reachable: plugged in, unlocked on the
 same Wi-Fi, or, with refresh from anywhere, on any Wi-Fi with Tailscale on. Closing the window leaves Sidelight in the
-menu bar or tray, and "Launch on Startup" in Settings, switched on by the first app kept for Auto Refresh, starts it
-with the computer. An app is due 3 days before its profile ends, and Sidelight checks every 3 minutes
-([auto-refresh.md](auto-refresh.md)).
+menu bar or tray (or running with no icon, when Show in Menu Bar or Show in System Tray is off in Settings), and
+"Launch on Startup" in Settings, switched on by the first app kept for Auto Refresh, starts it with the computer. An
+app is due 3 days before its profile ends, and Sidelight checks every 3 minutes ([auto-refresh.md](auto-refresh.md)).
 
 ### "*App* on *device* stops opening in *N* days." or "... has run out and won't open until it's refreshed."
 - Cause: the app is due and its phone hasn't been reachable. The notification comes from 2 days before the app stops
@@ -364,6 +365,17 @@ Wi-Fi, never on mobile data alone. Another phone's Personal Hotspot counts as Wi
   Settings, Privacy & Security, Reminders.": as it says.
 - A copy built with an ad hoc signature is a new app to macOS after every build, so macOS asks for Reminders access
   again each time ([BUILDING.md](../BUILDING.md)).
+
+## Install from your phone
+
+Every message the page shows, and what to do about it, is in
+[What the page says](install-from-your-phone.md#what-the-page-says).
+
+### Safari can't open the page
+- Cause: Tailscale is off on the phone, the computer is asleep or off, Sidelight isn't running, or Install from
+  your phone was switched off.
+- What to do: switch Tailscale on, on the phone, and check the computer. If the computer signed out of Tailscale and
+  back in, its address changed: scan the new QR code in Settings and add the page to the Home Screen again.
 
 ## Disk space
 

@@ -90,8 +90,9 @@ In `apps/sidelight/src/screen/mod.rs`:
   holds no copy of an app, and reopening the window shows the start screen.
 - Going back to the start screen drops the old screens on another thread (`navigate_to_screen`), so the window keeps
   responding while gigabytes are deleted.
-- "Quit Sidelight" in the menu bar or tray menu drops the screens before calling `process::exit`, which runs no clean-up
-  of its own. If an install is still running, its copy of the package keeps the folder, and the next sweep removes it.
+- "Quit Sidelight" in the menu bar or tray menu, or beside Settings' Show in Menu Bar switch while the icon is hidden,
+  drops the screens before calling `process::exit`, which runs no clean-up of its own. If an install is still running,
+  its copy of the package keeps the folder, and the next sweep removes it.
 - A sign-in window closed with its own close button counts as a cancel (`window::Event::Closed` becomes
   `LoginCancel`), and a cancelled sign-in drops the install that was waiting for it.
 

@@ -2,24 +2,29 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
-## [Unreleased]
+## [1.1.0] - 2026-12-17
 
 ### Added
-- **Install from your phone.** Send an app from Safari on an iPhone or iPad, wherever you are, and Sidelight on the
-  computer at home signs it and installs it. Switch it on in Settings under Refresh from anywhere and scan the QR
-  code; the page goes on the Home Screen with Sidelight's icon. Only your own devices on your Tailscale account can
-  open it. ([install-from-your-phone.md](docs/install-from-your-phone.md))
-- **Show me how** in Settings, under Refresh from anywhere and under Install from your phone, opens the set-up
-  steps in a few short lines, with a button to the full guide on GitHub.
-- **See what's new before you update.** When a new version is out, the update box now lists what's in it in a few
-  short points, in your language, with a link to the full release notes.
-- **Hide the menu bar or tray icon.** Switch off Show in Menu Bar in Settings (Show in System Tray on Windows and
-  Linux) and the icon goes away, while Sidelight keeps refreshing your apps in the background. Open Sidelight again to
-  see the window. While the icon's hidden, a Quit Sidelight button sits next to the switch.
 - **Updates from GitHub.** Paste an app's GitHub page and Sidelight installs its newest version, then keeps it up to
   date on your device by itself, with your data kept. On an iPhone or iPad an update goes in while it's plugged in;
   an App Updates menu shows each app and has Check Now. Every download is checked against GitHub's own checksum.
   ([github-updates.md](docs/github-updates.md))
+- **Install from your phone.** Send an app from Safari on an iPhone or iPad, wherever you are, and Sidelight on the
+  computer at home signs it and installs it. Switch it on in Settings under Refresh from anywhere and scan the QR
+  code; the page goes on the Home Screen with Sidelight's icon. Only your own devices on your Tailscale account can
+  open it. ([install-from-your-phone.md](docs/install-from-your-phone.md))
+- **Install with your own certificate.** Got a `.p12` and its profiles, from a paid developer account or a seller?
+  Add them in Settings and Sidelight installs with them on your Apple devices, Macs included, instead of an Apple ID:
+  no signing in, and nothing to renew until the certificate or profile runs out. It picks the right profile for each
+  device and tells you if one's missing. `sidelight-cli sign` takes them too.
+  ([own-certificate.md](docs/own-certificate.md))
+- **Show me how** in Settings, under Refresh from anywhere and under Install from your phone, opens the set-up
+  steps in a few short lines, with a button to the full guide on GitHub.
+- **See what's new before you update.** When a new version is out, the update box now lists what's in it in a few
+  short points, in your language, with a link to the full release notes.
+- **Hide the menu bar or tray icon.** Switch off Show in Menu Bar in Settings (Show in System Tray on Windows) and
+  the icon goes away, while Sidelight keeps refreshing your apps in the background. Open Sidelight again to see the
+  window. While the icon's hidden, a Quit Sidelight button sits next to the switch.
 - **A bigger window.** Make Sidelight's window as big as you like, or full screen, and the old size is now the
   smallest. Settings stays in a column down the middle and every other page fills the window. Next time it opens
   where you left it, at the same size, or in the middle if that screen's been unplugged.

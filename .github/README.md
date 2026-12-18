@@ -7,28 +7,37 @@
 **Sideload apps onto your Apple devices from Mac or Windows.**<br>
 Big updates in seconds, apps that stay signed even when your phone's not home, and no iTunes on Windows.
 
-[![Download for Mac](https://img.shields.io/badge/Download%20for%20Mac-2c60d6?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/second-light/sidelight/releases/latest/download/Sidelight-macos-universal.dmg)
-[![Download for Windows](https://img.shields.io/badge/Download%20for%20Windows-2c60d6?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/second-light/sidelight/releases/latest/download/Sidelight-windows-x86_64-setup.exe)
+<a href="https://github.com/second-light/sidelight/releases/latest/download/Sidelight-macos-universal.dmg"><img src="images/download-mac.png" width="276" alt="Download for Mac"></a>
+<a href="https://github.com/second-light/sidelight/releases/latest/download/Sidelight-windows-x86_64-setup.exe"><img src="images/download-windows.png" width="276" alt="Download for Windows"></a>
+<a href="#linux-is-coming-soon"><img src="images/download-linux.png" width="276" alt="Linux: coming soon"></a>
 
-[![Latest release](https://img.shields.io/github/v/release/second-light/sidelight?style=flat-square&color=2c60d6&label=release)](https://github.com/second-light/sidelight/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/second-light/sidelight/total?style=flat-square&color=2c60d6)](https://github.com/second-light/sidelight/releases)
-[![Licence: MIT](https://img.shields.io/github/license/second-light/sidelight?style=flat-square&color=2c60d6&label=licence)](../LICENSE)
-[![Support on Ko-fi](https://img.shields.io/badge/support-%E2%99%A5-2c60d6?style=flat-square&logo=kofi&logoColor=white)](https://ko-fi.com/secondlight)
+[![Latest release](https://img.shields.io/github/v/release/second-light/sidelight?style=flat&labelColor=2d333b&color=2c60d6&label=release)](https://github.com/second-light/sidelight/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/second-light/sidelight/total?style=flat&labelColor=2d333b&color=2c60d6)](https://github.com/second-light/sidelight/releases)
+[![Licence: GPL-3.0](https://img.shields.io/github/license/second-light/sidelight?style=flat&labelColor=2d333b&color=2c60d6&label=licence)](../LICENSE)
+[![Support on Ko-fi](https://img.shields.io/badge/support-%E2%99%A5-2c60d6?style=flat&labelColor=2d333b&logo=kofi&logoColor=white)](https://ko-fi.com/secondlight)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/hero-dark.png">
   <img src="images/hero-light.png" width="880" alt="Sidelight's main page, install page and Settings, in light and dark">
 </picture>
 
-[Features](#features) · [Make it yours](#make-it-yours) · [Coming next](#coming-in-the-next-update) · [How it compares](#how-it-compares) · [Getting started](#getting-started) · [Docs](../docs/README.md)
+[Features](#features) · [Make it yours](#make-it-yours) · [Linux coming soon](#linux-is-coming-soon) · [How it compares](#how-it-compares) · [Getting started](#getting-started) · [Docs](../docs/README.md) · [Support](#support-sidelight)
 
 </div>
 
 ## At a glance
 
+**No certificate to buy.** Most people pay for a certificate or a developer account just to get away from the free
+Apple ID's 7 days. Sidelight renews your apps by itself before the 7 days are up, over the cable or Wi-Fi at home, and
+with Refresh from anywhere while your phone's at work, in a hotel or at a friend's. So with a free Apple ID your apps
+just keep working. Nothing to pay Apple, and no shared certificate that can get revoked and take every app it signed
+down with it. All it takes is your computer left on with Sidelight running, Tailscale set up once, and your phone on
+Wi-Fi. Apple's limit of 3 apps at a time still applies.
+
 | | |
 |---|---|
 | **Auto Refresh you can leave alone** | Renews apps before the 7 days are up, over cable or Wi-Fi, and tells you if it can't. |
+| **Updates from GitHub** | Paste an app's GitHub page once. Sidelight installs it, then keeps it up to date by itself, with your data kept. |
 | **Updates in seconds** | Only what changed gets sent. A 7.1 GB game update went across and installed in 2 seconds. |
 | **Sign-in that works** | Verification codes actually turn up, even on accounts that only get them by text. If sign-in breaks, it fixes itself. |
 | **Plug in and go** | Asks your phone to trust the computer for you, then sets it up so you can ditch the cable. |
@@ -36,7 +45,9 @@ Big updates in seconds, apps that stay signed even when your phone's not home, a
 | **Your saves stay put** | Installing over another tool's copy keeps the app's keychain, so your game progress doesn't vanish. |
 | **No gigabytes left behind** | Every temp copy of an app gets cleaned up, even ones a crash left behind. |
 | **Refresh from anywhere** | Your apps get renewed while your phone's at work, in a hotel or at a friend's. Tailscale's built in. |
+| **Install from your phone** | Found an app while you're out? Send it from Safari on your phone and your computer at home installs it. |
 | **Apple TV** | Pair over Wi-Fi with the code on your TV, then install apps and keep them renewed. No cable. |
+| **Your own certificate** | Got a .p12 and a profile? Install with them on your Apple devices, Macs included. No Apple ID, no 7-day renewals. |
 | **Command line too** | Prefer the terminal? `sidelight-cli` comes with every release for Mac and Windows: sign and install apps, manage your Apple ID and pair devices, Apple TV included. |
 
 ## Features
@@ -56,6 +67,24 @@ the Reminders app. It'll never put an older version back over one you've install
 </div>
 
 → [How it works](../docs/auto-refresh.md)
+
+### Updates from GitHub
+
+Loads of sideloaded apps put their new versions on GitHub. Hit **Paste a GitHub link** under the drop area, paste the
+app's page, and Sidelight installs the newest version. After that it keeps an eye on the page and puts each new version
+on by itself, with your data kept. iPhones and iPads update while they're plugged in to charge, so an app you're using
+doesn't get closed on you, and the **App Updates** menu in the menu bar or tray lets you check right away or stop.
+Every download is checked against GitHub's own checksum, and it never puts an older version or a different app over
+yours.
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/github-dark.png">
+  <img src="images/github-light.png" width="860" alt="Installing from a GitHub page: picking the app's file, then the install page with Updates from GitHub switched on">
+</picture>
+</div>
+
+→ [How it works](../docs/github-updates.md)
 
 ### Updates in seconds
 
@@ -150,7 +179,8 @@ computer before then. Sidelight renews them while you're out.
 
 It uses Apple's own RemotePairing connection (the one Xcode uses), sent over the internet by
 [Tailscale](https://tailscale.com), which comes built into Sidelight. No server to run, no Docker, no router settings
-and no addresses to type in. Switch it on in Settings, scan the QR code with Tailscale on your phone, and tap Trust.
+and no addresses to type in. Switch it on in Settings, scan the QR code with Tailscale on your phone, and tap Trust
+(**Show me how**, right beside it, walks you through it).
 After that your phone just needs Tailscale and any Wi-Fi, and your computer stays on at home with Sidelight sitting in
 the menu bar or tray.
 
@@ -170,12 +200,45 @@ the whole time.
 
 → [How it works](../docs/refresh-from-anywhere.md)
 
+### Install from your phone
+
+Found an app you want while you're away from your computer? Switch on Install from your phone and Sidelight puts a
+small page on your own Tailscale network. Open it on your phone (it goes on your Home Screen with Sidelight's
+icon), pick the app from Files, and your computer at home signs it and installs it, onto that phone or another of yours.
+An update to an app Sidelight installed replaces it, so your data stays.
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/phone-install-dark.png">
+  <img src="images/phone-install-light.png" width="860" alt="Sidelight's page on an iPhone and an iPad: choosing an app, then installing it">
+</picture>
+</div>
+
+Only your own devices on your Tailscale account can open the page, and it uses the same set-up as Refresh from
+anywhere, so there's nothing else to install. → [How it works](../docs/install-from-your-phone.md)
+
 ### Apple TV
 
 On your Apple TV, go to Settings, then Remotes and Devices, then Remote App and Devices. In Sidelight, pick **Add an
 Apple TV…** from the device menu and type in the code the TV shows. After that the TV shows up in the device menu just
 like a phone: drop a tvOS app on the window to install it, and Auto Refresh keeps it renewed, even while the TV's
 asleep. The TV and the computer need to be on the same Wi-Fi. → [How it works](../docs/apple-tv.md)
+
+### Your own certificate
+
+Got your own signing certificate (a `.p12` and its profile), from a paid developer account or a seller? Add it in
+Settings and Sidelight installs with it on your Apple devices, Macs included, with no Apple ID and nothing to renew
+until it runs out, usually a year. It picks the right profile for each device, and if one's missing it tells you
+which, with the device's ID ready to copy.
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/certificate-dark.png">
+  <img src="images/certificate-light.png" width="860" alt="A certificate and its two profiles in Settings, then the install page signing with it">
+</picture>
+</div>
+
+→ [How it works](../docs/own-certificate.md)
 
 ## Make it yours
 
@@ -187,12 +250,6 @@ asleep. The TV and the computer need to be on the same Wi-Fi. → [How it works]
   ElleKit.
 - Install without a signature for jailbroken devices and TrollStore, or leave an app signed the way it already is.
 
-- Rename it, or change its bundle ID and version.
-- Force File Sharing, iPad full screen, Game Mode, ProMotion or Liquid Glass, and add your own entitlements.
-- Inject `.deb` and `.dylib` tweaks, add `.framework`, `.bundle` and `.appex` folders, and swap Cydia Substrate for
-  ElleKit.
-- Install without a signature for jailbroken devices and TrollStore, or leave an app as it's already signed.
-
 <div align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/options-dark.png">
@@ -200,10 +257,11 @@ asleep. The TV and the computer need to be on the same Wi-Fi. → [How it works]
 </picture>
 </div>
 
-**Settings** is where your Apple IDs and teams live, along with Launch on Startup, the language, Refresh from anywhere,
-each phone's details and pairing files, and a reset for when sign-in keeps failing. You can also export a P12 of your
-certificate from there for SideStore, AltStore and LiveContainer, and put pairing files on your phone for the apps that
-need them.
+**Settings** is where your Apple IDs, teams and certificates live, along with Launch on Startup, the language, Refresh
+from anywhere and installing from your phone, each phone's details and pairing files, and a reset for when sign-in keeps
+failing. You can also export a P12 of your certificate from there for SideStore, AltStore and LiveContainer, and put
+pairing files on your phone for the apps that need them. Don't want the icon in your menu bar or tray? Switch off
+**Show in Menu Bar** (**Show in System Tray** on Windows) and Sidelight keeps refreshing in the background with no icon.
 
 <div align="center">
 <picture>
@@ -225,31 +283,12 @@ Right-to-left languages are laid out properly, and Chinese and Japanese text wra
 </picture>
 </div>
 
-It installs any `.ipa` or `.tipa` on iPhone, iPad, Apple TV and Apple-silicon Macs. If you'd rather use a terminal,
+It installs any `.ipa` or `.tipa` on your Apple devices, Apple-silicon Macs included. If you'd rather use a terminal,
 `sidelight-cli` does the same, plus `check` commands that catch changes on Apple's side early.
 
-## Coming in the next update
+## Linux is coming soon
 
-Here's what's on the way in the next release. None of it is in 1.0.2 yet.
-
-- **Linux.** Sidelight on Linux, with everything the Mac and Windows versions have.
-- **Updates from GitHub.** Paste an app's GitHub page into Sidelight once and it installs the newest version, then keeps
-  it up to date on your device by itself, with your data kept. iPhones and iPads update while they're plugged in.
-- **Install from your phone.** Found an app while you're out? Send it from Safari on your phone and your computer at
-  home signs it and installs it, onto that phone or another one of yours. It uses the same Tailscale set-up as Refresh
-  from anywhere, and only your own devices can open the page.
-- **Your own certificate.** Got a `.p12` and its profile, from a paid developer account or a seller? Add it in Settings
-  and Sidelight installs with it on your Apple devices, Macs included, with no Apple ID and nothing to renew until it
-  runs out (usually a year). It picks the right profile for each device and tells you if one's missing.
-
-Plus a few smaller things:
-
-- A quick summary of what's new right in the update window
-- A switch to hide the menu bar or tray icon while Sidelight keeps refreshing in the background
-- A window you can make bigger
-- A "Show me how" guide for setting up Refresh from anywhere
-
-And a load of bug fixes, a few for Windows in there too.
+Sidelight for Linux is on the way, with everything the Mac and Windows versions have.
 
 ## How it compares
 
@@ -271,9 +310,9 @@ Every change gets built and tested on a Mac with Apple silicon (macOS 27) and a 
 
 | Check | What it covers |
 |---|---|
-| **286 automated tests** | Apple's sign-in and developer replies (recorded, so they run without an account), the file formats Sidelight reads and writes, signing, saved accounts, update planning, Auto Refresh's timing, and the connection to a phone away from home. |
+| **547 automated tests** | Apple's sign-in and developer replies (recorded, so they run without an account), the file formats Sidelight reads and writes, signing, saved accounts, update planning, Auto Refresh's timing, and the connection to a phone away from home. |
 | **Every screen, picture by picture** | Every screen and box in the app is drawn in dark and light, in English and German, and compared with reference screenshots whenever a change could touch it. The longest languages get checked to make sure they fit. |
-| **Real devices** | Everything that touches a phone was tried on a real iPad Air on iOS 27.2.1: installs, updates, Auto Refresh with and without the cable, and Refresh from anywhere from another network, locked and unlocked. Apple TV pairing, installs and Auto Refresh were tried on an Apple TV 4K, and Sidelight updating itself on both computers. |
+| **Real devices** | Everything that touches a phone was tried on a real iPad Air on iOS 27.2.1: installs, updates, Auto Refresh with and without the cable, and Refresh from anywhere from another network, locked and unlocked. Install from your phone was tried from the iPad and an iPhone, to a Mac and to a Windows PC. Apple TV pairing, installs and Auto Refresh were tried on an Apple TV 4K, and Sidelight updating itself on both computers. |
 
 Each feature's [document](../docs/README.md) says exactly how it was tested and what was measured. Every time and size
 on this page was actually measured.
@@ -289,10 +328,11 @@ on this page was actually measured.
 5. On iOS 16 and later, turn on Developer Mode the first time: Settings, Privacy & Security, Developer Mode.
 
 Want your apps kept signed while your phone's out and about? Open Settings and switch on **Refresh from anywhere**.
+Then switch on **Install from your phone** under it to send apps from your phone too.
 
 Prefer the terminal? Grab `sidelight-cli` from the same release page and run `sidelight-cli --help` to see everything it can do.
 
-When a new version comes out, Sidelight lets you know. Hit **Update** and it downloads it from GitHub, checks it and
+When a new version comes out, Sidelight lets you know, with a quick summary of what's new. Hit **Update** and it downloads it from GitHub, checks it and
 reopens, with your settings and apps exactly as they were.
 
 <details>
@@ -331,12 +371,16 @@ it was keeping signed, paired phones and Launch on Startup, so there's nothing t
 > that happens, stop trying and unlock it at iforgot.apple.com.
 
 With a free Apple ID, apps are signed for 7 days, you can have 3 apps on a device at once, and you get 10 new App IDs a
-week. Those limits are Apple's, not Sidelight's. A paid developer account signs apps for a year.
+week. Those limits are Apple's, not Sidelight's. A paid developer account signs apps for a year. You don't need one just for that: Auto Refresh and Refresh from anywhere do the 7-day
+renewals for you.
 
 ## Privacy
 
 Sidelight talks to Apple, the anisette server it signs in through, and your own devices. If you switch them on, it also
-talks to your own Tailscale account (Refresh from anywhere) and, on a Mac, Reminders. On Windows it only reaches Apple's
+talks to your own Tailscale account (Refresh from anywhere) and, on a Mac, Reminders. Install from your phone's page
+can only be opened by your own devices on your Tailscale account, and nothing is opened on your home network or the
+internet. If you add your own certificate, it asks Apple whether it's been revoked, the same question an iPhone asks
+when an app opens. On Windows it only reaches Apple's
 download servers when you hit Set up. When it starts, and once a day after that, it asks GitHub if there's a newer
 version, without sending anything about you or your devices (Settings, **Check for Updates**, turns this off). For
 apps you install from a GitHub page, it reads that page's releases from GitHub every few hours, again with nothing
@@ -354,10 +398,21 @@ folder, certificate names and phone names. → [What Sidelight contacts](../docs
 - **Translating:** every language is a file in [`locales/`](../locales). To add one, copy `en.toml` to
   `<language code>.toml` and translate the text on the right of each line.
 
-## Support
+## Support Sidelight
 
-Sidelight's free. If it's useful to you, you can [leave a tip on Ko-fi](https://ko-fi.com/secondlight). Starring the
-repo helps other people find it too.
+Sidelight's free, with no ads and nothing locked behind a paywall. If it's saved you buying a certificate, or just made
+sideloading less of a hassle, a tip on Ko-fi helps keep it going. It goes into new features, and into quick fixes
+whenever Apple changes something that would otherwise stop your apps installing or refreshing.
+
+<p align="center">
+  <a href="https://ko-fi.com/secondlight"><img src="images/support-kofi.png" width="460" alt="Support Sidelight: leave a tip on Ko-fi"></a>
+</p>
+
+<p align="center">Can't tip right now?<br>A star helps other people find Sidelight.</p>
+
+<p align="center">
+  <a href="https://github.com/second-light/sidelight"><img src="images/support-star.png" width="338" alt="Star Sidelight on GitHub"></a>
+</p>
 
 ## Acknowledgements
 
@@ -379,6 +434,7 @@ Sidelight began from [Impactor](https://github.com/claration/impactor) by CLARAT
 
 ## Licence
 
-MIT, see [LICENSE](../LICENSE). Libraries in `3rdparty/` keep their own licences, in their folders. The Tailscale
+GNU General Public License 3.0, see [LICENSE](../LICENSE). Versions up to 1.0.2 came out under the MIT licence, and
+stay that way. Libraries in `3rdparty/` keep their own licences, in their folders. The Tailscale
 helper's Go modules are listed with their licences in `tools/sidelight-tailnet/THIRD_PARTY_LICENSES.txt`, which comes
 with every download.

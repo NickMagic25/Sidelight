@@ -4,7 +4,7 @@
   <name>Sidelight</name>
   <summary>Sideload apps and keep them refreshed</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT</project_license>
+  <project_license>GPL-3.0-only</project_license>
   <content_rating type="oars-1.1"/>
   <developer id="io.github.second-light">
     <name>Second Light</name>

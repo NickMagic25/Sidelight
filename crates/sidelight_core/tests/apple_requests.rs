@@ -1586,18 +1586,25 @@ fn anisette_headers() {
     }
     let now = anisette(&dir);
     let old = AnisetteData {
-        generated_at: SystemTime::now() - Duration::from_secs(61),
+        // Well past the minute, so a clock step back meanwhile can't bring it under.
+        generated_at: SystemTime::now() - Duration::from_secs(120),
         ..anisette(&dir)
     };
     let ahead = AnisetteData {
         generated_at: SystemTime::now() + Duration::from_secs(600),
         ..anisette(&dir)
     };
+    // The clock stepped back a moment since (a system's own time correction).
+    let stepped = AnisetteData {
+        generated_at: SystemTime::now() + Duration::from_secs(1),
+        ..anisette(&dir)
+    };
     out.push(format!(
-        "needs refreshing: now {}, a minute ago {}, ahead {}",
+        "needs refreshing: now {}, a minute ago {}, ahead {}, a moment ahead {}",
         now.needs_refresh(),
         old.needs_refresh(),
-        ahead.needs_refresh()
+        ahead.needs_refresh(),
+        stepped.needs_refresh()
     ));
     let shared = tokio::sync::Mutex::new(anisette(&dir));
     let runtime = tokio::runtime::Builder::new_current_thread()

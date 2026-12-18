@@ -1,8 +1,5 @@
 # Your own certificate
 
-> [!NOTE]
-> Coming in the next update. This isn't in Sidelight 1.0.2 yet.
-
 If you have your own signing certificate (a `.p12` file and its password) and a profile made for it (a
 `.mobileprovision` file), Sidelight can install apps with them instead of an Apple ID. It works on an iPhone, iPad,
 Apple TV or This Mac. There's no signing in and no renewing every 7 days: apps keep opening until the certificate or

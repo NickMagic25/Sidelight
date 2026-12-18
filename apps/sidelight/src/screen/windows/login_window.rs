@@ -505,7 +505,7 @@ fn anisette() -> AnisetteConfiguration {
 
 /// Young enough to sign in with (`AHEAD`).
 fn fresh(data: &AnisetteData) -> bool {
-    data.generated_at.elapsed().is_ok_and(|age| age < AHEAD)
+    data.age().is_some_and(|age| age < AHEAD)
 }
 
 #[cfg(test)]

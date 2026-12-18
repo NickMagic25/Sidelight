@@ -821,6 +821,8 @@ mod tests {
 
     #[test]
     fn held_device_waits() {
+        // Its update is refused by the refresh, not by another test's install.
+        let _turn = crate::busy::installs_in_turn();
         let (app, list, _) = waiting("held");
         let fake = Fake {
             held: true,
@@ -829,6 +831,11 @@ mod tests {
         assert_eq!(go(&fake, &app, false, &list), Ok(Done::NotYet(Why::Reach)));
         assert_eq!(fake.puts.get(), 0);
         let _refresh = crate::busy::hold("t43-held", crate::busy::Holder::RefreshNow).unwrap();
+        // The refresh itself refuses it: another test's install held here would be found first.
+        assert_eq!(
+            crate::busy::blocked("t43-held", crate::busy::Holder::AppUpdate),
+            Some(crate::busy::Holder::RefreshNow)
+        );
         assert!(
             Devices::default().hold("t43-held").is_none(),
             "a refresh has it"

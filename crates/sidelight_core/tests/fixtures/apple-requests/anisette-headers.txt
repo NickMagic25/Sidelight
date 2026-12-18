@@ -376,5 +376,5 @@ client info None:
  header x-apple-app-info: Err("DeveloperSessionRequestFailed")
  header loc: Err("DeveloperSessionRequestFailed")
  header X-Missing: Err("DeveloperSessionRequestFailed")
-needs refreshing: now false, a minute ago true, ahead true
+needs refreshing: now false, a minute ago true, ahead true, a moment ahead false
 current, when fresh: the same headers true

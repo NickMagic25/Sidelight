@@ -14,7 +14,7 @@ it. [Troubleshooting](../docs/troubleshooting.md) covers the most common problem
 - Nothing that fetches or uses enterprise signing certificates.
 - For a large change, open an issue first, so the approach can be agreed before the work starts.
 - Changing a hard-coded address (Apple's services, the anisette servers, the download catalogue) needs an issue first.
-- Contributions are under the project's MIT licence.
+- Contributions are under the project's licence, the GNU GPL 3.0.
 
 ## Pull requests
 

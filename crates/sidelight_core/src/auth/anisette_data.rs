@@ -2,7 +2,7 @@
 //! through one of the routes (`routes.rs`), and good for a minute.
 
 use std::collections::HashMap;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use omnisette::{AnisetteConfiguration, AnisetteHeaders};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -97,11 +97,19 @@ impl AnisetteData {
         fetched
     }
 
-    /// Over a minute old (or the clock has gone back since).
+    /// How old it is. A clock set back since by more than `CLOCK_STEP` gives `None`; a smaller step back counts as no
+    /// time passed, as the system's own time corrections step the clock back by under a second now and then.
+    pub fn age(&self) -> Option<Duration> {
+        const CLOCK_STEP: Duration = Duration::from_secs(5);
+        match self.generated_at.elapsed() {
+            Ok(age) => Some(age),
+            Err(back) => (back.duration() <= CLOCK_STEP).then_some(Duration::ZERO),
+        }
+    }
+
+    /// Over a minute old (or the clock has been set back since).
     pub fn needs_refresh(&self) -> bool {
-        self.generated_at
-            .elapsed()
-            .map_or(true, |age| age.as_secs() > 60)
+        self.age().is_none_or(|age| age.as_secs() > 60)
     }
 
     pub async fn refresh(&self) -> Result<Self, Error> {

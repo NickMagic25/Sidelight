@@ -1,8 +1,5 @@
 # Updates from GitHub
 
-> [!NOTE]
-> Coming in the next update. This isn't in Sidelight 1.0.2 yet.
-
 Many sideloaded apps put their new versions on GitHub. Paste an app's GitHub page into Sidelight once: it installs
 the newest version, then keeps that app up to date on your device by itself, with your data kept.
 
