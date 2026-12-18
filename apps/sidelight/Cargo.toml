@@ -47,6 +47,7 @@ qrcode = { version = "0.14", default-features = false }
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
+base64.workspace = true # the Home Screen icon written into the page
 bytes = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]

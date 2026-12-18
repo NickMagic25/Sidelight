@@ -3,9 +3,10 @@
 
 use std::convert::Infallible;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Instant;
 
+use base64::Engine;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::BoxBody};
 use hyper::body::{Frame, Incoming};
@@ -23,8 +24,16 @@ use crate::certificate_reset::OnPage;
 
 pub type Body = BoxBody<Bytes, std::io::Error>;
 
-const PAGE: &str = include_str!("page.html");
 const ICON: &[u8] = include_bytes!("icon-180.png");
+/// The page, with Sidelight's icon written into it: Add to Home Screen then has the icon with no second request, even
+/// when the computer can't be reached at that moment (iOS draws a plain letter when it can't fetch the icon).
+static PAGE: LazyLock<String> = LazyLock::new(|| {
+    let icon = base64::engine::general_purpose::STANDARD.encode(ICON);
+    include_str!("page.html").replace(
+        r#"rel="apple-touch-icon" href="/icon.png""#,
+        &format!(r#"rel="apple-touch-icon" href="data:image/png;base64,{icon}""#),
+    )
+});
 const MANIFEST: &str = r##"{"name":"Sidelight","short_name":"Sidelight","start_url":"/","display":"standalone","background_color":"#0e172f","theme_color":"#0e172f","icons":[{"src":"/icon.png","sizes":"180x180","type":"image/png"}]}"##;
 
 /// Why a request was turned away.
@@ -197,7 +206,7 @@ async fn answer(req: Request<Incoming>, shared: Arc<Shared>) -> Response<Body> {
         .and_then(|v| v.to_str().ok()?.parse().ok());
     let path = parts.uri.path();
     match (&parts.method, path) {
-        (&Method::GET, "/") => full(StatusCode::OK, "text/html; charset=utf-8", PAGE),
+        (&Method::GET, "/") => full(StatusCode::OK, "text/html; charset=utf-8", PAGE.as_str()),
         (&Method::GET, "/icon.png") => full(StatusCode::OK, "image/png", ICON),
         (&Method::GET, "/app-icon") => app_icon(&shared, parts.uri.query()).await,
         (&Method::GET, "/manifest.json") => {
@@ -713,6 +722,20 @@ mod tests {
     /// A tiny app file: just Payload/Tiny.app/Info.plist.
     /// The whole path a phone's upload takes on this side: refused without the key; started, sent in two
     /// slices (a repeat answered with where to go on from) and read back as the app; thrown away on request.
+    /// The Home Screen icon is Sidelight's own, inside the page, so adding the page never has to fetch it.
+    #[test]
+    fn the_home_screen_icon_is_inside_the_page() {
+        let at = PAGE
+            .find(r#"rel="apple-touch-icon" href="data:image/png;base64,"#)
+            .unwrap();
+        let rest = PAGE[at..].split_once("base64,").unwrap().1;
+        let icon = base64::engine::general_purpose::STANDARD
+            .decode(&rest[..rest.find('"').unwrap()])
+            .unwrap();
+        assert_eq!(icon, ICON);
+        assert!(!PAGE.contains(r#"href="/icon.png""#));
+    }
+
     /// Every line the page is handed is worded in the word files, none left as its key.
     #[test]
     fn the_pages_words_are_all_written() {
