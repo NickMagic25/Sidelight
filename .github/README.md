@@ -203,9 +203,40 @@ the whole time.
 ### Install from your phone
 
 Found an app you want while you're away from your computer? Switch on Install from your phone and Sidelight puts a
-small page on your own Tailscale network. Open it on your phone (it goes on your Home Screen with Sidelight's
-icon), pick the app from Files, and your computer at home signs it and installs it, onto that phone or another of yours.
-An update to an app Sidelight installed replaces it, so your data stays.
+small page on your own Tailscale network. Pick the app on your phone, and your computer at home signs it and installs
+it, onto that phone or another of yours.
+
+**1. Switch it on.** In Settings, under Refresh from anywhere, switch on **Install from your phone**. Then scan the QR
+code with your iPhone or iPad's camera.
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/phone-step-qr-dark.png">
+  <img src="images/phone-step-qr-light.png" width="585" alt="Install from your phone switched on in Settings, with the page's QR code">
+</picture>
+</div>
+
+**2. Sidelight's page opens in Safari.**
+
+<div align="center">
+<img src="images/phone-step-page.png" width="300" alt="Sidelight's page on an iPhone: Choose an app to install">
+</div>
+
+**3. Put it on your Home Screen.** Tap Share, then **Add to Home Screen**. It gets Sidelight's icon and opens full
+screen, like an app.
+
+<div align="center">
+<img src="images/phone-step-home.png" width="300" alt="Sidelight's icon on an iPhone's Home Screen">
+</div>
+
+**4. Pick the app.** Download the app in Safari first. Then tap **Choose App…** on Sidelight's page and pick it in Files.
+
+<div align="center">
+<img src="images/phone-step-files.png" width="300" alt="Files open from Sidelight's page, showing two apps to pick from">
+</div>
+
+**5. Install it.** Check where it's going and tap **Install**. Your computer does the rest, and you can lock the phone
+while it works. An update to an app Sidelight installed replaces it, so your data stays.
 
 <div align="center">
 <picture>
