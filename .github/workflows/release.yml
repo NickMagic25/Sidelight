@@ -7,6 +7,12 @@ on:
   push:
     tags: [v*]
   workflow_dispatch:
+    inputs:
+      signing-policy:
+        description: Sign the Windows files at SignPath (approved there by hand)
+        type: choice
+        options: [none, test-signing, release-signing]
+        default: none
   # Weekly, so the ready-built parts don't expire (GitHub drops a cache after 7 days unused) and a broken build shows
   # up before a release needs it.
   schedule:
@@ -20,7 +26,8 @@ jobs:
           - { arch: x86_64, target: x86_64-pc-windows-gnu, goarch: amd64, runner: ubuntu-24.04 }
     runs-on: ${{ matrix.runner }}
     env:
-      SIGN: ${{ startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_PROJECT_SLUG != '' }}
+      # A version tag signs for release, a run by hand with the policy chosen; nothing signs until SignPath is set up.
+      SIGNING_POLICY: ${{ vars.SIGNPATH_PROJECT_SLUG == '' && 'none' || startsWith(github.ref, 'refs/tags/v') && 'release-signing' || inputs.signing-policy || 'none' }}
     defaults:
       run:
         shell: bash
@@ -55,6 +62,9 @@ jobs:
           mkdir -p dist
           cp target/${{ matrix.target }}/release/sidelight.exe dist/Sidelight-windows-${{ matrix.arch }}-portable.exe
           cp target/${{ matrix.target }}/release/sidelight-cli.exe dist/sidelight-cli-windows-${{ matrix.arch }}.exe
+      - name: Version
+        id: version
+        run: echo "version=$(sed -nE '/^\[workspace.package\]/,/^\[/s/^version *= *"(.*)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
       # Refresh from anywhere's Tailscale helper, with the leave-out list from its build.sh.
       - name: The Tailscale helper
         working-directory: tools/sidelight-tailnet
@@ -63,28 +73,30 @@ jobs:
           GOOS: windows
           GOARCH: ${{ matrix.goarch }}
         run: |
-          version=$(sed -nE '/^\[workspace.package\]/,/^\[/s/^version *= *"(.*)"/\1/p' ../../Cargo.toml)
+          version=${{ steps.version.outputs.version }}
           sed -e "s/@VERSION@/$version/g" -e "s/@NUMBERS@/$(echo $version | tr . ,),0/g" windows-version.rc > version.rc
           x86_64-w64-mingw32-windres -O coff -o rsrc_windows_${{ matrix.goarch }}.syso version.rc
           go build -trimpath -tags "$(sed -n 's/^TAGS=//p' build.sh)" -ldflags "-s -w" \
             -o ../../dist/sidelight-tailnet.exe .
-      # Code signing (docs/code-signing.md): on a version tag, once SignPath is set up (the repository's SIGNPATH_
-      # variables and API token), the programs go to SignPath and come back signed after a hand approval.
+      # Code signing (docs/code-signing.md): the programs go to SignPath and come back signed after a hand approval.
+      # SignPath checks every file carries ProductName Sidelight and this version (docs/signpath/*.xml).
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         id: unsigned
-        if: env.SIGN == 'true'
+        if: env.SIGNING_POLICY != 'none'
         with:
           name: windows-${{ matrix.arch }}-unsigned
           path: dist/*.exe
       - uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
-        if: env.SIGN == 'true'
+        if: env.SIGNING_POLICY != 'none'
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: release-signing
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
           artifact-configuration-slug: programs
           github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.version.outputs.version }}"
           wait-for-completion-timeout-in-seconds: 18000
           output-artifact-directory: dist
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -100,7 +112,8 @@ jobs:
         arch: [x86_64]
     runs-on: windows-latest
     env:
-      SIGN: ${{ startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_PROJECT_SLUG != '' }}
+      # A version tag signs for release, a run by hand with the policy chosen; nothing signs until SignPath is set up.
+      SIGNING_POLICY: ${{ vars.SIGNPATH_PROJECT_SLUG == '' && 'none' || startsWith(github.ref, 'refs/tags/v') && 'release-signing' || inputs.signing-policy || 'none' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # 8.0.1
@@ -109,29 +122,33 @@ jobs:
           path: dist
       - run: choco install nsis.portable
       - name: The installer
+        id: installer
         run: |
           New-Item -ItemType Directory dist\nsis | Out-Null
           Copy-Item package\windows\*, dist\sidelight-tailnet.exe dist\nsis\
           Copy-Item dist\Sidelight-windows-${{ matrix.arch }}-portable.exe dist\nsis\Sidelight.exe
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
+          "version=$version" >> $env:GITHUB_OUTPUT
           makensis /DAPPVERSION=$version dist\nsis\installer.nsi
           Move-Item dist\nsis\installer.exe dist\Sidelight-windows-${{ matrix.arch }}-setup.exe
       # The installer, made from the signed programs, is signed the same way.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         id: unsigned
-        if: env.SIGN == 'true'
+        if: env.SIGNING_POLICY != 'none'
         with:
           name: windows-installer-${{ matrix.arch }}-unsigned
           path: dist/Sidelight-windows-${{ matrix.arch }}-setup.exe
       - uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
-        if: env.SIGN == 'true'
+        if: env.SIGNING_POLICY != 'none'
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: release-signing
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
           artifact-configuration-slug: installer
           github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.installer.outputs.version }}"
           wait-for-completion-timeout-in-seconds: 18000
           output-artifact-directory: dist
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

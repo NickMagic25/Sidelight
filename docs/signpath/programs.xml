@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration "programs": the three Windows programs, as the release workflow uploads them. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file-set product-name="Sidelight" product-version="${version}">
+      <include path="Sidelight-windows-x86_64-portable.exe" />
+      <include path="sidelight-cli-windows-x86_64.exe" />
+      <include path="sidelight-tailnet.exe" />
+      <for-each>
+        <authenticode-sign />
+      </for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>
