@@ -18,6 +18,13 @@ on:
   schedule:
     - cron: "0 4 * * 1"
 
+env:
+  # Windows signing at SignPath. Nothing signs until SignPath is set up (SIGNPATH_PROJECT_SLUG). A version tag signs for
+  # release only once SIGNPATH_RELEASE_SIGNING_READY is true, the day SignPath's release certificate is valid; before
+  # that a tag's downloads go out unsigned rather than failing the whole release. A run by hand signs with the policy
+  # chosen.
+  SIGNING_POLICY: ${{ vars.SIGNPATH_PROJECT_SLUG == '' && 'none' || startsWith(github.ref, 'refs/tags/v') && (vars.SIGNPATH_RELEASE_SIGNING_READY == 'true' && 'release-signing' || 'none') || inputs.signing-policy || 'none' }}
+
 jobs:
   windows:
     strategy:
@@ -25,9 +32,6 @@ jobs:
         include:
           - { arch: x86_64, target: x86_64-pc-windows-gnu, goarch: amd64, runner: ubuntu-24.04 }
     runs-on: ${{ matrix.runner }}
-    env:
-      # A version tag signs for release, a run by hand with the policy chosen; nothing signs until SignPath is set up.
-      SIGNING_POLICY: ${{ vars.SIGNPATH_PROJECT_SLUG == '' && 'none' || startsWith(github.ref, 'refs/tags/v') && 'release-signing' || inputs.signing-policy || 'none' }}
     defaults:
       run:
         shell: bash
@@ -111,9 +115,6 @@ jobs:
       matrix:
         arch: [x86_64]
     runs-on: windows-latest
-    env:
-      # A version tag signs for release, a run by hand with the policy chosen; nothing signs until SignPath is set up.
-      SIGNING_POLICY: ${{ vars.SIGNPATH_PROJECT_SLUG == '' && 'none' || startsWith(github.ref, 'refs/tags/v') && 'release-signing' || inputs.signing-policy || 'none' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # 8.0.1
