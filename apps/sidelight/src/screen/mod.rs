@@ -296,6 +296,8 @@ pub struct Sidelight {
     install_page: Option<package::PackageScreen>,
     devices: Vec<Device>,
     selected_device: Option<Device>,
+    /// The install page's device, kept awake (install_flow.rs).
+    awake_for_install: Option<install_flow::KeptForInstall>,
     /// The device menu is open.
     device_menu: bool,
     /// The main window's pixels per point, for what is drawn as a picture (the drop area).
@@ -384,6 +386,7 @@ impl Sidelight {
             install_page: None,
             devices: Vec::new(),
             selected_device: None,
+            awake_for_install: None,
             device_menu: false,
             scale: 2.0,
             chosen: None,
@@ -516,7 +519,7 @@ impl Sidelight {
                 page.github_for(&list, udid);
             }
         }
-        task
+        Task::batch([task, self.keep_awake_for_install()])
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {

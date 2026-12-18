@@ -62,6 +62,17 @@ impl fmt::Debug for KeptPairing {
 impl Device {
     /// Keeps the phone awake while Sidelight works on it, if Sidelight found it on Wi-Fi itself (locked, it dozes and
     /// drops every connection), waiting up to 10 minutes for it to wake.
+    /// `kept_awake`, asked on the runtime that keeps phones awake, so aborting the handle lets go at once whatever
+    /// runtime the caller is on.
+    pub fn kept_awake_task(&self) -> tokio::task::JoinHandle<Result<KeptAwake, Error>> {
+        let device = self.clone();
+        let asking = async move { device.kept_awake().await };
+        #[cfg(windows)]
+        return awake::spawn(asking);
+        #[cfg(not(windows))]
+        tokio::spawn(asking)
+    }
+
     pub async fn kept_awake(&self) -> Result<KeptAwake, Error> {
         #[cfg(windows)]
         if let (Some(kept), Some(device)) = (&self.wifi_pairing, &self.usbmuxd_device)

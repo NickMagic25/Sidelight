@@ -11,8 +11,14 @@ Newest first. Most entries link to the document that explains how the change wor
   without one is installed only after a warning, and an update whose checksum has disappeared is held, never
   downloaded. Updates from GitHub is now called App Updates. ([app-updates.md](docs/app-updates.md))
 
+### Changed
+- **Installs over Wi-Fi start sooner.** Sidelight starts keeping the phone awake as soon as the install page or the
+  Install from a link box opens, and signs in to Apple and signs the app while it waits. An install that took about
+  16 seconds to start now takes about 6 once the page has been open a few seconds, and about 8 from the Install from a
+  link box.
+
 ### Fixed
-- **Updates from GitHub keeps finding an app's file when its name changes.** Apps that put a random code in their
+- **App Updates keeps finding an app's file when its name changes.** Apps that put a random code in their
   file name each release (like `<uuid>App.ipa`) stopped updating after the first install. A release with only one app
   file for your device is taken too, even if it's been renamed; it's still checked to be the same app.
   ([app-updates.md](docs/app-updates.md))

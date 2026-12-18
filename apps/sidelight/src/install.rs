@@ -13,6 +13,7 @@ use sidelight_store::{AccountStore, GsaAccount, RefreshApp, RefreshDevice};
 use sidelight_utils::own_certificate::{
     self, Checked, DeviceKind, OwnCertificate, Refusal, Target,
 };
+use sidelight_utils::wifi::KeptAwake;
 use sidelight_utils::{
     Bundle, Device, Package, PlistInfoTrait, Signer, SignerInstallMode, SignerMode, SignerOptions,
 };
@@ -26,6 +27,41 @@ async fn signed_in(account: &GsaAccount) -> Result<DeveloperSession, String> {
     DeveloperSession::new(adsid, account.xcode_gs_token().clone(), anisette)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// The device kept awake (about 12.6 s on Wi-Fi) while Apple's part goes on; steps that reach the device wait for
+/// `ready`. Dropped unfinished, the asking ends.
+struct Waking {
+    asking: Option<tokio::task::JoinHandle<Result<KeptAwake, sidelight_utils::Error>>>,
+    _awake: Option<KeptAwake>,
+}
+
+impl Waking {
+    fn start(device: Option<&Device>) -> Self {
+        let asking = device.map(Device::kept_awake_task);
+        Self {
+            asking,
+            _awake: None,
+        }
+    }
+
+    /// Once the device is kept awake.
+    async fn ready(&mut self) -> Result<(), String> {
+        if let Some(asking) = self.asking.as_mut() {
+            let kept = asking.await.map_err(|e| e.to_string())?;
+            self._awake = Some(kept.map_err(|e| e.to_string())?);
+            self.asking = None;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Waking {
+    fn drop(&mut self) {
+        if let Some(asking) = &self.asking {
+            asking.abort();
+        }
+    }
 }
 
 /// The team to sign with: the one chosen in Settings, else Apple's first.
@@ -83,10 +119,7 @@ pub(crate) async fn run_installation(
     };
     let device = reached.as_ref();
     // A phone on Wi-Fi is kept awake to the end: locked there, it dozes, closing every connection.
-    let _awake = match device {
-        Some(device) => Some(device.kept_awake().await.map_err(|e| e.to_string())?),
-        None => None,
-    };
+    let mut waking = Waking::start(device);
 
     let account = match sign_with {
         Some(SignWith::AppleId(account)) => Some(account),
@@ -108,7 +141,7 @@ pub(crate) async fn run_installation(
         SignerMode::Pem => {
             let account = account.ok_or_else(|| t!("error_sign_in_first").to_string())?;
             let (app, options, used) =
-                sign_with_apple_id(package, device, options, account, steps).await?;
+                sign_with_apple_id(package, device, options, account, &mut waking, steps).await?;
             team = Some(used);
             (app, options)
         }
@@ -134,6 +167,7 @@ pub(crate) async fn run_installation(
     match options.install_mode {
         SignerInstallMode::Install => {
             let device = device.ok_or_else(|| t!("error_no_device").to_string())?;
+            waking.ready().await?;
             install(&app, device, &options, steps).await?;
         }
         SignerInstallMode::Export => {
@@ -348,6 +382,7 @@ async fn sign_with_apple_id(
     device: Option<&Device>,
     options: &SignerOptions,
     account: &GsaAccount,
+    waking: &mut Waking,
     steps: &Sender<(String, i32)>,
 ) -> Result<(Bundle, SignerOptions, String), String> {
     let step = |words: String, done: i32| {
@@ -386,7 +421,10 @@ async fn sign_with_apple_id(
         .modify_bundle(&app, &Some(team.clone()))
         .await
         .map_err(|e| e.to_string())?;
-    // Installed before from another Apple ID: its keychain group is kept, if the person agrees.
+    // Installed before from another Apple ID: its keychain group is kept, if the person agrees (asks the device).
+    if device.is_some() {
+        waking.ready().await?;
+    }
     if let Some(device) = device
         && let Some(other) = signer.keep_installed_keychain(&app, device, team).await
     {

@@ -220,6 +220,18 @@ static KEEPING: LazyLock<Option<tokio::runtime::Runtime>> = LazyLock::new(|| {
         .ok()
 });
 
+/// `work` on `KEEPING` (always running), else on the caller's runtime.
+pub(crate) fn spawn<F>(work: F) -> JoinHandle<F::Output>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    match KEEPING.as_ref() {
+        Some(keeping) => keeping.spawn(work),
+        None => tokio::spawn(work),
+    }
+}
+
 /// Stops asking a phone to stay awake if what asked gives up waiting (an install cancelled while the phone dozes).
 struct Asking(tokio::task::AbortHandle);
 

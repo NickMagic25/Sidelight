@@ -30,7 +30,59 @@ use sidelight_core::developer::Platform;
 use sidelight_utils::PlistInfoTrait;
 use sidelight_utils::own_certificate::{self, DeviceKind, Target};
 
+/// The chosen device kept awake from the moment the link box or install page shows, so the 12.6 s wait has mostly
+/// passed when Install is pressed; the install's own hold shares it (`awake::Keeper`).
+/// Held on a thread of its own for 10 minutes at most, so a page left open doesn't keep the phone up all night.
+pub(super) struct KeptForInstall {
+    device_id: u32,
+    /// Dropped, it ends the asking and the hold.
+    _stop: futures::channel::oneshot::Sender<()>,
+}
+
+const PAGE_HOLD: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 impl Sidelight {
+    /// After every message: held while the link box, the install page or its install's progress shows for the chosen
+    /// device; let go otherwise.
+    pub(super) fn keep_awake_for_install(&mut self) -> Task<Message> {
+        let page = match &self.screen {
+            Screen::Install(page) => Some(page),
+            Screen::Progress(progress) if progress.installing => self.install_page.as_ref(),
+            _ => None,
+        };
+        let installing =
+            page.is_some_and(|page| page.options.install_mode == SignerInstallMode::Install);
+        let linking = self.github_link.is_some();
+        let wanted = self
+            .selected_device
+            .as_ref()
+            .filter(|_| installing || linking);
+        let held = self.awake_for_install.as_ref().map(|kept| kept.device_id);
+        if held == wanted.map(|device| device.device_id) {
+            return Task::none();
+        }
+        self.awake_for_install = None;
+        let Some(device) = wanted.cloned() else {
+            return Task::none();
+        };
+        let (stop, stopped) = futures::channel::oneshot::channel::<()>();
+        let id = device.device_id;
+        self.awake_for_install = Some(KeptForInstall {
+            device_id: id,
+            _stop: stop,
+        });
+        let keeping = move || async move {
+            let held = async {
+                if let Ok(_kept) = device.kept_awake().await {
+                    tokio::time::sleep(PAGE_HOLD).await;
+                }
+            };
+            futures::future::select(std::pin::pin!(held), stopped).await;
+        };
+        let _ = crate::background::run(Threads::One, keeping);
+        Task::none()
+    }
+
     pub(super) fn on_install(&mut self, message: package::Message) -> Task<Message> {
         let Screen::Install(page) = &mut self.screen else {
             return Task::none();
