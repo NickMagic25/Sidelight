@@ -35,7 +35,7 @@ back in, it gets a new address: remove the old icon, scan the new QR code and ad
 
 1. Download the app in Safari: an `.ipa` or `.tipa`, or a `.zip` with one inside. It goes into Downloads in the
    Files app.
-2. Open Sidelight's page, tap **Choose App…**, then **Choose File**, and pick it.
+2. Open Sidelight's page, tap **Choose App…**, and pick it in Files.
 3. The app is sent to the computer, with how much has arrived. Keep the page open until it's sent. If the connection
    drops, it carries on from where it got to.
 4. Check the app, and **Install to**: the device it goes on. You can pick any of your phones that are set up. Leave

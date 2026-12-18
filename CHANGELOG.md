@@ -2,6 +2,12 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
+## [Unreleased]
+
+### Changed
+- **Choose App goes straight to Files.** On the phone page, Choose App opens Files right away instead of asking about
+  photos and the camera first.
+
 ## [1.1.0] - 2026-12-17
 
 ### Added
