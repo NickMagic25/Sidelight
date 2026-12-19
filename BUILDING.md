@@ -46,7 +46,9 @@ make windows PROFILE=release NSIS=1
 ```
 This builds:
 - `dist/Sidelight-<suffix>-setup.exe`, the installer. It puts `sidelight-tailnet.exe` beside `Sidelight.exe` and
-  removes both on uninstall.
+  removes both on uninstall. Run while Sidelight is open, it asks it to quit once nothing is being sent to a device,
+  replaces it and opens it again in the tray; a copy before 1.2.0 must be quit by hand, or the install stops with
+  nothing changed (exit code 2).
 - `dist/Sidelight-<suffix>-portable.exe` with `dist/sidelight-tailnet.exe`. Keep these two in the same folder, or
   refresh from anywhere can't start.
 

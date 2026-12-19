@@ -242,9 +242,22 @@ pub(crate) fn phone_installs() -> Subscription<Message> {
 pub(crate) fn later_starts() -> Subscription<Message> {
     Subscription::run(|| {
         let (send, received) = unbounded();
-        let shown = crate::relaunch::listen(move || {
-            let _ = send.unbounded_send(Message::StartedAgain);
-        });
+        let quit = send.clone();
+        let shown = crate::relaunch::listen(
+            move || {
+                let _ = send.unbounded_send(Message::StartedAgain);
+            },
+            move || {
+                log::info!(
+                    "The installer asked Sidelight to quit: once nothing is being sent to a device"
+                );
+                let quit = quit.clone();
+                std::thread::spawn(move || {
+                    crate::busy::close();
+                    let _ = quit.unbounded_send(Message::Quit);
+                });
+            },
+        );
         if let Err(e) = shown {
             log::warn!("Failed to start relaunch listener: {e}");
         }

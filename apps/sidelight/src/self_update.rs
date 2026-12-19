@@ -169,16 +169,16 @@ fn update(
         }
     };
     let before = || {
-        // Not in the middle of an install or refresh; and noted, to be checked when Sidelight next starts.
-        while crate::busy::any() {
-            std::thread::sleep(Duration::from_secs(1));
-        }
+        // Not in the middle of an install or refresh, and none started from now on; and noted, to be checked when
+        // Sidelight next starts.
+        crate::busy::close();
         change(|saved| saved.pending = Some(release.version.clone()));
     };
     let asking = t!("update_admin_prompt");
     let done = updates::update(&source, &release, &copy, step, cancel, before, &asking);
     if done.is_err() {
         change(|saved| saved.pending = None);
+        crate::busy::reopen();
     }
     done.map_err(failed)
 }

@@ -2,7 +2,9 @@
 //! Held by Auto Refresh's passes, Refresh Now, installs from the computer and the phone, and apps updating from GitHub.
 
 use rust_i18n::t;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 /// What holds a device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +27,8 @@ impl Holder {
 }
 
 static HELD: Mutex<Vec<(String, Holder)>> = Mutex::new(Vec::new());
+/// Set (with HELD locked) while Sidelight is about to quit: nothing new takes a device.
+static CLOSING: AtomicBool = AtomicBool::new(false);
 
 fn held() -> std::sync::MutexGuard<'static, Vec<(String, Holder)>> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner)
@@ -37,8 +41,14 @@ pub(crate) struct Held {
 }
 
 /// Holds `udid` for `who`; `Err` names what has the device, or for an install, any other install.
+/// Waits while Sidelight is closing.
 pub(crate) fn hold(udid: &str, who: Holder) -> Result<Held, Holder> {
     let mut held = held();
+    while CLOSING.load(Ordering::SeqCst) {
+        drop(held);
+        std::thread::sleep(Duration::from_millis(200));
+        held = self::held();
+    }
     if let Some(h) = in_the_way(&held, udid, who) {
         return Err(h);
     }
@@ -64,9 +74,27 @@ pub(crate) fn holder(udid: &str) -> Option<Holder> {
     held().iter().find(|(u, _)| u == udid).map(|(_, h)| *h)
 }
 
-/// Whether anything holds any device: Sidelight's own update waits for none.
+/// Whether anything holds any device.
 pub(crate) fn any() -> bool {
     !held().is_empty()
+}
+
+/// Before Sidelight quits (its own update, or the installer asking): nothing new takes a device from now on, and
+/// this returns once what holds one has finished. `reopen` undoes it if Sidelight stays after all.
+pub(crate) fn close() {
+    {
+        let _held = held();
+        CLOSING.store(true, Ordering::SeqCst);
+    }
+    while any() {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Lets installs and refreshes start again after `close`.
+pub(crate) fn reopen() {
+    let _held = held();
+    CLOSING.store(false, Ordering::SeqCst);
 }
 
 impl Drop for Held {
@@ -86,7 +114,7 @@ pub(crate) fn refused(holder: Holder) -> String {
     }
 }
 
-/// Tests holding or asking for an install take turns with this, since one install anywhere refuses another.
+/// Tests that hold an install, and all of this file's, take turns with this: one install refuses another.
 #[cfg(test)]
 pub(crate) fn installs_in_turn() -> std::sync::MutexGuard<'static, ()> {
     static ONE_INSTALL_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -103,6 +131,7 @@ mod tests {
 
     #[test]
     fn refresh_now_during_a_pass_waits() {
+        let _turn = installs_in_turn();
         let pass = hold("t1-phone", Holder::Pass).unwrap();
         assert_eq!(
             hold("t1-phone", Holder::RefreshNow).unwrap_err(),
@@ -132,7 +161,7 @@ mod tests {
 
     #[test]
     fn blocked_says_what_holds_without_holding() {
-        // No install held: the tests run at once.
+        let _turn = installs_in_turn();
         let _pass = hold("t6-phone", Holder::Pass).unwrap();
         assert_eq!(blocked("t6-phone", Holder::RefreshNow), Some(Holder::Pass));
         assert_eq!(blocked("t6-ipad", Holder::RefreshNow), None);
@@ -141,18 +170,45 @@ mod tests {
 
     #[test]
     fn held_is_freed_on_drop() {
+        let _turn = installs_in_turn();
         drop(hold("t3-phone", Holder::Pass).unwrap());
         assert_eq!(holder("t3-phone"), None);
     }
 
     #[test]
     fn held_is_freed_on_panic() {
+        let _turn = installs_in_turn();
         let _ = std::panic::catch_unwind(|| {
             let _held = hold("t4-phone", Holder::Pass).unwrap();
             panic!("a refresh that goes wrong");
         });
         assert_eq!(holder("t4-phone"), None);
         assert!(hold("t4-phone", Holder::Pass).is_ok());
+    }
+
+    #[test]
+    fn closing_lets_an_install_finish_and_starts_nothing_new() {
+        use std::sync::mpsc::channel;
+        let _turn = installs_in_turn();
+        let wait = Duration::from_millis(600);
+        let install = hold("t7-phone", Holder::PhoneInstall).unwrap();
+        let closing = std::thread::spawn(close);
+        std::thread::sleep(wait);
+        assert!(!closing.is_finished(), "closed with an install under way");
+        let (started, heard) = channel();
+        let later = std::thread::spawn(move || {
+            let held = hold("t7-ipad", Holder::Pass);
+            started.send(()).unwrap();
+            held.is_ok()
+        });
+        std::thread::sleep(wait);
+        assert!(heard.try_recv().is_err(), "a refresh started while closing");
+        drop(install);
+        closing.join().unwrap();
+        assert!(heard.try_recv().is_err(), "a refresh started once closed");
+        reopen();
+        heard.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(later.join().unwrap());
     }
 
     #[test]

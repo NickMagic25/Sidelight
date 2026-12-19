@@ -18,6 +18,12 @@ Newest first. Most entries link to the document that explains how the change wor
   link box.
 
 ### Fixed
+- **Installing over a running Sidelight on Windows works.** Running the installer while Sidelight is open (by hand,
+  silently or through winget) used to finish without replacing it. Now the installer asks Sidelight to quit, lets it
+  finish anything it's sending to a device first, replaces it, and opens it again in the tray if it was running.
+  Copies before 1.2.0 can't be asked: the installer says to quit Sidelight from its icon in the taskbar's corner and
+  choose Retry, and a silent or winget install stops with nothing changed (exit code 2, which winget shows as the app
+  being in use).
 - **App Updates keeps finding an app's file when its name changes.** Apps that put a random code in their
   file name each release (like `<uuid>App.ipa`) stopped updating after the first install. A release with only one app
   file for your device is taken too, even if it's been renamed; it's still checked to be the same app.

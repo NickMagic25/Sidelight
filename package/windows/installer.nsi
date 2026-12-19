@@ -2,7 +2,9 @@
 ; sidelight-tailnet.exe and icon.ico (the Makefile's `windows NSIS=1`). The folder, the shortcuts and the
 ; uninstall entry keep their names from version to version, so a new installer updates the copy there.
 ; Sidelight's own update runs it as `/S /UPDATE /D=<folder>`: it waits for Sidelight to quit, swaps the files
-; (putting the old ones back if anything fails) and opens Sidelight again.
+; (putting the old ones back if anything fails) and opens Sidelight again. Any other install while Sidelight runs
+; (by hand, /S, winget) asks it to quit, which it does once nothing it's sending to a device is under way, swaps the
+; files the same way and opens it again in the tray. A file that can't be written fails the install.
 
 !ifndef APPVERSION
     !error "Give the version: makensis -DAPPVERSION=<version>"
@@ -17,6 +19,8 @@
 !include "FileFunc.nsh"
 
 Var Updating
+Var WasRunning
+Var Failed
 
 Name "${NAME}"
 BrandingText "${NAME} Setup"
@@ -67,6 +71,59 @@ Function .onInit
     ${EndIf}
 FunctionEnd
 
+; Whether Sidelight holds its one-at-a-time lock (1 or 0).
+!macro Running result
+    System::Call 'kernel32::OpenMutexW(i 0x00100000, i 0, w "${NAME}") i .s'
+    Pop ${result}
+    ${If} ${result} <> 0
+        System::Call 'kernel32::CloseHandle(i ${result})'
+        StrCpy ${result} 1
+    ${EndIf}
+!macroend
+
+; A plain install while Sidelight runs: the new copy asks the one running to quit, and this waits for it to go.
+; Copies before 1.2.0 can't be asked, and are never ended by force: the person quits it, or the install stops with
+; nothing changed (exit code 2).
+Function CloseRunning
+    !insertmacro Running $WasRunning
+    ${If} $WasRunning <> 1
+        Return
+    ${EndIf}
+  ask:
+    DetailPrint "Closing Sidelight..."
+    SetOutPath "$PLUGINSDIR"
+    File "${NAME}.exe"
+    StrCpy $0 2
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\${NAME}.exe" --quit-running' $0
+    ${If} ${Errors}
+        StrCpy $0 2
+    ${EndIf}
+    Delete "$PLUGINSDIR\${NAME}.exe"
+    ${If} $0 <> 0
+        !insertmacro Running $1
+        ${If} $1 = 0
+            Return
+        ${EndIf}
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Sidelight is running. Quit it from its icon in the taskbar's corner, then choose Retry." /SD IDCANCEL IDRETRY ask
+        Abort "Sidelight is running, so nothing was changed. Quit it from its icon in the taskbar's corner, then run this again."
+    ${EndIf}
+    ; It may be finishing an install on a device: wait for that (up to two hours), then for it to go.
+    StrCpy $2 0
+    ${Do}
+        !insertmacro Running $1
+        ${If} $1 = 0
+            Return
+        ${EndIf}
+        ${If} $2 = 25
+            DetailPrint "Sidelight is finishing what it's sending to a device. The install carries on once it's done."
+        ${EndIf}
+        Sleep 200
+        IntOp $2 $2 + 1
+    ${LoopUntil} $2 >= 36000
+    Abort "Sidelight didn't quit, so nothing was changed. Quit it from its icon in the taskbar's corner, then run this again."
+FunctionEnd
+
 ; An update that failed: the old files back where they were.
 Function PutBack
     ${If} ${FileExists} "$INSTDIR\${NAME}.exe.old"
@@ -80,27 +137,42 @@ Function PutBack
 FunctionEnd
 
 Section "${NAME}"
+    InitPluginsDir
+    StrCpy $WasRunning 0
+    StrCpy $Failed 0
+    ${If} $Updating != 1
+        Call CloseRunning
+    ${EndIf}
     SetOutPath "$INSTDIR"
+    SetOverwrite try
     ${If} $Updating == 1
+    ${OrIf} $WasRunning == 1
         ; The old files are moved aside first (Windows lets a program still closing be renamed), so the new ones
         ; can always be written. Leftovers from an earlier update go first; if they can't, nothing is changed.
         Delete "$INSTDIR\${NAME}.exe.old"
         Delete "$INSTDIR\sidelight-tailnet.exe.old"
         ${If} ${FileExists} "$INSTDIR\${NAME}.exe.old"
         ${OrIf} ${FileExists} "$INSTDIR\sidelight-tailnet.exe.old"
+            StrCpy $Failed 1
             Goto reopen
         ${EndIf}
         Rename "$INSTDIR\${NAME}.exe" "$INSTDIR\${NAME}.exe.old"
         Rename "$INSTDIR\sidelight-tailnet.exe" "$INSTDIR\sidelight-tailnet.exe.old"
-        SetOverwrite try
     ${EndIf}
     ClearErrors
     File "${NAME}.exe" "sidelight-tailnet.exe"
+    ${If} ${Errors}
+    ${AndIf} $Updating != 1
+    ${AndIf} $WasRunning != 1
+        Abort "Sidelight's files couldn't be written: is a copy of it running for someone else on this computer?"
+    ${EndIf}
     ${If} $Updating == 1
+    ${OrIf} $WasRunning == 1
         ${If} ${Errors}
         ${OrIfNot} ${FileExists} "$INSTDIR\${NAME}.exe"
         ${OrIfNot} ${FileExists} "$INSTDIR\sidelight-tailnet.exe"
             Call PutBack
+            StrCpy $Failed 1
             Goto reopen
         ${EndIf}
         ; Still held, they go at Sidelight's next start.
@@ -126,6 +198,26 @@ Section "${NAME}"
     ; As the person signed in, not as administrator: Explorer starts it.
     ${If} $Updating == 1
         Exec '"$WINDIR\explorer.exe" "$INSTDIR\${NAME}.exe"'
+    ${ElseIf} $WasRunning == 1
+        ; Back in the tray, through a shortcut, as Explorer passes no arguments. The shortcut sits beside the program,
+        ; where the person can read it ($PLUGINSDIR is for administrators only when the installer is), and goes once
+        ; Sidelight has started (at most 20 s), as Explorer reads it after Exec returns.
+        CreateShortcut "$INSTDIR\${NAME} reopening.lnk" "$INSTDIR\${NAME}.exe" "--tray"
+        Exec '"$WINDIR\explorer.exe" "$INSTDIR\${NAME} reopening.lnk"'
+        StrCpy $2 0
+        ${Do}
+            Sleep 200
+            !insertmacro Running $1
+            IntOp $2 $2 + 1
+            ${If} $2 >= 100
+                ${Break}
+            ${EndIf}
+        ${LoopUntil} $1 = 1
+        Delete "$INSTDIR\${NAME} reopening.lnk"
+    ${EndIf}
+    ${If} $Failed == 1
+    ${AndIf} $Updating != 1
+        Abort "Sidelight couldn't be replaced, so the copy there is unchanged. Restart the computer, then run this again."
     ${EndIf}
 SectionEnd
 
@@ -136,6 +228,7 @@ Section "Uninstall"
     Delete "$INSTDIR\${NAME}.exe"
     Delete "$INSTDIR\sidelight-tailnet.exe"
     Delete "$INSTDIR\Uninstall.exe"
+    Delete "$INSTDIR\${NAME} reopening.lnk"
     RMDir "$INSTDIR"
     DeleteRegKey HKLM "${UNINSTALL_KEY}"
 SectionEnd

@@ -31,6 +31,13 @@ mod window_place;
 pub const APP_NAME: &str = "Sidelight";
 
 fn main() -> iced::Result {
+    // The Windows installer, before it replaces this program: 0 when the copy running agreed to quit.
+    if std::env::args().any(|a| a == "--quit-running") {
+        std::process::exit(match relaunch::ask_running_copy_to_quit() {
+            Ok(()) => 0,
+            Err(_) => 2,
+        });
+    }
     sidelight_utils::log_mask::init_logging("error");
     rustls::crypto::ring::default_provider()
         .install_default()
