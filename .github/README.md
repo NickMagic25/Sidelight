@@ -4,7 +4,7 @@
 
 # Sidelight
 
-### Sideload apps onto your Apple devices from Mac or Windows.
+### Install once<br>Forget about the 7 days
 
 Big updates in seconds, no certificate to buy, and no iTunes on Windows.
 
