@@ -7176,7 +7176,7 @@ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "sidelight"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "async-io",
  "auto-launcher",
@@ -7241,7 +7241,7 @@ dependencies = [
 
 [[package]]
 name = "sidelight-cli"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anyhow",
  "apple-codesign",
@@ -7272,7 +7272,7 @@ dependencies = [
 
 [[package]]
 name = "sidelight_core"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "aes 0.9.0",
  "aes-gcm",
@@ -7308,11 +7308,11 @@ dependencies = [
 
 [[package]]
 name = "sidelight_gestalt"
-version = "1.2.0"
+version = "1.2.1"
 
 [[package]]
 name = "sidelight_store"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "chrono",
  "serde",
@@ -7323,7 +7323,7 @@ dependencies = [
 
 [[package]]
 name = "sidelight_utils"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "decompress",
  "env_logger",

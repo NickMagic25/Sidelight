@@ -42,6 +42,14 @@ LINUXDEPLOY_SHA256_aarch64 := 620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b4
 RUNTIME := https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$(ARCH)
 RUNTIME_SHA256_x86_64 := 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 RUNTIME_SHA256_aarch64 := 00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
+# The window's keyboard library (libxkbcommon and its X11 half, a matched pair), built for the AppImage from a
+# fixed release: the build machine's own is older than many systems' keyboard data. Meson from a fixed release too
+# (it needs 1.4 or later). Both are checked against their SHA-256 before use.
+XKBCOMMON := https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-1.13.3.tar.gz
+XKBCOMMON_SHA256 := b50339154ec5351fe985cfa874cd3367e1e656b2688a1f23f3ed856fbb94d6f2
+MESON := https://github.com/mesonbuild/meson/releases/download/1.12.1/meson-1.12.1.tar.gz
+MESON_SHA256 := ab0a6ca09f8ef70c564c8241fb5a23957886a0b53fb58412b5e07eaf07dba743
+XKBDIR := /tmp/sidelight-xkbcommon
 # The workspace's version, for the Mac bundle and the installer.
 VERSION = $$(sed -nE '/^\[workspace.package\]/,/^\[/s/^version *= *"(.*)"/\1/p' Cargo.toml)
 
@@ -96,15 +104,33 @@ ifeq ($(APPIMAGE),1)
 	glib-compile-schemas --strict $(APPDIR)/usr/share/glib-2.0/schemas
 	wget -q -O /tmp/linuxdeploy.appimage $(LINUXDEPLOY)
 	wget -q -O /tmp/appimage-runtime $(RUNTIME)
+	wget -q -O /tmp/xkbcommon.tar.gz $(XKBCOMMON)
+	wget -q -O /tmp/meson.tar.gz $(MESON)
 	printf '%s  %s\n' $(LINUXDEPLOY_SHA256_$(ARCH)) /tmp/linuxdeploy.appimage \
-		$(RUNTIME_SHA256_$(ARCH)) /tmp/appimage-runtime | sha256sum --check --strict -
+		$(RUNTIME_SHA256_$(ARCH)) /tmp/appimage-runtime $(XKBCOMMON_SHA256) /tmp/xkbcommon.tar.gz \
+		$(MESON_SHA256) /tmp/meson.tar.gz | sha256sum --check --strict -
 	chmod +x /tmp/linuxdeploy.appimage
-	set -f; LDAI_RUNTIME_FILE=/tmp/appimage-runtime NO_STRIP=true /tmp/linuxdeploy.appimage \
-		--appimage-extract-and-run --appdir $(APPDIR) \
-		--executable $(OUT)/sidelight --desktop-file package/linux/$(APP_ID).desktop \
-		$$(tools/appimage-libraries.sh $(ARCH)) --output appimage
+# It reads the system's own keyboard data, from where every distribution keeps it.
+	rm -rf $(XKBDIR) && mkdir -p $(XKBDIR)/src $(XKBDIR)/meson
+	tar -C $(XKBDIR)/src --strip-components=1 -xzf /tmp/xkbcommon.tar.gz
+	tar -C $(XKBDIR)/meson --strip-components=1 -xzf /tmp/meson.tar.gz
+	python3 $(XKBDIR)/meson/meson.py setup $(XKBDIR)/build $(XKBDIR)/src --buildtype=release --prefix=/usr \
+		--sysconfdir=/etc -Denable-x11=true -Denable-wayland=false -Denable-tools=false -Denable-docs=false \
+		-Denable-xkbregistry=false -Denable-bash-completion=false -Dxkb-config-root=/usr/share/X11/xkb \
+		-Dx-locale-root=/usr/share/X11/locale -Dxkb-config-extra-path=/etc/xkb
+	ninja -C $(XKBDIR)/build
+	for lib in libxkbcommon libxkbcommon-x11; do \
+		install -Dm644 $(XKBDIR)/src/LICENSE $(APPDIR)/usr/share/doc/$$lib/copyright; done
+# linuxdeploy fills the AppDir; every library's licence notice is checked (those it missed added), then it packs.
+	set -f; libraries=$$(tools/appimage-libraries.sh $(ARCH) $(OUT)/sidelight $(XKBDIR)/build) && \
+		deploy() { LD_LIBRARY_PATH=$(XKBDIR)/build LDAI_RUNTIME_FILE=/tmp/appimage-runtime NO_STRIP=true \
+		/tmp/linuxdeploy.appimage --appimage-extract-and-run --appdir $(APPDIR) \
+		--executable $(OUT)/sidelight --desktop-file package/linux/$(APP_ID).desktop $$libraries "$$@"; } && \
+		deploy && tools/appimage-licences.sh $(APPDIR) $(XKBDIR)/build && checked=$$(ls $(APPDIR)/usr/lib) && \
+		deploy --output appimage && { [ "$$checked" = "$$(ls $(APPDIR)/usr/lib)" ] || \
+		{ echo "linuxdeploy's packing run changed the libraries after the licence check" >&2; exit 1; }; }
 	mv Sidelight-$(ARCH).AppImage dist/Sidelight-$(SUFFIX).appimage
-	rm -rf /tmp/linuxdeploy.appimage /tmp/appimage-runtime $(APPDIR)
+	rm -rf /tmp/linuxdeploy.appimage /tmp/appimage-runtime /tmp/xkbcommon.tar.gz /tmp/meson.tar.gz $(XKBDIR) $(APPDIR)
 endif
 
 windows:

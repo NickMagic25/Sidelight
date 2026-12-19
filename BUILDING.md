@@ -14,13 +14,17 @@ The release workflow (`.github/workflows/release.yml`) is the reference for ever
 - **CMake** and a C/C++ compiler.
 - **macOS:** Xcode or its Command Line Tools (`codesign`, `lipo`, `strip`).
 - **Windows:** NSIS (`makensis`) for the installer, plus `make` and a POSIX shell (Git for Windows' bash is enough).
-- **Linux:** `usbmuxd` at run time (and on an X11 desktop `libxkbcommon-x11`, which most already have). Files are
+- **Linux:** `usbmuxd` at run time; the AppImage carries the libraries the window opens while running (its
+  keyboard's `libxkbcommon` and `libxkbcommon-x11`, built from a fixed release by the Makefile, as the build
+  machine's own is older than many systems' keyboard data: `tools/appimage-libraries.sh`), so a program built
+  without it needs those on an X11 desktop. Files are
   chosen in the desktop's own picker, through `xdg-desktop-portal` or `zenity`, or in GTK's where it has neither
   (`apps/sidelight/src/picker.rs`; the AppImage carries the GTK 3 settings descriptions that picker needs, for systems
   without GTK 3, compiled by `glib-compile-schemas` from `libglib2.0-dev`). To build
   (Ubuntu or Debian):
   `sudo apt-get install libclang-dev pkg-config libgtk-3-dev libpng-dev libjpeg-dev libgl1-mesa-dev libglu1-mesa-dev
-  libxkbcommon-dev libexpat1-dev libtiff-dev libglib2.0-dev libsecret-1-dev`
+  libxkbcommon-dev libexpat1-dev libtiff-dev libglib2.0-dev libsecret-1-dev`, and for `APPIMAGE=1`, which builds
+  the AppImage's own libxkbcommon, `libxcb-xkb-dev bison ninja-build python3`
 
 ## macOS
 ```sh

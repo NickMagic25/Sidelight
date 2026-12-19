@@ -180,7 +180,7 @@ jobs:
         env:
           PACKAGES: >-
             libclang-dev pkg-config libgtk-3-dev libpng-dev libjpeg-dev libgl1-mesa-dev libglu1-mesa-dev
-            libxkbcommon-dev libexpat1-dev libtiff-dev libglib2.0-dev libsecret-1-dev
+            libxkbcommon-dev libxcb-xkb-dev bison ninja-build libexpat1-dev libtiff-dev libglib2.0-dev libsecret-1-dev
         run: sudo apt-get update && sudo apt-get install -y $PACKAGES
       - name: The AppImage and sidelight-cli
         env:

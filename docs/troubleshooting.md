@@ -83,10 +83,11 @@ The line under it says why:
   no change; one set to block Bonjour (mDNS, UDP port 5353) stops it.
 
 ### Sidelight closes as soon as it opens on Linux
-- Cause: on an X11 desktop, the window needs `libxkbcommon-x11`. Full desktops have it, but a minimal Xfce or MATE
-  install may not; the log ends with "Library libxkbcommon-x11.so could not be loaded".
-- What to do: install it from the distribution's packages (`libxkbcommon-x11-0` on Ubuntu and Debian,
-  `libxkbcommon-x11` on Fedora and Arch).
+- Cause: on an X11 desktop, the window needs `libxkbcommon-x11`. The AppImage carries it from 1.2.1; 1.2.0's
+  didn't, nor does a copy built without the AppImage, and minimal installs (Xfce, MATE, a bare Ubuntu 22.04) may lack
+  it. The log ends with "Library libxkbcommon-x11.so could not be loaded".
+- What to do: download the newest AppImage, or install it from the distribution's packages (`libxkbcommon-x11-0` on
+  Ubuntu and Debian, `libxkbcommon-x11` on Fedora and Arch).
 
 ### The phone flashes on the cable and never appears
 - Cause: the cable or port. A phone that keeps connecting and disconnecting is on a cable that doesn't carry power or
