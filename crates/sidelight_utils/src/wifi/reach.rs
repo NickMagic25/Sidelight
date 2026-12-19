@@ -18,11 +18,14 @@ use idevice::provider::IdeviceProvider;
 use idevice::usbmuxd::{Connection, UsbmuxdDevice};
 use idevice::{HeartbeatError, Idevice, IdeviceError, IdeviceService};
 use tokio::net::TcpStream;
-use tokio::sync::{Notify, oneshot, watch};
+#[cfg(any(windows, target_os = "linux"))]
+use tokio::sync::Notify;
+use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
-use super::arp::Said;
-use super::{KeptPairing, arp};
+use super::KeptPairing;
+#[cfg(any(windows, target_os = "linux"))]
+use super::arp;
 use crate::Device;
 use crate::device::{CONNECTION_LABEL, name_of, number_from};
 
@@ -81,6 +84,8 @@ impl IdeviceProvider for OnWifi {
                 .await
                 .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
             notice_when_gone(&stream, tells_leaving)?;
+            // A message's body goes at once, not held until the phone's late acknowledgement of its length.
+            stream.set_nodelay(true)?;
             Ok(Idevice::new(Box::new(stream), label))
         })
     }
@@ -101,16 +106,23 @@ impl IdeviceProvider for OnWifi {
 /// probes after 20 s of quiet, 5 s apart, four unanswered (Windows gives up on data not taken in about 20 s by
 /// itself). A heartbeat that tells when the phone leaves has them much sooner: a probe after each second of quiet (the
 /// phone asks only every 10 s), and gone when it and the next, half a second later, go unanswered for a second in all.
+/// Linux counts the gap in whole seconds and retries data not taken for minutes: there the gap is a second, and a time
+/// limit ends it once the probes' time passes unanswered.
 fn notice_when_gone(stream: &TcpStream, tells_leaving: bool) -> io::Result<()> {
     let (quiet, apart, probes) = match tells_leaving {
         true => (1_000, 500, 2),
         false => (20_000, 5_000, 4),
     };
+    let socket = socket2::SockRef::from(stream);
+    #[cfg(target_os = "linux")]
+    socket.set_tcp_user_timeout(Some(Duration::from_millis(quiet + apart * probes as u64)))?;
+    #[cfg(target_os = "linux")]
+    let apart = apart.max(1_000);
     let keepalive = socket2::TcpKeepalive::new()
         .with_time(Duration::from_millis(quiet))
         .with_interval(Duration::from_millis(apart))
         .with_retries(probes);
-    socket2::SockRef::from(stream).set_tcp_keepalive(&keepalive)
+    socket.set_tcp_keepalive(&keepalive)
 }
 
 /// Answers a phone's heartbeat until dropped.
@@ -134,6 +146,15 @@ enum Beat {
     Asleep,
 }
 
+/// What a phone's heartbeat last told its watch.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Said {
+    /// Said it's going to sleep since its heartbeat was last answered.
+    pub(crate) asleep: bool,
+    /// Last heard: a question, or its saying it's going to sleep.
+    pub(crate) at: Instant,
+}
+
 /// What a phone's heartbeat and the watch on its Wi-Fi tell each other.
 struct Doze {
     /// The phone's number, for the log.
@@ -141,6 +162,7 @@ struct Doze {
     /// When the heartbeat last heard the phone, and whether it has said it's going to sleep since it was last answered.
     said: watch::Sender<Said>,
     /// Told when it answers pings again after none for a while: awake again, its heartbeat is started again at once.
+    #[cfg(any(windows, target_os = "linux"))]
     woke: Notify,
 }
 
@@ -152,6 +174,7 @@ impl Doze {
                 asleep: false,
                 at: Instant::now(),
             }),
+            #[cfg(any(windows, target_os = "linux"))]
             woke: Notify::new(),
         }
     }
@@ -170,19 +193,18 @@ fn keep_beating(
     let beating = tokio::spawn(async move {
         let _here = here;
         let doze = Doze::new(device_id);
-        match arp::on_this_link(way.address) {
-            Some(ip) => {
-                let watch = || arp::until_unheard(ip, device_id, doze.said.subscribe(), &doze.woke);
-                beat_and_watch(&way, answered, &doze, watch).await;
-            }
-            None => {
-                let way = OnWifi {
-                    tells_leaving: true,
-                    ..way
-                };
-                beat_until_gone(&way, &mut Some(answered), &doze).await;
-            }
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(ip) = arp::on_this_link(way.address).filter(|_| arp::can_watch()) {
+            let watch = || arp::until_unheard(ip, device_id, doze.said.subscribe(), &doze.woke);
+            beat_and_watch(&way, answered, &doze, watch).await;
+            return;
         }
+        // Through a router, or where `arp` can't watch, its heartbeat tells.
+        let way = OnWifi {
+            tells_leaving: true,
+            ..way
+        };
+        beat_until_gone(&way, &mut Some(answered), &doze).await;
     });
     (Arc::new(Beating(beating.abort_handle())), first, gone)
 }
@@ -190,6 +212,7 @@ fn keep_beating(
 /// Answers the heartbeat of the phone `way` reaches, as `beat_while_there` does, until `watch` ends. The watch starts
 /// once a question is first answered (which `answered` hears), so a phone just back on the Wi-Fi isn't given up while
 /// it settles: an iPad's Wi-Fi left asks unanswered for 3 s on its way back, which ended the first try at reaching it.
+#[cfg(any(windows, target_os = "linux"))]
 async fn beat_and_watch<W: Future<Output = ()>>(
     way: &OnWifi,
     answered: oneshot::Sender<()>,
@@ -214,6 +237,7 @@ async fn beat_and_watch<W: Future<Output = ()>>(
 /// Answers the heartbeat of the phone `way` reaches, starting it again whenever it ends, until stopped: whether the
 /// phone is still there its watch says (`arp`), as a phone dozing may take no connection for half a minute. Waiting to
 /// start it again ends early once the phone is awake again, as `doze` hears.
+#[cfg(any(windows, target_os = "linux"))]
 async fn beat_while_there(way: &OnWifi, answered: &mut Option<oneshot::Sender<()>>, doze: &Doze) {
     let mut limit = REACH;
     loop {
@@ -621,6 +645,7 @@ pub(crate) mod tests {
         let listener = TcpListener::bind((address, lockdown)).await.unwrap();
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
+                socket.set_nodelay(true).unwrap();
                 if phone.heard.left.load(SeqCst) {
                     continue;
                 }
@@ -708,6 +733,7 @@ pub(crate) mod tests {
                 let Ok((socket, _)) = listener.accept().await else {
                     return;
                 };
+                socket.set_nodelay(true).unwrap();
                 let Ok(secure) = self.tls.accept(socket).await else {
                     return;
                 };
@@ -988,6 +1014,7 @@ pub(crate) mod tests {
 
     /// The leave watch starts only once the phone's heartbeat is first answered, so a phone slow to take a connection
     /// on its way back isn't given up before it's reached.
+    #[cfg(any(windows, target_os = "linux"))]
     #[tokio::test]
     async fn a_phone_is_watched_for_leaving_only_once_reached() {
         let keys = keys();
@@ -1019,6 +1046,7 @@ pub(crate) mod tests {
 
     /// Where its Wi-Fi says whether it's there, a phone dozing that takes no connection for a while (half a minute was
     /// seen) isn't given up, and its heartbeat is answered again once it takes one.
+    #[cfg(any(windows, target_os = "linux"))]
     #[tokio::test]
     async fn where_its_wifi_is_asked_a_phone_taking_no_connection_isnt_given_up() {
         let keys = keys();
@@ -1049,6 +1077,7 @@ pub(crate) mod tests {
     /// Where its Wi-Fi says whether it's there, a phone saying it's going to sleep is dozing (its watch allows it
     /// longer) until its heartbeat is answered again, which is started again at once when its watch hears it awake,
     /// not a minute later; and each question its heartbeat hears tells the watch it's still there.
+    #[cfg(any(windows, target_os = "linux"))]
     #[tokio::test]
     async fn a_phone_going_to_sleep_dozes_until_its_heartbeat_is_answered_again() {
         let keys = keys();
@@ -1144,6 +1173,15 @@ pub(crate) mod tests {
             let socket = socket2::SockRef::from(&stream);
             assert!(socket.keepalive().unwrap());
             assert_eq!(socket.tcp_keepalive_retries().unwrap(), probes);
+            // Linux: a gap of at least a second, and a time limit between the first probe and the last.
+            #[cfg(target_os = "linux")]
+            {
+                let quiet = socket.tcp_keepalive_time().unwrap();
+                let gap = socket.tcp_keepalive_interval().unwrap();
+                let limit = socket.tcp_user_timeout().unwrap().expect("a limit");
+                assert!(gap >= Duration::from_secs(1), "{gap:?}");
+                assert!(limit > quiet && limit <= quiet + gap * probes, "{limit:?}");
+            }
         }
     }
 }

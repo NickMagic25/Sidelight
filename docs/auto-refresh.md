@@ -100,7 +100,7 @@ usbmuxd lists a phone with Wi-Fi syncing on twice, once for the cable and once f
 
 ### Launch on Startup
 
-Launch on Startup (`apps/sidelight/src/startup.rs`, through the `auto-launcher` crate) writes a LaunchAgent on the Mac (`~/Library/LaunchAgents/Sidelight.plist`), a `Run` value under `HKEY_CURRENT_USER` on Windows, and an XDG autostart entry on Linux, each running Sidelight with `--tray`.
+Launch on Startup (`apps/sidelight/src/startup.rs`, through the `auto-launcher` crate) writes a LaunchAgent on the Mac (`~/Library/LaunchAgents/Sidelight.plist`), a `Run` value under `HKEY_CURRENT_USER` on Windows, and an XDG autostart entry on Linux (`$XDG_CONFIG_HOME/autostart/Sidelight.desktop`, or `~/.config/autostart` when that isn't set to a full path), each running Sidelight with `--tray`. In the Linux AppImage the entry names the AppImage file itself (`APPIMAGE`), not the program inside the temporary mount, which is gone after the run.
 
 An entry names one copy of the app. If that copy is moved or replaced by a copy in another folder, or the box was ticked while macOS ran the app from a temporary place (App Translocation, for a downloaded app not yet moved), the entry starts nothing. So:
 
@@ -155,6 +155,7 @@ An iPad Air on iOS 27.2.1, on Wi-Fi only, a small test app and a paid developer 
 - **The cable in and out:** the locked iPad was attached over USB twice, for under 3 s each time, while its Wi-Fi entry stayed listed (the case described under "The cable and Wi-Fi"). The app, made due, was renewed at the next pass over Wi-Fi in 7 s. Connections this brief show up only in usbmuxd's own log, `/usr/bin/log show --predicate 'process == "usbmuxd"'` (the full path, as zsh has a `log` builtin); polling usbmuxd's device list every 10 s missed both.
 - **Launch on Startup, Mac** (a temporary home folder): an entry naming a copy that is gone was moved to the running one; an entry naming a copy that exists was left alone by a copy elsewhere; a copy in an Applications folder took it over; a copy in an `AppTranslocation` folder left it unchanged; with Launch on Startup off, no entry was made.
 - **Launch on Startup, Windows** (release builds): an entry naming a copy that is gone, quoted or unquoted, became `"<this program>" --tray`; an entry naming another program that exists was left alone; the written value, run as a command line, started Sidelight in the tray in 4 s.
+- **Launch on Startup, Linux** (the AppImage on Ubuntu 26.04 and Kubuntu): the entry named the AppImage file itself with `--tray`, and after logging out and in Sidelight started in the tray; with `XDG_CONFIG_HOME` set to another folder, the entry went to that folder's `autostart` and the switch read it back from there, also after Sidelight had updated itself.
 
 ### Test switch
 

@@ -5,6 +5,11 @@ Newest first. Most entries link to the document that explains how the change wor
 ## [Unreleased]
 
 ### Added
+- **Linux.** Sidelight comes to Linux, released as an x86_64 AppImage. Refresh from anywhere, Launch on
+  Startup, Sidelight's own updates and dropping files on the window (on Wayland desktops as well as X11) work there
+  too, and so does the same Wi-Fi: once a phone has trusted the computer on the cable, Sidelight finds it and
+  refreshes it on the same network, as on the Mac and Windows (Linux's own device service lists no phones over
+  Wi-Fi). ([without-the-cable.md](docs/without-the-cable.md))
 - **Apps from AltStore, SideStore and Feather sources.** Paste a source's link into the same box as a GitHub page,
   pick an app from its list, and Sidelight installs it and keeps it up to date from that source. Apps that can't go
   on the chosen device are greyed out with the reason. Downloads are checked against the source's checksum; an app
@@ -16,6 +21,13 @@ Newest first. Most entries link to the document that explains how the change wor
   just sends a new pairing file. App Updates keeps it up to date. ([sidestore.md](docs/sidestore.md))
 
 ### Changed
+- **Building on Linux no longer needs `libappindicator3-dev` or `libxdo-dev`.** Linux shows its own tray icon, so the
+  tray library is built for the Mac and Windows only, and the AppImage carries no AppIndicator libraries. Nothing in
+  Sidelight uses libxdo.
+  ([BUILDING.md](BUILDING.md))
+- **sidelight-cli's log keeps device details out.** By default it no longer includes the device library's debug
+  lines, which print whole answers from a device, such as a phone's details or an Apple TV's pairing key.
+  `RUST_LOG=idevice=debug` still shows them.
 - **Installs over Wi-Fi start sooner.** Sidelight starts keeping the phone awake as soon as the install page or the
   Install from a link box opens, and signs in to Apple and signs the app while it waits. An install that took about
   16 seconds to start now takes about 6 once the page has been open a few seconds, and about 8 from the Install from a

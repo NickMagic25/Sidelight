@@ -30,15 +30,37 @@ fn running_copy(folder: &Path) -> Result<TcpStream, String> {
         .map_err(|e| format!("connect: {e}"))
 }
 
-/// What the single-instance lock is held on: Sidelight's name on Windows and Linux; on the Mac a file in the data
+/// What the single-instance lock is held on: a name per user (`app_lock_name`), but on the Mac a file in the data
 /// folder, so a test copy with a data folder of its own can run beside the real one.
 pub(crate) fn lock_name() -> String {
-    if cfg!(target_os = "macos") {
+    #[cfg(target_os = "macos")]
+    {
         let lock = crate::defaults::get_data_path().join("single-instance.lock");
         lock.to_string_lossy().into_owned()
-    } else {
-        crate::APP_NAME.to_string()
     }
+    #[cfg(not(target_os = "macos"))]
+    sidelight_utils::wifi::app_lock_name()
+}
+
+/// Takes the single-instance lock `name`, held until dropped; none if another copy holds it. On Linux an abstract
+/// socket of std's own, which programs Sidelight starts never inherit (an inherited lock made the next start quit);
+/// a stream socket, as single-instance's is, so either finds the other's.
+#[cfg(target_os = "linux")]
+pub(crate) fn only_copy(name: &str) -> Result<Option<impl Sized + use<>>, String> {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixListener};
+    let address = SocketAddr::from_abstract_name(name).map_err(|e| e.to_string())?;
+    match UnixListener::bind_addr(&address) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn only_copy(name: &str) -> Result<Option<impl Sized + use<>>, String> {
+    let lock = single_instance::SingleInstance::new(name).map_err(|e| e.to_string())?;
+    Ok(lock.is_single().then_some(lock))
 }
 
 /// Asks the copy already running to show its window.
@@ -220,5 +242,26 @@ mod tests {
         assert!(start.elapsed() < HEARING * 3, "held up by a slow caller");
         dripping.join().unwrap();
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// A program started while the lock is held never keeps it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_started_while_the_lock_is_held_never_keeps_it() {
+        let name = format!("sidelight-test-lock-{}", std::process::id());
+        let lock = super::only_copy(&name).unwrap().expect("the lock is free");
+        assert!(
+            super::only_copy(&name).unwrap().is_none(),
+            "the lock is held"
+        );
+        let mut program = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        drop(lock);
+        let again = super::only_copy(&name).unwrap();
+        let _ = program.kill();
+        let _ = program.wait();
+        assert!(again.is_some(), "the program started kept the lock");
     }
 }

@@ -12,6 +12,7 @@ use super::utilities::{self, UtilitiesScreen};
 use super::wifi::Wifi;
 use crate::appearance::{
     self, Align, HACK, Look, MENU_GAP_NEAR, Symbol, popover, radio, ringed, style, switch,
+    switch_unavailable,
 };
 use crate::remote::{PhoneState, Snapshot};
 use iced::Alignment::Center;
@@ -96,6 +97,7 @@ pub enum Message {
 
 /// Show in Menu Bar (Show in System Tray on Windows and Linux); while it is off, a Quit button too, as the icon's
 /// menu is then the only other way to quit.
+/// With no tray (some Linux desktops) the switch is locked off; on Linux it's on only while the icon is in the tray.
 fn show_icon<'a>(look: Look, shown: bool) -> Element<'a, Message> {
     let name = if cfg!(target_os = "macos") {
         t!("settings_show_in_menu_bar")
@@ -103,7 +105,13 @@ fn show_icon<'a>(look: Look, shown: bool) -> Element<'a, Message> {
         t!("settings_show_in_tray")
     };
     let help = Some(t!("settings_show_icon_help").to_string());
-    let switch = switch(look, shown, Message::ToggleIcon);
+    let tray = crate::tray::has_tray();
+    let shown = shown && tray && crate::tray::showing();
+    let switch = if tray {
+        switch(look, shown, Message::ToggleIcon)
+    } else {
+        switch_unavailable(look)
+    };
     if shown {
         return setting(look, name, help, switch);
     }
@@ -246,7 +254,7 @@ impl SettingsScreen {
             Message::OpenLoginLink => {
                 // The link is never written to the log, so neither is open's error (it holds it).
                 if let Some(url) = self.remote.login_link()
-                    && open::that(&url).is_err()
+                    && super::general::open_page(&url).is_err()
                 {
                     log::warn!(
                         "Refresh from anywhere: couldn't open the browser for the Tailscale sign-in"
@@ -259,7 +267,7 @@ impl SettingsScreen {
                 Task::none()
             }
             Message::OpenGuide(guide) => {
-                if let Err(e) = open::that(guide.page()) {
+                if let Err(e) = super::general::open_page(guide.page()) {
                     log::warn!("Couldn't open the guide in the browser: {e}");
                 }
                 self.guide = None;

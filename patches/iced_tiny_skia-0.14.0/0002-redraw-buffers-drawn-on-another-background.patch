@@ -1,0 +1,67 @@
+Subject: [PATCH] Draw a buffer again whole when it was drawn on another background
+
+The software renderer draws into two or three buffers in turn and
+redraws only what changed since the buffer in hand was last shown. It
+remembered one background colour for all of them, so after a switch
+between light and dark the next frames drawn into an older buffer took
+it as already on the new background: only the changed widgets were
+drawn again, and wherever the background itself shows (a window's edges
+around its content) the old colour stayed, for ten seconds and more on
+KDE, until something drew the whole window. Each past buffer
+now keeps the background it was drawn on, and a buffer on any other
+background is drawn again whole. Not fixed upstream as of iced 0.14.1,
+the newest release; drop this copy once a release carries a fix.
+
+---
+ src/window/compositor.rs | 16 +++++++++-------
+ 1 file changed, 9 insertions(+), 7 deletions(-)
+
+diff --git a/src/window/compositor.rs b/src/window/compositor.rs
+index 404948f..bea4de8 100644
+--- a/src/window/compositor.rs
++++ b/src/window/compositor.rs
+@@ -19,8 +19,8 @@ pub struct Surface {
+         Box<dyn compositor::Window>,
+     >,
+     clip_mask: tiny_skia::Mask,
+-    layer_stack: VecDeque<Vec<Layer>>,
+-    background_color: Color,
++    /// What each past buffer shows, newest first: its layers and the background they were drawn on.
++    layer_stack: VecDeque<(Vec<Layer>, Color)>,
+     max_age: u8,
+ }
+ 
+@@ -71,7 +71,6 @@ impl crate::graphics::Compositor for Compositor {
+             window,
+             clip_mask: tiny_skia::Mask::new(1, 1).expect("Create clip mask"),
+             layer_stack: VecDeque::new(),
+-            background_color: Color::BLACK,
+             max_age: 0,
+         };
+ 
+@@ -173,9 +172,11 @@ pub fn present(
+         }
+     };
+ 
++    // A buffer drawn on another background is drawn again whole: the background shows wherever nothing else is
++    // drawn, so no layer's change covers it.
+     let damage = last_layers
+-        .and_then(|last_layers| {
+-            (surface.background_color == background_color).then(|| {
++        .and_then(|(last_layers, last_background)| {
++            (*last_background == background_color).then(|| {
+                 damage::diff(
+                     last_layers,
+                     renderer.layers(),
+@@ -191,8 +192,9 @@ pub fn present(
+             surface.layer_stack.push_front(last_layers.clone());
+         }
+     } else {
+-        surface.layer_stack.push_front(renderer.layers().to_vec());
+-        surface.background_color = background_color;
++        surface
++            .layer_stack
++            .push_front((renderer.layers().to_vec(), background_color));
+ 
+         let damage = damage::group(
+             damage,

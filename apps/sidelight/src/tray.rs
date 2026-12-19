@@ -4,17 +4,42 @@ use std::collections::{HashMap, HashSet};
 
 use rust_i18n::t;
 use sidelight_store::{AccountStore, AppUpdates, FollowedApp, RefreshApp};
-use tray_icon::menu::{
-    IsMenuItem, Menu, MenuId, MenuItem, MenuItemKind, PredefinedMenuItem, Result, Submenu,
-};
+#[cfg(not(target_os = "linux"))]
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::app_updates::{Line, Why};
+#[cfg(target_os = "linux")]
+use crate::linux_tray::Shown;
+use crate::menu::{
+    IsMenuItem, Menu, MenuId, MenuItem, MenuItemKind, PredefinedMenuItem, Result, Submenu,
+};
 
-#[cfg(target_os = "windows")]
+// The Mac tints its white template picture; Windows and Linux show it as it is, so get the coloured one.
+#[cfg(not(target_os = "macos"))]
 const PICTURE: &[u8] = include_bytes!("tray_colored.png");
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 const PICTURE: &[u8] = include_bytes!("tray.png");
+
+/// Whether the desktop has a tray: on Linux as the last look found (`linux_tray`); the Mac and Windows always do.
+pub(crate) fn has_tray() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::linux_tray::host().is_some();
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
+/// Whether the icon is in the tray now: on Linux once its tray has listed it; on the Mac and Windows while switched on.
+pub(crate) fn showing() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::linux_tray::listed();
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
+/// Whether the icon is shown: switched on in Settings, with a tray to show it in.
+pub(crate) fn wanted(store: &AccountStore) -> bool {
+    store.show_icon() && has_tray()
+}
 
 /// What a menu item does.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,18 +71,33 @@ fn page_of(app: &FollowedApp) -> (String, String) {
 }
 
 pub(crate) struct Tray {
+    #[cfg(not(target_os = "linux"))]
     _icon: TrayIcon,
+    /// Linux's own (`linux_tray`): taken away completely when dropped.
+    #[cfg(target_os = "linux")]
+    shown: Shown,
     menu: Menu,
+    /// Linux makes each menu anew, so keeps no lines from one making to the next.
+    #[cfg(not(target_os = "linux"))]
     lines: Lines,
     actions: HashMap<MenuId, TrayAction>,
 }
 
 impl Tray {
-    pub(crate) fn new(store: &AccountStore, apps: &AppUpdates, update: bool) -> Self {
+    /// The icon with its menu; none on Linux with no tray (`linux_tray::host`) or if it couldn't be shown.
+    pub(crate) fn new(store: &AccountStore, apps: &AppUpdates, update: bool) -> Option<Self> {
         let menu = Menu::new();
         let mut lines = Lines::default();
         let actions = lines.fill(&menu, store, apps, update);
+        #[cfg(target_os = "linux")]
+        return Some(Self {
+            shown: Shown::new(&menu, crate::defaults::png_pixels(PICTURE))?,
+            menu,
+            actions,
+        });
+        #[cfg(not(target_os = "linux"))]
         let (pixels, width, height) = crate::defaults::png_pixels(PICTURE);
+        #[cfg(not(target_os = "linux"))]
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu.clone()))
             .with_tooltip(crate::APP_NAME)
@@ -69,33 +109,40 @@ impl Tray {
         // On Windows a left click opens the window (subscriptions::tray); the menu comes up only on a right click.
         #[cfg(target_os = "windows")]
         let icon = icon.with_menu_on_left_click(false);
-        let icon = icon.build().expect("Failed to build tray icon");
-        Self {
-            _icon: icon,
+        #[cfg(not(target_os = "linux"))]
+        Some(Self {
+            _icon: icon.build().expect("Failed to build tray icon"),
             menu,
             lines,
             actions,
-        }
+        })
     }
 
     /// The menu brought up to date from the saved apps (one added or forgotten, or the time left changed), in place.
-    /// On Linux made anew: GTK can't change a submenu's words there.
+    /// On Linux made anew (GTK can't change a submenu's words there) and sent only when changed, so a menu open on
+    /// screen isn't swapped under the pointer.
     pub(crate) fn update(&mut self, store: &AccountStore, apps: &AppUpdates, update: bool) {
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.actions = self.lines.fill(&self.menu, store, apps, update);
+        }
         #[cfg(target_os = "linux")]
         {
-            let _ = self._icon.set_visible(true); // shown again if hidden (`hide`)
-            (self.menu, self.lines) = (Menu::new(), Lines::default());
+            let menu = Menu::new();
+            let actions = Lines::default().fill(&menu, store, apps, update);
+            if !same(&menu.items(), &self.menu.items()) {
+                self.shown.set_menu(&menu);
+                (self.menu, self.actions) = (menu, actions);
+            }
         }
-        self.actions = self.lines.fill(&self.menu, store, apps, update);
-        #[cfg(target_os = "linux")]
-        self._icon.set_menu(Some(Box::new(self.menu.clone())));
     }
 
-    /// Linux: the icon hidden, but kept. One taken away there is only marked idle and its picture deleted: the tray
-    /// library never frees it on the message bus, so each icon made after it was another, the old ones left empty.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn hide(&mut self) {
-        let _ = self._icon.set_visible(false);
+    /// Whether the icon still fits the desktop's tray: on Linux, one of another kind or none means making it anew.
+    pub(crate) fn fits(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.shown.fits();
+        #[cfg(not(target_os = "linux"))]
+        true
     }
 
     pub(crate) fn action(&self, id: &MenuId) -> Option<&TrayAction> {
@@ -381,6 +428,23 @@ impl Holder for Submenu {
     }
 }
 
+/// Whether two menus show the same lines, by id and words, in the same order (separators by their place alone: each
+/// separator made gets a new id).
+#[cfg(target_os = "linux")]
+fn same(a: &[MenuItemKind], b: &[MenuItemKind]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|pair| match pair {
+            (MenuItemKind::MenuItem(x), MenuItemKind::MenuItem(y)) => {
+                x.id() == y.id() && x.text() == y.text()
+            }
+            (MenuItemKind::Submenu(x), MenuItemKind::Submenu(y)) => {
+                x.id() == y.id() && x.text() == y.text() && same(&x.items(), &y.items())
+            }
+            (MenuItemKind::Predefined(_), MenuItemKind::Predefined(_)) => true,
+            _ => false,
+        })
+}
+
 /// "App: runs out in 5 days", or "has run out", and " · away" while its phone is reached through Tailscale.
 fn app_line(udid: &str, app: &RefreshApp) -> String {
     let left = crate::refresh::runs_out(app) - chrono::Utc::now();
@@ -444,10 +508,51 @@ fn update_line(app: &FollowedApp, line: &Line) -> String {
     .to_string()
 }
 
+#[cfg(all(test, not(target_os = "macos")))]
+mod picture_tests {
+    /// Off the Mac the tray picture is shown as it is, so it must be the coloured one, never the white template.
+    #[test]
+    fn picture_off_the_mac_has_colour() {
+        let (pixels, _, _) = crate::defaults::png_pixels(super::PICTURE);
+        let coloured = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 0 && (p[0] != p[1] || p[1] != p[2]))
+            .count();
+        assert!(coloured > 0, "the tray picture has no coloured pixels");
+    }
+}
+
+/// One phone keeping one app, refreshed in `days`; none with `days` 0.
+#[cfg(all(test, not(target_os = "macos")))]
+fn kept(days: i64) -> AccountStore {
+    use sidelight_store::RefreshDevice;
+    let mut store = AccountStore::load_sync(&None).unwrap();
+    let app = RefreshApp {
+        path: "kept/App".into(),
+        name: Some("App".into()),
+        bundle_id: None,
+        scheduled_refresh: chrono::Utc::now() + chrono::Duration::days(days),
+        resign_owed: false,
+        original_bundle_id: None,
+    };
+    let phone = RefreshDevice {
+        udid: "00008110-A".into(),
+        name: "iPhone".into(),
+        account: "a@example.com".into(),
+        apps: if days > 0 { vec![app] } else { vec![] },
+        is_mac: false,
+        remote: Default::default(),
+        apple_tv: false,
+    };
+    store.add_or_update_refresh_device_sync(phone).unwrap();
+    store
+}
+
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;
-    use sidelight_store::RefreshDevice;
     use tray_icon::menu::{ContextMenu, MenuEvent};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, GetMenuItemCount, GetMenuItemID, GetMenuState, GetSubMenu,
@@ -479,30 +584,6 @@ mod tests {
             }
         }
         out
-    }
-
-    /// One phone keeping one app, refreshed in `days`; none with `days` 0.
-    fn kept(days: i64) -> AccountStore {
-        let mut store = AccountStore::load_sync(&None).unwrap();
-        let app = RefreshApp {
-            path: "kept/App".into(),
-            name: Some("App".into()),
-            bundle_id: None,
-            scheduled_refresh: chrono::Utc::now() + chrono::Duration::days(days),
-            resign_owed: false,
-            original_bundle_id: None,
-        };
-        let phone = RefreshDevice {
-            udid: "00008110-A".into(),
-            name: "iPhone".into(),
-            account: "a@example.com".into(),
-            apps: if days > 0 { vec![app] } else { vec![] },
-            is_mac: false,
-            remote: Default::default(),
-            apple_tv: false,
-        };
-        store.add_or_update_refresh_device_sync(phone).unwrap();
-        store
     }
 
     /// Made again with new times, an update offered or an app forgotten, every line still in the menu is the same
@@ -735,5 +816,35 @@ mod update_tests {
             update_line(&app, &line),
             "LiveContainer: 3.9.0, nightly of 16 December next time iPhone is charging"
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+
+    /// The menu made again from the same lists is the same, so it isn't put on the bus again (every line would get a
+    /// new number there); new words, an update offered, an app forgotten or a followed app's news make it differ.
+    #[test]
+    fn the_menu_is_made_again_only_when_it_changed() {
+        let none = AppUpdates::default();
+        let made = |store: &AccountStore, apps: &AppUpdates, update: bool| {
+            let menu = Menu::new();
+            Lines::default().fill(&menu, store, apps, update);
+            menu.items()
+        };
+        let first = made(&kept(2), &none, false);
+        assert!(same(&first, &made(&kept(2), &none, false)));
+        assert!(!same(&first, &made(&kept(20), &none, false)));
+        assert!(!same(&first, &made(&kept(2), &none, true)));
+        assert!(!same(&first, &made(&kept(0), &none, false)));
+        let mut apps = AppUpdates::default();
+        apps.apps
+            .push(crate::app_updates::check::tests::followed("a", "U1"));
+        let followed = made(&kept(0), &apps, false);
+        assert!(!same(&made(&kept(0), &none, false), &followed));
+        assert!(same(&followed, &made(&kept(0), &apps, false)));
+        apps.apps[0].waiting = Some(sidelight_store::Waiting::default());
+        assert!(!same(&followed, &made(&kept(0), &apps, false)));
     }
 }

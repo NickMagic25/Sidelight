@@ -115,8 +115,8 @@ fn entry_target() -> Option<PathBuf> {
     }
     #[cfg(target_os = "linux")]
     {
-        let home = PathBuf::from(std::env::var_os("HOME")?);
-        let entry = home.join(format!(".config/autostart/{}.desktop", crate::APP_NAME));
+        // Where auto-launcher writes it (3rdparty's patch 0001) and the desktop reads it.
+        let entry = dirs::config_dir()?.join(format!("autostart/{}.desktop", crate::APP_NAME));
         let entry = std::fs::read_to_string(entry).ok()?;
         unquoted(entry.lines().find_map(|l| l.strip_prefix("Exec="))?, true)
     }
@@ -161,15 +161,21 @@ fn launcher() -> Result<auto_launcher::AutoLaunch, String> {
     entry.build().map_err(|e| e.to_string())
 }
 
+/// The program the entry starts: the AppImage, when run from one (the program inside is in a mount that goes with it).
 fn this_program() -> std::io::Result<PathBuf> {
-    std::env::current_exe()
+    #[cfg(target_os = "linux")]
+    let appimage = sidelight_utils::self_update::this_appimage();
+    #[cfg(not(target_os = "linux"))]
+    let appimage = None;
+    appimage.map_or_else(std::env::current_exe, Ok)
 }
 
 /// Windows and Linux keep the entry as one command line, so the path goes in quotes: unquoted,
 /// Windows tries each part before a space (`C:\Program.exe` first) and Linux splits it. A Linux
 /// desktop entry also escapes \ " ` $, its backslashes doubled twice.
+/// A % stays single: systemd's autostart reader, which GNOME and KDE use, takes the path as it is.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-fn quoted(path: &str, desktop_entry: bool) -> String {
+pub(crate) fn quoted(path: &str, desktop_entry: bool) -> String {
     if !desktop_entry {
         return format!("\"{path}\"");
     }
@@ -234,7 +240,7 @@ mod tests {
     fn entry_paths_survive_quoting() {
         let paths = [
             r"C:\Program Files (x86)\Sidelight 1.0.0 (x64)\Sidelight.exe",
-            r#"/home/a b/odd \"name\" `$x` \$ \\ end/Sidelight.AppImage"#,
+            r#"/home/a b/odd \"name\" `$x` \$ \\ 100% end/Sidelight.AppImage"#,
         ];
         for path in paths {
             for desktop_entry in [false, true] {
@@ -269,9 +275,9 @@ mod tests {
         std::fs::remove_dir_all(&home).ok();
     }
 
-    /// The whole switch in a home with no `Library` folder. Sets `HOME`, so run it alone:
+    /// The whole switch in a new, empty home. Sets `HOME`, so run it alone:
     /// `cargo test -p sidelight startup_in_a_new_home -- --ignored --test-threads=1`.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     #[ignore]
     fn startup_in_a_new_home() {
@@ -279,12 +285,32 @@ mod tests {
         std::fs::remove_dir_all(&home).ok();
         std::fs::create_dir_all(&home).unwrap();
         unsafe { std::env::set_var("HOME", &home) };
+        #[cfg(target_os = "linux")]
+        unsafe {
+            std::env::remove_var("XDG_CONFIG_HOME")
+        };
+        #[cfg(target_os = "macos")]
         let agent = home.join(format!("Library/LaunchAgents/{}.plist", crate::APP_NAME));
+        #[cfg(target_os = "linux")]
+        let agent = home.join(format!(".config/autostart/{}.desktop", crate::APP_NAME));
         set_auto_start_enabled(true).unwrap();
         assert!(agent.is_file() && auto_start_enabled());
         assert_eq!(entry_target(), Some(this_program().unwrap()));
         set_auto_start_enabled(false).unwrap();
         assert!(!agent.exists() && !auto_start_enabled());
+        // Linux: under $XDG_CONFIG_HOME when set, where the desktop reads autostart entries.
+        #[cfg(target_os = "linux")]
+        {
+            let config = home.join("elsewhere");
+            unsafe { std::env::set_var("XDG_CONFIG_HOME", &config) };
+            let entry = config.join(format!("autostart/{}.desktop", crate::APP_NAME));
+            set_auto_start_enabled(true).unwrap();
+            assert!(entry.is_file() && !agent.exists() && auto_start_enabled());
+            assert_eq!(entry_target(), Some(this_program().unwrap()));
+            set_auto_start_enabled(false).unwrap();
+            assert!(!entry.exists() && !auto_start_enabled());
+            unsafe { std::env::remove_var("XDG_CONFIG_HOME") };
+        }
         std::fs::remove_dir_all(&home).ok();
     }
 
@@ -309,5 +335,6 @@ mod tests {
     #[test]
     fn desktop_entry_escapes() {
         assert_eq!(quoted(r#"/a b/$"`\"#, true), r#""/a b/\\$\\"\\`\\\\""#);
+        assert_eq!(quoted("/a/100%", true), r#""/a/100%""#);
     }
 }

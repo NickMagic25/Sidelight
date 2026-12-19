@@ -1,6 +1,6 @@
-# Builds every download on GitHub's own machines and, for a version tag (v*), makes a draft release of them: the
-# Windows installer and portable zip (x86_64), the Mac's universal disk image (signed and notarized), and sidelight-cli
-# for each. Linux and the other Windows architectures still build with `make`, but aren't released yet.
+# Builds every download on GitHub's own machines, and for a version tag (v*) makes a draft release of them: the Mac's
+# universal disk image (signed and notarized), the Windows installer and portable zip (x86_64), Linux's AppImage
+# (x86_64), and sidelight-cli for each system. `make` still builds the other Windows architectures, not released yet.
 name: Release
 
 on:
@@ -157,6 +157,42 @@ jobs:
           name: windows-installer-${{ matrix.arch }}
           path: dist/Sidelight-windows-${{ matrix.arch }}-setup.exe
 
+  linux:
+    strategy:
+      matrix:
+        include:
+          # Built on the oldest Ubuntu GitHub still offers, so the AppImage starts on older systems as well.
+          - arch: x86_64
+            runner: ubuntu-22.04
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: linux-${{ matrix.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/sidelight-tailnet/go.mod
+          cache-dependency-path: tools/sidelight-tailnet/go.sum
+      - name: Build libraries (C headers, GTK 3, images, GL, keyboard maps, the keyring)
+        env:
+          PACKAGES: >-
+            libclang-dev pkg-config libgtk-3-dev libpng-dev libjpeg-dev libgl1-mesa-dev libglu1-mesa-dev
+            libxkbcommon-dev libexpat1-dev libtiff-dev libglib2.0-dev libsecret-1-dev
+        run: sudo apt-get update && sudo apt-get install -y $PACKAGES
+      - name: The AppImage and sidelight-cli
+        env:
+          SIDELIGHT_RELEASE: "1"
+        run: make linux PROFILE=release APPIMAGE=1 ARCH=${{ matrix.arch }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux-${{ matrix.arch }}
+          path: |
+            dist/Sidelight-linux-${{ matrix.arch }}.appimage
+            dist/sidelight-cli-linux-${{ matrix.arch }}
+
   macos-slice:
     strategy:
       matrix:
@@ -265,7 +301,7 @@ jobs:
   # A tag makes a draft release; a run started by hand only keeps the same files as one artifact, ready to check.
   release:
     if: github.event_name != 'schedule'
-    needs: [windows-installer, macos]
+    needs: [windows-installer, macos, linux]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -288,7 +324,7 @@ jobs:
             (cd portable && zip -r ../upload/$folder.zip $folder)
             cp built/windows-$arch/sidelight-cli-windows-$arch.exe built/windows-installer-$arch/*.exe upload/
           done
-          cp built/macos/* $licences upload/
+          cp built/macos/* built/linux-*/* $licences upload/
           ls -l upload
       - name: Version
         id: version

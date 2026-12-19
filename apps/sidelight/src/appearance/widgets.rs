@@ -1,9 +1,10 @@
 //! The few controls iced 0.14 has no exact match for: the 30 x 18 switch, the tick box and radio as in the design, the
 //! status dot, a menu anchored under its button, a shift that stays inside its parent's clip, and a window mirrored for
 //! a language read from the right.
+//! Also pastes through Sidelight's own Wayland link.
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Tree, Widget};
-use iced::advanced::{Clipboard, Shell, mouse, overlay, renderer};
+use iced::advanced::{Clipboard, Shell, clipboard, mouse, overlay, renderer};
 use iced::widget::{Space, container, mouse_area};
 use iced::{
     Border, Color, Element, Event, Length, Point, Rectangle, Renderer, Shadow, Size, Theme, Vector,
@@ -18,6 +19,18 @@ pub(crate) fn switch<'a, M: Clone + 'a>(
     on: bool,
     on_toggle: impl Fn(bool) -> M + 'a,
 ) -> Element<'a, M> {
+    mouse_area(track(look, on))
+        .on_press(on_toggle(!on))
+        .interaction(mouse::Interaction::Pointer)
+        .into()
+}
+
+/// A switch for a setting this computer can't have: off, faded and fixed.
+pub(crate) fn switch_unavailable<'a, M: 'a>(look: Look) -> Element<'a, M> {
+    track(look.fade(0.4), false).into()
+}
+
+fn track<'a, M: 'a>(look: Look, on: bool) -> container::Container<'a, M> {
     let knob = container(Space::new())
         .width(14)
         .height(14)
@@ -35,7 +48,7 @@ pub(crate) fn switch<'a, M: Clone + 'a>(
             },
             ..container::Style::default()
         });
-    let track = container(knob)
+    container(knob)
         .width(30)
         .height(18)
         .padding(iced::padding::top(2).left(if on { 14.0 } else { 2.0 }))
@@ -43,11 +56,7 @@ pub(crate) fn switch<'a, M: Clone + 'a>(
             background: Some(if on { look.accent } else { look.line }.into()),
             border: iced::border::rounded(9.0),
             ..container::Style::default()
-        });
-    mouse_area(track)
-        .on_press(on_toggle(!on))
-        .interaction(mouse::Interaction::Pointer)
-        .into()
+        })
 }
 
 /// The install options' tick box: 16 x 16, corners 4, the accent with its tick when on.
@@ -433,6 +442,44 @@ pub(crate) fn field_ring<'a, M: 'a>(
     })
 }
 
+/// A window's view whose fields paste through `own_paste` when the window library's clipboard is empty.
+pub(crate) fn pasting<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    Element::new(Shift {
+        pasting: true,
+        ..Shift::new(content)
+    })
+}
+
+/// Clipboard text via Sidelight's Wayland link (`wayland_drop`), which GNOME keeps when it cuts the window
+/// library's. Linux only.
+pub(crate) fn own_paste() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::wayland_drop::pasted()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// The window library's clipboard, with `own_paste` for an empty paste.
+struct OwnPaste<'c>(&'c mut dyn Clipboard);
+
+impl Clipboard for OwnPaste<'_> {
+    fn read(&self, kind: clipboard::Kind) -> Option<String> {
+        let text = self.0.read(kind).filter(|text| !text.is_empty());
+        match kind {
+            clipboard::Kind::Standard => text.or_else(own_paste),
+            clipboard::Kind::Primary => text,
+        }
+    }
+
+    fn write(&mut self, kind: clipboard::Kind, contents: String) {
+        self.0.write(kind, contents);
+    }
+}
+
 /// Whether the text field in `tree` is being typed in.
 fn typing(tree: &Tree) -> bool {
     type Input =
@@ -451,6 +498,8 @@ struct Shift<'a, M> {
     /// The ring only while the text field inside is being typed in.
     on_focus: bool,
     live: bool,
+    /// Pastes go through `OwnPaste`.
+    pasting: bool,
     /// Laid out mirrored (`reading_order`).
     mirror: bool,
     content: Element<'a, M>,
@@ -463,6 +512,7 @@ impl<'a, M> Shift<'a, M> {
             ring: None,
             on_focus: false,
             live: true,
+            pasting: false,
             mirror: false,
             content: content.into(),
         }
@@ -525,6 +575,11 @@ impl<M> Widget<M, Theme, Renderer> for Shift<'_, M> {
             cursor
         } else {
             mouse::Cursor::Unavailable
+        };
+        let mut own = OwnPaste(clipboard);
+        let clipboard: &mut dyn Clipboard = match self.pasting {
+            true => &mut own,
+            false => &mut *own.0,
         };
         self.content.as_widget_mut().update(
             &mut tree.children[0],

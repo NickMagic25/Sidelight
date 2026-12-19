@@ -192,23 +192,17 @@ pub(super) fn tidy_beside(app: &Path) {
     }
 }
 
-/// Opens `app` once the process `pid` (this one) has gone, from a shell of its own, so the new copy finds no other
-/// running and its own changes don't matter. A test copy's own settings folder goes with it.
+/// Opens `app` once the process `pid` (this one) has gone (`once_gone`, a shell of its own), so the new copy finds no
+/// other running and its own changes don't matter. A test copy's own settings folder goes with it.
 pub fn open_once_gone(pid: u32, app: &Path) -> std::io::Result<()> {
-    let wait = r#"i=0; while kill -0 "$1" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; shift; exec /usr/bin/open "$@""#;
-    let mut open = Command::new("/bin/sh");
-    open.args(["-c", wait, "sh", &pid.to_string()]);
+    let mut open = super::once_gone(pid);
+    open.arg("/usr/bin/open");
     if let Some(folder) = std::env::var_os("XDG_CONFIG_HOME") {
         let mut env = std::ffi::OsString::from("--env=XDG_CONFIG_HOME=");
         env.push(folder);
         open.arg(env);
     }
-    open.arg(app)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
+    open.arg(app).spawn().map(|_| ())
 }
 
 /// The program's answer, or why it failed (its last line of error).

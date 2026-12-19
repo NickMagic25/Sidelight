@@ -2,13 +2,13 @@
 
 [Auto Refresh](auto-refresh.md) can renew an app only while the phone is plugged in or on the computer's own Wi-Fi. An app signed with a free Apple ID stops opening after 7 days, so a phone that spends a week away from home comes back with apps that won't open.
 
-Refresh from anywhere lets a Mac or Windows PC left on at home renew them wherever the phone is, as long as the phone is joined to some Wi-Fi network (work, a hotel, a café, another phone's Personal Hotspot) and has the Tailscale app switched on.
+With refresh from anywhere, a Mac, Windows PC or Linux computer left switched on at home can renew those apps wherever the phone has gone, provided the phone is on some Wi-Fi network (at work, in a hotel or café, or another phone's Personal Hotspot) with the Tailscale app turned on.
 
 Sidelight reaches the phone through Apple's RemotePairing tunnel, the network service iOS 17 and later run for developer tools, carried across the internet by Tailscale. Tailscale's own Go code runs in a small helper program that ships with Sidelight and runs only while the feature is switched on.
 
 ## What it needs
 
-- A Mac or a Windows PC that stays on with Sidelight running. Launch on Startup keeps Sidelight in the menu bar or tray. On Windows, use the installer or the portable zip, keeping `sidelight-tailnet.exe` beside `Sidelight.exe`. Linux is not supported.
+- A Mac, Windows PC or Linux computer that stays switched on, with Sidelight running; Launch on Startup keeps Sidelight in the menu bar or tray. On Windows, use the installer or the portable zip and keep `sidelight-tailnet.exe` in the same folder as `Sidelight.exe`. On Linux, use the AppImage, or keep `sidelight-tailnet` in the same folder as a Sidelight you built yourself.
 - Apps installed with Auto Refresh ticked.
 - On each iPhone or iPad, the free Tailscale app from the App Store, signed in to the same Tailscale account as Sidelight.
 - The phone joined to a Wi-Fi network when an app is due. Mobile data alone is not enough (see "Why the phone must be on Wi-Fi").
@@ -88,7 +88,7 @@ For an app that is due, the checker tries the cable, then the same Wi-Fi, as Aut
 
 ### Why the usual Wi-Fi route can't be stretched
 
-Auto Refresh's Wi-Fi route goes through usbmuxd, Apple's device service on the computer (on Windows, Sidelight's own finder, which works the same way: [without-the-cable.md](without-the-cable.md#finding-phones-on-wi-fi-on-windows)). Phones are found with Bonjour, which works only on the local network and doesn't cross Tailscale, and reached at the phone's lockdownd on port 62078. Through Tailscale, lockdownd accepts a connection and closes it at once.
+Auto Refresh's Wi-Fi route goes through usbmuxd, Apple's device service on the computer (on Windows and Linux, Sidelight's own finder, which works the same way: [without-the-cable.md](without-the-cable.md#finding-phones-on-wi-fi-on-windows-and-linux)). Phones are found with Bonjour, which works only on the local network and doesn't cross Tailscale, and reached at the phone's lockdownd on port 62078. Through Tailscale, lockdownd accepts a connection and closes it at once.
 
 iOS 17 and later have a second way in, meant for network use: the RemotePairing service, usually on port 49152. It works through Tailscale, and with a saved pairing it opens Apple's encrypted tunnel to the phone's services. Inside it are the three a renewal needs: misagent (profiles), installation_proxy (installs) and AFC (files). The service refuses new pairings from the network (it offers neither pair setup nor PIN-less pairing), so the pairing is made once while the phone is plugged in or on the same Wi-Fi.
 
@@ -120,7 +120,7 @@ iOS opens the developer ports (49152 and 62078) only while the phone is joined t
 
 ### The Tailscale helper
 
-Sidelight's side of Tailscale is a small Go program, `sidelight-tailnet` (`tools/sidelight-tailnet/main.go`), built on Tailscale's `tsnet` package (Tailscale 1.106.3, pinned in `go.mod`). It ships inside the Mac app (`Sidelight.app/Contents/MacOS/sidelight-tailnet`, signed before the app) and on Windows beside `Sidelight.exe`, in both the installer and the portable zip. Sidelight starts it only while the switch is on: at launch if the switch was left on, and when the switch is turned on. Turning the switch off stops it.
+Sidelight's side of Tailscale is `sidelight-tailnet` (`tools/sidelight-tailnet/main.go`), a small Go program built on Tailscale's `tsnet` package (Tailscale 1.106.3, pinned in `go.mod`). It's inside the Mac app (`Sidelight.app/Contents/MacOS/sidelight-tailnet`, signed before the app) and inside the Linux AppImage; on Windows it sits beside `Sidelight.exe`, from the installer and the portable zip alike. Sidelight runs it only while the switch is on: at launch when the switch was left on, and as soon as it's turned on. Turning the switch off stops it.
 
 | Tailscale in Sidelight | For | Against |
 |---|---|---|
@@ -149,7 +149,7 @@ The rest of its life cycle:
 
 Left out of the helper at build time (the `TAGS` line in `tools/sidelight-tailnet/build.sh`, which the release workflow also reads): log upload, network flow logs, device posture (which reads serial numbers), the list of listening ports, self-update, SSH, Taildrop, the web client, Drive, packet capture, TPM and the peer API. The peer API had to be removed: in userspace mode it listened on a TCP port on every network the computer was on, and with `ts_omit_peerapiserver` `lsof` shows no listening port left. `envknob.SetNoLogsNoSupport()` also turns log upload off at run time. Watched for two minutes at a time, the helper contacted only Tailscale's coordination server before sign-in, and that server and one relay (DERP) server once signed in. The binary holds no address of Tailscale's log server.
 
-Built with `CGO_ENABLED=0`, `-trimpath` and `-ldflags "-s -w"`, the helper is about 20 MB for Apple silicon and about 22 MB for Windows x86_64.
+Built with `CGO_ENABLED=0`, `-trimpath` and `-ldflags "-s -w"`, the helper comes to about 20 MB for Apple silicon and about 22 MB each for Windows and Linux on x86_64.
 
 ### The prototype, and three faults joining idevice to Tailscale
 
@@ -205,7 +205,7 @@ When no device answers, Settings shows "Not found on your Tailscale" and the nam
 
 1. The port. The RemotePairing service is usually on port 49152, but it can move to a higher port when the service restarts. `find_door()` tries the port that answered last time, then 49152 to 49215, 8 at a time so Tailscale's relay doesn't drop a burst, 3 s each and 30 s in all. Each attempt is a probe (`knock()`): the opening of pair-verify with a temporary identity, which needs no pairing and stores nothing on the phone.
 2. The tunnel. `open_tunnel()` runs pair-verify with the saved pairing file, asks the phone for a tunnel port, opens Apple's TLS-PSK tunnel (`connect_tls_psk_tunnel_native`) with the key from pair-verify, starts jktcp inside it with 4,000-byte packets, and reads the service list (`RsdHandshake`), all within 30 s. A refusal at pair-verify becomes `Error::PairingRefused`.
-3. The device link. The result is a `Device` with `tunnel` set and no usbmuxd connection. `Device::link()` gives a `DeviceLink` (`crates/sidelight_utils/src/link.rs`), which opens misagent, installation_proxy and AFC through usbmuxd as before or, with a tunnel, through the tunnel's service list with idevice's `connect_rsd`. `install_profile()`, `installed_version()`, `installed_keychain()` and the update install all take the link, so a renewal runs the same code by either route. The tunnel lasts one refresh pass, as its adapter runs on the checker's runtime.
+3. The device link. The result is a `Device` with `tunnel` set and no usbmuxd connection. `Device::link()` gives a `DeviceLink` (`crates/sidelight_utils/src/link.rs`), which opens misagent, installation_proxy and AFC through usbmuxd as before (on Linux, straight to a phone Sidelight found on Wi-Fi) or, with a tunnel, through the tunnel's service list with idevice's `connect_rsd`. `install_profile()`, `installed_version()`, `installed_keychain()` and the update install all take the link, so a renewal runs the same code by either route. The tunnel lasts one refresh pass, as its adapter runs on the checker's runtime.
 
 CoreDevice's own app list (`appservice`) fails over the tunnel ("XPC response missing CoreDevice.output"); installation_proxy does the same job.
 
@@ -222,7 +222,7 @@ CoreDevice's own app list (`appservice`) fails over the tunnel ("XPC response mi
 
 ### Keeping the computer awake
 
-A sleeping computer renews nothing. With the switch on and the computer on mains power, Sidelight keeps it from idle sleep while any app is due and can still be renewed from here: its phone is paired, it hasn't run out, and it isn't waiting for the cable (`keeps_awake()`; `apps/sidelight/src/awake.rs`). On a Mac this is a power assertion, `PreventUserIdleSystemSleep`, named "Sidelight is renewing apps", which `pmset -g assertions` lists. On Windows it is `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` on a thread of its own. Neither needs administrator rights. The display may still turn off, and closing a laptop's lid still puts it to sleep.
+A sleeping computer renews nothing. With the switch on and the computer on mains power, Sidelight keeps it from idle sleep while any app is due and can still be renewed from here: its phone is paired, it hasn't run out, and it isn't waiting for the cable (`keeps_awake()`; `apps/sidelight/src/awake.rs`). On a Mac this is a power assertion, `PreventUserIdleSystemSleep`, named "Sidelight is renewing apps", which `pmset -g assertions` lists. On Windows it is `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` on a thread of its own. On Linux, on GNOME and KDE, it is the desktop portal's suspend hold (`org.freedesktop.portal.Inhibit`), which turns off their automatic suspend, and on other desktops, or while the portal doesn't answer (it moves to the portal once it does), a systemd sleep lock (`systemd-inhibit --what=idle:sleep`), which can also make a Suspend chosen by hand ask for an administrator's password while it lasts (GNOME does; and KDE would keep the screen on for it, which is why GNOME and KDE use the portal). None needs administrator rights. The display may still turn off, and closing a laptop's lid still puts it to sleep.
 
 The decision is made again after every pass, so the computer is allowed to sleep again once nothing is due or it goes on battery. Usually it is kept awake for a few minutes every few days; for a phone that can't be reached, this can last until the day its app runs out.
 
@@ -249,7 +249,7 @@ Reminders are made only while the switch and the tick-box are both on. With the 
 - The helper's proxy and status listen on 127.0.0.1 only, and need passwords made at each start and handed to Sidelight over a pipe. The peer API is compiled out, so on its own the helper opens no port on any network and nothing on the tailnet can connect to it. While Install from your phone is on, it also serves that page on its tailnet address, port 80, to your own devices only ([Security and privacy](install-from-your-phone.md#security-and-privacy)).
 - Log upload, flow logs and device posture are compiled out; the helper talks only to Tailscale's coordination and relay servers.
 - No passwords pass through Sidelight: Tailscale's sign-in happens on Tailscale's own web page, reached through the QR code, and the Apple ID sign-in is Sidelight's existing one.
-- Pairing files and the helper's state folder (`tailscale/`, 0700, its files 0600) are readable only by their owner on macOS; on Windows both are in the user's own `AppData`.
+- On macOS and Linux, only their owner can read the pairing files and the helper's state folder (`tailscale/`, 0700, its files 0600); on Windows both live in the user's own `AppData`.
 - A "Trust This Computer?" box appears only after someone at the computer turned the switch on, installed an app or plugged the phone in. Sidelight never pairs a phone at launch.
 
 ### Nothing personal in the logs
@@ -269,7 +269,7 @@ In testing, 1,100 lines of log held no login link, and a set-up from scratch lef
 - A locked phone on another phone's Personal Hotspot drops off the hotspot within about a minute and comes back when unlocked. On ordinary Wi-Fi a locked phone stays joined, and it was renewed while locked.
 - A re-sign sends at most 100 MB through Tailscale's relays and 1 GB over a direct connection; anything bigger waits for the cable or the same Wi-Fi. Direct or relayed is read from the status before the tunnel opens, so the 100 MB limit can apply to a connection that would have turned direct.
 - The menu's "Refresh Now" uses only the cable or the same Wi-Fi.
-- On Windows the helper must sit beside Sidelight's program: the installer and the portable zip put it there; a lone portable `.exe` can't start it. Linux shows the switch, but no helper is built for Linux, so Settings shows "Not working".
+- On Windows the helper has to be in the same folder as Sidelight's program, as the installer and the portable zip leave it; a portable `.exe` on its own can't start it. A Linux copy you built yourself needs `sidelight-tailnet` in its folder for the same reason.
 - When the helper can't start, Settings says only "Sidelight's Tailscale helper isn't running"; the reason is in the log.
 - idevice reports every pair-verify refusal the same way, so a refusal that would have passed on a second try is treated as a forgotten pairing and costs one plug-in by cable. The same goes for a refusal from another phone of the same model that is the only one on the account while this phone is off Tailscale.
 - The " · away" mark isn't cleared when the phone comes home with nothing due.
@@ -349,7 +349,7 @@ A test build on a Mac with Apple silicon, with its own data folder (`XDG_CONFIG_
 These work only in builds made with `SIDELIGHT_TEST_SWITCHES` set at compile time (`SIDELIGHT_TEST_SWITCHES=1 cargo build -p sidelight`); release builds don't have them.
 
 - `SIDELIGHT_TAILNET_HELPER=<path>`: use this helper rather than the one beside Sidelight.
-- `SIDELIGHT_TEST_COMMANDS=<file>`: each new line added to the file does what the matching control in Settings does: `settings` (open Settings), `on`, `off`, `check`, `sign-out`; `end` scrolls Settings to its end.
+- `SIDELIGHT_TEST_COMMANDS=<file>`: each new line added to the file does what the matching control in Settings does: `settings` (open Settings), `on`, `off`, `check`, `sign-out`; `end` scrolls Settings to its end; `notice <words>` sends a notice as a key warning does. (The full list is in `screen/mod.rs`, `test_commands`.)
 - `SIDELIGHT_PREVIEW_REMOTE=<kind>`: opens Settings with fake Tailscale states and two fake phones, without starting a helper: `qr`, `signed-in`, `name-box`, `not-signed-in`, `away` or `broken`; `live` shows the real state instead. With `SIDELIGHT_PREVIEW_SHOT=<file>` the window is saved as a PPM picture and Sidelight quits; `SIDELIGHT_PREVIEW_TOP` keeps Settings at its top, and `SIDELIGHT_PREVIEW_WAIT=<ms>` waits longer before the picture.
 
 In any build, `SIDELIGHT_TAILNET_DEBUG=1` makes the helper write its own redacted log lines, which Sidelight copies into its log when the helper ends.
@@ -362,10 +362,11 @@ In any build, `SIDELIGHT_TAILNET_DEBUG=1` makes the helper write its own redacte
 tools/sidelight-tailnet/build.sh mac             # Apple silicon
 tools/sidelight-tailnet/build.sh mac-universal   # Apple silicon and Intel in one file
 tools/sidelight-tailnet/build.sh windows         # Windows x86_64 (also windows-x86, windows-arm64)
+tools/sidelight-tailnet/build.sh linux           # Linux x86_64 (linux-arm64 for 64-bit Arm)
 tools/sidelight-tailnet/build.sh all             # mac and windows
 ```
 
-`make macos BUNDLE=1` builds it and puts it in the app, signs it, then signs the app (with `SIGN_IDENTITY`, under the hardened runtime and with the Reminders entitlement; ad hoc otherwise), and checks the result with `codesign --verify --deep --strict`. `make windows` builds it beside Sidelight and into the installer. The release workflow builds it for Windows x86_64, x86 and ARM64, for the installers and the portable zips, and into the Mac universal app, signed before the app. With `-trimpath`, the Windows helper built on Windows is byte-identical to one cross-built on a Mac from the same commit.
+`make macos BUNDLE=1` builds it, puts it in the app and signs it, then signs the app (with `SIGN_IDENTITY`, under the hardened runtime and with the Reminders entitlement; ad hoc without one) and checks the result with `codesign --verify --deep --strict`. `make windows` builds it next to Sidelight and into the installer, and `make linux` next to Sidelight and into the AppImage. The release workflow builds it for Windows x86_64, x86 and ARM64 (the installers and portable zips), for the Mac's universal app (signed before the app) and for the Linux AppImage. With `-trimpath`, a Windows helper built on Windows matches, byte for byte, one cross-built on a Mac from the same commit.
 
 ## Code map
 
@@ -378,7 +379,7 @@ tools/sidelight-tailnet/build.sh all             # mac and windows
 - `apps/sidelight/src/awake.rs`: keeping the computer awake.
 - `apps/sidelight/src/reminders.rs`: the reminder on the phone.
 - `crates/sidelight_utils/src/remote.rs`: the port search, the tunnel, `TUNNEL_MSS`.
-- `crates/sidelight_utils/src/link.rs`: `DeviceLink`, a single interface to a phone's services over usbmuxd or the tunnel.
+- `crates/sidelight_utils/src/link.rs`: `DeviceLink`, a single interface to a phone's services over usbmuxd (on Linux, straight over Wi-Fi for a phone Sidelight found there) or the tunnel.
 - `crates/sidelight_utils/src/device.rs`: `ensure_remote_pairing()`, `product_type()`, and the services that take the link.
 - `crates/sidelight_store/src/refresh.rs`: `RemoteLink`, what is saved per phone (its address, name, port, when it was last reached, a typed name).
 - `tools/sidelight-tailnet/`: the helper (`main.go`, `lock_unix.go`, `lock_windows.go`, `main_test.go`, `build.sh`).

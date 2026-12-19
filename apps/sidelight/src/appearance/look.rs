@@ -91,10 +91,11 @@ impl Look {
         menu_shadow: Color::from_rgba8(0x1e, 0x32, 0x5a, 0.18),
     };
 
-    /// The computer's mode; Night Window when it gives none (some Linux desktops).
+    /// The computer's mode; with none, light on Linux (as GNOME's apps), else Night Window.
     pub fn for_mode(mode: Mode) -> Look {
         match mode {
             Mode::Light => Look::LIGHT,
+            Mode::None if cfg!(target_os = "linux") => Look::LIGHT,
             Mode::Dark | Mode::None => Look::DARK,
         }
     }
@@ -287,8 +288,12 @@ mod tests {
     }
 
     #[test]
-    fn mode_none_is_dark() {
-        assert_eq!(Look::for_mode(Mode::None), Look::DARK);
+    fn no_preference_is_light_on_linux_only() {
+        let expected = match cfg!(target_os = "linux") {
+            true => Look::LIGHT,
+            false => Look::DARK,
+        };
+        assert_eq!(Look::for_mode(Mode::None), expected);
     }
 
     #[test]

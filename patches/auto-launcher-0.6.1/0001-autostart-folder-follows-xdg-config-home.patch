@@ -1,0 +1,24 @@
+Subject: [PATCH] The autostart folder follows XDG_CONFIG_HOME
+
+The freedesktop autostart spec puts a person's autostart entries in
+$XDG_CONFIG_HOME/autostart, and desktops (systemd's autostart reader for
+GNOME and KDE) read them there. The entry was always written to
+~/.config/autostart, so where XDG_CONFIG_HOME names another folder the
+desktop never saw it and the app didn't start at login. dirs' config_dir
+gives $XDG_CONFIG_HOME, a relative one ignored as the spec says, or
+~/.config.
+---
+--- a/src/linux.rs
++++ b/src/linux.rs
+@@ -247,9 +247,9 @@
+     }
+ }
+ 
+-/// Get the XDG autostart directory
++/// Get the XDG autostart directory: under $XDG_CONFIG_HOME (or ~/.config), where desktops read autostart entries
+ fn get_xdg_autostart_dir() -> PathBuf {
+-    dirs::home_dir().unwrap().join(".config").join("autostart")
++    dirs::config_dir().unwrap().join("autostart")
+ }
+ 
+ /// Get the systemd user service directory

@@ -11,9 +11,15 @@ mod certificate_reset;
 mod defaults;
 mod install;
 mod language;
+#[cfg(target_os = "linux")]
+mod linux_tray;
 mod macos_app;
+#[cfg(target_os = "linux")]
+mod menu_entry;
 mod motion;
+mod notices;
 mod phone_install;
+mod picker;
 mod refresh;
 mod relaunch;
 #[cfg(target_os = "macos")]
@@ -26,7 +32,15 @@ mod startup;
 mod subscriptions;
 mod takeover;
 mod tray;
+#[cfg(target_os = "linux")]
+mod wayland_drop;
 mod window_place;
+
+// The tray menu's lines: tray-icon's copy of muda on the Mac and Windows, muda itself on Linux (its icon: linux_tray).
+#[cfg(target_os = "linux")]
+use muda as menu;
+#[cfg(not(target_os = "linux"))]
+use tray_icon::menu;
 
 pub const APP_NAME: &str = "Sidelight";
 
@@ -52,11 +66,7 @@ fn main() -> iced::Result {
     // Before anything makes the data folder: bring over Impactor's, the first time.
     if let Err(e) = takeover::take_over_from_impactor() {
         log::error!("{e}");
-        notify_rust::Notification::new()
-            .summary(APP_NAME)
-            .body(&e)
-            .show()
-            .ok();
+        notices::show_before_quitting(APP_NAME, &e);
         return Ok(());
     }
 
@@ -67,11 +77,13 @@ fn main() -> iced::Result {
     // Before the single-instance check: a copy started while an older one (perhaps under the old
     // program name) waits in the tray still points the start-at-login entry here.
     startup::keep_auto_start_current();
+    #[cfg(target_os = "linux")]
+    menu_entry::keep();
 
     // Held until Sidelight quits. A second start wakes the first and goes.
-    let _only_copy = match single_instance::SingleInstance::new(&relaunch::lock_name()) {
-        Ok(lock) if lock.is_single() => Some(lock),
-        Ok(_) => {
+    let _only_copy = match relaunch::only_copy(&relaunch::lock_name()) {
+        Ok(Some(lock)) => Some(lock),
+        Ok(None) => {
             if let Err(e) = relaunch::wake_running_copy() {
                 log::warn!("Couldn't wake the Sidelight already running: {e}");
             }
@@ -84,9 +96,13 @@ fn main() -> iced::Result {
         }
     };
 
-    // The tray's menus on Linux need GTK.
+    // The tray's menus on Linux need GTK; its picker, GTK 3's settings descriptions, added first where missing.
     #[cfg(target_os = "linux")]
-    gtk::init().expect("GTK init failed");
+    {
+        picker::carried_schemas_where_missing();
+        gtk::init().expect("GTK init failed");
+        linux_tray::note_display();
+    }
 
     // Work folders left by a run that was quit or crashed, now and every hour.
     std::thread::spawn(|| {

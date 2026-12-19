@@ -1,0 +1,79 @@
+Subject: [PATCH] Draw an SVG that is turned
+
+The vector pipeline sized an SVG's picture from the transform's `sx`
+and `sy` alone and drew it with no transform. A turned SVG's `sx` and
+`sy` carry the turn's cosine, so a half-turned one (cos = -1) came out
+with no size and wasn't drawn at all, and a part-turned one was squashed
+and not turned. A turned SVG is now sized by the length of each axis and
+drawn through the whole transform, as the raster pipeline draws images;
+an SVG that isn't turned is sized and placed exactly as before. Found
+in 0.14.0 as vendored here; upstream's own fix not yet checked, so check
+before dropping this copy for a newer release.
+
+---
+ src/vector.rs | 46 ++++++++++++++++++++--------
+ 1 file changed, 33 insertions(+), 13 deletions(-)
+
+diff --git a/src/vector.rs b/src/vector.rs
+index 5f157f1..2106883 100644
+--- a/src/vector.rs
++++ b/src/vector.rs
+@@ -40,25 +40,45 @@ impl Pipeline {
+         transform: Transform,
+         clip_mask: Option<&tiny_skia::Mask>,
+     ) {
++        // The picture's size on screen whichever way `transform` turns it: a turned transform's `sx` and `sy` carry
++        // the turn's cosine, so alone they gave a half-turned picture no size, and a part-turned one a squashed size.
++        // A turned length can come out a hair short in f32 (0.99999994), a whole pixel short once truncated.
++        let turned = transform.kx != 0.0
++            || transform.ky != 0.0
++            || transform.sx <= 0.0
++            || transform.sy <= 0.0;
++        let nudge = if turned { 1.0 + 1e-5 } else { 1.0 };
++        let scale_x = transform.sx.hypot(transform.ky) * nudge;
++        let scale_y = transform.kx.hypot(transform.sy) * nudge;
+         if let Some(image) = self.cache.borrow_mut().draw(
+             handle,
+             color,
+             Size::new(
+-                (bounds.width * transform.sx) as u32,
+-                (bounds.height * transform.sy) as u32,
++                (bounds.width * scale_x) as u32,
++                (bounds.height * scale_y) as u32,
+             ),
+         ) {
+-            pixels.draw_pixmap(
+-                (bounds.x * transform.sx) as i32,
+-                (bounds.y * transform.sy) as i32,
+-                image,
+-                &tiny_skia::PixmapPaint {
+-                    opacity,
+-                    ..tiny_skia::PixmapPaint::default()
+-                },
+-                Transform::default(),
+-                clip_mask,
+-            );
++            let paint = tiny_skia::PixmapPaint {
++                opacity,
++                ..tiny_skia::PixmapPaint::default()
++            };
++            if !turned {
++                pixels.draw_pixmap(
++                    (bounds.x * transform.sx) as i32,
++                    (bounds.y * transform.sy) as i32,
++                    image,
++                    &paint,
++                    Transform::default(),
++                    clip_mask,
++                );
++            } else {
++                // Turned (or mirrored): drawn through `transform` from `bounds`' corner, one picture pixel to a screen
++                // pixel, so nearest sampling never doubles a column as stretching onto `bounds` did at 125 and 175%.
++                let transform = transform
++                    .pre_translate(bounds.x, bounds.y)
++                    .pre_scale(1.0 / scale_x, 1.0 / scale_y);
++                pixels.draw_pixmap(0, 0, image, &paint, transform, clip_mask);
++            }
+         }
+     }
+ 

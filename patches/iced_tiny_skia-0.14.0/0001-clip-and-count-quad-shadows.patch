@@ -1,0 +1,117 @@
+Subject: [PATCH] Clip and count a quad's shadow when only part of a window is redrawn
+
+The software renderer redraws only the parts of a window that changed:
+it fills each changed area with the background, then draws everything
+that touches it, clipped to it. A quad's shadow reaches past the quad,
+but it was drawn with no clip at all, skipped when only the shadow
+touched the area, and left out of the area that changed. So a pop-up
+with a shadow darkened a little more over everything its shadow covers
+each time something inside it changed (typing in its field, the pointer
+over its buttons), and a shadow could be left behind or cut short. The
+shadow is now clipped like the fill, counts for the skip, and is part
+of what changed, as the GPU renderer (which clips every layer) draws it.
+Not fixed upstream as of iced 0.14.1, the newest release; drop this copy
+once a release carries a fix.
+
+---
+ src/engine.rs | 41 ++++++++++++++++++++++++++++-------------
+ src/layer.rs  |  5 ++++-
+ 2 files changed, 32 insertions(+), 14 deletions(-)
+diff --git a/src/engine.rs b/src/engine.rs
+index d23a40c..8747b2a 100644
+--- a/src/engine.rs
++++ b/src/engine.rs
+@@ -37,13 +37,22 @@ impl Engine {
+         clip_bounds: Rectangle,
+     ) {
+         let physical_bounds = quad.bounds * transformation;
+-
+-        if !clip_bounds.intersects(&physical_bounds) {
++        let physical_shadow =
++            shadow_bounds(quad).map(|bounds| bounds * transformation);
++
++        // The shadow reaches past the quad: it counts for the skip and is
++        // clipped like the fill, so a partial redraw never paints it again
++        // over pixels it did not clear (the area darkened each time).
++        if !clip_bounds.intersects(&physical_bounds)
++            && !physical_shadow
++                .is_some_and(|shadow| clip_bounds.intersects(&shadow))
++        {
+             return;
+         }
+ 
+-        let clip_mask = (!physical_bounds.is_within(&clip_bounds))
+-            .then_some(clip_mask as &_);
++        let mask: &tiny_skia::Mask = clip_mask;
++        let clip_mask =
++            (!physical_bounds.is_within(&clip_bounds)).then_some(mask);
+ 
+         let transform = into_transform(transformation);
+ 
+@@ -66,14 +75,7 @@ impl Engine {
+ 
+         let shadow = quad.shadow;
+ 
+-        if shadow.color.a > 0.0 {
+-            let shadow_bounds = Rectangle {
+-                x: quad.bounds.x + shadow.offset.x - shadow.blur_radius,
+-                y: quad.bounds.y + shadow.offset.y - shadow.blur_radius,
+-                width: quad.bounds.width + shadow.blur_radius * 2.0,
+-                height: quad.bounds.height + shadow.blur_radius * 2.0,
+-            } * transformation;
+-
++        if let Some(shadow_bounds) = physical_shadow {
+             let radii = fill_border_radius
+                 .into_iter()
+                 .map(|radius| radius * transformation.scale_factor())
+@@ -139,7 +141,7 @@ impl Engine {
+                     pixmap.as_ref(),
+                     &tiny_skia::PixmapPaint::default(),
+                     tiny_skia::Transform::default(),
+-                    None,
++                    (!shadow_bounds.is_within(&clip_bounds)).then_some(mask),
+                 );
+             }
+         }
+@@ -665,6 +667,19 @@ fn into_transform(transformation: Transformation) -> tiny_skia::Transform {
+     }
+ }
+ 
++/// Where a quad's visible shadow falls, if it has one, before any
++/// transformation.
++pub fn shadow_bounds(quad: &Quad) -> Option<Rectangle> {
++    let shadow = quad.shadow;
++
++    (shadow.color.a > 0.0).then(|| Rectangle {
++        x: quad.bounds.x + shadow.offset.x - shadow.blur_radius,
++        y: quad.bounds.y + shadow.offset.y - shadow.blur_radius,
++        width: quad.bounds.width + shadow.blur_radius * 2.0,
++        height: quad.bounds.height + shadow.blur_radius * 2.0,
++    })
++}
++
+ fn rounded_rectangle(
+     bounds: Rectangle,
+     border_radius: [f32; 4],
+diff --git a/src/layer.rs b/src/layer.rs
+index 56b70b2..412c8fc 100644
+--- a/src/layer.rs
++++ b/src/layer.rs
+@@ -1,5 +1,6 @@
+ use crate::Primitive;
+ use crate::core::renderer::Quad;
++use crate::engine;
+ use crate::core::{
+     self, Background, Color, Point, Rectangle, Svg, Transformation,
+ };
+@@ -218,7 +219,9 @@ impl Layer {
+             &previous.quads,
+             &current.quads,
+             |(quad, _)| {
+-                quad.bounds
++                // A shadow paints past the quad, so its area changes too.
++                engine::shadow_bounds(quad)
++                    .map_or(quad.bounds, |shadow| quad.bounds.union(&shadow))
+                     .expand(1.0)
+                     .intersection(&current.bounds)
+                     .into_iter()

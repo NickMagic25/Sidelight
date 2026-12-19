@@ -154,10 +154,11 @@ pub fn on_cable(device: &Device) -> bool {
 }
 
 /// Whether a device the service lists is left out: an Apple TV on its pairing page (listed under its address, not a
-/// UDID), and on Windows a phone over Wi-Fi, which Sidelight finds itself (`wifi`).
+/// UDID), and on Windows and Linux a phone over Wi-Fi, which `wifi` finds.
 pub fn left_out(dev: &UsbmuxdDevice) -> bool {
     dev.udid.contains(':')
-        || (cfg!(windows) && matches!(dev.connection_type, Connection::Network(_)))
+        || (cfg!(any(windows, target_os = "linux"))
+            && matches!(dev.connection_type, Connection::Network(_)))
 }
 
 fn attached(dev: UsbmuxdDevice) -> DeviceEvent {
@@ -500,9 +501,8 @@ mod tests {
         });
     }
 
-    /// Windows: phones on Wi-Fi are left to Sidelight's own finder.
     #[test]
-    fn on_windows_the_services_wifi_entries_are_left_out() {
+    fn on_windows_and_linux_the_services_wifi_entries_are_left_out() {
         let over = |connection_type| UsbmuxdDevice {
             connection_type,
             udid: "00008110-000000000000000A".into(),
@@ -510,7 +510,7 @@ mod tests {
         };
         assert!(!left_out(&over(Connection::Usb)));
         let wifi = over(Connection::Network([192, 168, 1, 9].into()));
-        assert_eq!(left_out(&wifi), cfg!(windows));
+        assert_eq!(left_out(&wifi), cfg!(any(windows, target_os = "linux")));
     }
 
     fn phone(id: u32, udid: &str, cable: bool) -> Device {

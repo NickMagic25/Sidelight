@@ -30,14 +30,10 @@ iced = { version = "0.14", features = ["image-without-codecs", "advanced", "svg"
 wgpu = { version = "27.0", default-features = false, features = ["std"] }
 tiny-skia = "0.11.4"
 rust-i18n = "4.0"
-current_locale = "0.1"
 unicode-linebreak = "0.1.5" # where Chinese and Japanese lines may break, for balanced lines
-# Around the window: tray, file pickers, links, notifications, one copy at a time, starting at login, the Bin.
-tray-icon = { version = "0.21", default-features = false }
+# Around the window: file pickers, links, one copy at a time, starting at login, the Bin.
 rfd = "0.16"
 open = "5.3"
-notify-rust = "4.11"
-single-instance = "0.3"
 auto-launcher = "0.6"
 trash = "5"
 # Refresh from anywhere: the Tailscale helper's proxy and its sign-in QR code.
@@ -63,8 +59,32 @@ objc2-event-kit = "0.3" # Reminders
 windows-registry = "0.5" # the start-at-login entry
 windows-sys = { version = "0.59", features = ["Win32_System_Power", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] } # staying awake; the title bar's colour; the window's place
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+current_locale = "0.1" # the computer's language (Linux reads its own: language.rs)
+notify-rust = "4.11" # notifications (Linux sends its own on one kept connection: notices.rs)
+single-instance = "0.3" # one copy at a time (Linux takes its own lock: relaunch.rs)
+tray-icon = { version = "0.21", default-features = false } # the tray (Linux shows its own: linux_tray.rs)
+
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18" # the tray
+gtk = "0.18" # the tray where the desktop has only an X11 tray of the older kind (XEmbed), and the menus there
+# The tray elsewhere (KDE, GNOME with its AppIndicator extension), on a message-bus connection of its own, so the icon
+# goes completely when that closes (the tray library's stays registered on the shared one, idle but listed).
+ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
+muda = { version = "0.17", default-features = false, features = ["gtk"] } # the tray menu's lines, as tray-icon's
+dirs = "6" # the freedesktop folders, found as auto-launcher finds them (startup.rs, menu_entry.rs)
+# Files dropped on the window under Wayland: the toolkit and connection the window and its clipboard already use.
+smithay-client-toolkit = { version = "0.20", default-features = false }
+wayland-backend = { version = "0.3", default-features = false, features = ["client_system"] }
+# The desktop's light or dark setting, read as iced reads it (subscriptions.rs).
+mundy = { version = "0.2", default-features = false, features = ["async-io", "color-scheme"] }
+# A timer that runs on any executor: the window's place is saved once it stays put (window_place.rs).
+async-io = "2"
+# D-Bus: the desktop's portal, which keeps GNOME and KDE from sleeping by themselves (awake.rs), and the notification
+# service (notices.rs); already here through the file dialog and the light or dark setting. Its `tokio` feature must
+# stay off everywhere in the tree: awake.rs calls it blocking from Tokio's workers, where zbus's block_on would then
+# panic.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+x11rb = { version = "0.13", features = ["randr"] } # the screens and the window's frame under X11, for its place (the window library's own)
 
 [build-dependencies]
 winresource = "0.1"

@@ -1,7 +1,8 @@
 //! The phone's own "find me over Wi-Fi" setting: Finder's "Show this iPhone when on Wi-Fi", iTunes' Wi-Fi sync. While
 //! it's on, every computer the phone trusts finds it on the same Wi-Fi (the device menu's Wi-Fi entry).
 //!
-//! On Windows Sidelight finds phones on Wi-Fi itself (`follow`), as Apple's service loses them (without-the-cable.md).
+//! On Windows and Linux Sidelight finds phones on Wi-Fi itself (`follow`): Apple's service on Windows loses them, and
+//! Linux's lists none (without-the-cable.md).
 
 use std::fmt;
 use std::sync::Arc;
@@ -14,20 +15,20 @@ use plist::Value;
 use crate::device::{INSTALLATION_LABEL, NOT_CONNECTED};
 use crate::{Device, Error};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod arp;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod ask;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod awake;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod follow;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod reach;
 
-#[cfg(windows)]
-pub use follow::{WifiEvent, follow_wifi_phones, on_wifi_named, on_wifi_now};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+pub use follow::{WifiEvent, app_lock_name, follow_wifi_phones, on_wifi_named, on_wifi_now};
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) use reach::OnWifi;
 
 const DOMAIN: &str = "com.apple.mobile.wireless_lockdown";
@@ -38,10 +39,10 @@ const KEY: &str = "EnableWifiConnections";
 pub struct KeptPairing {
     pub pairing: Arc<PairingFile>,
     /// The phone's heartbeat, answered while any copy is kept.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     _beating: Option<Arc<reach::Beating>>,
     /// What keeps it awake while Sidelight works on it.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     keeper: Arc<awake::Keeper>,
 }
 
@@ -49,7 +50,7 @@ pub struct KeptPairing {
 #[must_use = "the phone is kept awake only while this is kept"]
 #[derive(Default)]
 pub struct KeptAwake {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     _awake: Option<Arc<awake::Awake>>,
 }
 
@@ -74,7 +75,7 @@ impl Device {
     }
 
     pub async fn kept_awake(&self) -> Result<KeptAwake, Error> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if let (Some(kept), Some(device)) = (&self.wifi_pairing, &self.usbmuxd_device)
             && let idevice::usbmuxd::Connection::Network(address) = device.connection_type
         {

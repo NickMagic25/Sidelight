@@ -98,8 +98,7 @@ fn unpacked(path: PathBuf) -> Result<(Option<Package>, PathBuf)> {
     Ok((Some(package), app))
 }
 
-/// The device known by `number` to Apple's device service (or the paired Apple TV with that UDID, or on Windows a phone
-/// on this Wi-Fi), or else one picked from those connected, paired Apple TVs and, on Windows, phones on this Wi-Fi.
+/// The device `number` names, else one picked from those in reach.
 pub async fn pick_device(number: Option<String>) -> Result<Device> {
     let dir = super::data_folder();
     let tvs = apple_tv::paired(&dir);
@@ -109,7 +108,7 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
             return Ok(apple_tv::reach(&dir, tv).await?);
         }
         let found = get_device_for_id(&number).await;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if found.is_err()
             && let Some(phone) = sidelight_utils::wifi::on_wifi_named(&number).await
         {
@@ -125,14 +124,16 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
         .into_iter()
         .filter(|tv| here.contains(&tv.udid))
         .collect();
-    let mut usbmuxd = UsbmuxdAddr::from_env_var()
-        .unwrap_or_default()
-        .connect(0)
-        .await?;
-    let mut connected = usbmuxd.get_devices().await?;
+    let usbmuxd = UsbmuxdAddr::from_env_var().unwrap_or_default();
+    let mut connected = match usbmuxd.connect(0).await {
+        Ok(mut usbmuxd) => usbmuxd.get_devices().await?,
+        // Linux's usbmuxd runs only while a phone is plugged in.
+        Err(_) if cfg!(target_os = "linux") => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
     connected.retain(|dev| !sidelight_utils::left_out(dev));
     let mut devices = futures::future::join_all(connected.into_iter().map(Device::new)).await;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     devices.extend(sidelight_utils::wifi::on_wifi_now().await);
     if devices.is_empty() && tvs.is_empty() {
         return Err(anyhow!(

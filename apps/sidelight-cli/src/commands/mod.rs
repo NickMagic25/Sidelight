@@ -83,7 +83,9 @@ pub fn data_folder() -> PathBuf {
         parent("APPDATA").expect("APPDATA is not set")
     } else {
         parent("XDG_CONFIG_HOME")
-            .unwrap_or_else(|_| parent("HOME").expect("HOME is not set").join(".config"))
+            .ok()
+            .filter(|folder| folder.is_absolute()) // an empty or relative one ignored, as the app does
+            .unwrap_or_else(|| parent("HOME").expect("HOME is not set").join(".config"))
     };
     let (sidelight, impactor) = (base.join("Sidelight"), base.join("PlumeImpactor"));
     let folder = if !sidelight.exists() && impactor.is_dir() {

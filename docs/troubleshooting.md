@@ -74,6 +74,20 @@ The line under it says why:
 - Cause: Linux has no Apple service; Sidelight talks to the open-source `usbmuxd` daemon instead.
 - What to do: install `usbmuxd` from the distribution's packages and make sure it is running.
 
+### No phone over Wi-Fi on Linux
+- Cause: on Linux, Sidelight finds a phone on Wi-Fi only once the phone has trusted the computer on the cable with
+  Sidelight running ([without the cable](without-the-cable.md)).
+- What to do: plug the phone in once and tap Trust if it asks, then unplug it. On the same network it shows in the
+  device menu marked Wi-Fi within about 15 seconds. Do the same after the phone has forgotten the computer (Reset
+  Location & Privacy, or erased): until then it doesn't show over Wi-Fi. A desktop firewall (ufw, firewalld) needs
+  no change; one set to block Bonjour (mDNS, UDP port 5353) stops it.
+
+### Sidelight closes as soon as it opens on Linux
+- Cause: on an X11 desktop, the window needs `libxkbcommon-x11`. Full desktops have it, but a minimal Xfce or MATE
+  install may not; the log ends with "Library libxkbcommon-x11.so could not be loaded".
+- What to do: install it from the distribution's packages (`libxkbcommon-x11-0` on Ubuntu and Debian,
+  `libxkbcommon-x11` on Fedora and Arch).
+
 ### The phone flashes on the cable and never appears
 - Cause: the cable or port. A phone that keeps connecting and disconnecting is on a cable that doesn't carry power or
   data properly.
@@ -304,6 +318,9 @@ app is due 3 days before its profile ends, and Sidelight checks every 3 minutes 
   Startup again.", do that. At each launch Sidelight points the entry at the running copy (in Applications on macOS,
   anywhere on Windows), and on Windows writes it in quotes, so a path with spaces is read as one
   ([auto-refresh.md](auto-refresh.md)).
+- On Linux the entry is `Sidelight.desktop` in `$XDG_CONFIG_HOME/autostart` (`~/.config/autostart` when that isn't
+  set to a full path). A Sidelight started from a terminal that sets its own `XDG_CONFIG_HOME` writes it where the desktop doesn't
+  look: open Sidelight from the app menu and tick Launch on Startup again.
 
 ## Refresh from anywhere
 Refresh from anywhere renews apps on a phone away from home through Tailscale ([refresh-from-anywhere.md](refresh-from-anywhere.md)).
@@ -311,12 +328,12 @@ The phone needs the Tailscale app, switched on, and any Wi-Fi network: iOS opens
 Wi-Fi, never on mobile data alone. Another phone's Personal Hotspot counts as Wi-Fi.
 
 ### "Not working" under Tailscale in Settings, with "Sidelight's Tailscale helper isn't running"
-- Cause: Sidelight can't find or start its Tailscale helper, `sidelight-tailnet`, which must sit beside Sidelight's own
-  program. Linux builds have none.
+- Cause: Sidelight can't find or start its Tailscale helper, `sidelight-tailnet`, which has to be in the same folder as
+  Sidelight's own program.
 - What to do: on Windows, use the installer, or unpack the whole portable zip and keep `sidelight-tailnet.exe` beside
-  `Sidelight.exe`. A self-built portable copy works with `sidelight-tailnet.exe` in the same folder. A helper that
-  dies or stops answering is restarted automatically, at most every 20 seconds, so a brief "Not working" soon
-  clears.
+  `Sidelight.exe`. On Linux, use the AppImage, or keep `sidelight-tailnet` in the folder of a copy you built. A
+  helper that dies or stops answering is restarted automatically, at most every 20 seconds, so a brief "Not working"
+  soon clears.
 
 ### "Can't reach it right now"
 - Cause: the phone isn't on Wi-Fi (mobile data alone), Tailscale is off on it, it is switched off, or another VPN is
@@ -394,7 +411,6 @@ Every message the page shows, and what to do about it, is in
   accumulates about 50 a year for each app. No failure from it has been seen.
 - A remote pairing the phone refuses once is moved to the Bin (the Recycle Bin on Windows), so even a temporary
   refusal costs one plug-in on the cable.
-- Refresh from anywhere isn't packaged for Linux, though Settings shows its switch there.
 - A phone unplugged in the instant Sidelight connects to Apple's device service can stay listed until the service
   restarts.
 - Signing in with the local anisette provider, which runs only when Apple's Android library has been put in the data

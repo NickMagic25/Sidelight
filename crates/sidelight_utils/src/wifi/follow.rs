@@ -191,12 +191,26 @@ async fn reached(
     found
 }
 
-/// Whether the Sidelight app runs on this computer: its single-instance lock, a mutex named after it, exists.
+/// Whether the Sidelight app runs in this sign-in.
 fn app_running() -> bool {
-    lock_held("Sidelight")
+    lock_held(&app_lock_name())
+}
+
+/// The app's single-instance lock: a mutex, kept to the sign-in that made it.
+#[cfg(windows)]
+pub fn app_lock_name() -> String {
+    "Sidelight".to_string()
+}
+
+/// Linux: abstract sockets are shared by every user, so the name holds the user's number.
+#[cfg(target_os = "linux")]
+pub fn app_lock_name() -> String {
+    // SAFETY: getuid only reads this program's user, and can't fail.
+    format!("Sidelight-{}", unsafe { libc::getuid() })
 }
 
 /// Whether a program holds the mutex `name` in this sign-in.
+#[cfg(windows)]
 fn lock_held(name: &str) -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
@@ -208,11 +222,26 @@ fn lock_held(name: &str) -> bool {
     }
 }
 
+/// Whether a program holds `name` in Linux's abstract socket namespace: the kernel lists it with an `@` before it.
+#[cfg(target_os = "linux")]
+fn lock_held(name: &str) -> bool {
+    let held = format!(" @{name}");
+    let sockets = std::fs::read_to_string("/proc/net/unix").unwrap_or_default();
+    sockets.lines().any(|socket| socket.ends_with(&held))
+}
+
 /// Where Apple's device service keeps its pairings: a file for each phone, named by its UDID.
+#[cfg(windows)]
 fn lockdown_folder() -> PathBuf {
     let shared =
         std::env::var_os("ProgramData").map_or(PathBuf::from(r"C:\ProgramData"), PathBuf::from);
     shared.join("Apple").join("Lockdown")
+}
+
+/// Linux's device service's pairings, readable by all.
+#[cfg(target_os = "linux")]
+fn lockdown_folder() -> PathBuf {
+    PathBuf::from("/var/lib/lockdown")
 }
 
 async fn asked(names: Vec<String>, wanted: Vec<String>, known: Vec<Answer>) -> Vec<Offer> {
@@ -573,6 +602,7 @@ mod tests {
 
     /// The app's single-instance lock is seen while held, and not once let go, so sidelight-cli leaves the phones'
     /// heartbeats to a running app and answers them itself otherwise.
+    #[cfg(windows)]
     #[test]
     fn a_held_lock_is_seen() {
         use windows_sys::Win32::Foundation::CloseHandle;
@@ -587,6 +617,30 @@ mod tests {
         unsafe { CloseHandle(lock) };
         assert!(!lock_held(&name));
     }
+    /// Linux: with an abstract socket, as the app's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_held_lock_is_seen() {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::{SocketAddr, UnixListener};
+        let name = format!("Sidelight test lock {}", std::process::id());
+        assert!(!lock_held(&name));
+        let address = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
+        let lock = UnixListener::bind_addr(&address).unwrap();
+        assert!(lock_held(&name));
+        assert!(!lock_held(&name[..name.len() - 1]), "only that name");
+        drop(lock);
+        assert!(!lock_held(&name));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_app_lock_is_each_users_own() {
+        use std::os::unix::fs::MetadataExt;
+        let user = std::fs::metadata("/proc/self").unwrap().uid();
+        assert_eq!(app_lock_name(), format!("Sidelight-{user}"));
+    }
+
     #[test]
     fn a_pairing_is_a_phones_by_its_name() {
         assert!(is_udid("00008110-001234567890ABCD"));

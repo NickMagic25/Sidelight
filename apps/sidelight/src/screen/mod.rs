@@ -101,7 +101,7 @@ fn poll_ticks(secs: &u64) -> futures::channel::mpsc::UnboundedReceiver<Message> 
 /// button or menu item its word names does (`settings`, `on`, `off`, `check`, `sign-out`, `end`, `add-tv`,
 /// `code <digits>`, `pair`, `open <app file>`, `auto-refresh`, `install`, `refresh <udid> <kept app>`,
 /// `choose-tv <udid>`, `choose <udid>`, `update`, `later`, `sign-in`, `email`, `password`, `next`, `github <link>`,
-/// `github-next`, `github-cancel`, `check-now`, `sidestore…`, `shot <file>`: the window's picture).
+/// `github-next`, `github-cancel`, `check-now`, `notice <words>`, `sidestore…`, `shot <file>`: the window's picture).
 fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Message> {
     let (tx, rx) = futures::channel::mpsc::unbounded();
     let path = path.clone();
@@ -141,6 +141,10 @@ fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Mes
                         let list =
                             sidelight_store::AppUpdates::load(&crate::app_updates::list_path());
                         crate::app_updates::check_now(list.apps.into_iter().map(|a| a.id));
+                        continue;
+                    }
+                    "notice" => {
+                        crate::remote::notice(rest);
                         continue;
                     }
                     "auto-refresh" => {
@@ -254,7 +258,7 @@ pub enum Message {
 
     // The tray, and the apps kept for Auto Refresh (each by its device's UDID and its folder)
     TrayIcon,
-    TrayMenu(tray_icon::menu::MenuId),
+    TrayMenu(crate::menu::MenuId),
     /// Linux: GTK's own events, for the tray.
     #[cfg(target_os = "linux")]
     GtkTick,
@@ -277,6 +281,15 @@ pub enum Message {
     StartedAgain,
     ShowWindow,
     HideWindow,
+    /// Linux: a window gained (true) or lost the focus.
+    #[cfg(target_os = "linux")]
+    Focused(window::Id, bool),
+    /// Linux: a window moved or changed size (the main window's are kept).
+    #[cfg(target_os = "linux")]
+    Placed(window::Id),
+    /// Linux: a moment after the main window moved or resized, to save its place if it stayed put.
+    #[cfg(target_os = "linux")]
+    PlaceSettled,
     Quit,
     SignIn(window::Id, login_window::Message),
     /// A question from the work going on (certificate_reset.rs), and the answer to the first waiting.
@@ -326,6 +339,9 @@ pub struct Sidelight {
     tray: Option<Tray>,
     /// None while Sidelight waits in the tray.
     main_window: Option<window::Id>,
+    /// Linux: the window that has the focus, if one of Sidelight's has.
+    #[cfg(target_os = "linux")]
+    focused: Option<window::Id>,
     store: Option<AccountStore>,
     /// Your own certificates, as kept in the data folder.
     certificates: Vec<sidelight_utils::own_certificate::OwnCertificate>,
@@ -370,9 +386,10 @@ impl Sidelight {
     pub fn new() -> (Self, Task<Message>) {
         let store = saved_settings();
         let followed = sidelight_store::AppUpdates::load(&crate::app_updates::list_path());
-        let tray = store
-            .show_icon()
-            .then(|| Tray::new(&store, &followed, false));
+        // On Linux none yet: the first look for the desktop's tray (subscriptions::tray_times) makes it.
+        let tray = crate::tray::wanted(&store)
+            .then(|| Tray::new(&store, &followed, false))
+            .flatten();
         let locale = store.locale().map(str::to_string);
         if locale.is_some() {
             crate::language::use_words(locale.as_deref());
@@ -409,6 +426,8 @@ impl Sidelight {
             service_silent_since: None,
             tray,
             main_window,
+            #[cfg(target_os = "linux")]
+            focused: None,
             store: Some(store),
             certificates: sidelight_utils::own_certificate::load_all(
                 &crate::defaults::get_data_path(),
@@ -434,9 +453,13 @@ impl Sidelight {
             update_checked: None,
             update_cancel: Default::default(),
             locale,
-            mode: preview::mode().unwrap_or(iced::theme::Mode::None),
+            mode: preview::mode().unwrap_or_else(subscriptions::desktop_mode_now),
         };
+        // Linux hears the desktop's changes from `subscriptions::desktop_mode`.
+        #[cfg(not(target_os = "linux"))]
         let mode = iced::system::theme().map(Message::ModeChanged);
+        #[cfg(target_os = "linux")]
+        let mode = Task::none();
         let look = match app.store.as_ref().is_some_and(|s| s.check_updates()) {
             true => crate::self_update::check(),
             false => Task::none(),
@@ -550,8 +573,36 @@ impl Sidelight {
                         .collect::<Vec<_>>(),
                 )
             }
-            Message::WindowOpened(id) => colour_title_bar(id, self.look()),
+            Message::WindowOpened(id) => {
+                #[cfg(target_os = "linux")]
+                return Task::batch([
+                    colour_title_bar(id, self.look()),
+                    crate::wayland_drop::watch(id),
+                ]);
+                #[cfg(not(target_os = "linux"))]
+                colour_title_bar(id, self.look())
+            }
             Message::PreviewBoard(board) => self.preview_board(board),
+            #[cfg(target_os = "linux")]
+            Message::Focused(id, focused) => {
+                match focused {
+                    true => self.focused = Some(id),
+                    false if self.focused == Some(id) => self.focused = None,
+                    false => {}
+                }
+                Task::none()
+            }
+            #[cfg(target_os = "linux")]
+            Message::Placed(id) if self.main_window == Some(id) => {
+                crate::window_place::changed(id).map(|()| Message::PlaceSettled)
+            }
+            #[cfg(target_os = "linux")]
+            Message::Placed(_) => Task::none(),
+            #[cfg(target_os = "linux")]
+            Message::PlaceSettled => {
+                crate::window_place::settled();
+                Task::none()
+            }
             Message::Scaled(id, scale) => {
                 if self.main_window == Some(id) {
                     self.scale = scale;
@@ -703,7 +754,19 @@ impl Sidelight {
                 );
                 Task::none()
             }
-            Message::OpenSettings => self.open_settings(),
+            Message::OpenSettings => {
+                // Its tray switch as the desktop is now (a tray added or taken away since the last look), looked for
+                // away from the window, as the look waits on the message bus.
+                #[cfg(target_os = "linux")]
+                let looked = crate::background::task(
+                    crate::background::Threads::One,
+                    || async { crate::linux_tray::look() },
+                    |_| Message::UpdateTray,
+                );
+                #[cfg(not(target_os = "linux"))]
+                let looked = Task::none();
+                Task::batch([self.open_settings(), looked])
+            }
             Message::Back => {
                 self.back();
                 Task::none()
@@ -721,7 +784,7 @@ impl Sidelight {
                     && self.sidestore.is_none()
                     && self.add_certificate.is_none();
                 match free {
-                    true => iced::clipboard::read().map(|text| Message::GitHubPaste(text, true)),
+                    true => paste().map(|text| Message::GitHubPaste(text, true)),
                     false => Task::none(),
                 }
             }
@@ -795,7 +858,7 @@ impl Sidelight {
                         Task::none()
                     }
                     TrayAction::OpenPage { url } => {
-                        let _ = open::that(url);
+                        let _ = general::open_page(url);
                         Task::none()
                     }
                     TrayAction::StopUpdating { id } => {
@@ -827,6 +890,15 @@ impl Sidelight {
             Message::ShowWindow => {
                 crate::macos_app::show_in_dock(true);
                 match self.main_window {
+                    // Wayland lets no program raise its own window (gain_focus and un-minimising do nothing there)
+                    // but fronts a new one: one behind others, or minimised, is opened anew.
+                    #[cfg(target_os = "linux")]
+                    Some(id) if self.focused != Some(id) && crate::wayland_drop::on_wayland() => {
+                        crate::window_place::keep();
+                        let (new, opened) = crate::window_place::open();
+                        self.main_window = Some(new);
+                        Task::batch([window::close(id), Self::scale_of(new, opened)])
+                    }
                     // winit doesn't bring a minimised window forward: it's restored first.
                     Some(id) => window::minimize(id, false).chain(window::gain_focus(id)),
                     None => {
@@ -849,6 +921,9 @@ impl Sidelight {
                 }
                 crate::macos_app::show_in_dock(false);
                 self.let_go_of_package();
+                // The window library moves its clipboard to a window still open, by a new link.
+                #[cfg(target_os = "linux")]
+                crate::wayland_drop::recheck_soon();
                 crate::window_place::keep();
                 window::close(id)
             }
@@ -1012,7 +1087,7 @@ impl Sidelight {
         };
         match message {
             general::Message::PasteLink => {
-                return iced::clipboard::read().map(|text| Message::GitHubPaste(text, false));
+                return paste().map(|text| Message::GitHubPaste(text, false));
             }
             general::Message::InstallSideStore => return self.open_sidestore(),
             _ => {}
@@ -1298,6 +1373,14 @@ impl Sidelight {
         let windows = event::listen_with(|event, _status, id| match event {
             Event::Window(window::Event::CloseRequested) => Some(Message::HideWindow),
             Event::Window(window::Event::Rescaled(scale)) => Some(Message::Scaled(id, scale)),
+            #[cfg(target_os = "linux")]
+            Event::Window(window::Event::Focused) => Some(Message::Focused(id, true)),
+            #[cfg(target_os = "linux")]
+            Event::Window(window::Event::Unfocused) => Some(Message::Focused(id, false)),
+            #[cfg(target_os = "linux")]
+            Event::Window(window::Event::Moved(_) | window::Event::Resized(_)) => {
+                Some(Message::Placed(id))
+            }
             // A sign-in window closed with its own button is a cancel (other windows are ignored).
             Event::Window(window::Event::Closed) => {
                 Some(Message::SignIn(id, login_window::Message::Cancel))
@@ -1310,6 +1393,10 @@ impl Sidelight {
             }
             _ => Subscription::none(),
         };
+        #[cfg(not(target_os = "linux"))]
+        let mode = iced::system::theme_changes().map(Message::ModeChanged);
+        #[cfg(target_os = "linux")]
+        let mode = subscriptions::desktop_mode();
         Subscription::batch([
             test_commands,
             devices,
@@ -1325,13 +1412,13 @@ impl Sidelight {
             tab,
             remote,
             motion,
-            iced::system::theme_changes().map(Message::ModeChanged),
+            mode,
             window::open_events().map(Message::WindowOpened),
         ])
     }
 
     pub fn view(&self, window_id: window::Id) -> Element<'_, Message> {
-        appearance::reading_order(self.view_window(window_id))
+        appearance::reading_order(appearance::pasting(self.view_window(window_id)))
     }
 
     fn view_window(&self, window_id: window::Id) -> Element<'_, Message> {
@@ -1531,7 +1618,7 @@ impl Sidelight {
             update::Message::WhatsNew => {
                 if let Some(offer) = &self.update {
                     let page = format!("{}/releases/tag/v{}", general::GITHUB_URL, offer.version);
-                    let _ = open::that(page);
+                    let _ = general::open_page(page);
                 }
             }
             update::Message::Update => {
@@ -1600,11 +1687,7 @@ impl Sidelight {
         ));
         if crate::self_update::first_telling(&release.version) && self.main_window.is_none() {
             let title = t!("update_title", version = &release.version);
-            notify_rust::Notification::new()
-                .summary(&title)
-                .body(&t!("update_notice"))
-                .show()
-                .ok();
+            crate::notices::show(&title, &t!("update_notice"));
         }
     }
 
@@ -1681,6 +1764,14 @@ impl Sidelight {
         );
         std::thread::spawn(move || drop(old));
     }
+}
+
+/// The clipboard's text, by Sidelight's own link where the window library's finds none (`appearance::own_paste`).
+fn paste() -> Task<Option<String>> {
+    iced::clipboard::read().map(|text| {
+        text.filter(|text| !text.is_empty())
+            .or_else(appearance::own_paste)
+    })
 }
 
 /// Windows' title bar in the window's own colour, its words in the text's, dark or light with the computer.

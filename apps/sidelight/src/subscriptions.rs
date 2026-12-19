@@ -2,6 +2,7 @@
 //! questions from the background work, later starts of Sidelight, files dragged over the window, and an install's
 //! progress.
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -9,10 +10,11 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use iced::{Subscription, window};
 use idevice::usbmuxd::UsbmuxdAddr;
 use sidelight_utils::{Device, DeviceEvent, apple_tv};
-use tray_icon::menu::MenuEvent;
+#[cfg(not(target_os = "linux"))]
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
 use crate::background::{self, Threads};
+use crate::menu::MenuEvent;
 use crate::screen::{Message, general};
 
 /// An install's progress: each step's words and how far it has got (-1: it failed, with the error as the words).
@@ -66,10 +68,10 @@ pub(crate) fn devices() -> Subscription<Message> {
     })
 }
 
-/// Phones paired with this computer on the same Wi-Fi, found by Sidelight itself on Windows (`sidelight_utils::wifi`);
-/// elsewhere Apple's device service lists them.
+/// Phones paired with this computer on the same Wi-Fi, found by Sidelight itself (`sidelight_utils::wifi`), but on
+/// the Mac by Apple's device service.
 pub(crate) fn wifi_phones() -> Subscription<Message> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     return Subscription::run(|| {
         use sidelight_utils::wifi::WifiEvent;
         let (send, received) = unbounded();
@@ -86,7 +88,7 @@ pub(crate) fn wifi_phones() -> Subscription<Message> {
         });
         received
     });
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     Subscription::none()
 }
 
@@ -158,7 +160,13 @@ pub(crate) fn tray() -> Subscription<Message> {
                 if let Ok(chosen) = MenuEvent::receiver().try_recv() {
                     let _ = send.unbounded_send(Message::TrayMenu(chosen.id));
                 }
+                // Linux's own tray (`linux_tray`).
+                #[cfg(target_os = "linux")]
+                for id in crate::linux_tray::chosen() {
+                    let _ = send.unbounded_send(Message::TrayMenu(id));
+                }
                 // All of them: the pointer moving over the icon sends many, which mustn't hold a click back.
+                #[cfg(not(target_os = "linux"))]
                 while let Ok(event) = TrayIconEvent::receiver().try_recv() {
                     if opens_window(&event) {
                         let _ = send.unbounded_send(Message::TrayIcon);
@@ -177,6 +185,7 @@ pub(crate) fn tray() -> Subscription<Message> {
 /// Whether a click on the tray's icon opens the window: on Windows a left click does, as its button comes up (the menu
 /// comes up only on a right click, `tray::Tray::new`). A double click asks twice, which only brings the one window
 /// forward again. The Mac's icon brings up its menu, and Linux's tray sends no clicks.
+#[cfg(not(target_os = "linux"))]
 fn opens_window(event: &TrayIconEvent) -> bool {
     cfg!(target_os = "windows")
         && matches!(
@@ -190,11 +199,18 @@ fn opens_window(event: &TrayIconEvent) -> bool {
 }
 
 /// The tray's menu made again every 30 s, so the time each app has left stays right.
+/// On Linux it first looks for the desktop's tray, so the icon follows one added or taken away.
 pub(crate) fn tray_times() -> Subscription<Message> {
     Subscription::run(|| {
         fed_by(|send| {
             loop {
+                #[cfg(target_os = "linux")]
+                {
+                    crate::linux_tray::look();
+                    let _ = send.unbounded_send(Message::UpdateTray);
+                }
                 std::thread::sleep(Duration::from_secs(30));
+                #[cfg(not(target_os = "linux"))]
                 let _ = send.unbounded_send(Message::UpdateTray);
             }
         })
@@ -238,6 +254,45 @@ pub(crate) fn phone_installs() -> Subscription<Message> {
     })
 }
 
+/// Linux: the desktop's light or dark, first as it is, then each change; iced's own takes a window's theme for the
+/// desktop's, and windows the desktop frames (KDE's) have none.
+#[cfg(target_os = "linux")]
+pub(crate) fn desktop_mode() -> Subscription<Message> {
+    use futures::StreamExt;
+    Subscription::run(|| {
+        mundy::Preferences::stream(mundy::Interest::ColorScheme)
+            .map(|preferences| Message::ModeChanged(mode_of(preferences)))
+    })
+}
+
+/// The desktop's light or dark as Sidelight starts, so the first frame is right: Linux reads it here, as the
+/// subscription can answer too late; the Mac and Windows hear it from `iced::system::theme` in time.
+pub(crate) fn desktop_mode_now() -> iced::theme::Mode {
+    #[cfg(target_os = "linux")]
+    {
+        let started = std::time::Instant::now();
+        let wait = std::time::Duration::from_millis(500);
+        let mode = mundy::Preferences::once_blocking(mundy::Interest::ColorScheme, wait)
+            .map_or(iced::theme::Mode::None, mode_of);
+        log::debug!(
+            "The desktop's colours: {mode:?}, read in {:?}",
+            started.elapsed()
+        );
+        mode
+    }
+    #[cfg(not(target_os = "linux"))]
+    iced::theme::Mode::None
+}
+
+#[cfg(target_os = "linux")]
+fn mode_of(preferences: mundy::Preferences) -> iced::theme::Mode {
+    match preferences.color_scheme {
+        mundy::ColorScheme::NoPreference => iced::theme::Mode::None,
+        mundy::ColorScheme::Light => iced::theme::Mode::Light,
+        mundy::ColorScheme::Dark => iced::theme::Mode::Dark,
+    }
+}
+
 /// A later start of Sidelight asking this one to show its window (`relaunch.rs`).
 pub(crate) fn later_starts() -> Subscription<Message> {
     Subscription::run(|| {
@@ -265,24 +320,51 @@ pub(crate) fn later_starts() -> Subscription<Message> {
     })
 }
 
-/// A file held over the window, taken away, or let go on it (the main page's drop area).
+/// A file held over a window, taken away, or let go on it.
+#[derive(Clone, Debug)]
+pub(crate) enum Drag {
+    Over,
+    Away,
+    Dropped(Vec<PathBuf>),
+}
+
+/// Drags as the window library tells them, and under Wayland, where it tells none, as `wayland_drop` does.
+fn drags() -> Subscription<Drag> {
+    let told = window::events().filter_map(|(_, event)| match event {
+        window::Event::FileHovered(_) => Some(Drag::Over),
+        window::Event::FilesHoveredLeft => Some(Drag::Away),
+        window::Event::FileDropped(path) => Some(Drag::Dropped(vec![path])),
+        _ => None,
+    });
+    Subscription::batch([told, wayland_drags()])
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_drags() -> Subscription<Drag> {
+    Subscription::run(crate::wayland_drop::drags)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn wayland_drags() -> Subscription<Drag> {
+    Subscription::none()
+}
+
+/// The main page's drop area.
 pub(crate) fn dropped_files() -> Subscription<Message> {
-    window::events().filter_map(|(_, event)| {
-        let dropped = match event {
-            window::Event::FileHovered(_) => general::Message::Hovered(true),
-            window::Event::FilesHoveredLeft => general::Message::Hovered(false),
-            window::Event::FileDropped(path) => general::Message::Dropped(vec![path]),
-            _ => return None,
-        };
-        Some(Message::Main(dropped))
+    drags().map(|drag| {
+        Message::Main(match drag {
+            Drag::Over => general::Message::Hovered(true),
+            Drag::Away => general::Message::Hovered(false),
+            Drag::Dropped(files) => general::Message::Dropped(files),
+        })
     })
 }
 
 /// Files let go on the window while the Add Certificate box shows: to its fields.
 pub(crate) fn dropped_into_box() -> Subscription<Message> {
-    window::events().filter_map(|(_, event)| match event {
-        window::Event::FileDropped(path) => Some(Message::Certificates(
-            crate::screen::certificates::Message::Dropped(vec![path]),
+    drags().filter_map(|drag| match drag {
+        Drag::Dropped(files) => Some(Message::Certificates(
+            crate::screen::certificates::Message::Dropped(files),
         )),
         _ => None,
     })
@@ -310,7 +392,7 @@ pub(crate) fn install_progress(progress: Progress) -> Subscription<(String, i32)
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "linux")))]
 mod tests {
     use tray_icon::dpi::PhysicalPosition;
     use tray_icon::{MouseButton, MouseButtonState, Rect, TrayIconEvent, TrayIconId};

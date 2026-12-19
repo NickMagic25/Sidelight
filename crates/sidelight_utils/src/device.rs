@@ -51,7 +51,8 @@ pub struct Device {
     pub tablet: bool,
     /// An Apple TV, reached only through its RemotePairing tunnel (`apple_tv.rs`).
     pub apple_tv: bool,
-    /// For a phone Sidelight found on Wi-Fi itself (Windows): this computer's pairing with it, to reach it there.
+    /// For a phone Sidelight found on Wi-Fi itself (Windows and Linux): this computer's pairing with it, to reach it
+    /// there.
     pub wifi_pairing: Option<KeptPairing>,
 }
 
@@ -144,7 +145,7 @@ impl Device {
             .usbmuxd_device
             .as_ref()
             .ok_or_else(|| Error::Other(not_connected.into()))?;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if let (Some(kept), Connection::Network(address)) =
             (&self.wifi_pairing, &device.connection_type)
         {

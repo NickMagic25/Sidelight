@@ -19,6 +19,7 @@ use sidelight_utils::{
 };
 
 use crate::defaults::get_data_path;
+use crate::picker::{self, Choose};
 
 /// Signed in to Apple's developer services as `account`.
 async fn signed_in(account: &GsaAccount) -> Result<DeveloperSession, String> {
@@ -611,13 +612,18 @@ async fn save_as(file: &Path, title: impl Into<String>, fallback: &str) -> Resul
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(fallback);
-    let chosen = rfd::AsyncFileDialog::new()
-        .set_title(title)
-        .set_file_name(name)
-        .save_file()
-        .await;
+    let title = title.into();
+    let chosen = match picker::without_desktop(Choose::SaveAs, &title, None, Some(name)).await {
+        Some(mut picked) => picked.pop(),
+        None => rfd::AsyncFileDialog::new()
+            .set_title(title)
+            .set_file_name(name)
+            .save_file()
+            .await
+            .map(|file| file.path().to_path_buf()),
+    };
     if let Some(chosen) = chosen {
-        tokio::fs::copy(file, chosen.path())
+        tokio::fs::copy(file, chosen)
             .await
             .map_err(|e| e.to_string())?;
     }

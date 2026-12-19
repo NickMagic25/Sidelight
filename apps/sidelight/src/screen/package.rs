@@ -26,6 +26,7 @@ use crate::appearance::{
     standby, style, switch, symbol, symbol_stroke, tick,
 };
 use crate::motion::{self, Direction, Parts};
+use crate::picker::{self, Choose};
 
 /// More options' list, snapped back to its top each time it opens.
 pub const OPTIONS: &str = "install-options";
@@ -1127,26 +1128,36 @@ fn is_bundle(folder: &std::path::Path) -> bool {
 
 /// The file dialog for one kind of file; nothing picked is an empty list.
 async fn pick(kind: Pick) -> Vec<PathBuf> {
-    let dialog = rfd::FileDialog::new();
-    let one = |file: Option<PathBuf>| -> Vec<PathBuf> { file.into_iter().collect() };
-    match kind {
-        Pick::Tweaks => dialog
-            .add_filter(t!("filter_tweaks"), &["deb", "dylib"])
-            .set_title(t!("dialog_tweaks"))
-            .pick_files()
-            .unwrap_or_default(),
-        Pick::Bundles => dialog
-            .set_title(t!("dialog_bundles"))
-            .pick_folders()
-            .unwrap_or_default(),
-        Pick::Icon => one(dialog
-            .add_filter(t!("filter_images"), &["png", "jpg", "jpeg"])
-            .set_title(t!("dialog_icon"))
-            .pick_file()),
-        Pick::Entitlements => one(dialog
-            .add_filter(t!("filter_entitlements"), &["plist", "xml", "entitlements"])
-            .set_title(t!("dialog_entitlements"))
-            .pick_file()),
+    let (what, title, only): (_, _, Option<(_, &[&str])>) = match kind {
+        Pick::Tweaks => (
+            Choose::Files,
+            t!("dialog_tweaks"),
+            Some((t!("filter_tweaks"), &["deb", "dylib"])),
+        ),
+        Pick::Bundles => (Choose::Folders, t!("dialog_bundles"), None),
+        Pick::Icon => (
+            Choose::File,
+            t!("dialog_icon"),
+            Some((t!("filter_images"), &["png", "jpg", "jpeg"])),
+        ),
+        Pick::Entitlements => (
+            Choose::File,
+            t!("dialog_entitlements"),
+            Some((t!("filter_entitlements"), &["plist", "xml", "entitlements"])),
+        ),
+    };
+    let shown = only.as_ref().map(|(name, kinds)| (name.as_ref(), *kinds));
+    if let Some(picked) = picker::without_desktop(what, &title, shown, None).await {
+        return picked;
+    }
+    let mut dialog = rfd::FileDialog::new().set_title(title);
+    if let Some((name, kinds)) = only {
+        dialog = dialog.add_filter(name, kinds);
+    }
+    match what {
+        Choose::Files => dialog.pick_files().unwrap_or_default(),
+        Choose::Folders => dialog.pick_folders().unwrap_or_default(),
+        Choose::File | Choose::SaveAs => dialog.pick_file().into_iter().collect(),
     }
 }
 

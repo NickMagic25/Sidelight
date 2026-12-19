@@ -66,6 +66,8 @@ thiserror = "2.0"
 # Libraries carried in 3rdparty/ with changes (the patches/ folder holds them as patch files).
 [patch.crates-io]
 apple-codesign = { path = "3rdparty/apple-codesign-0.29.0" }
+auto-launcher = { path = "3rdparty/auto-launcher-0.6.1" }
 cosmic-text = { path = "3rdparty/cosmic-text-0.15.0" }
 iced_graphics = { path = "3rdparty/iced_graphics-0.14.0" }
+iced_tiny_skia = { path = "3rdparty/iced_tiny_skia-0.14.0" }
 iced_widget = { path = "3rdparty/iced_widget-0.14.2" }

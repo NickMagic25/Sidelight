@@ -36,15 +36,18 @@ pem = "3.0" # keeping your own certificate and key as files
 [target.'cfg(unix)'.dependencies]
 libc = "0.2" # the free space on the temp folder's disk
 
-# Apple's device service: whether it's installed, Apple's signature on its download, and running its installer.
-# And phones on the same Wi-Fi: found by asking the network on each of this computer's addresses (if-addrs), reached
-# straight at their address by a connection that notices when one has gone (socket2, tokio's net), and watched by
-# pinging them and through Windows' record of their hardware address, asked for while quiet (windows-sys' IpHelper,
-# with Ndis and WinSock for the record's rows).
-[target.'cfg(windows)'.dependencies]
+# Phones on the same Wi-Fi, on Windows and Linux, whose device services don't list them: found by asking the network
+# on each of this computer's addresses (if-addrs), reached straight at their address by a connection that notices when
+# one has gone (socket2, tokio's net), and on Windows watched by pinging them and through the computer's record of
+# their hardware address (windows-sys' IpHelper, with Ndis and WinSock for the record's rows), and on Linux the same
+# way with a ping socket and the kernel's record read over netlink (socket2, libc).
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 socket2 = { version = "0.6", features = ["all"] }
 if-addrs = "0.15"
 tokio = { workspace = true, features = ["net"] }
+
+# Apple's device service: whether it's installed, Apple's signature on its download, and running its installer.
+[target.'cfg(windows)'.dependencies]
 windows-registry = "0.5"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
@@ -68,8 +71,8 @@ tokio = { workspace = true, features = ["macros", "rt", "test-util", "io-util", 
 tar = "0.4" # fake tweaks in the tests
 sidelight_core = { path = "../sidelight_core", features = ["tweaks", "test-helpers"] }
 
-# Windows: a stand-in phone on Wi-Fi in the tests, with certificates and TLS of its own as a real one has.
-[target.'cfg(windows)'.dev-dependencies]
+# A stand-in phone on Wi-Fi in the tests, with certificates and TLS of its own as a real one has.
+[target.'cfg(any(windows, target_os = "linux"))'.dev-dependencies]
 rcgen = "0.12"
 rustls.workspace = true
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

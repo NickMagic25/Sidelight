@@ -125,16 +125,11 @@ impl Tweak {
         Ok(())
     }
 
-    /// Goes through `folder` and its subfolders in the order they list, installing each library, framework,
-    /// bundle and extension found (whose own insides are left alone). Links are skipped.
+    /// Installs every library, framework, bundle and extension under `folder` in name order, as Linux lists folders
+    /// in no set order. What's installed whole isn't looked inside; links are skipped.
     async fn install_everything_in(&self, folder: &Path) -> Result<(), Error> {
-        let mut open = vec![tokio::fs::read_dir(folder).await?];
-        while let Some(listing) = open.last_mut() {
-            let Some(entry) = listing.next_entry().await? else {
-                open.pop();
-                continue;
-            };
-            let path = entry.path();
+        let mut to_visit = listed_last_first(folder).await?;
+        while let Some(path) = to_visit.pop() {
             if tokio::fs::symlink_metadata(&path).await?.is_symlink() {
                 continue;
             }
@@ -151,7 +146,8 @@ impl Tweak {
                     Some(kind @ (Kind::Framework | Kind::Bundle | Kind::Extension)) => {
                         self.install(kind, &path).await?
                     }
-                    _ => open.push(tokio::fs::read_dir(&path).await?),
+                    // Next come its own paths.
+                    _ => to_visit.extend(listed_last_first(&path).await?),
                 }
             }
         }
@@ -218,6 +214,17 @@ impl Tweak {
     }
 }
 
+/// `folder`'s paths in reverse name order, to be taken from the end.
+async fn listed_last_first(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    let mut inside = tokio::fs::read_dir(folder).await?;
+    while let Some(found) = inside.next_entry().await? {
+        paths.push(found.path());
+    }
+    paths.sort_unstable_by(|a, b| b.file_name().cmp(&a.file_name()));
+    Ok(paths)
+}
+
 fn file_name(path: &Path) -> Result<&str, Error> {
     path.file_name()
         .and_then(|n| n.to_str())
@@ -245,5 +252,23 @@ async fn unpack(archive: PathBuf, into: PathBuf) -> Result<(), String> {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(e)) => Err(e.to_string()),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_folder_is_listed_last_name_first() {
+        let folder = std::env::temp_dir().join(format!("sidelight-tweak-{}", uuid::Uuid::new_v4()));
+        for name in ["b.dylib", "a.framework", "c", "B.bundle"] {
+            std::fs::create_dir_all(folder.join(name)).unwrap();
+        }
+        let listed = listed_last_first(&folder).await.unwrap();
+        let names: Vec<_> = listed.iter().map(|path| file_name(path).unwrap()).collect();
+        std::fs::remove_dir_all(&folder).unwrap();
+        // Taken from the end: B.bundle first (bytes: capitals sort first).
+        assert_eq!(names, ["c", "b.dylib", "a.framework", "B.bundle"]);
     }
 }

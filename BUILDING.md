@@ -14,9 +14,13 @@ The release workflow (`.github/workflows/release.yml`) is the reference for ever
 - **CMake** and a C/C++ compiler.
 - **macOS:** Xcode or its Command Line Tools (`codesign`, `lipo`, `strip`).
 - **Windows:** NSIS (`makensis`) for the installer, plus `make` and a POSIX shell (Git for Windows' bash is enough).
-- **Linux:** `usbmuxd` at run time, and to build (Ubuntu or Debian):
+- **Linux:** `usbmuxd` at run time (and on an X11 desktop `libxkbcommon-x11`, which most already have). Files are
+  chosen in the desktop's own picker, through `xdg-desktop-portal` or `zenity`, or in GTK's where it has neither
+  (`apps/sidelight/src/picker.rs`; the AppImage carries the GTK 3 settings descriptions that picker needs, for systems
+  without GTK 3, compiled by `glib-compile-schemas` from `libglib2.0-dev`). To build
+  (Ubuntu or Debian):
   `sudo apt-get install libclang-dev pkg-config libgtk-3-dev libpng-dev libjpeg-dev libgl1-mesa-dev libglu1-mesa-dev
-  libxkbcommon-dev libexpat1-dev libtiff-dev libglib2.0-dev libsecret-1-dev libxdo-dev libappindicator3-dev`
+  libxkbcommon-dev libexpat1-dev libtiff-dev libglib2.0-dev libsecret-1-dev`
 
 ## macOS
 ```sh
@@ -59,11 +63,16 @@ The release workflow publishes each portable as a zip holding `Sidelight.exe`, `
 ```sh
 make linux PROFILE=release APPIMAGE=1
 ```
-Refresh from anywhere is not packaged for Linux.
+This builds Sidelight, sidelight-cli and the helper, then `dist/Sidelight-<suffix>.appimage` with the helper inside,
+made by fixed releases of linuxdeploy and the AppImage runtime (the Makefile's `LINUXDEPLOY` and `RUNTIME`), each
+checked against its SHA-256 first.
+For refresh from anywhere, the plain `dist/Sidelight-<suffix>` needs the helper, `dist/sidelight-tailnet`, in the same
+folder. To install with no AppImage, `make install` puts in the programs, the helper, the desktop file, the icons and
+the metainfo.
 
 ## Building the helper separately
 ```sh
-tools/sidelight-tailnet/build.sh mac       # or mac-universal, windows, windows-x86, windows-arm64, all
+tools/sidelight-tailnet/build.sh mac       # its targets: mac, mac-universal, linux, linux-arm64, windows, windows-x86, windows-arm64, all
 ```
 The output goes to `tools/sidelight-tailnet/build/`. The build leaves out the parts of Tailscale that Sidelight never
 uses: log upload, network flow logs, device posture, the port list, self-update, SSH, Taildrop, the web client, Drive,

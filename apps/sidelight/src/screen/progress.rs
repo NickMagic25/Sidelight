@@ -136,7 +136,7 @@ impl ProgressScreen {
             }
             Message::Back => Task::none(),
             Message::Guide => {
-                let _ = open::that(super::sidestore::GUIDE);
+                let _ = super::general::open_page(super::sidestore::GUIDE);
                 Task::none()
             }
         }

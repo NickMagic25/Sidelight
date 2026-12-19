@@ -51,7 +51,7 @@ pub struct AccountStore {
     /// "certificate:<fingerprint>" (written only when there are some).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     sign_with: BTreeMap<String, String>,
-    /// Where the main window was left on Windows (written once it has closed).
+    /// Where the main window was left (Windows, Linux).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     window: Option<WindowPlace>,
     /// Where it was read from and is saved to; none for one that is never saved.
@@ -59,7 +59,7 @@ pub struct AccountStore {
     path: Option<PathBuf>,
 }
 
-/// The main window's place on Windows: its edges when not maximised, as Windows counts them, and whether it was.
+/// The main window's place: its edges when not maximised, and whether it was. On Linux in points, inside the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowPlace {
     pub left: i32,
@@ -68,6 +68,9 @@ pub struct WindowPlace {
     pub bottom: i32,
     #[serde(default, skip_serializing_if = "is_off")]
     pub maximised: bool,
+    /// X11 only: the same edges in exact pixels (Wayland's desktop picks the place).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixels: Option<[i32; 4]>,
 }
 
 fn switched_on() -> bool {
@@ -476,6 +479,7 @@ mod tests {
             right: -900,
             bottom: 640,
             maximised: true,
+            pixels: Some([-3200, 80, -1800, 1280]),
         };
         store.set_window_place_sync(place).unwrap();
         let read = AccountStore::load_sync(&Some(file.clone())).unwrap();

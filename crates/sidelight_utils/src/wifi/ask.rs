@@ -2,6 +2,9 @@
 //! group from an ordinary port, which every phone answers straight back to that port (RFC 6762's "legacy unicast",
 //! about 0.1 s on an iPhone and an iPad). Windows' firewall lets those answers in on any network, with no rule, as
 //! replies to Sidelight's own question; listening on mDNS's own port, as Bonjour does, needs a rule.
+//!
+//! Linux's firewalls (ufw, firewalld) drop direct answers to a question sent to the group, so there it goes from mDNS's
+//! own port, shared with Avahi, and the phones answer to the group, which those firewalls let in.
 
 use std::collections::HashMap;
 use std::io;
@@ -117,10 +120,32 @@ pub(crate) fn own_addresses() -> Vec<Ipv4Addr> {
 }
 
 /// A socket on an ordinary port at `own`, sending to the mDNS group on that network.
+/// On Linux, mDNS's own port, where it can be shared.
 async fn asker(own: Ipv4Addr) -> io::Result<UdpSocket> {
+    #[cfg(target_os = "linux")]
+    match shared_port(own) {
+        Ok(socket) => return Ok(socket),
+        Err(e) => log::debug!("Wi-Fi phones asked for from an ordinary port on one network: {e}"),
+    }
     let socket = UdpSocket::bind((own, 0)).await?;
     socket2::SockRef::from(&socket).set_multicast_if_v4(&own)?;
     Ok(socket)
+}
+
+/// mDNS's own port, shared, hearing the group on `own`'s network only, and not its own questions.
+#[cfg(target_os = "linux")]
+fn shared_port(own: Ipv4Addr) -> io::Result<UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_reuse_address(true)?;
+    socket.set_reuse_port(true)?;
+    socket.bind(&std::net::SocketAddrV4::new(GROUP.0, GROUP.1).into())?;
+    socket.join_multicast_v4(&GROUP.0, &own)?;
+    socket.set_multicast_all_v4(false)?;
+    socket.set_multicast_if_v4(&own)?;
+    socket.set_multicast_loop_v4(false)?;
+    socket.set_nonblocking(true)?;
+    UdpSocket::from_std(socket.into())
 }
 
 /// Each answer that comes to `socket`, with where it came from.
@@ -193,10 +218,11 @@ fn wire_name<'a>(labels: impl IntoIterator<Item = &'a str>) -> Option<Vec<u8>> {
 
 /// The phones' offers in `reply`, an answer to question `id` that came from `from`. The address is the one the phone
 /// gives for itself, else `from` (a Bonjour Sleep Proxy answers for a phone asleep, from its own address).
+/// A group answer, numbered 0, counts too.
 fn offers_in(reply: &[u8], id: u16, from: IpAddr) -> Vec<Offer> {
     let answer = reply
         .get(0..4)
-        .is_some_and(|h| h[0..2] == id.to_be_bytes() && h[2] & 0x80 != 0);
+        .is_some_and(|h| (h[0..2] == id.to_be_bytes() || h[0..2] == [0, 0]) && h[2] & 0x80 != 0);
     let Some(records) = answer.then(|| records(reply)).flatten() else {
         return Vec::new();
     };
@@ -365,6 +391,44 @@ mod tests {
         assert_eq!(offers.len(), 1);
         assert_eq!((offers[0].mac.as_str(), offers[0].address), (MAC, from));
         assert_eq!(offers[0].answer, Answer::of(&asked, INSTANCE));
+    }
+
+    /// A group answer: numbered 0, with no question in it.
+    fn group_answer(asked: &str, address: [u8; 4]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for part in [0u16, 0x8400, 0, 1, 0, 1] {
+            out.extend(part.to_be_bytes());
+        }
+        out.extend(record(&name(asked), PTR, &name(INSTANCE)));
+        out.extend(record(&name("phone.local"), A, &address));
+        out
+    }
+
+    #[test]
+    fn an_answer_to_the_group_is_read_as_well() {
+        let asked = offered_to("BUID");
+        let from = IpAddr::from([192, 168, 1, 20]);
+        let offers = offers_in(&group_answer(&asked, [192, 168, 1, 20]), 0x125d, from);
+        assert_eq!(offers.len(), 1);
+        assert_eq!((offers[0].mac.as_str(), offers[0].address), (MAC, from));
+        assert_eq!(offers[0].answer, Answer::of(&asked, INSTANCE));
+    }
+
+    /// Linux: mDNS's port is shared with Avahi holding it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn mdns_port_is_shared_with_bonjour_on_linux() {
+        let Some(own) = own_addresses().first().copied() else {
+            return; // no network
+        };
+        let avahi =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
+        avahi.set_reuse_address(true).unwrap();
+        avahi
+            .bind(&std::net::SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 5353).into())
+            .expect("held as Avahi holds it");
+        let socket = shared_port(own).expect("shared with it");
+        assert_eq!(socket.local_addr().unwrap().port(), 5353);
     }
 
     #[test]

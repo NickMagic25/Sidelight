@@ -327,10 +327,12 @@ impl Refresher {
         let hold =
             crate::awake::should_hold(remote_on, due, remote_on && due && crate::awake::on_mains());
         let mut awake = self.awake.lock().unwrap_or_else(|e| e.into_inner());
-        if hold && awake.is_none() {
-            *awake = crate::awake::KeepAwake::hold("Sidelight is renewing apps");
-        } else if !hold {
+        if !hold {
             awake.take();
+        } else if let Some(held) = awake.as_mut() {
+            held.renew();
+        } else {
+            *awake = crate::awake::KeepAwake::hold("Sidelight is renewing apps");
         }
     }
 

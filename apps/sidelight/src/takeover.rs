@@ -48,7 +48,7 @@ fn impactor_running(old: &Path) -> bool {
     } else {
         OLD_NAME.to_string()
     };
-    single_instance::SingleInstance::new(&key).is_ok_and(|lock| !lock.is_single())
+    crate::relaunch::only_copy(&key).is_ok_and(|lock| lock.is_none())
 }
 
 /// Removes Impactor's start-at-login entry; true if there was one.
@@ -77,6 +77,7 @@ fn old_entry_file() -> Option<std::path::PathBuf> {
     Some(if cfg!(target_os = "macos") {
         home.join(format!("Library/LaunchAgents/{OLD_NAME}.plist"))
     } else {
+        // Impactor's auto-launcher wrote it here, whatever XDG_CONFIG_HOME said.
         home.join(format!(".config/autostart/{OLD_NAME}.desktop"))
     })
 }

@@ -2,11 +2,7 @@
 
 /// Puts the app's words in `chosen`'s language, or the computer's when none is chosen (English if it can't be read).
 pub fn use_words(chosen: Option<&str>) {
-    let code = chosen.map(str::to_string).or_else(|| {
-        current_locale::current_locale()
-            .map_err(|e| log::info!("Language not found, English it is: {e}"))
-            .ok()
-    });
+    let code = chosen.map(str::to_string).or_else(computer_language);
     let file = file_for(code.as_deref().unwrap_or("en"));
     log::info!(
         "Language: {}, words from {file}",
@@ -25,6 +21,39 @@ pub fn right_to_left() -> bool {
 /// Whether `lang`'s words (a `locales/` file's name) read from the right.
 pub fn reads_from_right(lang: &str) -> bool {
     lang.starts_with("ar")
+}
+
+/// The computer's language.
+#[cfg(not(target_os = "linux"))]
+fn computer_language() -> Option<String> {
+    current_locale::current_locale()
+        .map_err(|e| log::info!("Language not found, English it is: {e}"))
+        .ok()
+}
+
+/// The computer's language, read as Linux apps read it: `LANGUAGE`'s list in order of choice ("de:en"), then the one
+/// locale `LC_ALL`, `LC_MESSAGES` or `LANG` sets ("de_DE.UTF-8", "de"); the first the app has words for.
+#[cfg(target_os = "linux")]
+fn computer_language() -> Option<String> {
+    let var = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let locale = var("LC_ALL")
+        .or_else(|| var("LC_MESSAGES"))
+        .or_else(|| var("LANG"));
+    let languages = var("LANGUAGE").unwrap_or_default();
+    let found = first_with_words(languages.split(':').map(str::to_string).chain(locale));
+    if found.is_none() {
+        log::info!("Language not found, English it is");
+    }
+    found
+}
+
+/// The first code the app has words for: English counts; `C`, and languages with no `locales/` file, don't.
+#[cfg(any(target_os = "linux", test))]
+fn first_with_words(codes: impl IntoIterator<Item = String>) -> Option<String> {
+    codes.into_iter().find(|code| {
+        file_for(code) != "en"
+            || code.to_ascii_lowercase().split(['_', '-', '.', '@']).next() == Some("en")
+    })
 }
 
 /// The `locales/` file for a language code from the computer or Settings (`zh-Hant-TW`, `uk_UA`, `zh_cn`); English if none.
@@ -58,7 +87,22 @@ pub fn file_for(code: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::file_for;
+    use super::{file_for, first_with_words};
+
+    /// Of the languages a Linux computer lists, the first with words is used; English counts, `C` and languages
+    /// without words don't.
+    #[test]
+    fn the_first_language_with_words_is_used() {
+        let first = |codes: &[&str]| {
+            first_with_words(codes.iter().map(|code| code.to_string())).map(|code| file_for(&code))
+        };
+        assert_eq!(first(&["pt_BR", "de", "fr_FR.UTF-8"]), Some("de".into()));
+        assert_eq!(first(&["en_GB", "de"]), Some("en".into()));
+        assert_eq!(first(&["", "C.UTF-8", "uk_UA.UTF-8"]), Some("ua".into()));
+        assert_eq!(first(&["de_DE.UTF-8@euro"]), Some("de".into()));
+        assert_eq!(first(&["pt_BR", "C"]), None);
+        assert_eq!(first(&[""]), None);
+    }
 
     /// Every way a computer names a language reaches that language's file.
     #[test]

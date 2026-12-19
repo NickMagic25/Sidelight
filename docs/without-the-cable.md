@@ -45,28 +45,35 @@ the phone's lockdown service using the computer's pairing record, reads `EnableW
 to be sure. A phone that never had the setting answers with no value, which counts as off. The answer goes to Settings'
 row by the phone's UDID, so the row stays right when the phone is listed twice (cable and Wi-Fi). A phone listed only
 over Wi-Fi is ready by definition: the device service lists it there only when the setting is on and it trusts the
-computer.
+computer (on Linux, Sidelight lists it when it offers Wi-Fi sync and a pairing is kept: below).
 
 Nothing is changed on a phone that already has the setting on, and nothing is ever switched off.
 
-### Finding phones on Wi-Fi on Windows
+### Finding phones on Wi-Fi on Windows and Linux
 On the Mac, Apple's device service finds a phone on Wi-Fi and Sidelight lists what it lists. On Windows that never
 worked: the service finds phones on Wi-Fi only through Bonjour, which Set up doesn't install (it comes with iTunes);
 Windows' firewall lets Bonjour hear the network only on Public networks, while most homes are Private; and once a phone
 has left the Wi-Fi the service never takes it back, even with Bonjour working (it keeps a dead entry for the phone and
-ignores Bonjour's news of it). So on Windows Sidelight finds the phones itself, with no Bonjour and no firewall change,
-on Private and Public networks alike (`crates/sidelight_utils/src/wifi/`):
+ignores Bonjour's news of it). Linux's device service (usbmuxd) lists no phones over Wi-Fi at all, and runs only while
+one is on the cable. So on Windows and Linux Sidelight finds the phones itself, the same way, with no Bonjour and no
+firewall change: on Windows on Private and Public networks alike, on Linux with ufw or firewalld on
+(`crates/sidelight_utils/src/wifi/`):
 
-- **Which phones** (`follow.rs`, `Paired`): every phone with a pairing in Apple's lockdown folder
-  (`C:\ProgramData\Apple\Lockdown\<UDID>.plist`), read again only when its file changes (Apple's service's copy if the
-  file can't be read). Each pairing holds the phone's Wi-Fi address and this computer's ID. A listed phone whose pairing
-  changes (tapping Trust again makes new keys) or goes is let go, then reached again with the new one.
+- **Which phones** (`follow.rs`, `Paired`): every phone with a pairing in the device service's lockdown folder
+  (`C:\ProgramData\Apple\Lockdown\<UDID>.plist`; on Linux `/var/lib/lockdown/<UDID>.plist`, which usbmuxd keeps readable
+  by every user), read again only when its file changes (the service's copy if the file can't be read). Each pairing
+  holds the phone's Wi-Fi address and this computer's ID. A listed phone whose pairing changes (tapping Trust again
+  makes new keys) or goes is let go, then reached again with the new one.
 - **Asking the network** (`ask.rs`): while a paired phone isn't listed, every second Sidelight sends one mDNS
-  question, from an ordinary port, on each of this computer's networks, for the name the phones paired with this
+  question, from an ordinary port (on Linux mDNS's own, below), on each of this computer's networks, for the name the phones paired with this
   computer offer Wi-Fi sync under (`<tag>._sub._apple-mobdev2._tcp.local`, the tag being Adler-32, started from 0, of
   the computer's ID: the name Apple's service asks for). Each phone there answers straight back to that port within
   about 0.1 s. Windows' firewall lets such answers in on any network, as replies to Sidelight's own question; Bonjour
-  needs a rule because it listens on mDNS's own port. An answer gives the phone's Wi-Fi address (before the `@` in its
+  needs a rule because it listens on mDNS's own port. Linux's firewalls (ufw, firewalld) don't take an answer to a
+  question sent to the group as a reply, and drop it, so there Sidelight asks from mDNS's own port, 5353, shared with
+  the system's Bonjour program (Avahi) when one runs; the phones then answer to the whole group, which those firewalls
+  let in for Bonjour. An ordinary port is the fallback if 5353 can't be shared. An answer gives the phone's Wi-Fi
+  address (before the `@` in its
   name) and its own address (its A record; else where the answer came from), matched to a pairing by that Wi-Fi
   address. A phone with Private Wi-Fi Address on answers with a made-up one no pairing holds (one set to Rotating did,
   1.0.2): such an answer is tried with the pairings not yet found, one at a time, each it turns down left longer
@@ -81,19 +88,19 @@ on Private and Public networks alike (`crates/sidelight_utils/src/wifi/`):
   service answers it too, and an install once failed while none was). This takes about half a second. It is listed as
   Apple's service lists a phone on Wi-Fi, so everything else (installs, Auto Refresh, Install Pairing, setting up
   refresh from anywhere) works on it as on any other, through the same pairing.
-- **Leaving** (`beat_and_watch`, `arp.rs`): once a phone on one of this computer's own networks has been reached, it is
-  watched every half second. Awake, it answers a ping (`IcmpSendEcho`, which disturbs nothing). Asleep, it takes no
-  connection and answers no ping, but its Wi-Fi still answers for its hardware address, if slowly (an idle iPad went up
-  to 12 seconds between answers), until the moment it leaves. Sidelight also reads Windows' own record of the phone
-  (`GetIpNetTable2`, which disturbs nothing), which counts an answer to any program's ask and any traffic getting
-  through to it. Only once the phone has been unheard for a second is its address asked for (ARP, Windows' `SendARP`,
-  every half second while it stays quiet, each ask on its own): each ask makes Windows find the address afresh, which
-  holds up traffic already going to the phone and cancels another program's ask, so during an install, whose traffic
-  keeps the record fresh, nothing asks. Each question its heartbeat hears counts too. It is taken off the list once
-  nothing from it (a ping, its heartbeat, or the hardware address that first answered) has been heard for 3 seconds
-  while it's awake, or 30 seconds while it's asleep: from when its heartbeat says it's going to sleep (as a phone does
-  when it falls asleep) until its heartbeat is answered again, and whenever only its Wi-Fi or its heartbeat is
-  answering. Its heartbeat is kept answered all the while and started again whenever it ends: a minute later if the
+- **Leaving, on Windows** (`beat_and_watch`, `arp.rs`): once a phone on one of this computer's own networks has been
+  reached, it is watched every half second. Awake, it answers a ping (`IcmpSendEcho`, which disturbs nothing). Asleep,
+  it takes no connection and answers no ping, but its Wi-Fi still answers for its hardware address, if slowly (an idle
+  iPad went up to 12 seconds between answers), until the moment it leaves. Sidelight also reads Windows' own record of
+  the phone (`GetIpNetTable2`, which disturbs nothing), which counts an answer to any program's ask and any traffic
+  getting through to it. Only once the phone has been unheard for a second is its address asked for (ARP, Windows'
+  `SendARP`, every half second while it stays quiet, each ask on its own): each ask makes Windows find the address
+  afresh, which holds up traffic already going to the phone and cancels another program's ask, so during an install,
+  whose traffic keeps the record fresh, nothing asks. Each question its heartbeat hears counts too. It is taken off the
+  list once nothing from it (a ping, its heartbeat, or the hardware address that first answered) has been heard for 3
+  seconds while it's awake, or 30 seconds while it's asleep: from when its heartbeat says it's going to sleep (as a
+  phone does when it falls asleep) until its heartbeat is answered again, and whenever only its Wi-Fi or its heartbeat
+  is answering. Its heartbeat is kept answered all the while and started again whenever it ends: a minute later if the
   phone said it was going to sleep, or at once when the phone answers pings again after none for 3 seconds (it woke), or
   still answers them 12 seconds after saying it's going to sleep (it was picked up as it dozed off; falling asleep, an
   iPhone answered pings up to 9.5 seconds after saying so, an iPad up to 4; only once a wake, for a saying since it
@@ -101,10 +108,27 @@ on Private and Public networks alike (`crates/sidelight_utils/src/wifi/`):
   sleeping), so a heartbeat is there to say so when it next falls asleep, and one picked up counts as awake again once
   that heartbeat is answered. The heartbeat never decides that the phone has gone. The watch starts only once the phone
   is reached, so a phone just back on the Wi-Fi isn't given up while it settles.
+- **Leaving, on Linux** (the same watch, `arp.rs`, with Linux's own look-ups, none needing an administrator): pings
+  from a ping socket (`SOCK_DGRAM`, `IPPROTO_ICMP`, which Linux lets any user open whose group is in
+  `net.ipv4.ping_group_range`: every group, by systemd's default); the kernel's own record of the phone (its neighbour
+  table, read over netlink, `RTM_GETNEIGH`, which disturbs nothing); and, for the ask, an empty message to the phone's
+  discard port (UDP 9), which makes the kernel ask for its hardware address itself once its record has gone stale
+  (5 seconds later, then each second three times). The kernel asks only once its record stops vouching for the phone:
+  it counts an answer as good for a random 15 to 45 seconds (drawn again every few minutes) and asks nothing
+  meanwhile. So a phone that's asleep isn't taken off while the record vouches for it (Linux's REACHABLE, DELAY and
+  PROBE), nor for 3 seconds after (`VOUCHED_GRACE`: between spells the record shows stale until the next message to
+  the phone, and fails after its last unanswered ask); awake, it's still gone 3 seconds after its last ping answered.
+  On a real network, a sleeping iPhone's record was confirmed every 16 to 26 seconds and it answered pings at most 13
+  seconds apart; blocked, it was taken off 30 seconds after it was last heard, as the kernel's own record failed. Where
+  this user may not ping, the phone is watched by its heartbeat instead (below), which notices one awake leave sooner;
+  the log says so once.
 - **Leaving, where ARP can't ask** (`beat_until_gone`): a phone reached through a router (on a network passing Bonjour
-  between subnets) is watched by its heartbeat instead. The phone asks every 10 seconds; in between, the heartbeat's
+  between subnets), and on Linux where this user may not ping, is watched by its heartbeat instead. The phone asks
+  every 10 seconds; in between, the heartbeat's
   connection sends a keep-alive probe after each second of quiet, and gives up when that and the next, half a second
-  later, go unanswered a second in all. Then Sidelight knocks once (a bare connection to the phone's lockdown, 0.75
+  later, go unanswered a second in all (Linux counts the gap in whole seconds: a second there, and a connection is
+  given up once nothing has come back for as long as its probes take, data not taken included, as Windows does with
+  data by itself). Then Sidelight knocks once (a bare connection to the phone's lockdown, 0.75
   seconds at most): a phone that doesn't answer has gone and is taken off the list; one that does gets a new heartbeat
   at once (a phone can end its heartbeat itself). Windows reports both the same way (a reset connection, 10054), which
   is why the knock is needed. A phone that leaves two heartbeats in a row unanswered has gone too. A phone that says
@@ -117,9 +141,9 @@ on Private and Public networks alike (`crates/sidelight_utils/src/wifi/`):
 - **sidelight-cli** (`on_wifi_now`): asks up to three times for the paired phones that haven't answered. A phone named
   by its UDID or number (`on_wifi_named`), paired with this computer, is asked for every second after that until it
   answers, for up to 10 minutes, since a dozing phone answers nothing. While the Sidelight app runs (its single-instance
-  lock, a mutex named `Sidelight`, is held) it leaves each phone's heartbeat to the app (`Device::on_wifi_beside_app`):
-  a phone keeps one heartbeat from a computer, and a second ends the first, so an install from the tool beside the app
-  failed when both answered it.
+  lock is held: a mutex named `Sidelight` on Windows, an abstract socket `Sidelight-<user id>` on Linux) it leaves
+  each phone's heartbeat to the app (`Device::on_wifi_beside_app`): a phone keeps one heartbeat from a computer, and a
+  second ends the first, so an install from the tool beside the app failed when both answered it.
 - **Kept awake** (`awake.rs`, `Device::kept_awake`): locked and left alone, a phone on Wi-Fi dozes between short wakes
   (an iPhone 8 to 54 seconds at a time, an iPad up to 9 minutes) and closes every connection as it falls asleep, an
   install's too. So while Sidelight works on it (an install, update or profile install, or a pairing file sent to an
@@ -140,8 +164,8 @@ times in 30 s (by up to 0.19 s, 2 lost) with an ask every half second, so asks a
 left is the phone's own: on rejoining it answers only once its Wi-Fi is up and its names checked, and leaving can only
 be told by its silence.
 
-Apple's service's own Wi-Fi entries are left out on Windows (`left_out`), so a phone isn't listed twice over Wi-Fi.
-The cable still goes through Apple's service, and so does the first Trust.
+The device service's own Wi-Fi entries are left out on Windows and Linux (`left_out`), so a phone isn't listed twice
+over Wi-Fi. The cable still goes through the device service, and so does the first Trust.
 
 ### Previewing the row
 In a build made with `SIDELIGHT_TEST_SWITCHES` set at compile time, `SIDELIGHT_PREVIEW_WIFI` = `checking`, `waiting` or
@@ -164,8 +188,14 @@ says "Ready without the cable". Release builds ignore it.
 - Windows: another program asking for a listed phone's hardware address cancels Sidelight's asks; its answers count
   through Windows' record, so the phone stays listed, but one that asks without ever getting an answer through (a
   network scanner asking every few hundredths of a second) could make a phone seem to leave.
-- On Linux, usbmuxd lists phones over Wi-Fi only with a Wi-Fi helper such as netmuxd; the row can say "Ready without
-  the cable" while the device menu never shows the phone over Wi-Fi.
+- Linux: a phone asleep that leaves without waking is taken off the list 30 seconds after it was last heard, or, if
+  later, 3 seconds after the kernel stops vouching for it: up to about 57 seconds after its last answer (45 reachable,
+  half a second stale, 5 before the kernel asks, 3 asking, 3 more). Where `net.ipv4.ping_group_range` leaves this user
+  out (WSL, some systems without systemd), the heartbeat watches it instead, so a dozing phone can be taken off and
+  listed again seconds later, as below.
+- Linux: an access point answering ARP for its devices (proxy ARP) keeps a phone that left listed, as on Windows.
+- Linux: the phones' pairings are read from `/var/lib/lockdown`, which usbmuxd keeps readable by every user; on a system
+  that has made it private, no phone is found over Wi-Fi.
 - The setting is switched on each time the phone trusts the computer on the cable, so turning it off in Finder or
   iTunes lasts only until the phone is next plugged in here.
 - The row's state applies only to the connection it was read on, and is cleared when the cable is unplugged or
@@ -191,27 +221,27 @@ says "Ready without the cable". Release builds ignore it.
   (`the_phones_listed_have_their_answers_quoted`, proven to fail without the quoting), written into the question as PTR
   records lasting 4500 s (`known_answers_are_quoted_in_the_question`); beside the app, a phone is listed with no
   heartbeat of its own, and the app's lock is seen while held (`a_held_lock_is_seen`). Apple's service's Wi-Fi entries
-  are left out on Windows only (`on_windows_the_services_wifi_entries_are_left_out`). The leaving tests were proven to
-  fail with the leaving check taken out. Asking ARP (`wifi::arp`): only an address on one of this computer's own subnets
-  is asked (not loopback, IPv6 or an address on no network); this computer's own address answers and loopback doesn't;
-  Windows' record holds what an ask for the gateway found, and nothing for an address no device has; this computer
-  answers a ping; a phone answering pings is kept and never asked for; one that stops is gone 3 seconds after its last
-  answer; one only its Wi-Fi answers for (asleep) is kept through 12-second gaps and gone 30 seconds after; one heard
-  only by its heartbeat is kept, and gone 30 seconds after; one going to sleep is kept while its Wi-Fi is slow to
-  answer, and its heartbeat is told once it answers pings again, or once it still answers them 12 seconds after saying
-  it's going to sleep (once a wake, for a saying since it woke); one said to be asleep is given 30 seconds even when it
-  was answering pings, and one said to be asleep just before its 3 seconds are up is kept; another device answering at
-  its address, or in Windows' record, doesn't keep it; and a phone Windows has just heard from isn't asked for. Where
-  ARP is asked, a phone taking no connection for a while isn't given up and its heartbeat is answered again once it
-  takes one; a phone saying it's going to sleep dozes until its heartbeat is answered again, which happens at once when
-  it wakes, and each question its heartbeat hears is passed on; and the watch starts only once the phone is reached.
-  Twenty-one faults were each put in on purpose, one at a time, and every one failed a test (the "going to sleep"
-  message ignored, acted on only at the next look, or never passed on; the ping rule left out; the wake never passed on,
-  passed on at every ping, or not listened for; pings, the heartbeat's questions or Windows' record not counting, or its
-  questions not passed on; asks made while answered; any device's answer counting; the dozing never ended by an answer;
-  the watch started at once; a phone still answering 12 seconds after saying it's going to sleep never told so, told
-  while awake, told at once, told at every saying or for a saying before its latest wake, or never told again after a
-  wake).
+  are left out on Windows and Linux only (`on_windows_and_linux_the_services_wifi_entries_are_left_out`). The leaving
+  tests were proven to fail with the leaving check taken out. Asking ARP (`wifi::arp`): only an address on one of this
+  computer's own subnets is asked (not loopback, IPv6 or an address on no network); this computer's own address answers
+  and loopback doesn't; Windows' record holds what an ask for the gateway found, and nothing for an address no device
+  has; this computer answers a ping; a phone answering pings is kept and never asked for; one that stops is gone 3
+  seconds after its last answer; one only its Wi-Fi answers for (asleep) is kept through 12-second gaps and gone 30
+  seconds after; one heard only by its heartbeat is kept, and gone 30 seconds after; one going to sleep is kept while
+  its Wi-Fi is slow to answer, and its heartbeat is told once it answers pings again, or once it still answers them 12
+  seconds after saying it's going to sleep (once a wake, for a saying since it woke); one said to be asleep is given 30
+  seconds even when it was answering pings, and one said to be asleep just before its 3 seconds are up is kept; another
+  device answering at its address, or in Windows' record, doesn't keep it; and a phone Windows has just heard from isn't
+  asked for. Where ARP is asked, a phone taking no connection for a while isn't given up and its heartbeat is answered
+  again once it takes one; a phone saying it's going to sleep dozes until its heartbeat is answered again, which happens
+  at once when it wakes, and each question its heartbeat hears is passed on; and the watch starts only once the phone is
+  reached. Twenty-one faults were each put in on purpose, one at a time, and every one failed a test (the "going to
+  sleep" message ignored, acted on only at the next look, or never passed on; the ping rule left out; the wake never
+  passed on, passed on at every ping, or not listened for; pings, the heartbeat's questions or Windows' record not
+  counting, or its questions not passed on; asks made while answered; any device's answer counting; the dozing never
+  ended by an answer; the watch started at once; a phone still answering 12 seconds after saying it's going to sleep
+  never told so, told while awake, told at once, told at every saying or for a saying before its latest wake, or never
+  told again after a wake).
 - Kept awake, unit tests (`wifi::awake`), against a stand-in assertion agent that ends an assertion at its own timeout
   or when the phone falls asleep, can end the first one or every one taken early, and can refuse or say a 4 GB answer
   follows: one assertion keeps the phone until dropped; the second keeps it when the first is ended early; one ending
@@ -224,6 +254,16 @@ says "Ready without the cable". Release builds ignore it.
   on purpose, one at a time, and every one failed a test. sidelight-cli's named wait (`wifi::follow`): a phone is named
   by its UDID or number and no other's, and one that doesn't answer is asked for once a second until it answers or the
   wait is over.
+- Linux runs the same tests, but those of Windows' own look-ups (`SendARP`, `GetIpNetTable2`), and its own: the
+  kernel's record read from a neighbour table as Linux sends it, other addresses and untimed states passed over and a
+  cut-short read not read past (`linux_neighbour_rows_are_read`), and the real record holding the gateway once the
+  kernel has been made to ask (`linux_record_holds_the_gateway_once_asked`); a phone asleep kept by a record reachable
+  for longer than 30 seconds, through its moment stale before the kernel asks, and taken off 3 seconds after it fails
+  (`a_phone_asleep_is_kept_while_the_record_vouches_for_it`, which fails with no grace; PROBE vouching is checked by
+  `linux_neighbour_rows_are_read`);
+  awake, not kept by it. The app's lock is seen there as a socket in the abstract
+  namespace (`a_held_lock_is_seen`), and the connections' probes and limit on data not taken are checked
+  (`connections_let_go_of_a_phone_that_stops_answering`).
 - The stand-in phones listen on fixed loopback addresses (127.0.0.x, port 62078), so run the Wi-Fi tests once at a
   time on a computer: two runs at once clash (Windows' error 10048) and fail tests that pass alone.
 - On the real iPhone and iPad (15 December 2026): Wi-Fi turned off and on, six rounds, timed against a separate script
@@ -237,17 +277,18 @@ says "Ready without the cable". Release builds ignore it.
 
 ## Code map
 - `crates/sidelight_utils/src/wifi.rs`: `Device::show_on_wifi`, `is_on`, and their tests; `KeptPairing`.
-- `crates/sidelight_utils/src/wifi/ask.rs` (Windows): the mDNS question, with known answers, and reading the answers
-  (`ask`, `offered_to`, `Answer`).
-- `crates/sidelight_utils/src/wifi/reach.rs` (Windows): `OnWifi` (lockdown straight at the phone's address),
-  `keep_beating` (the heartbeat, and noticing the phone leave: `beat_and_watch`, `beat_while_there`,
-  `beat_until_gone`, `knock`; `Doze`, what the heartbeat and the watch tell each other),
-  `Device::on_wifi`, `Device::on_wifi_beside_app`.
-- `crates/sidelight_utils/src/wifi/arp.rs` (Windows): `on_this_link`, `until_unheard` (pinging the phone, `echoed`;
-  Windows' record of its hardware address, `recorded`; asking its Wi-Fi for it while quiet, `hardware_address`; how
-  long it may go unheard, `allowed`).
-- `crates/sidelight_utils/src/wifi/follow.rs` (Windows): `follow_wifi_phones` (the app), `on_wifi_now`
-  (sidelight-cli), `app_running`, `Paired` (the lockdown folder).
+- `crates/sidelight_utils/src/wifi/ask.rs` (Windows and Linux): the mDNS question, with known answers, and reading the
+  answers (`ask`, `offered_to`, `Answer`).
+- `crates/sidelight_utils/src/wifi/reach.rs` (Windows and Linux):
+  `OnWifi` (lockdown straight at the phone's address), `keep_beating` (the heartbeat, and noticing the phone leave:
+  `beat_and_watch`, `beat_while_there`, `beat_until_gone`, `knock`; `Doze`, what the heartbeat and the watch tell each
+  other), `Device::on_wifi`, `Device::on_wifi_beside_app`.
+- `crates/sidelight_utils/src/wifi/arp.rs` (Windows and Linux): `on_this_link`, `until_unheard` (pinging the phone,
+  `echoed`; the system's record of its hardware address, `recorded`, a `Record`, on Linux read by `neighbours` and
+  `neighbour`; asking its Wi-Fi for it while quiet, `hardware_address` on Windows, `nudge` on Linux; how long it may go
+  unheard, `allowed`).
+- `crates/sidelight_utils/src/wifi/follow.rs` (Windows and Linux): `follow_wifi_phones` (the app), `on_wifi_now`
+  (sidelight-cli), `app_running`, `lockdown_folder`, `Paired`.
 - `crates/sidelight_utils/src/device.rs`: `Device::lockdown` (the kept pairing over Wi-Fi, else Apple's service),
   `Device::pair_record`. `device_watch.rs`: `left_out`.
 - `apps/sidelight/src/subscriptions.rs`: `wifi_phones`.

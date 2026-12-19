@@ -7,9 +7,19 @@ use rust_i18n::t;
 use sidelight_utils::Package;
 
 use crate::appearance::{self, INTER_SEMIBOLD, Look, Symbol, style, symbol, symbol_stroke};
+use crate::picker::{self, Choose};
 
 pub(crate) const GITHUB_URL: &str = "https://github.com/second-light/Sidelight";
 const DONATE_URL: &str = "https://ko-fi.com/secondlight";
+
+/// Opens `page` in the browser. On Linux its opener is started apart (`start_apart`): xdg-open, on a desktop it
+/// doesn't know (sway, i3), runs the browser itself and waits for it to close, which held the window still till then.
+pub(crate) fn open_page(page: impl AsRef<std::ffi::OsStr>) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    return sidelight_utils::start_apart(open::commands(page));
+    #[cfg(not(target_os = "linux"))]
+    open::that(page)
+}
 /// The app files Sidelight opens.
 const KINDS: [&str; 2] = ["ipa", "tipa"];
 
@@ -47,9 +57,14 @@ fn first_app(files: impl IntoIterator<Item = PathBuf>) -> Task<Message> {
 }
 
 async fn pick_file() -> Option<PathBuf> {
+    let (title, kind) = (t!("select_ipa"), t!("ipa"));
+    let only = Some((kind.as_ref(), &KINDS[..]));
+    if let Some(mut picked) = picker::without_desktop(Choose::File, &title, only, None).await {
+        return picked.pop();
+    }
     let picker = rfd::AsyncFileDialog::new()
-        .add_filter(t!("ipa"), &KINDS)
-        .set_title(t!("select_ipa"));
+        .add_filter(kind, &KINDS)
+        .set_title(title);
     picker
         .pick_file()
         .await
@@ -78,11 +93,11 @@ impl GeneralScreen {
             Message::Import => Task::perform(pick_file(), Message::Picked),
             Message::Picked(file) => first_app(file),
             Message::GitHub => {
-                let _ = open::that(GITHUB_URL);
+                let _ = open_page(GITHUB_URL);
                 Task::none()
             }
             Message::Support => {
-                let _ = open::that(DONATE_URL);
+                let _ = open_page(DONATE_URL);
                 Task::none()
             }
             Message::Opened(_) | Message::PasteLink | Message::InstallSideStore => Task::none(),

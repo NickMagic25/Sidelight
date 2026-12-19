@@ -34,7 +34,8 @@ sidelight-cli sign --package App.ipa --apple-id --register-and-install --update
 and the app keep their records in the same data folder, so either can update an app the other installed. sidelight-cli
 logs at debug level by default, which includes each update's commands file.
 
-`--udid` takes usbmuxd's number for the device, not its UDID. Leave it out to choose the device from a list.
+`--udid` takes usbmuxd's number for the device, not its UDID. Leave it out to choose the device from a list. On Linux,
+a phone Sidelight finds over Wi-Fi can also be given by its UDID ([without the cable](without-the-cable.md)).
 
 ## How it works
 

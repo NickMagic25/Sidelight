@@ -13,15 +13,16 @@ pub const APP_ID: &str = "io.github.second-light.Sidelight";
 /// The data folder's name, in `data_base()` (Impactor's was `PlumeImpactor`: takeover.rs).
 pub const DATA_FOLDER: &str = "Sidelight";
 
-/// Where the data folder lives: `%APPDATA%` on Windows, else `$XDG_CONFIG_HOME` or `~/.config`.
+/// Where the data folder lives: `%APPDATA%` on Windows, else `$XDG_CONFIG_HOME` or `~/.config` (an empty or relative
+/// `XDG_CONFIG_HOME` ignored, as the freedesktop spec says: it put the data wherever Sidelight was started from).
 pub fn data_base() -> PathBuf {
     let variable = |name| std::env::var(name);
     if cfg!(windows) {
         return PathBuf::from(variable("APPDATA").expect("Windows sets APPDATA"));
     }
     match variable("XDG_CONFIG_HOME") {
-        Ok(folder) => PathBuf::from(folder),
-        Err(_) => PathBuf::from(variable("HOME").expect("HOME is set") + "/.config"),
+        Ok(folder) if std::path::Path::new(&folder).is_absolute() => PathBuf::from(folder),
+        _ => PathBuf::from(variable("HOME").expect("HOME is set") + "/.config"),
     }
 }
 

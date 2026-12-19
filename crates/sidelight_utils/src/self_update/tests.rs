@@ -34,8 +34,18 @@ fn every_file(tag: &str) -> serde_json::Value {
         file("Sidelight-macos-universal.dmg", tag),
         file("Sidelight-windows-x86_64-setup.exe", tag),
         file("Sidelight-windows-x86_64-portable.zip", tag),
+        file("Sidelight-linux-x86_64.appimage", tag),
+        file("Sidelight-linux-aarch64.appimage", tag),
     ])
 }
+
+/// Each kind of copy that updates itself.
+const EVERY_KIND: [Kind; 4] = [
+    Kind::Mac,
+    Kind::WindowsInstalled,
+    Kind::WindowsPortable,
+    Kind::LinuxAppImage,
+];
 
 #[test]
 fn versions_are_read_from_sidelights_tags_only() {
@@ -49,7 +59,7 @@ fn versions_are_read_from_sidelights_tags_only() {
 #[test]
 fn a_newer_release_offers_this_copys_file_with_its_checksum() {
     let answer = release("v1.1.0", every_file("v1.1.0"));
-    for kind in [Kind::Mac, Kind::WindowsInstalled, Kind::WindowsPortable] {
+    for kind in EVERY_KIND {
         let offered = newer(&answer, "1.0.0", kind, &Source::github())
             .unwrap()
             .unwrap();
@@ -210,6 +220,30 @@ fn a_mac_program_counts_only_inside_an_app() {
     ] {
         assert_eq!(mac_app(Path::new(not)), None, "{not}");
     }
+}
+
+#[test]
+fn an_appimage_counts_only_when_this_program_runs_from_it() {
+    let scratch = Scratch::new();
+    let base = scratch.0.canonicalize().unwrap();
+    let (mount, appimage) = (
+        base.join(".mount_Sidelight"),
+        base.join("Sidelight.AppImage"),
+    );
+    fs::create_dir_all(mount.join("usr/bin")).unwrap();
+    fs::write(&appimage, "").unwrap();
+    let inside = mount.join("usr/bin/sidelight");
+    assert_eq!(
+        appimage_of(&inside, &mount, &appimage),
+        Some(appimage.clone())
+    );
+    // Started by another AppImage, which handed down its own APPDIR and APPIMAGE.
+    let elsewhere = Path::new("/usr/local/bin/sidelight");
+    assert_eq!(appimage_of(elsewhere, &mount, &appimage), None);
+    assert_eq!(
+        appimage_of(&inside, &mount, &base.join("gone.AppImage")),
+        None
+    );
 }
 
 // ---- Downloads, from a web server on this computer.
@@ -373,7 +407,7 @@ fn a_failed_download_changes_nothing() {
 
 #[test]
 fn sidelight_s_own_file_without_a_checksum_is_never_taken() {
-    for kind in [Kind::Mac, Kind::WindowsInstalled, Kind::WindowsPortable] {
+    for kind in EVERY_KIND {
         let mut one = file(kind.file_name(), "v1.1.0");
         one["digest"] = json!(null);
         let answer = release("v1.1.0", json!([one]));
@@ -565,6 +599,210 @@ fn a_mac_swap_cut_short_is_tidied_beside_the_app() {
         .collect();
     left.sort();
     assert_eq!(left, ["Other.app", "Sidelight.app"]);
+}
+
+/// Every file in `folder` by name, sorted.
+#[cfg(target_os = "linux")]
+fn names_in(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The start of a release's AppImage: an ELF header for `machine` carrying the type 2 mark.
+#[cfg(target_os = "linux")]
+fn appimage_start(machine: u16) -> Vec<u8> {
+    let mut bytes = b"\x7fELF\x02\x01\x01".to_vec();
+    bytes.resize(64, 0);
+    bytes[8..11].copy_from_slice(b"AI\x02");
+    bytes[16] = 3; // a position-independent program
+    bytes[18..20].copy_from_slice(&machine.to_le_bytes());
+    bytes.extend(b" and the rest of it");
+    bytes
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_check_takes_only_a_type_2_appimage_for_this_processor() {
+    let scratch = Scratch::new();
+    let machine = match std::env::consts::ARCH {
+        "x86_64" => 62,
+        "aarch64" => 183,
+        other => unreachable!("Sidelight isn't built for {other}"),
+    };
+    let checked = |name: &str, bytes: &[u8]| {
+        let candidate = scratch.0.join(name);
+        fs::write(&candidate, bytes).unwrap();
+        on_linux::check(&candidate)
+    };
+    assert!(checked("good", &appimage_start(machine)).is_ok());
+    type Spoil = fn(&mut Vec<u8>);
+    let spoilt: [(&str, Spoil); 7] = [
+        ("cut-short", |bytes| bytes.truncate(40)),
+        ("not-elf", |bytes| bytes[1] = b'X'),
+        ("32-bit", |bytes| bytes[4] = 1),
+        ("big-endian", |bytes| bytes[5] = 2),
+        ("no-mark", |bytes| bytes[9] = b'X'),
+        ("not-runnable", |bytes| bytes[16] = 1),
+        ("other-processor", |bytes| bytes[18] ^= 1),
+    ];
+    for (name, spoil) in spoilt {
+        let mut bytes = appimage_start(machine);
+        spoil(&mut bytes);
+        assert!(checked(name, &bytes).is_err(), "{name} passed");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_swap_keeps_what_was_there_and_leaves_no_copy() {
+    let scratch = Scratch::new();
+    let (appimage, download) = (
+        scratch.0.join("Sidelight.appimage"),
+        scratch.0.join("download"),
+    );
+    fs::write(&download, "new copy").unwrap();
+    // A folder with a file in it can't be renamed over.
+    fs::create_dir(&appimage).unwrap();
+    fs::write(appimage.join("inside"), "was there").unwrap();
+    assert!(on_linux::put_in_place(&download, &appimage).is_err());
+    assert_eq!(
+        fs::read_to_string(appimage.join("inside")).unwrap(),
+        "was there"
+    );
+    assert_eq!(names_in(&scratch.0), ["Sidelight.appimage", "download"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_swap_leaves_the_new_appimage_runnable_and_the_rest_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let (appimage, download) = (
+        scratch.0.join("Sidelight.appimage"),
+        scratch.0.join("download"),
+    );
+    fs::write(&appimage, "old copy").unwrap();
+    fs::write(&download, "new copy").unwrap();
+    fs::write(scratch.0.join("other"), "someone's").unwrap();
+    on_linux::put_in_place(&download, &appimage).unwrap();
+    assert_eq!(fs::read_to_string(&appimage).unwrap(), "new copy");
+    let mode = appimage.metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755);
+    assert_eq!(
+        names_in(&scratch.0),
+        ["Sidelight.appimage", "download", "other"]
+    );
+    assert_eq!(
+        fs::read_to_string(scratch.0.join("other")).unwrap(),
+        "someone's"
+    );
+}
+
+/// A small shell program at `at` that runs `command`.
+#[cfg(unix)]
+fn shell_program(at: &Path, command: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(at, format!("#!/bin/sh\n{command}\n")).unwrap();
+    fs::set_permissions(at, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A stand-in for the old copy: a process that runs until it's stopped.
+#[cfg(unix)]
+fn stand_in() -> std::process::Child {
+    let ten_minutes = "600";
+    std::process::Command::new("sleep")
+        .arg(ten_minutes)
+        .spawn()
+        .expect("sleep starts")
+}
+
+/// Ends the stand-in and collects it, so it's gone from the process list.
+#[cfg(unix)]
+fn stop(mut stand_in: std::process::Child) {
+    stand_in.kill().expect("the stand-in stops");
+    stand_in.wait().expect("the stand-in is collected");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_waiter_starts_the_program_only_once_the_old_process_has_ended() {
+    let scratch = Scratch::new();
+    let (program, started) = (scratch.0.join("program"), scratch.0.join("started"));
+    shell_program(&program, &format!("echo yes > '{}'", started.display()));
+    let old = stand_in();
+    let mut waiter = once_gone(old.id()).arg(&program).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(!started.exists(), "started while the old process ran");
+    stop(old);
+    waiter.wait().unwrap();
+    assert_eq!(fs::read_to_string(&started).unwrap(), "yes\n");
+}
+
+/// The AppImage's runtime gives its program a pipe that keeps the old mount, and so the old file, alive while anything
+/// holds it: the new copy must start with none of this process's open files.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_waiter_hands_down_none_of_this_process_s_open_files() {
+    let scratch = Scratch::new();
+    let (program, listing) = (scratch.0.join("program"), scratch.0.join("listing"));
+    shell_program(
+        &program,
+        &format!("ls -l /proc/$$/fd > '{}'", listing.display()),
+    );
+    // Left open across exec, as the runtime's pipe is.
+    let mut ends = [0; 2];
+    assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+    let pipe = fs::read_link(format!("/proc/self/fd/{}", ends[0])).unwrap();
+    let old = stand_in();
+    let mut waiter = once_gone(old.id()).arg(&program).spawn().unwrap();
+    for end in ends {
+        unsafe { libc::close(end) };
+    }
+    stop(old);
+    waiter.wait().unwrap();
+    let listing = fs::read_to_string(&listing).unwrap();
+    assert!(listing.contains(" -> "), "nothing listed: {listing}");
+    assert!(!listing.contains(&*pipe.to_string_lossy()), "{listing}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_the_appimage_s_own_leftovers_are_tidied() {
+    for (file, folder) in [("old", "new"), ("new", "old")] {
+        let scratch = Scratch::new();
+        let appimage = scratch.0.join("Sidelight.appimage");
+        let leftover = format!("Sidelight.appimage.{file}");
+        for name in [
+            "Sidelight.appimage",
+            leftover.as_str(),
+            "Sidelight.appimage.older",
+            "other",
+            "other.old",
+        ] {
+            fs::write(scratch.0.join(name), "a file").unwrap();
+        }
+        // A folder of a leftover's name isn't one.
+        let kept = format!("Sidelight.appimage.{folder}");
+        fs::create_dir(scratch.0.join(&kept)).unwrap();
+        let copy = ThisCopy {
+            kind: Kind::LinuxAppImage,
+            place: appimage,
+        };
+        tidy(&copy);
+        let mut left = vec![
+            "Sidelight.appimage",
+            kept.as_str(),
+            "Sidelight.appimage.older",
+            "other",
+            "other.old",
+        ];
+        left.sort_unstable();
+        assert_eq!(names_in(&scratch.0), left, "{file}");
+    }
 }
 
 #[cfg(target_os = "macos")]
