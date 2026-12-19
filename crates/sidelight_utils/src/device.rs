@@ -409,6 +409,35 @@ impl Device {
         self.text_value("ProductType").await
     }
 
+    /// SideStore on the device, on its own (not inside LiveContainer): its bundle ID and version.
+    pub async fn sidestore(&self) -> Result<Option<(String, String)>, Error> {
+        use crate::options::SignerApp;
+        let apps = self.user_apps().await?;
+        Ok(apps.into_iter().find_map(|(id, info)| {
+            let app = SignerApp::from_bundle_identifier_or_name(Some(&id), shown_name(&info));
+            let version = info
+                .as_dictionary()?
+                .get("CFBundleShortVersionString")?
+                .as_string()?;
+            (app == SignerApp::SideStore).then(|| (id.clone(), version.to_owned()))
+        }))
+    }
+
+    /// Developer Mode, on systems that have it (iOS 16 and later); None when the device doesn't say.
+    pub async fn developer_mode(&self) -> Option<bool> {
+        let provider = self.lockdown(CONNECTION_LABEL, NOT_CONNECTED).ok()?;
+        let record = self.pair_record().await.ok()?;
+        let mut lockdown = LockdownClient::connect(&*provider).await.ok()?;
+        lockdown.start_session(&record).await.ok()?;
+        let answer = lockdown
+            .get_value(
+                Some("DeveloperModeStatus"),
+                Some("com.apple.security.mac.amfi"),
+            )
+            .await;
+        answer.ok()?.as_boolean()
+    }
+
     /// The system's version (`ProductVersion`, such as `26.2`).
     pub async fn os_version(&self) -> Result<String, Error> {
         self.text_value("ProductVersion").await

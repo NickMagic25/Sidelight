@@ -107,7 +107,11 @@ pub(crate) fn balance(text: &str, width: f32, size: f32, font: Font) -> String {
             }
             return lines;
         }
-        for word in text.split_whitespace() {
+        // A no-break space ("7\u{a0}DAYS") keeps its words together, as the text engine itself does.
+        for word in text
+            .split(|c: char| c.is_whitespace() && c != '\u{a0}')
+            .filter(|w| !w.is_empty())
+        {
             match lines.last_mut() {
                 Some(line) if width_in(&format!("{line} {word}"), text, size, font) <= w => {
                     line.push(' ');
@@ -249,6 +253,23 @@ mod tests {
         let wider = fit(long, 160.0, size, font);
         assert!(wider.chars().count() > cut.chars().count(), "{wider}");
         assert_eq!(fit("", 10.0, size, font), "");
+    }
+
+    /// A no-break space holds its words on one line wherever the lines break.
+    #[test]
+    fn a_no_break_space_is_never_a_line_break() {
+        iced::advanced::graphics::text::font_system()
+            .write()
+            .unwrap()
+            .load_font(include_bytes!("./InterVariable.ttf").as_slice().into());
+        let said = "then tap the days button beside it (7\u{a0}DAYS, or 365\u{a0}DAYS with a paid Apple ID).";
+        for width in (60..400).step_by(7) {
+            let lines = balance(said, width as f32, 13.0, INTER);
+            assert!(
+                lines.contains("7\u{a0}DAYS") && lines.contains("365\u{a0}DAYS"),
+                "{width}: {lines:?}"
+            );
+        }
     }
 
     /// Chinese and Japanese are balanced between their own letters, not only at spaces (which left "このApple" alone on

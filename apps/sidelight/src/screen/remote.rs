@@ -19,7 +19,7 @@ use crate::remote::{PhoneState, Snapshot};
 /// The QR code: dark modules on its paper (see-through, so the box's paper shows), in a 92-point box with a line round
 /// it; drawn at whole pixels a module on Retina screens, as large as fits inside the line.
 const QR_INK: [u8; 4] = [0x0f, 0x17, 0x26, 0xff];
-const QR_BOX: f32 = 92.0;
+pub(super) const QR_BOX: f32 = 92.0;
 const QR_PAPER_DARK: Color = Color::from_rgb8(0xe9, 0xee, 0xf7);
 const QR_PAPER_LIGHT: Color = Color::WHITE;
 
@@ -733,7 +733,7 @@ pub fn page_address(status: &TailnetStatus) -> Option<String> {
 }
 
 /// The QR picture of `data`, at whole pixels a module on Retina screens, as large as fits in its box.
-fn qr_picture(data: String) -> Option<(String, image::Handle, u32)> {
+pub(super) fn qr_picture(data: String) -> Option<(String, image::Handle, u32)> {
     let (modules, _) = qr_pixels(&data, 1, QR_INK, [0; 4])?;
     let scale = ((QR_BOX as u32 - 2) * 2 / modules).max(1);
     qr_pixels(&data, scale, QR_INK, [0; 4])
@@ -741,10 +741,10 @@ fn qr_picture(data: String) -> Option<(String, image::Handle, u32)> {
 }
 
 /// A QR picture on its paper, with a line round it.
-fn qr_box<'a>(
+pub(super) fn qr_box<'a, M: 'a>(
     look: Look,
     (_, handle, side): &(String, image::Handle, u32),
-) -> Element<'a, Message> {
+) -> Element<'a, M> {
     let shown = *side as f32 / 2.0;
     let code = image(handle.clone())
         .width(shown)

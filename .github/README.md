@@ -39,6 +39,7 @@ Big updates in seconds, apps that stay signed even when your phone's not home, a
 |:--|:--|
 | **[Auto Refresh you can leave alone](#auto-refresh-you-can-leave-alone)** | Renews your apps before the 7 days are up, over cable or Wi-Fi, and tells you if it can't. |
 | **[App Updates](#app-updates)** | Paste an app's GitHub page, or an AltStore, SideStore or Feather source, once. Sidelight installs the app, then keeps it up to date by itself, and your app data stays as it was. |
+| **[Install SideStore](#install-sidestore)** | One button gets the newest SideStore, installs it on your iPhone or iPad and gives it its pairing file. Then it shows what's left to do on the phone. |
 | **[Updates in seconds](#updates-in-seconds)** | Only what changed gets sent. A 7.1 GB game update went across and installed in 2 seconds. |
 | **[Sign-in that works](#sign-in-that-works)** | Verification codes actually turn up, even on accounts that only get them by text. If sign-in breaks, it fixes itself. |
 | **[Plug in and go](#plug-in-and-go)** | Asks your phone to trust your computer for you, then sets it up so you can ditch the cable. |
@@ -86,6 +87,23 @@ against GitHub's or the source's checksum, and Sidelight never puts an older ver
   <source media="(prefers-color-scheme: dark)" srcset="images/github-dark.png">
   <img src="images/github-light.png" width="880" alt="Installing from a GitHub page: picking the app's file, then the install page with Updates from GitHub switched on">
 </picture>
+</div>
+
+### Install SideStore
+
+SideStore lets your iPhone or iPad sideload and refresh apps by itself, with no computer. Setting it up usually takes
+a few tools: one to download it, one to install it, and another to make its pairing file and copy it across. In
+Sidelight it's one button. Pick your iPhone or iPad and press **Install SideStore** under the drop area. Sidelight
+gets the newest stable SideStore from its GitHub page, checks it against GitHub's checksum, installs it and puts its
+pairing file in place. The finished page then lists the steps left on the phone, with a QR code that opens WireGuard
+(the VPN SideStore needs) in the App Store. App Updates keeps SideStore up to date after that. If SideStore ever says
+its pairing file is missing or has stopped working, press the button again and choose **Just send a new pairing
+file**.
+
+<a href="../docs/sidestore.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
+
+<div align="center">
+<img src="images/sidestore-dark.png" width="880" alt="Install SideStore: the box showing the newest stable SideStore, then the finished page with the steps left on the phone and a QR code for WireGuard">
 </div>
 
 ### Updates in seconds

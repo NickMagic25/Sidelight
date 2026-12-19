@@ -147,13 +147,17 @@ pub fn newer_pairing_files() -> bool {
     AccountStore::load_sync(&Some(store_path())).is_ok_and(|s| s.newer_pairing_files())
 }
 
-/// The pairing file sent to `app` after it's installed: this computer's own record, or, with the switch on, the newer
-/// kind (this file) on a thread of its own, as the phone may ask to Trust first and the install shouldn't wait. If the
-/// newer kind can't be made (iOS before 17.4, no Trust), the app gets this computer's record as before.
-pub async fn send_pairing_file(device: &Device, app: String, path: String) {
+/// The pairing file sent to `app` after it's installed: this computer's record, or with the switch on the newer kind,
+/// on its own thread (Trust may be asked; failing, the record goes instead). False if the record didn't go in.
+pub async fn send_pairing_file(device: &Device, app: String, path: String) -> bool {
     if !newer_pairing_files() {
-        let _ = device.install_pairing_record(&app, &path).await;
-        return;
+        return match device.install_pairing_record(&app, &path).await {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("Pairing file: this computer's record for {app} failed: {e}");
+                false
+            }
+        };
     }
     let device = device.clone();
     std::thread::spawn(move || {
@@ -163,35 +167,42 @@ pub async fn send_pairing_file(device: &Device, app: String, path: String) {
         else {
             return;
         };
-        rt.block_on(async {
-            let newer = tokio::time::timeout(TRUST_WAIT, async {
-                // After any pairing already running for this phone, so it's asked to Trust once.
-                let _held = loop {
-                    if let Some(held) = hold(&device.udid) {
-                        break held;
-                    }
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                };
-                device
-                    .install_remote_pairing_record(&app, &path, get_data_path())
-                    .await
-            });
-            match newer.await {
-                Ok(Ok(())) => {
-                    make_private(&pairing_path(&device.udid));
-                    log::info!("Pairing file: the newer kind sent to {app}");
-                    // Refresh from anywhere's own pairing, if it gave way to this one.
-                    pair_in_background(device);
-                    return;
-                }
-                Ok(Err(e)) => log::warn!("Pairing file: the newer kind for {app} failed: {e}"),
-                Err(_) => log::warn!("Pairing file: no Trust from {} in 3 minutes", device.name),
-            }
-            if let Err(e) = device.install_pairing_record(&app, &path).await {
-                log::warn!("Pairing file: this computer's record for {app} failed too: {e}");
-            }
-        });
+        let _ = rt.block_on(pairing_file(&device, &app, &path)); // its failures are logged
     });
+    true
+}
+
+/// `send_pairing_file`'s work, waited for: what failed last, if no pairing file went in.
+pub async fn pairing_file(device: &Device, app: &String, path: &str) -> Result<(), String> {
+    if newer_pairing_files() {
+        let newer = tokio::time::timeout(TRUST_WAIT, async {
+            // After any pairing already running for this phone, so it's asked to Trust once.
+            let _held = loop {
+                if let Some(held) = hold(&device.udid) {
+                    break held;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            };
+            device
+                .install_remote_pairing_record(app, path, get_data_path())
+                .await
+        });
+        match newer.await {
+            Ok(Ok(())) => {
+                make_private(&pairing_path(&device.udid));
+                log::info!("Pairing file: the newer kind sent to {app}");
+                // Refresh from anywhere's own pairing, if it gave way to this one.
+                pair_in_background(device.clone());
+                return Ok(());
+            }
+            Ok(Err(e)) => log::warn!("Pairing file: the newer kind for {app} failed: {e}"),
+            Err(_) => log::warn!("Pairing file: no Trust from {} in 3 minutes", device.name),
+        }
+    }
+    device.install_pairing_record(app, path).await.map_err(|e| {
+        log::warn!("Pairing file: this computer's record for {app} failed: {e}");
+        e.to_string()
+    })
 }
 
 /// One pairing at a time for each phone, held until dropped; `None` while another runs.

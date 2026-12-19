@@ -410,7 +410,7 @@ mod tests {
     /// Read from the files themselves: a missing phrase would fall back to English unseen.
     #[test]
     fn every_language_has_the_github_words() {
-        const PREFIXES: [&str; 11] = [
+        const PREFIXES: [&str; 12] = [
             "github_",
             "app_update",
             "notice_update",
@@ -422,6 +422,7 @@ mod tests {
             "source_",
             "notice_source",
             "tray_stop_updating",
+            "sidestore_",
         ];
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
         let read = |lang: &str| -> HashMap<String, String> {

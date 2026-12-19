@@ -168,7 +168,9 @@ pub(crate) async fn run_installation(
         SignerInstallMode::Install => {
             let device = device.ok_or_else(|| t!("error_no_device").to_string())?;
             waking.ready().await?;
-            install(&app, device, &options, steps).await?;
+            if !install(&app, device, &options, steps).await? {
+                notes.push(t!("progress_no_pairing", device = device.name).to_string());
+            }
         }
         SignerInstallMode::Export => {
             step("progress_exporting", 90);
@@ -441,19 +443,20 @@ async fn sign_with_apple_id(
     Ok((app, signer.options, team.clone()))
 }
 
-/// Puts the signed app on the device: a phone or tablet gets only what changed since this computer last sent it
-/// (all of it the first time), and a pairing file when the app takes one; the Mac installs it as its own app.
+/// Puts the signed app on the device: a phone gets what changed since it was last sent, and a pairing file if the app
+/// takes one (false if that didn't go in); the Mac installs it as its own app.
 async fn install(
     app: &Bundle,
     device: &Device,
     options: &SignerOptions,
     steps: &Sender<(String, i32)>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let installing = t!("progress_installing_step").to_string();
     if device.is_mac {
         let _ = steps.send((installing, 90));
         return sidelight_utils::install_app_mac(&app.bundle_dir())
             .await
+            .map(|()| true)
             .map_err(|e| e.to_string());
     }
 
@@ -477,9 +480,11 @@ async fn install(
         && let (Some(bundle_id), Some(place)) =
             (&options.custom_identifier, options.app.pairing_file_path())
     {
-        crate::remote::setup::send_pairing_file(device, bundle_id.clone(), place.to_string()).await;
+        let sent =
+            crate::remote::setup::send_pairing_file(device, bundle_id.clone(), place.to_string());
+        return Ok(sent.await);
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The bar, 70 to 94, for how much of the app the device has taken: never back, as a failed update resends from 0.

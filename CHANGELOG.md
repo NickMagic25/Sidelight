@@ -10,6 +10,10 @@ Newest first. Most entries link to the document that explains how the change wor
   on the chosen device are greyed out with the reason. Downloads are checked against the source's checksum; an app
   without one is installed only after a warning, and an update whose checksum has disappeared is held, never
   downloaded. Updates from GitHub is now called App Updates. ([app-updates.md](docs/app-updates.md))
+- **Install SideStore.** Pick an iPhone or iPad and press Install SideStore under the drop area. Sidelight gets the
+  newest stable SideStore from GitHub, checks it, installs it and gives it its pairing file in one go, then shows the
+  steps left on the phone with a QR code for WireGuard. If SideStore is already there, the same button updates it, or
+  just sends a new pairing file. App Updates keeps it up to date. ([sidestore.md](docs/sidestore.md))
 
 ### Changed
 - **Installs over Wi-Fi start sooner.** Sidelight starts keeping the phone awake as soon as the install page or the

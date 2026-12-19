@@ -149,6 +149,23 @@ impl Sidelight {
                 self.selected_device = Some(living);
             }
         }
+        // `SIDELIGHT_PREVIEW_STEPS=iphone|ipad|ipad-dev` (Developer Mode on): board 12 finishes SideStore's first
+        // install on that device, its steps listed.
+        let steps =
+            std::env::var("SIDELIGHT_PREVIEW_STEPS")
+                .ok()
+                .map(|on| super::sidestore::PhoneSteps {
+                    tablet: on.starts_with("ipad"),
+                    developer_mode: Some(on.ends_with("-dev")),
+                    udid: String::new(),
+                });
+        if steps.as_ref().is_some_and(|s| s.tablet) {
+            self.selected_device = self.devices.get(1).cloned();
+        }
+        if let Some(device) = &self.selected_device {
+            let name = super::top_bar::name(device);
+            self.sidestore = super::sidestore::SideStoreBox::preview(name, device.tablet);
+        }
         let certificate = certificate_preview();
         if let Some(shown) = &certificate {
             self.preview_certificates(shown);
@@ -281,10 +298,24 @@ impl Sidelight {
             12 => {
                 // The last step at 100 finishes the screen.
                 self.screen = progress(&t!("progress_installing_step"), 90);
-                Task::done(Message::Progress(progress::Message::Step(
-                    t!("progress_installing_step").to_string(),
-                    100,
-                )))
+                if let Screen::Progress(page) = &mut self.screen
+                    && steps.is_some()
+                {
+                    page.app = "SideStore".into();
+                    *page = std::mem::take(page).with_phone_steps(steps);
+                }
+                let note = std::env::var_os("SIDELIGHT_PREVIEW_NOPAIRING").map(|_| {
+                    let note = t!("progress_no_pairing", device = "iPhone 17").to_string();
+                    Task::done(Message::Progress(progress::Message::Step(
+                        note,
+                        progress::NOTE,
+                    )))
+                });
+                note.unwrap_or_else(Task::none)
+                    .chain(Task::done(Message::Progress(progress::Message::Step(
+                        t!("progress_installing_step").to_string(),
+                        100,
+                    ))))
             }
             13 => {
                 self.screen = progress(&t!("progress_installing_step"), 80);

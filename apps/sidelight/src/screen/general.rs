@@ -26,8 +26,9 @@ pub enum Message {
     Opened(Package),
     GitHub,
     Support,
-    /// Paste a GitHub link: the Install from GitHub box opens (screen/mod.rs).
+    /// Paste a link, Install SideStore: their boxes open (screen/mod.rs).
     PasteLink,
+    InstallSideStore,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -84,13 +85,19 @@ impl GeneralScreen {
                 let _ = open::that(DONATE_URL);
                 Task::none()
             }
-            Message::Opened(_) | Message::PasteLink => Task::none(),
+            Message::Opened(_) | Message::PasteLink | Message::InstallSideStore => Task::none(),
         }
     }
 
     /// The drop area and, under it, the quiet links; the area lights up while a file is held over it.
-    /// `paste` false: the Install from GitHub box is open, so its button keeps its room but isn't drawn.
-    pub fn view(&self, look: Look, scale: f32, paste: bool) -> Element<'_, Message> {
+    /// `paste` false: a box is open, so its buttons keep their room unseen; `sidestore`: an iPhone or iPad is chosen.
+    pub fn view(
+        &self,
+        look: Look,
+        scale: f32,
+        paste: bool,
+        sidestore: bool,
+    ) -> Element<'_, Message> {
         let lit = self.lit;
         let filled = lit || self.pointed;
         let (title, help) = if lit {
@@ -116,11 +123,14 @@ impl GeneralScreen {
                 .size(12.5)
                 .color(look.dim)
                 .line_height(appearance::LINE),
-            container(if paste {
-                paste_link(look)
-            } else {
-                Space::new().height(appearance::SMALL_H).into()
-            })
+            container(
+                column![
+                    shown(paste, paste_link(look)),
+                    shown(paste && sidestore, install_sidestore(look)),
+                ]
+                .spacing(8)
+                .align_x(Center)
+            )
             .padding(padding::top(10)),
         ]
         .spacing(6)
@@ -164,7 +174,24 @@ impl GeneralScreen {
     }
 }
 
-/// The quiet button under the drop area's words: Paste a GitHub link.
+/// The quiet buttons under the drop area's words, or their room.
+fn shown(drawn: bool, button: Element<'static, Message>) -> Element<'static, Message> {
+    match drawn {
+        true => button,
+        false => Space::new().height(appearance::SMALL_H).into(),
+    }
+}
+
+fn install_sidestore(look: Look) -> Element<'static, Message> {
+    let label = t!("sidestore_install").to_string();
+    super::parts::small(
+        look,
+        label,
+        Some(Symbol::Grid),
+        Some(Message::InstallSideStore),
+    )
+}
+
 fn paste_link(look: Look) -> Element<'static, Message> {
     let label = t!("github_paste_link").to_string();
     super::parts::small(look, label, Some(Symbol::Link), Some(Message::PasteLink))

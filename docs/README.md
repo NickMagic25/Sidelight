@@ -7,6 +7,7 @@ How each part of Sidelight works: what it does, how to use it, the design behind
 |---|---|
 | [Auto Refresh](auto-refresh.md) | Renewing apps before they stop opening: timing, warnings and retries |
 | [App Updates](app-updates.md) | Installing from an app's GitHub page or an AltStore, SideStore or Feather source, and keeping it up to date by itself |
+| [Install SideStore](sidestore.md) | Putting SideStore on an iPhone or iPad in one go with its pairing file, and the steps left on the phone |
 | [Updates in seconds](fast-update.md) | Sending only the files that changed, and when the whole app is sent instead |
 | [Sign-in that works](sign-in.md) | The identity Apple accepts, two-factor codes, and resetting a sign-in that goes bad |
 | [Trusting the computer](trust.md) | Getting the "Trust This Computer?" box onto the phone, and what the main page shows until it's answered |
