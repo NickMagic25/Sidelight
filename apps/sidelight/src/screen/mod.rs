@@ -859,6 +859,7 @@ impl Sidelight {
                 self.install_page = None;
                 self.before_settings = None;
                 self.screen = Screen::Main(Default::default());
+                let _swap = crate::self_update::quitting();
                 std::process::exit(0);
             }
             Message::SignIn(id, message) => self.sign_in(id, message),

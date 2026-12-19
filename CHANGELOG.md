@@ -28,6 +28,10 @@ Newest first. Most entries link to the document that explains how the change wor
   Copies before 1.2.0 can't be asked: the installer says to quit Sidelight from its icon in the taskbar's corner and
   choose Retry, and a silent or winget install stops with nothing changed (exit code 2, which winget shows as the app
   being in use).
+- **Updating Sidelight on a Mac never leaves a hidden copy behind.** If an update couldn't swap the new version in, a
+  hidden copy of it could sit next to Sidelight in Applications until the next start; it's now removed straight away.
+  Quitting during an update waits for it to finish, and an update that asks for your password checks the new copy is
+  complete and from the same developer, and no longer says it failed when it worked.
 - **App Updates keeps finding an app's file when its name changes.** Apps that put a random code in their
   file name each release (like `<uuid>App.ipa`) stopped updating after the first install. A release with only one app
   file for your device is taken too, even if it's been renamed; it's still checked to be the same app.

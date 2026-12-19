@@ -216,6 +216,11 @@ pub(crate) fn tidy_after_update() {
     }
 }
 
+/// Before quitting: kept until the process has gone, so no swap of this app is cut short (`updates::quitting`).
+pub(crate) fn quitting() -> std::sync::MutexGuard<'static, ()> {
+    updates::quitting(source().map(|(_, copy)| copy).as_ref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

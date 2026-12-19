@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::UpdateError;
 
@@ -93,39 +94,72 @@ pub fn runnable(app: &Path) -> bool {
 }
 
 /// Swaps `new` in for `app`: `app` renamed out of the way, `new` into its place, and the old one removed; if the
-/// second step fails, `app` goes back. A folder this user can't change asks for an administrator's password.
+/// second step fails, `app` goes back, and what it left goes. A folder this user can't change: the same, as root.
 pub fn put_in_place(new: &Path, app: &Path, asking: &str) -> Result<(), UpdateError> {
+    put_in_place_by(new, app, asking, |from, to| fs::rename(from, to))
+}
+
+pub(super) fn put_in_place_by(
+    new: &Path,
+    app: &Path,
+    asking: &str,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), UpdateError> {
     let folder = app.parent().ok_or(UpdateError::MoveFirst)?;
     let old = folder.join(format!(".Sidelight-old-{}.app", std::process::id()));
-    if new.parent() == Some(folder) {
-        fs::rename(app, &old).map_err(|e| UpdateError::Replacing(e.to_string()))?;
-        if let Err(e) = fs::rename(new, app) {
-            let _ = fs::rename(&old, app);
-            return Err(UpdateError::Replacing(e.to_string()));
-        }
-        // This copy keeps running from the removed files until it quits.
-        if let Err(e) = fs::remove_dir_all(&old) {
-            log::warn!("The old app wasn't removed: {e}");
-        }
-        return Ok(());
+    if new.parent() != Some(folder) {
+        ADMIN_SWAP.store(true, Ordering::SeqCst);
+        let swapped = as_admin(new, app, &old, asking);
+        ADMIN_SWAP.store(false, Ordering::SeqCst);
+        return swapped;
     }
-    // As root, through macOS's own password box. Paths are passed as arguments, never put into the script.
-    let swap = r#"mv "$1" "$2" || exit 1
-if /usr/bin/ditto "$3" "$1"; then rm -rf "$2"; else rm -rf "$1"; mv "$2" "$1"; exit 1; fi"#;
-    let script = [
-        "on run argv",
-        "do shell script \"/bin/sh -c \" & quoted form of (item 1 of argv) & \" sh \" & quoted form of (item 2 of argv) & \" \" & quoted form of (item 3 of argv) & \" \" & quoted form of (item 4 of argv) with administrator privileges with prompt (item 5 of argv)",
-        "end run",
-    ];
+    let swapped = {
+        let _swapping = super::swapping();
+        rename(app, &old).and_then(|()| {
+            rename(new, app).inspect_err(|_| {
+                let _ = rename(&old, app);
+            })
+        })
+    };
+    if let Err(e) = swapped {
+        tidy_beside(app);
+        return Err(UpdateError::Replacing(e.to_string()));
+    }
+    // This copy keeps running from the removed files until it quits.
+    if let Err(e) = fs::remove_dir_all(&old) {
+        log::warn!("The old app wasn't removed: {e}");
+    }
+    Ok(())
+}
+
+/// Set while the swap runs as root: no tidy then, as its copies aren't ours to judge.
+pub(super) static ADMIN_SWAP: AtomicBool = AtomicBool::new(false);
+
+/// `AS_ADMIN` run as root through macOS's own password box, with its arguments and then the box's words. They're
+/// passed as arguments, never put into the script.
+pub(super) const ASK_AS_ADMIN: [&str; 3] = [
+    "on run argv",
+    "do shell script \"/bin/sh -c \" & quoted form of (item 1 of argv) & \" sh \" & quoted form of (item 2 of argv) & \" \" & quoted form of (item 3 of argv) & \" \" & quoted form of (item 4 of argv) & \" \" & quoted form of (item 5 of argv) with administrator privileges with prompt (item 6 of argv)",
+    "end run",
+];
+
+fn as_admin(new: &Path, app: &Path, old: &Path, asking: &str) -> Result<(), UpdateError> {
+    let (Some(id), Some(team)) = (read(app, "CFBundleIdentifier"), team(app)) else {
+        return Err(UpdateError::NotSidelight("this copy has no team".into()));
+    };
+    let made_by = format!(
+        "=identifier \"{id}\" and anchor apple generic and certificate leaf[subject.OU] = \"{team}\""
+    );
     let mut osascript = Command::new("/usr/bin/osascript");
-    for line in script {
+    for line in ASK_AS_ADMIN {
         osascript.args(["-e", line]);
     }
     let output = osascript
-        .arg(swap)
+        .arg(AS_ADMIN)
         .arg(app)
-        .arg(&old)
+        .arg(old)
         .arg(new)
+        .arg(made_by)
         .arg(asking)
         .stdin(Stdio::null())
         .output()
@@ -135,6 +169,26 @@ if /usr/bin/ditto "$3" "$1"; then rm -rf "$2"; else rm -rf "$1"; mv "$2" "$1"; e
         true => Ok(()),
         false if said.contains("-128") => Err(UpdateError::NotAllowed), // the password box's Cancel
         false => Err(UpdateError::Replacing(said.trim().to_string())),
+    }
+}
+
+/// The same swap as root (`$1` app, `$2` old copy, `$3` new), from a copy beside `$1`, root's alone, that codesign
+/// finds whole and made by `$4`.
+pub(super) const AS_ADMIN: &str = r#"new="${1%/*}/.Sidelight-update.app"
+rm -rf "$new" "$2" || exit 1
+if ! { /usr/bin/ditto "$3" "$new" && chown -R root:wheel "$new" && /usr/bin/codesign --verify --deep --strict -R "$4" "$new"; }; then rm -rf "$new"; exit 1; fi
+mv "$1" "$2" || { rm -rf "$new"; exit 1; }
+if mv "$new" "$1"; then rm -rf "$2"; exit 0; fi
+mv "$2" "$1" && rm -rf "$new"; exit 1"#;
+
+/// Each `.Sidelight-*.app` beside `app` removed, only while `app` is whole: else the working copy is among them.
+pub(super) fn tidy_beside(app: &Path) {
+    match runnable(app) {
+        true => super::tidy(&super::ThisCopy {
+            kind: super::Kind::Mac,
+            place: app.to_path_buf(),
+        }),
+        false => log::warn!("No whole app in place: the copies beside it are kept"),
     }
 }
 
