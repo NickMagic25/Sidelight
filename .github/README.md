@@ -75,9 +75,9 @@ against GitHub's or the source's checksum, and Sidelight never puts an older ver
 
 ### Install SideStore
 
-SideStore lets your iPhone or iPad sideload and refresh apps by itself, with no computer. Setting it up usually takes
+SideStore lets your phone sideload and refresh apps by itself, with no computer. Setting it up usually takes
 a few tools: one to download it, one to install it, and another to make its pairing file and copy it across. In
-Sidelight it's one button. Pick your iPhone or iPad and press **Install SideStore** under the drop area. Sidelight
+Sidelight it's one button. Pick your phone and press **Install SideStore** under the drop area. Sidelight
 gets the newest stable SideStore from its GitHub page, checks it against GitHub's checksum, installs it and puts its
 pairing file in place. The finished page then lists the steps left on the phone, with a QR code that opens WireGuard
 (the VPN SideStore needs) in the App Store. App Updates keeps SideStore up to date after that. If SideStore ever says
