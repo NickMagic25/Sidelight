@@ -16,10 +16,7 @@ Big updates in seconds, apps that stay signed even when your phone's not home, a
 [![Licence: GPL-3.0](https://img.shields.io/github/license/second-light/sidelight?style=flat&labelColor=2d333b&color=2c60d6&label=licence)](../LICENSE)
 [![Support on Ko-fi](images/support-badge.svg)](https://ko-fi.com/secondlight)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/hero-dark.png">
-  <img src="images/hero-light.png" width="880" alt="Sidelight's main page, install page and Settings, in light and dark">
-</picture>
+<img src="images/hero-dark.png" width="880" alt="Sidelight's main page, install page and Settings, in light and dark">
 
 [Features](#features) · [Make it yours](#make-it-yours) · [Linux coming soon](#linux-is-coming-soon) · [How it compares](#how-it-compares) · [Getting started](#getting-started) · [Docs](../docs/README.md) · [Support](#support-sidelight)
 
@@ -64,10 +61,7 @@ phone through the Reminders app. It'll never put an older version back over one 
 <a href="../docs/auto-refresh.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/install-dark.png">
-  <img src="images/install-light.png" width="628" alt="The install page with Auto Refresh switched on">
-</picture>
+<img src="images/install-dark.png" width="628" alt="The install page with Auto Refresh switched on">
 </div>
 
 ### App Updates
@@ -83,10 +77,7 @@ against GitHub's or the source's checksum, and Sidelight never puts an older ver
 <a href="../docs/app-updates.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/github-dark.png">
-  <img src="images/github-light.png" width="880" alt="Installing from a GitHub page: picking the app's file, then the install page with Updates from GitHub switched on">
-</picture>
+<img src="images/github-dark.png" width="880" alt="Installing from a GitHub page: picking the app's file, then the install page with Updates from GitHub switched on">
 </div>
 
 ### Install SideStore
@@ -136,10 +127,7 @@ so a change on Apple's end doesn't mean waiting around for an update.
 <a href="../docs/sign-in.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/code-dark.png">
-  <img src="images/code-light.png" width="490" alt="The Apple ID sign-in window asking for the verification code">
-</picture>
+<img src="images/code-dark.png" width="490" alt="The Apple ID sign-in window asking for the verification code">
 </div>
 
 ### Plug in and go
@@ -152,10 +140,7 @@ phone's ready to go without it.
 <a href="../docs/trust.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/trust-dark.png">
-  <img src="images/trust-light.png" width="880" alt="The main page asking for Trust on the phone, and Settings showing the phone ready without the cable">
-</picture>
+<img src="images/trust-dark.png" width="880" alt="The main page asking for Trust on the phone, and Settings showing the phone ready without the cable">
 </div>
 
 ### Windows without iTunes
@@ -168,10 +153,7 @@ Sidelight reconnects to your phone by itself, with no restart needed.
 <a href="../docs/windows-device-service.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/setup-dark.png">
-  <img src="images/setup-light.png" width="628" alt="The main page on a PC without Apple's device service, with the Set up button">
-</picture>
+<img src="images/setup-dark.png" width="628" alt="The main page on a PC without Apple's device service, with the Set up button">
 </div>
 
 ### Your saves stay put
@@ -183,10 +165,7 @@ still can. If the copy on your phone came from a different Apple ID, Sidelight c
 <a href="../docs/keychain.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/other-id-dark.png">
-  <img src="images/other-id-light.png" width="628" alt="Sidelight asking before installing over a copy from another Apple ID">
-</picture>
+<img src="images/other-id-dark.png" width="628" alt="Sidelight asking before installing over a copy from another Apple ID">
 </div>
 
 ### No gigabytes left behind
@@ -217,10 +196,7 @@ the whole time.
 <a href="../docs/refresh-from-anywhere.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/anywhere-dark.png">
-  <img src="images/anywhere-light.png" width="880" alt="Refresh from anywhere in Settings: the QR code to sign in to Tailscale, then signed in with two phones">
-</picture>
+<img src="images/anywhere-dark.png" width="880" alt="Refresh from anywhere in Settings: the QR code to sign in to Tailscale, then signed in with two phones">
 </div>
 
 ### Install from your phone
@@ -234,10 +210,7 @@ on.** In Settings, under Refresh from anywhere, switch on **Install from your ph
 phone's camera.
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/phone-step-qr-dark.png">
-  <img src="images/phone-step-qr-light.png" width="585" alt="Install from your phone switched on in Settings, with the page's QR code">
-</picture>
+<img src="images/phone-step-qr-dark.png" width="585" alt="Install from your phone switched on in Settings, with the page's QR code">
 </div>
 
 <a href="#install-from-your-phone"><img src="images/step-2.svg" width="24" align="absmiddle" alt="2"></a> **Sidelight's
@@ -266,10 +239,7 @@ it.** Check where it's going and tap **Install**. Your computer does the rest, a
 works. If Sidelight installed the app before, the new version replaces it and your app data stays as it was.
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/phone-install-dark.png">
-  <img src="images/phone-install-light.png" width="860" alt="Sidelight's page on an iPhone and an iPad: choosing an app, then installing it">
-</picture>
+<img src="images/phone-install-dark.png" width="860" alt="Sidelight's page on an iPhone and an iPad: choosing an app, then installing it">
 </div>
 
 Only your own devices on your Tailscale account can open the page, and it uses the same set-up as Refresh from
@@ -296,10 +266,7 @@ device's ID ready to copy.
 <a href="../docs/own-certificate.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/certificate-dark.png">
-  <img src="images/certificate-light.png" width="880" alt="A certificate and its two profiles in Settings, then the install page signing with it">
-</picture>
+<img src="images/certificate-dark.png" width="880" alt="A certificate and its two profiles in Settings, then the install page signing with it">
 </div>
 
 ### Command line too
@@ -320,10 +287,7 @@ install page lets you tweak an app before it goes on:
 - Install without a signature for jailbroken devices and TrollStore, or leave an app signed the way it already is.
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/options-dark.png">
-  <img src="images/options-light.png" width="628" alt="More options: name, identifier, version, entitlements, tweaks and every switch">
-</picture>
+<img src="images/options-dark.png" width="628" alt="More options: name, identifier, version, entitlements, tweaks and every switch">
 </div>
 
 **Settings** is where your Apple IDs, teams and certificates live, along with Launch on Startup, the language, Refresh
@@ -335,10 +299,7 @@ If you'd rather not have the icon in your menu bar or tray, switch off **Show in
 Windows) and Sidelight keeps refreshing in the background with no icon.
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/settings-dark.png">
-  <img src="images/settings-light.png" width="880" alt="Settings, from the top and scrolled to the end">
-</picture>
+<img src="images/settings-dark.png" width="880" alt="Settings, from the top and scrolled to the end">
 </div>
 
 ### Light and dark, in 15 languages
@@ -348,10 +309,7 @@ English, Finnish, French, German, Italian, Japanese, Polish, Russian, Spanish, T
 Right-to-left languages are laid out properly, and Chinese and Japanese text wraps where it should.
 
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/languages-dark.png">
-  <img src="images/languages-light.png" width="880" alt="The install page in Japanese, Arabic and German, in light and dark">
-</picture>
+<img src="images/languages-dark.png" width="880" alt="The install page in Japanese, Arabic and German">
 </div>
 
 ## Linux is coming soon
