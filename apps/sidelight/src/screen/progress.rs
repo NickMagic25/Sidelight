@@ -176,9 +176,9 @@ impl ProgressScreen {
                 ),
             ]
             .extend(self.notes.iter().map(|note| {
-                let lines = balance(note, NOTE_W, appearance::TEXT_HELP, INTER);
-                let note = centred(lines, appearance::TEXT_HELP, 1.4, look.dim, INTER);
-                container(note).padding(padding::top(10)).into()
+                container(warning(look, note, NOTE_W))
+                    .padding(padding::top(10))
+                    .into()
             })),
             (None, false) => self.installing(look, &device),
         };
@@ -224,10 +224,11 @@ impl ProgressScreen {
             .spacing(10)
             .push(head)
             .push(container(super::parts::line(look)).padding(padding::bottom(2)))
-            .extend(self.notes.iter().map(|note| {
-                let lines = balance(note, STEPS_W - 32.0, appearance::TEXT_HELP, INTER);
-                words(lines, appearance::TEXT_HELP, look.dim).into()
-            }))
+            .extend(
+                self.notes
+                    .iter()
+                    .map(|note| warning(look, note, STEPS_W - 32.0).into()),
+            )
             .push(row![title.width(Fill), guide].spacing(10).align_y(Center));
         let said = steps.steps();
         // Each step in even lines for its own room (the list's, less its number, and the QR code beside its step and the
@@ -375,6 +376,15 @@ fn well<'a>(color: Color, mark: Symbol) -> Element<'a, Message> {
             .style(move |_| style::well(color.scale_alpha(0.14))),
         10.0,
     )
+}
+
+/// Something still to do after a finished install: amber with a warning sign, not a failure.
+fn warning<'a>(look: Look, note: &str, width: f32) -> iced::widget::Row<'a, Message> {
+    let sign = symbol_stroke(Symbol::Alert, 15.0, 1.6, look.amber_dot);
+    // Measured in regular, with room for medium: medium Arabic takes seconds to balance.
+    let lines = balance(note, (width - 23.0) * 0.96, appearance::TEXT_HELP, INTER);
+    let said = words(lines, appearance::TEXT_HELP, look.amber_text).font(INTER_MEDIUM);
+    row![sign, said].spacing(8).align_y(Center)
 }
 
 #[cfg(test)]
