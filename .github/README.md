@@ -37,19 +37,19 @@ Big updates in seconds, apps that stay signed even when your phone's not home, a
 
 | Feature&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | In short |
 |:--|:--|
-| <a href="#auto-refresh-you-can-leave-alone"><img src="images/icon-auto-refresh.svg" width="24" alt="More about Auto Refresh you can leave alone" title="More about Auto Refresh you can leave alone" align="top"></a>&nbsp;&nbsp;**Auto Refresh you can leave alone** | Renews your apps before the 7 days are up, over cable or Wi-Fi, and tells you if it can't. |
-| <a href="#app-updates"><img src="images/icon-app-updates.svg" width="24" alt="More about App Updates" title="More about App Updates" align="top"></a>&nbsp;&nbsp;**App Updates** | Paste an app's GitHub page, or an AltStore, SideStore or Feather source, once. Sidelight installs the app, then keeps it up to date by itself, and your app data stays as it was. |
-| <a href="#updates-in-seconds"><img src="images/icon-fast-update.svg" width="24" alt="More about Updates in seconds" title="More about Updates in seconds" align="top"></a>&nbsp;&nbsp;**Updates in seconds** | Only what changed gets sent. A 7.1 GB game update went across and installed in 2 seconds. |
-| <a href="#sign-in-that-works"><img src="images/icon-sign-in.svg" width="24" alt="More about Sign-in that works" title="More about Sign-in that works" align="top"></a>&nbsp;&nbsp;**Sign-in that works** | Verification codes actually turn up, even on accounts that only get them by text. If sign-in breaks, it fixes itself. |
-| <a href="#plug-in-and-go"><img src="images/icon-plug-in.svg" width="24" alt="More about Plug in and go" title="More about Plug in and go" align="top"></a>&nbsp;&nbsp;**Plug in and&nbsp;go** | Asks your phone to trust your computer for you, then sets it up so you can ditch the cable. |
-| <a href="#windows-without-itunes"><img src="images/icon-windows-setup.svg" width="24" alt="More about Windows without iTunes" title="More about Windows without iTunes" align="top"></a>&nbsp;&nbsp;**Windows without iTunes** | One Set up button grabs Apple's device service straight from Apple. That's it. |
-| <a href="#your-saves-stay-put"><img src="images/icon-saves.svg" width="24" alt="More about Your saves stay put" title="More about Your saves stay put" align="top"></a>&nbsp;&nbsp;**Your saves stay put** | Installing over another sideloader's copy keeps the app's keychain, so you don't lose your progress. |
-| <a href="#no-gigabytes-left-behind"><img src="images/icon-clean-up.svg" width="24" alt="More about No gigabytes left behind" title="More about No gigabytes left behind" align="top"></a>&nbsp;&nbsp;**No gigabytes left behind** | Every temporary copy of an app gets deleted, even ones a crash left lying around. |
-| <a href="#refresh-from-anywhere"><img src="images/icon-anywhere.svg" width="24" alt="More about Refresh from anywhere" title="More about Refresh from anywhere" align="top"></a>&nbsp;&nbsp;**Refresh from anywhere** | Your apps get renewed while your phone's at work, in a hotel or at a friend's. Tailscale's built in. |
-| <a href="#install-from-your-phone"><img src="images/icon-phone-install.svg" width="24" alt="More about Install from your phone" title="More about Install from your phone" align="top"></a>&nbsp;&nbsp;**Install from your phone** | Found an app while you're out? Send it straight to your computer at home and it'll install it on your phone. |
-| <a href="#apple-tv"><img src="images/icon-apple-tv.svg" width="24" alt="More about Apple TV" title="More about Apple TV" align="top"></a>&nbsp;&nbsp;**Apple TV** | Pair over Wi-Fi, then install apps and keep them renewed. No cable needed. |
-| <a href="#your-own-certificate"><img src="images/icon-certificate.svg" width="24" alt="More about Your own certificate" title="More about Your own certificate" align="top"></a>&nbsp;&nbsp;**Your own certificate** | Install with your own .p12 and profile on any of your Apple devices, Macs included. |
-| <a href="#command-line-too"><img src="images/icon-command-line.svg" width="24" alt="More about Command line too" title="More about Command line too" align="top"></a>&nbsp;&nbsp;**Command line too** | `sidelight-cli` comes with every release for Mac and Windows. It signs and installs apps, manages your Apple ID and pairs devices, Apple TV included. |
+| **[Auto Refresh you can leave alone](#auto-refresh-you-can-leave-alone)** | Renews your apps before the 7 days are up, over cable or Wi-Fi, and tells you if it can't. |
+| **[App Updates](#app-updates)** | Paste an app's GitHub page, or an AltStore, SideStore or Feather source, once. Sidelight installs the app, then keeps it up to date by itself, and your app data stays as it was. |
+| **[Updates in seconds](#updates-in-seconds)** | Only what changed gets sent. A 7.1 GB game update went across and installed in 2 seconds. |
+| **[Sign-in that works](#sign-in-that-works)** | Verification codes actually turn up, even on accounts that only get them by text. If sign-in breaks, it fixes itself. |
+| **[Plug in and go](#plug-in-and-go)** | Asks your phone to trust your computer for you, then sets it up so you can ditch the cable. |
+| **[Windows without iTunes](#windows-without-itunes)** | One Set up button grabs Apple's device service straight from Apple. That's it. |
+| **[Your saves stay put](#your-saves-stay-put)** | Installing over another sideloader's copy keeps the app's keychain, so you don't lose your progress. |
+| **[No gigabytes left behind](#no-gigabytes-left-behind)** | Every temporary copy of an app gets deleted, even ones a crash left lying around. |
+| **[Refresh from anywhere](#refresh-from-anywhere)** | Your apps get renewed while your phone's at work, in a hotel or at a friend's. Tailscale's built in. |
+| **[Install from your phone](#install-from-your-phone)** | Found an app while you're out? Send it straight to your computer at home and it'll install it on your phone. |
+| **[Apple TV](#apple-tv)** | Pair over Wi-Fi, then install apps and keep them renewed. No cable needed. |
+| **[Your own certificate](#your-own-certificate)** | Install with your own .p12 and profile on any of your Apple devices, Macs included. |
+| **[Command line too](#command-line-too)** | `sidelight-cli` comes with every release for Mac and Windows. It signs and installs apps, manages your Apple ID and pairs devices, Apple TV included. |
 
 ## Features
 
