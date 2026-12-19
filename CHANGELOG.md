@@ -36,6 +36,9 @@ Newest first. Most entries link to the document that explains how the change wor
   file name each release (like `<uuid>App.ipa`) stopped updating after the first install. A release with only one app
   file for your device is taken too, even if it's been renamed; it's still checked to be the same app.
   ([app-updates.md](docs/app-updates.md))
+- **Pairing files are never cut off or lost without a word.** Updating Sidelight now waits for a pairing file being
+  sent to a device, as it already did for an install. And with Give apps the newer pairing file on, a pairing file
+  that doesn't go in after an install now shows a notice saying what to do.
 
 ## [1.1.0] - 2026-12-17
 

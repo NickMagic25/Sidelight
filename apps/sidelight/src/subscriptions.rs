@@ -253,7 +253,7 @@ pub(crate) fn later_starts() -> Subscription<Message> {
                 );
                 let quit = quit.clone();
                 std::thread::spawn(move || {
-                    crate::busy::close();
+                    let _quitting = crate::busy::close();
                     let _ = quit.unbounded_send(Message::Quit);
                 });
             },

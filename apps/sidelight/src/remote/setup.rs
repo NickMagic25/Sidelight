@@ -148,7 +148,8 @@ pub fn newer_pairing_files() -> bool {
 }
 
 /// The pairing file sent to `app` after it's installed: this computer's record, or with the switch on the newer kind,
-/// on its own thread (Trust may be asked; failing, the record goes instead). False if the record didn't go in.
+/// on its own thread (Trust may be asked; failing, the record goes instead, and the finished page's note comes as a
+/// notice). False if the record didn't go in.
 pub async fn send_pairing_file(device: &Device, app: String, path: String) -> bool {
     if !newer_pairing_files() {
         return match device.install_pairing_record(&app, &path).await {
@@ -159,50 +160,74 @@ pub async fn send_pairing_file(device: &Device, app: String, path: String) -> bo
             }
         };
     }
+    let note = t!("progress_no_pairing", device = device.name).to_string();
     let device = device.clone();
-    std::thread::spawn(move || {
-        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        else {
-            return;
-        };
-        let _ = rt.block_on(pairing_file(&device, &app, &path)); // its failures are logged
-    });
+    let work = async move { pairing_file(&device, &app, &path).await };
+    in_background(work, move || super::notice(&note));
     true
+}
+
+/// A pairing file sent after its install has let the device go: held from now, so a quit waits for it; `failed` if
+/// it didn't go in.
+fn in_background(
+    work: impl Future<Output = Result<(), String>> + Send + 'static,
+    failed: impl FnOnce() + Send + 'static,
+) {
+    let sending = crate::busy::sending();
+    std::thread::spawn(move || {
+        let _sending = sending;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        if runtime
+            .map_err(|e| e.to_string())
+            .and_then(|rt| rt.block_on(work))
+            .is_err()
+        {
+            failed();
+        }
+    });
 }
 
 /// `send_pairing_file`'s work, waited for: what failed last, if no pairing file went in.
 pub async fn pairing_file(device: &Device, app: &String, path: &str) -> Result<(), String> {
-    if newer_pairing_files() {
-        let newer = tokio::time::timeout(TRUST_WAIT, async {
-            // After any pairing already running for this phone, so it's asked to Trust once.
-            let _held = loop {
-                if let Some(held) = hold(&device.udid) {
-                    break held;
-                }
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            };
-            device
-                .install_remote_pairing_record(app, path, get_data_path())
-                .await
-        });
-        match newer.await {
-            Ok(Ok(())) => {
-                make_private(&pairing_path(&device.udid));
-                log::info!("Pairing file: the newer kind sent to {app}");
-                // Refresh from anywhere's own pairing, if it gave way to this one.
-                pair_in_background(device.clone());
-                return Ok(());
-            }
-            Ok(Err(e)) => log::warn!("Pairing file: the newer kind for {app} failed: {e}"),
-            Err(_) => log::warn!("Pairing file: no Trust from {} in 3 minutes", device.name),
-        }
+    if newer_pairing_files() && newer_pairing_file(device, app, path).await.is_ok() {
+        return Ok(());
     }
     device.install_pairing_record(app, path).await.map_err(|e| {
         log::warn!("Pairing file: this computer's record for {app} failed: {e}");
         e.to_string()
     })
+}
+
+/// The newer kind of pairing file, after any pairing already running for this phone (so Trust is asked once), with
+/// 3 minutes to tap Trust.
+pub async fn newer_pairing_file(device: &Device, app: &String, path: &str) -> Result<(), String> {
+    let newer = tokio::time::timeout(TRUST_WAIT, async {
+        let _held = loop {
+            if let Some(held) = hold(&device.udid) {
+                break held;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        };
+        device
+            .install_remote_pairing_record(app, path, get_data_path())
+            .await
+            .map_err(|e| e.to_string())
+    });
+    let sent = newer
+        .await
+        .unwrap_or_else(|_| Err(format!("no Trust from {} in 3 minutes", device.name)));
+    match &sent {
+        Ok(()) => {
+            make_private(&pairing_path(&device.udid));
+            log::info!("Pairing file: the newer kind sent to {app}");
+            // Refresh from anywhere's own pairing, if it gave way to this one.
+            pair_in_background(device.clone());
+        }
+        Err(e) => log::warn!("Pairing file: the newer kind for {app} failed: {e}"),
+    }
+    sent
 }
 
 /// One pairing at a time for each phone, held until dropped; `None` while another runs.
@@ -456,6 +481,32 @@ pub async fn is_at(
 mod tests {
     use super::*;
     use crate::remote::tailnet::{BackendState, Peer, TailnetStatus};
+
+    #[test]
+    fn a_pairing_file_sent_after_its_install_is_waited_for_and_its_failure_told() {
+        use std::sync::mpsc::channel;
+        let _turn = crate::busy::installs_in_turn();
+        let (go, going) = channel::<()>();
+        let (told, heard) = channel();
+        let work = async move {
+            let _ = going.recv(); // a send that takes its time
+            Err("Install error: the device went away".to_string())
+        };
+        in_background(work, move || told.send(()).unwrap());
+        assert_eq!(crate::busy::sends(), 1, "held while it's sent");
+        go.send(()).unwrap();
+        heard.recv_timeout(Duration::from_secs(5)).unwrap();
+        let start = std::time::Instant::now();
+        while crate::busy::sends() > 0 && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(crate::busy::sends(), 0, "let go once done");
+        // One that went in says nothing.
+        let (told, heard) = channel();
+        in_background(async { Ok(()) }, move || told.send(()).unwrap());
+        assert!(heard.recv_timeout(Duration::from_millis(500)).is_err());
+        assert_eq!(crate::busy::sends(), 0, "let go once done");
+    }
 
     fn peer(name: &str, os: &str, online: bool, ip: &str) -> Peer {
         Peer {

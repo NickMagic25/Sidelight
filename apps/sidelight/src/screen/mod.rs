@@ -1193,6 +1193,7 @@ impl Sidelight {
                     Threads::One,
                     move || async move {
                         let device = device.ok_or("no device chosen")?;
+                        let _sending = crate::busy::sending_when_open(); // a quit waits for it
                         crate::remote::setup::pairing_file(&device, &bundle_id, place).await
                     },
                     |sent| Message::SideStore(Box::Sent(sent)),

@@ -9,7 +9,6 @@ use sidelight_utils::{Device, SignerAppReal};
 use super::plain_error::plain_error;
 use crate::appearance::Look;
 use crate::background::{Threads, run};
-use crate::defaults::get_data_path;
 
 /// How a step ended, in green or red: the app list's, or a pairing file's.
 #[derive(Debug, Clone)]
@@ -123,12 +122,10 @@ impl UtilitiesScreen {
                 let bundle_id = app.bundle_id.clone().unwrap_or_default();
                 let place = app.app.pairing_file_path().unwrap_or_default();
                 answer(move || async move {
+                    let _sending = crate::busy::sending_when_open(); // a quit waits for it
                     if crate::remote::setup::newer_pairing_files() {
-                        let sent = device.install_remote_pairing_record(
-                            &bundle_id,
-                            &place,
-                            get_data_path(),
-                        );
+                        let sent =
+                            crate::remote::setup::newer_pairing_file(&device, &bundle_id, place);
                         sent.await
                             .map_err(|e| format!("Failed to install remote pairing record: {}", e))
                     } else {

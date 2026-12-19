@@ -168,17 +168,20 @@ fn update(
                 .ok_or_else(|| Some(t!("update_failed_gone").to_string()))?
         }
     };
+    let mut closed = None;
     let before = || {
         // Not in the middle of an install or refresh, and none started from now on; and noted, to be checked when
         // Sidelight next starts.
-        crate::busy::close();
+        closed = Some(crate::busy::close());
         change(|saved| saved.pending = Some(release.version.clone()));
     };
     let asking = t!("update_admin_prompt");
     let done = updates::update(&source, &release, &copy, step, cancel, before, &asking);
     if done.is_err() {
         change(|saved| saved.pending = None);
-        crate::busy::reopen();
+        if let Some(closed) = closed {
+            closed.reopen(); // a quit asked for meanwhile still stands
+        }
     }
     done.map_err(failed)
 }
