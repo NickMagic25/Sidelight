@@ -35,10 +35,10 @@ pub struct AnisetteData {
 }
 
 impl AnisetteData {
-    /// Through the active route (`routes.rs`).
+    /// Through the active route (`routes.rs`), a failure added to the result log.
     pub async fn new(config: AnisetteConfiguration) -> Result<Self, Error> {
         let route = Routes::load(config.configuration_path()).active();
-        Self::with_route(config, route).await
+        Self::logged(&config, &route).await
     }
 
     pub async fn with_route(config: AnisetteConfiguration, route: Route) -> Result<Self, Error> {
@@ -112,8 +112,9 @@ impl AnisetteData {
         self.age().is_none_or(|age| age.as_secs() > 60)
     }
 
+    /// Made again through the same route, a failure added to the result log.
     pub async fn refresh(&self) -> Result<Self, Error> {
-        Self::with_route(self.config.clone(), self.route.clone()).await
+        Self::logged(&self.config, &self.route).await
     }
 
     /// The data in `shared`, made again first if it needs it.

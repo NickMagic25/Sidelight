@@ -84,19 +84,16 @@ pub(crate) enum SignWith {
     Certificate(OwnCertificate),
 }
 
-/// What an install did: the finished page's notes, and the app as it went on: its bundle ID and the team that signed
-/// it (for an app that updates from GitHub).
+/// What an install did: the app's bundle ID and the team that signed it (for an app that updates from GitHub).
 #[derive(Debug, Default)]
 pub(crate) struct Installed {
-    pub notes: Vec<String>,
     pub bundle_id: Option<String>,
     pub team: Option<String>,
     /// The device's iOS as the app went on, so an app followed from a source is judged against the iOS it has now.
     pub os_version: Option<String>,
 }
 
-/// Signs, installs or saves the app, sending each step to `steps` as its words and how far it has got. Gives the
-/// finished page's notes (add-ons left out, a step on the device before the app opens).
+/// Signs, installs or saves the app, sending each step to `steps` as its words and how far it has got (`finished`).
 pub(crate) async fn run_installation(
     package: &Package,
     device: Option<&Device>,
@@ -226,13 +223,20 @@ pub(crate) async fn run_installation(
         }
         _ => None,
     };
-    step("progress_finished", 100);
+    finished(steps, &notes);
     Ok(Installed {
-        notes,
         bundle_id: app.get_bundle_identifier(),
         team,
         os_version,
     })
+}
+
+/// The finished page's notes, then the last step: the page stops listening at 100, so a note sent after it is lost.
+fn finished(steps: &Sender<(String, i32)>, notes: &[String]) {
+    for note in notes {
+        let _ = steps.send((note.clone(), crate::screen::progress::NOTE));
+    }
+    let _ = steps.send((t!("progress_finished").to_string(), 100));
 }
 
 /// Signs with your own certificate: Apple asked whether it's revoked (an answer within 5 s, else it goes ahead), the
@@ -664,6 +668,21 @@ pub(crate) async fn fetch_teams(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_notes_go_before_the_last_step() {
+        let (steps, said) = std::sync::mpsc::channel();
+        finished(&steps, &["left out".into(), "no pairing file".into()]);
+        drop(steps);
+        let said: Vec<(String, i32)> = said.into_iter().collect();
+        let note = crate::screen::progress::NOTE;
+        assert_eq!(
+            said[..2],
+            [("left out".into(), note), ("no pairing file".into(), note)]
+        );
+        assert_eq!(said[2].1, 100);
+        assert_eq!(said.len(), 3);
+    }
 
     #[test]
     fn the_bar_never_goes_back_while_the_device_takes_the_app() {

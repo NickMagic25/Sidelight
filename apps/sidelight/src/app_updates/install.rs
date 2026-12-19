@@ -80,12 +80,14 @@ pub(crate) fn team_check(app: &FollowedApp, now: &Now) -> Check {
     }
 }
 
-/// The app as it went on: its bundle ID and the team that signed it.
+/// The app as it went on: its bundle ID, the team that signed it, and the install's notes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Put {
     pub bundle_id: Option<String>,
     pub team: Option<String>,
     pub os_version: Option<String>,
+    /// What the window's finished page would have said (a pairing file that didn't go in, add-ons left out).
+    pub notes: Vec<String>,
 }
 
 /// Why an install stopped: a question no one is there to answer, or what went wrong.
@@ -265,6 +267,9 @@ pub(crate) async fn install_waiting_with<R: Reach>(
         device = app.device_name,
         version = version
     ));
+    for note in &put.notes {
+        reach.notice(note);
+    }
     let (id, file, version) = (
         app.id.clone(),
         waiting.file.clone(),
@@ -433,7 +438,7 @@ impl Reach for Devices {
                 .iter()
                 .any(|a| a.bundle_id.as_deref() == Some(app.installed_id.as_str()))
         });
-        let (steps, _said) = std::sync::mpsc::channel();
+        let (steps, said) = std::sync::mpsc::channel();
         let install = crate::install::run_installation(
             &package,
             Some(device),
@@ -463,6 +468,11 @@ impl Reach for Devices {
                 bundle_id: done.bundle_id,
                 team: done.team,
                 os_version: done.os_version,
+                notes: said
+                    .try_iter()
+                    .filter(|(_, at)| *at == crate::screen::progress::NOTE)
+                    .map(|(note, _)| note)
+                    .collect(),
             }),
             Err(_) if asked => Err(Stopped::Question),
             Err(e) => Err(failed(e)),
@@ -533,6 +543,7 @@ mod tests {
                     bundle_id: Some("com.example.tiny.T1".into()),
                     team: Some("T1".into()),
                     os_version: None,
+                    ..Default::default()
                 }),
                 puts: Cell::new(0),
                 ready: Ok(()),
@@ -923,13 +934,14 @@ mod tests {
     }
 
     #[test]
-    fn updated_saves_and_lets_the_download_go() {
+    fn updated_saves_tells_its_notes_and_lets_the_download_go() {
         let (app, list, file) = waiting("updated");
         let fake = Fake {
             put: Ok(Put {
                 bundle_id: Some("com.example.tiny.T1".into()),
                 team: Some("T1".into()),
                 os_version: Some("26.2".into()),
+                notes: vec!["Its pairing file didn't go in".into()],
             }),
             ..Default::default()
         };
@@ -944,7 +956,13 @@ mod tests {
             ("1.1", None)
         );
         assert!(!file.exists());
-        assert_eq!(fake.notices.borrow().len(), 2, "updating, then updated");
+        let notices = fake.notices.borrow();
+        assert_eq!(
+            notices.len(),
+            3,
+            "updating, updated, then the install's note"
+        );
+        assert_eq!(notices[2], "Its pairing file didn't go in");
     }
 
     #[test]

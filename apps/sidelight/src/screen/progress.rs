@@ -43,6 +43,28 @@ pub enum Message {
 /// A step's place for a note on the finished page in place of how far it has got.
 pub const NOTE: i32 = 101;
 
+/// An install's steps passed on to its page until `pass` refuses one. An install that ends without its last step (its
+/// thread stopped short) is passed on as failed, so its page doesn't wait for ever with Back greyed out.
+pub(crate) fn pass_on(
+    steps: &std::sync::mpsc::Receiver<(String, i32)>,
+    mut pass: impl FnMut((String, i32)) -> bool,
+) {
+    let mut ended = false;
+    while let Ok(step) = steps.recv() {
+        // The page's own rule (`update`): 100 finishes, -1 fails, a note is neither.
+        ended |= step.1 == -1 || (step.1 >= 100 && step.1 != NOTE);
+        if !pass(step) {
+            return;
+        }
+    }
+    if !ended {
+        pass((
+            "Error: the install stopped before it finished. Try again.".into(),
+            -1,
+        ));
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ProgressScreen {
     pub status: String,
@@ -142,6 +164,7 @@ impl ProgressScreen {
 
     /// The failed state; when the words name apps, asks the device what it calls them.
     fn fail(&mut self, raw: &str) -> Task<Message> {
+        log::warn!("Install failed: {raw}");
         let failure = failure(raw, self.apple_id_signed);
         self.progress = -1;
         self.end();
@@ -411,5 +434,29 @@ mod tests {
         assert_eq!(screen.device_name(), "This Mac");
         screen.device = Some(device("Fern's iPad", false));
         assert_eq!(screen.device_name(), "Fern's iPad");
+    }
+
+    /// What reaches the page once an install that sent `sent` has ended.
+    fn passed(sent: &[i32]) -> Vec<i32> {
+        let (steps, said) = std::sync::mpsc::channel();
+        for &done in sent {
+            steps.send((String::new(), done)).unwrap();
+        }
+        drop(steps);
+        let mut passed = Vec::new();
+        pass_on(&said, |(_, done)| {
+            passed.push(done);
+            true
+        });
+        passed
+    }
+
+    #[test]
+    fn an_install_that_ends_without_its_last_step_has_failed() {
+        assert_eq!(passed(&[50, 100]), [50, 100], "finished: nothing added");
+        assert_eq!(passed(&[50, -1]), [50, -1], "failed: nothing added");
+        assert_eq!(passed(&[50, NOTE, 100]), [50, NOTE, 100]);
+        assert_eq!(passed(&[50, NOTE]), [50, NOTE, -1], "a note isn't the end");
+        assert_eq!(passed(&[]), [-1], "its thread never began");
     }
 }

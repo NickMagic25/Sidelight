@@ -207,7 +207,9 @@ fn install(
             let installed = upload::installed(&mut shared.upload.lock().unwrap(), &id);
             drop(installed); // its files removed here, the lock already let go
         }
-        let _ = window.0.send((words.clone(), percent));
+        if result.is_err() {
+            let _ = window.0.send((words.clone(), percent)); // a finished install already sent its 100
+        }
         tell_window(Heard::Ended);
         // The window words its failure itself; the phone and the notice get the same plain words.
         let words = match words.strip_prefix("Error: ") {
@@ -504,11 +506,6 @@ async fn install_to(
         &steps,
     )
     .await;
-    if let Ok(installed) = &installed {
-        for note in &installed.notes {
-            let _ = steps.send((note.clone(), crate::screen::progress::NOTE));
-        }
-    }
     drop(steps);
     let _ = forward.join(); // every step shown before the last word
     if let SignWith::AppleId(account) = &sign_with {

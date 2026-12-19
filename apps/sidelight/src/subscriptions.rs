@@ -304,11 +304,7 @@ pub(crate) fn install_progress(progress: Progress) -> Subscription<(String, i32)
             let Ok(steps) = progress.lock() else {
                 return;
             };
-            while let Ok(step) = steps.recv() {
-                if send.unbounded_send(step).is_err() {
-                    return;
-                }
-            }
+            crate::screen::progress::pass_on(&steps, |step| send.unbounded_send(step).is_ok());
         });
         received
     })

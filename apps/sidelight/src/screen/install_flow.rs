@@ -338,16 +338,10 @@ impl Sidelight {
                     log::warn!("Couldn't note the app's updates from GitHub: {e}");
                 }
             }
-            let last = match installed {
-                Ok(installed) => {
-                    for note in installed.notes {
-                        let _ = steps.send((note, progress::NOTE));
-                    }
-                    (t!("progress_complete").to_string(), 100)
-                }
-                Err(e) => (format!("Error: {e}"), -1),
-            };
-            let _ = steps.send(last);
+            // A finished install already sent its last step (100); the page listens no further.
+            if let Err(e) = installed {
+                let _ = steps.send((format!("Error: {e}"), -1));
+            }
         });
         Task::none()
     }

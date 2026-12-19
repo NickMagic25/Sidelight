@@ -143,7 +143,8 @@ Every sign-in step and developer-service call adds one JSON line to `results.log
 ```
 
 - `t`: the time, in seconds since 1970.
-- `step`: `anisette` (a route's server failing during a sign-in), `anisette reset` (a sign-in giving its route a new
+- `step`: `anisette` (a route's server failing during a sign-in, or while its data is fetched again for the developer
+  service), `anisette reset` (a sign-in giving its route a new
   identity, with the reason as its outcome: `apple -22410`, `apple -45061` or `asked again after 2 codes`),
   `password step`, `sign-in` (the whole sign-in's outcome), or a developer-service endpoint's name (`listTeams`,
   `ios/downloadTeamProvisioningProfile`, `bundleIds`).

@@ -199,6 +199,13 @@ server hung up during setup"), and every request has limits:
 | The anisette server, and Apple's provisioning addresses during set-up (`make_reqwest`) | 20 s | 60 s each |
 | The anisette set-up as a whole (`AnisetteClient::provision`) | | 60 s |
 
+A bad answer from the anisette server (a gateway's 502 in plain text, a server error, a connection dropped before the
+answer) is asked again up to 3 times, 1 s then 2 s apart, but only within 10 s of the first try (`server_json`), so one
+question takes about 71 s at worst and a server slow to fail (a 522 after 15 s) is left at once. A server that can't be
+reached, a 429 and any other refusal are final at once. A set-up the server fails partway (its session not opened or
+quiet for 20 s, dropped, or a bad message) starts again inside its minute; Apple's own refusals during it are final, so
+an outage at Apple isn't met with a burst of set-ups.
+
 ### The password scheme
 
 Apple chooses how the password enters the SRP exchange and names it in its first answer (`sp`). With `s2k` the
