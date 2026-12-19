@@ -93,11 +93,11 @@ against GitHub's or the source's checksum, and Sidelight never puts an older ver
 Most sideloaders send the whole app every single time, even if only a couple of files changed. Sidelight remembers
 what's already on your phone and only sends what's different. There's nothing to switch on.
 
-| A 7.1 GB game on an iPad Air | Time |
+| A 7.1&nbsp;GB game on an iPad&nbsp;Air | Time |
 |---|---|
-| First install | 5 min 38 s |
-| Update after a small change | 1 min 39 s |
-| ...of which sending and installing | **2 s** |
+| First install | 5&nbsp;min&nbsp;38&nbsp;s |
+| Update after a small change | 1&nbsp;min&nbsp;39&nbsp;s |
+| ...of which sending and installing | **2&nbsp;s** |
 
 The rest of the update time is your computer unpacking and signing the app, which every install has to do anyway. If
 the copy on your phone doesn't match (say you installed it another way, or from another computer), Sidelight notices
@@ -351,7 +351,7 @@ things Sidelight does that most others don't. Checked against each one in Decemb
 | **SideStore** | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> On the phone itself, on any Wi-Fi, with no computer needed (it takes up one of your 3 app slots) | <a href="#how-it-compares"><img src="images/mark-not-needed.svg" width="16" align="absmiddle" alt="Not needed"></a> Not needed, it runs on the phone |
 | **atvloadly** | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> Over Tailscale, as a web service run in Docker on a server, with the device's address typed in | <a href="#how-it-compares"><img src="images/mark-not-needed.svg" width="16" align="absmiddle" alt="Not needed"></a> Not needed, it runs on a server |
 | **AltServer** | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> It finds devices by Bonjour, which Tailscale doesn't carry | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> It needs iTunes and iCloud from Apple's website |
-| **Sideloadly** | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> It needs iTunes and iCloud from Apple's website |
+| **Sideloadly** | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> Only over the cable or the same Wi-Fi as the computer | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> It needs iTunes and iCloud from Apple's website |
 | **iLoader** | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> It installs SideStore and pairing files | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> It needs iTunes from the Microsoft Store |
 
 ## How it's tested
