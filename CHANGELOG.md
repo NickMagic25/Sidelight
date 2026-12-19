@@ -4,12 +4,9 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-19
+
 ### Added
-- **Linux.** Sidelight comes to Linux, released as an x86_64 AppImage. Refresh from anywhere, Launch on
-  Startup, Sidelight's own updates and dropping files on the window (on Wayland desktops as well as X11) work there
-  too, and so does the same Wi-Fi: once a phone has trusted the computer on the cable, Sidelight finds it and
-  refreshes it on the same network, as on the Mac and Windows (Linux's own device service lists no phones over
-  Wi-Fi). ([without-the-cable.md](docs/without-the-cable.md))
 - **Apps from AltStore, SideStore and Feather sources.** Paste a source's link into the same box as a GitHub page,
   pick an app from its list, and Sidelight installs it and keeps it up to date from that source. Apps that can't go
   on the chosen device are greyed out with the reason. Downloads are checked against the source's checksum; an app
@@ -19,6 +16,12 @@ Newest first. Most entries link to the document that explains how the change wor
   newest stable SideStore from GitHub, checks it, installs it and gives it its pairing file in one go, then shows the
   steps left on the phone with a QR code for WireGuard. If SideStore is already there, the same button updates it, or
   just sends a new pairing file. App Updates keeps it up to date. ([sidestore.md](docs/sidestore.md))
+- **Linux.** Sidelight comes to Linux, released as an x86_64 AppImage. Refresh from anywhere, Launch on
+  Startup, Sidelight's own updates and dropping files on the window (on Wayland desktops as well as X11) work there
+  too, and so does the same Wi-Fi: once a phone has trusted the computer on the cable, Sidelight finds it and
+  refreshes it on the same network, as on the Mac and Windows (Linux's own device service lists no phones over
+  Wi-Fi). ([without-the-cable.md](docs/without-the-cable.md))
+  Thanks to [justacalico](https://github.com/justacalico) for the first Linux pull request, which got this started.
 
 ### Changed
 - **Building on Linux no longer needs `libappindicator3-dev` or `libxdo-dev`.** Linux shows its own tray icon, so the
@@ -32,6 +35,8 @@ Newest first. Most entries link to the document that explains how the change wor
   Install from a link box opens, and signs in to Apple and signs the app while it waits. An install that took about
   16 seconds to start now takes about 6 once the page has been open a few seconds, and about 8 from the Install from a
   link box.
+- **The pairing-file note on the finished page stands out.** When an app installs but its pairing file doesn't go
+  onto the device, the finished page says so in orange, with a warning sign, instead of small grey text.
 
 ### Fixed
 - **Installing over a running Sidelight on Windows works.** Running the installer while Sidelight is open (by hand,
@@ -48,6 +53,15 @@ Newest first. Most entries link to the document that explains how the change wor
   file name each release (like `<uuid>App.ipa`) stopped updating after the first install. A release with only one app
   file for your device is taken too, even if it's been renamed; it's still checked to be the same app.
   ([app-updates.md](docs/app-updates.md))
+- **The finished page shows its notes.** When an install works but leaves something to do (the pairing file didn't
+  go in, some add-ons were left out, or the developer needs trusting on the device), the finished page never said so:
+  the install reported it was done before sending them. The notes now come first, for installs from your phone too,
+  and App Updates shows them as notices after "Updated".
+- **An install page can't get stuck.** An install that stopped without saying it had finished or failed left the
+  page on "installing" with Back greyed out. It now shows as failed, with Back.
+- **A public anisette server's odd bad answer no longer fails an install.** Signing in, installing and refreshing
+  now ask again, up to three times within 10 seconds, when the server answers with an error page or drops the
+  connection. A refusal, a rate limit or being offline still fails straight away.
 - **Pairing files are never cut off or lost without a word.** Updating Sidelight now waits for a pairing file being
   sent to a device, as it already did for an install. And with Give apps the newer pairing file on, a pairing file
   that doesn't go in after an install now shows a notice saying what to do.

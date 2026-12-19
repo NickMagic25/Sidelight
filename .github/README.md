@@ -10,7 +10,7 @@ Big updates in seconds, no certificate to buy, and no iTunes on Windows.
 
 <a href="https://github.com/second-light/sidelight/releases/latest/download/Sidelight-macos-universal.dmg"><img src="images/download-mac.png" width="276" alt="Download for Mac"></a>
 <a href="https://github.com/second-light/sidelight/releases/latest/download/Sidelight-windows-x86_64-setup.exe"><img src="images/download-windows.png" width="276" alt="Download for Windows"></a>
-<a href="#linux-is-coming-soon"><img src="images/download-linux.png" width="276" alt="Linux: coming soon"></a>
+<a href="https://github.com/second-light/sidelight/releases/latest/download/Sidelight-linux-x86_64.appimage"><img src="images/download-linux.png" width="276" alt="Download for Linux"></a>
 
 [![Latest release](https://img.shields.io/github/v/release/second-light/sidelight?style=flat&labelColor=2d333b&color=2c60d6&label=release)](https://github.com/second-light/sidelight/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/second-light/sidelight/total?style=flat&labelColor=2d333b&color=2c60d6)](https://github.com/second-light/sidelight/releases)
@@ -19,7 +19,7 @@ Big updates in seconds, no certificate to buy, and no iTunes on Windows.
 
 <img src="images/hero-dark.png" width="880" alt="Sidelight's main page, install page and Settings, in light and dark">
 
-[Features](#features) · [Make it yours](#make-it-yours) · [Linux coming soon](#linux-is-coming-soon) · [How it compares](#how-it-compares) · [Getting started](#getting-started) · [Docs](../docs/README.md) · [Support](#support-sidelight)
+[Features](#features) · [Make it yours](#make-it-yours) · [How it compares](#how-it-compares) · [Getting started](#getting-started) · [Docs](../docs/README.md) · [Support](#support-sidelight)
 
 </div>
 
@@ -34,13 +34,14 @@ Big updates in seconds, no certificate to buy, and no iTunes on Windows.
 | **[Sign-in that works](#sign-in-that-works)** | Verification codes actually turn up, even on accounts that only get them by text. If sign-in breaks, it fixes itself. |
 | **[Plug in and go](#plug-in-and-go)** | Asks your phone to trust your computer for you, then sets it up so you can ditch the cable. |
 | **[Windows without iTunes](#windows-without-itunes)** | One Set up button grabs Apple's device service straight from Apple. That's it. |
+| **[Linux too](#linux-too)** | One AppImage with everything the Mac and Windows versions have, Refresh from anywhere included. |
 | **[Your saves stay put](#your-saves-stay-put)** | Installing over another sideloader's copy keeps the app's keychain, so you don't lose your progress. |
 | **[No gigabytes left behind](#no-gigabytes-left-behind)** | Every temporary copy of an app gets deleted, even ones a crash left lying around. |
 | **[Refresh from anywhere](#refresh-from-anywhere)** | Your apps get renewed while your phone's at work, in a hotel or at a friend's. Tailscale's built in. |
 | **[Install from your phone](#install-from-your-phone)** | Found an app while you're out? Send it straight to your computer at home and it'll install it on your phone. |
 | **[Apple TV](#apple-tv)** | Pair over Wi-Fi, then install apps and keep them renewed. No cable needed. |
 | **[Your own certificate](#your-own-certificate)** | Install with your own .p12 and profile on any of your Apple devices, Macs included. |
-| **[Command line too](#command-line-too)** | `sidelight-cli` comes with every release for Mac and Windows. It signs and installs apps, manages your Apple ID and pairs devices, Apple TV included. |
+| **[Command line too](#command-line-too)** | `sidelight-cli` comes with every release for Mac, Windows and Linux. It signs and installs apps, manages your Apple ID and pairs devices, Apple TV included. |
 
 ## Features
 
@@ -148,6 +149,20 @@ Sidelight reconnects to your phone by itself, with no restart needed.
 <div align="center">
 <img src="images/setup-dark.png" width="628" alt="The main page on a PC without Apple's device service, with the Set up button">
 </div>
+
+### Linux too
+
+Sidelight runs on Linux as a single AppImage, with everything the Mac and Windows versions have: Auto Refresh, App
+Updates, Install SideStore, Refresh from anywhere, Install from your phone, Apple TV and the rest. It sits in the tray,
+starts with your computer if you want it to, follows your desktop's light or dark mode and updates itself.
+
+On Linux, Sidelight talks to your phone through `usbmuxd`, the open-source stand-in for Apple's device service. Most
+distributions come with it; if yours doesn't, install it from its packages. Plug your phone in and trust the computer
+once, and from then on Sidelight finds it over Wi-Fi too, even with a firewall on.
+
+It's tested on Ubuntu 26.04 (GNOME) and Kubuntu 26.04 (KDE Plasma), on Wayland and X11. On a GNOME desktop without the
+AppIndicator extension there's no tray to sit in, so Sidelight carries on in the background with no icon, and opening
+it again brings the window back.
 
 ### Your saves stay put
 
@@ -264,9 +279,9 @@ device's ID ready to copy.
 
 ### Command line too
 
-Prefer the terminal? `sidelight-cli` comes with every release for Mac and Windows. It signs and installs apps, manages
-your Apple ID and pairs devices, Apple TV included, and its `check` commands catch changes on Apple's side early. Run
-`sidelight-cli --help` to see everything it can do.
+Prefer the terminal? `sidelight-cli` comes with every release for Mac, Windows and Linux. It signs and installs apps,
+manages your Apple ID and pairs devices, Apple TV included, and its `check` commands catch changes on Apple's side
+early. Run `sidelight-cli --help` to see everything it can do.
 
 ## Make it yours
 
@@ -289,7 +304,7 @@ failing. You can also export a P12 of your certificate from there for SideStore,
 pairing files on your phone for the apps that need them.
 
 If you'd rather not have the icon in your menu bar or tray, switch off **Show in Menu Bar** (**Show in System Tray** on
-Windows) and Sidelight keeps refreshing in the background with no icon.
+Windows and Linux) and Sidelight keeps refreshing in the background with no icon.
 
 <div align="center">
 <img src="images/settings-dark.png" width="880" alt="Settings, from the top and scrolled to the end">
@@ -305,33 +320,61 @@ Right-to-left languages are laid out properly, and Chinese and Japanese text wra
 <img src="images/languages-dark.png" width="880" alt="The install page in Japanese, Arabic and German">
 </div>
 
-## Linux is coming soon
-
-Sidelight for Linux is on the way, with everything the Mac and Windows versions have.
-
 ## How it compares
 
-Every sideloader does things a bit differently, and they're all good at what they do. This table just covers the two
-things Sidelight does that most others don't. Checked against each one in December 2026.
+Every sideloader does things a bit differently, and they're all good at what they do. The first table looks closer at
+two things, renewing apps away from home and Windows without iTunes, and the second goes feature by feature. Checked
+against each one in December 2026.
 
 | | Renews apps on a phone away from home | Works on Windows without iTunes |
 |---|---|---|
 | **Sidelight** | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> From the desktop app, with Tailscale built in | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> Set up installs Apple's device service |
 | **SideStore** | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> On the phone itself, on any Wi-Fi, with no computer needed (it takes up one of your 3 app slots) | <a href="#how-it-compares"><img src="images/mark-not-needed.svg" width="16" align="absmiddle" alt="Not needed"></a> Not needed, it runs on the phone |
 | **atvloadly** | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> Over Tailscale, as a web service run in Docker on a server, with the device's address typed in | <a href="#how-it-compares"><img src="images/mark-not-needed.svg" width="16" align="absmiddle" alt="Not needed"></a> Not needed, it runs on a server |
-| **AltServer** | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> It finds devices by Bonjour, which Tailscale doesn't carry | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> It needs iTunes and iCloud from Apple's website |
+| **AltServer** | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> Through a remote AltServer picked in AltStore's settings, with the phone on Wi-Fi and LocalDevVPN switched on | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> It needs iTunes from the Microsoft Store |
 | **Sideloadly** | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> Only over the cable or the same Wi-Fi as the computer | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> It needs iTunes and iCloud from Apple's website |
 | **iLoader** | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> It installs SideStore and pairing files | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> It needs iTunes from the Microsoft Store |
 
+### Feature by feature
+
+Sidelight is the only desktop app on Linux that renews your apps over Wi-Fi by itself. Impactor does it on Mac and
+Windows, but on Linux only while the phone's plugged in.
+
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | **Sidelight** | **Sideloadly** | **AltServer** | **iLoader** | **Impactor** | **Sideloader** |
+|:--|:-:|:-:|:-:|:-:|:-:|:-:|
+| Runs on Linux | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> |
+| Renews your apps by itself before the 7 days are up | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <sup>&#8199;</sup><a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a><sup>1</sup> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <sup>&#8199;</sup><a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a><sup>2</sup> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> |
+| Keeps apps up to date from their GitHub page or a source | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <sup>&#8199;</sup><a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a><sup>1</sup> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> |
+| Gets SideStore and sets it up in one go | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <sup>&#8199;</sup><a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a><sup>3</sup> | <sup>&#8199;</sup><a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a><sup>3</sup> |
+| Only sends what changed when you update an app | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> |
+| Tries another way of signing in by itself if Apple blocks one | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> |
+| Sets up Windows for you, no iTunes needed | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> |
+| Renews apps on a phone that's away from home | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <sup>&#8199;</sup><a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a><sup>4</sup> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> |
+| Installs apps on an Apple TV | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> |
+| Installs with your own certificate (a .p12 and its profile) | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <sup>&#8199;</sup><a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a><sup>5</sup> | <sup>&#8199;</sup><a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a><sup>6</sup> |
+| Has a command line too | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a> | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> |
+| Every feature free, no paid tier | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <sup>&#8199;</sup><a href="#how-it-compares"><img src="images/mark-no.svg" width="16" align="absmiddle" alt="No"></a><sup>7</sup> | <sup>&#8199;</sup><a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a><sup>8</sup> | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> | <a href="#how-it-compares"><img src="images/mark-yes.svg" width="16" align="absmiddle" alt="Yes"></a> |
+
+1. AltStore does it on the phone, with AltServer running on a computer on the same Wi-Fi.
+2. On Linux, only while the phone's plugged in.
+3. It installs a SideStore file you've downloaded yourself, then adds the pairing file.
+4. Through a remote AltServer, as in the first table.
+5. From its command line only, with the certificate as PEM files.
+6. Its command line can sign an app with one, but it only installs with an Apple ID.
+7. Changing an app's icon, editing its Info.plist, your own entitlements, a queue of several apps and refreshing apps
+   on an Apple TV are for Patreon supporters.
+8. Supporters get test versions early.
+
 ## How it's tested
 
-Every change gets built and tested on a Mac with Apple silicon (macOS 27) and a Windows 11 PC before it goes in.
+Every change gets built and tested on a Mac with Apple silicon (macOS 27), a Windows 11 PC and Linux (Ubuntu) before it
+goes in.
 
 | Check | What it covers |
 |---|---|
-| **547 automated tests** | Apple's sign-in and developer replies (recorded, so they run without an account), the file formats Sidelight reads and writes, signing, saved accounts, update planning, Auto Refresh's timing, and the connection to a phone away from home. |
+| **Over 600 automated tests** | Apple's sign-in and developer replies (recorded, so they run without an account), the file formats Sidelight reads and writes, signing, saved accounts, update planning, Auto Refresh's timing, and the connection to a phone away from home. |
 | **Every screen, picture by picture** | Every screen and box in the app is drawn in dark and light, in English and German, and compared with reference screenshots whenever a change could touch it. The longest languages get checked to make sure they fit. |
-| **Real devices** | Everything that touches a phone was tried on a real iPad Air on iOS 27.2.1: installs, updates, Auto Refresh over cable and over Wi-Fi, and Refresh from anywhere from another network, locked and unlocked. Install from your phone was tried from the iPad and an iPhone, to a Mac and to a Windows PC. Apple TV pairing, installs and Auto Refresh were tried on an Apple TV 4K, and Sidelight updating itself on both computers. |
+| **Real devices** | Everything that touches a phone was tried on a real iPad Air on iOS 27.2.1: installs, updates, Auto Refresh over cable and over Wi-Fi, and Refresh from anywhere from another network, locked and unlocked. Install from your phone was tried from the iPad and an iPhone, to a Mac, a Windows PC and a Linux computer. Apple TV pairing, installs and Auto Refresh were tried on an Apple TV 4K, and Sidelight updating itself on all three. |
 
 Each feature's [document](../docs/README.md) says exactly how it was tested and what was measured. Every time and size
 on this page was actually measured.
@@ -339,7 +382,8 @@ on this page was actually measured.
 ## Getting started
 
 <a href="#getting-started"><img src="images/step-1.svg" width="24" align="absmiddle" alt="1"></a> Download Sidelight
-and open it. On Windows without iTunes, hit **Set up** on the main page first.
+and open it. On Windows without iTunes, hit **Set up** on the main page first. On Linux, make the AppImage runnable
+first (`chmod +x Sidelight-linux-x86_64.appimage`), and check `usbmuxd` is installed.
 
 <a href="#getting-started"><img src="images/step-2.svg" width="24" align="absmiddle" alt="2"></a> Plug in your phone and
 tap **Trust** on it.
@@ -373,11 +417,13 @@ downloads it from GitHub, checks it and reopens, with your settings and apps exa
 | Mac | `Sidelight-macos-universal.dmg`: open it and drag Sidelight into Applications |
 | Windows 11 (x64) | `Sidelight-windows-x86_64-setup.exe`, the installer |
 | Windows 11 (x64), no install | `Sidelight-windows-x86_64-portable.zip`: unzip all of it, since the two programs inside need to stay together |
+| Linux (x86_64) | `Sidelight-linux-x86_64.appimage`: make it runnable and open it, no install needed |
 | Command line | `sidelight-cli` for each, on the same page |
 
 Windows code signing has been applied for through SignPath Foundation. See the [Code signing policy](../docs/code-signing.md).
 
-The Mac app and both Windows downloads update themselves. Copies built from the source don't check for updates.
+The Mac app, both Windows downloads and the Linux AppImage update themselves. Copies built from the source don't check
+for updates.
 
 </details>
 
@@ -431,7 +477,7 @@ names. → [What Sidelight contacts](../docs/apple-changes.md#what-sidelight-con
 - [Discussions](https://github.com/second-light/Sidelight/discussions): ask questions, throw ideas around, or show off your setup
 - [Code signing policy](../docs/code-signing.md): how the downloads are signed, and by whom
 - [Changelog](../CHANGELOG.md): every change
-- [Building](../BUILDING.md): building on macOS and Windows, the tests and the test switches
+- [Building](../BUILDING.md): building on macOS, Windows and Linux, the tests and the test switches
 - **Translating:** every language is a file in [`locales/`](../locales). To add one, copy `en.toml` to
   `<language code>.toml` and translate the text on the right of each line.
 
@@ -468,6 +514,9 @@ Sidelight began from [Impactor](https://github.com/claration/impactor) by CLARAT
   the RemotePairing port can move
 - [iced](https://github.com/iced-rs/iced): the interface
 - [Inter](https://rsms.me/inter/) and [Hack](https://sourcefoundry.org/hack/): the typefaces
+
+Thanks to [justacalico](https://github.com/justacalico) for the first Linux pull request, which got Sidelight on Linux
+started.
 
 ## Licence
 
