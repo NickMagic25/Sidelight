@@ -4,8 +4,9 @@
 
 # Sidelight
 
-**Sideload apps onto your Apple devices from Mac or Windows.**<br>
-Big updates in seconds, apps that stay signed even when your phone's not home, and no iTunes on Windows.
+### Sideload apps onto your Apple devices from Mac or Windows.
+
+Big updates in seconds, no certificate to buy, and no iTunes on Windows.
 
 <a href="https://github.com/second-light/sidelight/releases/latest/download/Sidelight-macos-universal.dmg"><img src="images/download-mac.png" width="276" alt="Download for Mac"></a>
 <a href="https://github.com/second-light/sidelight/releases/latest/download/Sidelight-windows-x86_64-setup.exe"><img src="images/download-windows.png" width="276" alt="Download for Windows"></a>
@@ -22,21 +23,13 @@ Big updates in seconds, apps that stay signed even when your phone's not home, a
 
 </div>
 
-## At a glance
-
-> [!TIP]
-> **No certificate to buy.** Most people pay for a certificate or a developer account just to get past the free Apple
-> ID's 7 days. Sidelight renews your apps by itself before the 7 days are up, over cable or Wi-Fi at home, and with
-> Refresh from anywhere while your phone's at work, in a hotel or at a friend's. So with a free Apple ID your apps just
-> keep working. There's nothing to pay Apple, and no shared certificate that can get revoked and take every app it
-> signed down with it. All it needs is your computer left on with Sidelight running, Tailscale set up once, and your
-> phone on Wi-Fi. Apple's limit of 3 apps at a time still applies.
+## Contents
 
 | Feature&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | In short |
 |:--|:--|
 | **[Auto Refresh you can leave alone](#auto-refresh-you-can-leave-alone)** | Renews your apps before the 7 days are up, over cable or Wi-Fi, and tells you if it can't. |
 | **[App Updates](#app-updates)** | Paste an app's GitHub page, or an AltStore, SideStore or Feather source, once. Sidelight installs the app, then keeps it up to date by itself, and your app data stays as it was. |
-| **[Install SideStore](#install-sidestore)** | One button gets the newest SideStore, installs it on your iPhone or iPad and gives it its pairing file. Then it shows what's left to do on the phone. |
+| **[Install SideStore](#install-sidestore)** | One button gets the newest SideStore, installs it on your phone and gives it its pairing file. Then it shows what's left to do on the phone. |
 | **[Updates in seconds](#updates-in-seconds)** | Only what changed gets sent. A 7.1 GB game update went across and installed in 2 seconds. |
 | **[Sign-in that works](#sign-in-that-works)** | Verification codes actually turn up, even on accounts that only get them by text. If sign-in breaks, it fixes itself. |
 | **[Plug in and go](#plug-in-and-go)** | Asks your phone to trust your computer for you, then sets it up so you can ditch the cable. |
@@ -401,7 +394,7 @@ it was keeping signed, paired phones and Launch on Startup, so there's nothing t
 
 With a free Apple ID, apps are signed for 7 days, you can have 3 apps on a device at once, and you get 10 new App IDs a
 week. Those limits are Apple's, not Sidelight's. A paid developer account signs apps for a year, but you don't need one
-just for that: Auto Refresh and Refresh from anywhere do the 7-day renewals for you.
+just for that.
 
 > [!IMPORTANT]
 > Sidelight signs apps with your Apple ID, the same way Xcode does, and Apple decides what that Apple ID's allowed to
@@ -410,6 +403,11 @@ just for that: Auto Refresh and Refresh from anywhere do the 7-day renewals for 
 > can't stop this happening, and nobody outside Apple can undo it. If you don't want to risk your main Apple ID, use a
 > separate one just for sideloading. Too many failed sign-ins in a short time will get an account locked by Apple. If
 > that happens, stop trying and unlock it at iforgot.apple.com.
+
+> [!TIP]
+> **No certificate to buy.** With a free Apple ID, Auto Refresh and Refresh from anywhere renew your apps before the 7
+> days are up, so they just keep working. There's nothing to pay and no shared certificate that can get revoked. All it
+> needs is your computer on with Sidelight running, Tailscale set up once, and your phone on Wi-Fi.
 
 ## Privacy
 
