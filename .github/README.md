@@ -8,6 +8,8 @@
 
 Big updates in seconds, no certificate to buy, and no iTunes on Windows.
 
+<a href="../docs/quick-start.md"><img src="images/quick-start-button.png" width="428" alt="Quick start: set up and install your first app"></a>
+
 <a href="https://github.com/second-light/sidelight/releases/latest/download/Sidelight-macos-universal.dmg"><img src="images/download-mac.png" width="276" alt="Download for Mac"></a>
 <a href="https://github.com/second-light/sidelight/releases/latest/download/Sidelight-windows-x86_64-setup.exe"><img src="images/download-windows.png" width="276" alt="Download for Windows"></a>
 <a href="https://github.com/second-light/sidelight/releases/latest/download/Sidelight-linux-x86_64.appimage"><img src="images/download-linux.png" width="276" alt="Download for Linux"></a>
@@ -19,7 +21,7 @@ Big updates in seconds, no certificate to buy, and no iTunes on Windows.
 
 <img src="images/hero-dark.png" width="880" alt="Sidelight's main page, install page and Settings, in light and dark">
 
-[Features](#features) · [Make it yours](#make-it-yours) · [How it compares](#how-it-compares) · [Getting started](#getting-started) · [Docs](../docs/README.md) · [Support](#support-sidelight)
+[**Quick start**](../docs/quick-start.md) · [Features](#features) · [Make it yours](#make-it-yours) · [How it compares](#how-it-compares) · [Getting started](#getting-started) · [Docs](../docs/README.md) · [Support](#support-sidelight)
 
 </div>
 
@@ -381,6 +383,8 @@ on this page was actually measured.
 
 ## Getting started
 
+New to sideloading? The [Quick start](../docs/quick-start.md) walks you through it with pictures.
+
 <a href="#getting-started"><img src="images/step-1.svg" width="24" align="absmiddle" alt="1"></a> Download Sidelight
 and open it. On Windows without iTunes, hit **Set up** on the main page first. On Linux, make the AppImage runnable
 first (`chmod +x Sidelight-linux-*.appimage`), and check `usbmuxd` is installed.
@@ -391,8 +395,8 @@ tap **Trust** on it.
 <a href="#getting-started"><img src="images/step-3.svg" width="24" align="absmiddle" alt="3"></a> Drop an `.ipa` on the
 window (or click it to pick one), and sign in with your Apple ID when it asks.
 
-<a href="#getting-started"><img src="images/step-4.svg" width="24" align="absmiddle" alt="4"></a> Leave **Auto Refresh**
-on and hit **Install**.
+<a href="#getting-started"><img src="images/step-4.svg" width="24" align="absmiddle" alt="4"></a> Switch **Auto
+Refresh** on, so the app keeps working past the 7 days, and hit **Install**.
 
 <a href="#getting-started"><img src="images/step-5.svg" width="24" align="absmiddle" alt="5"></a> The first time, on iOS
 16 or later, turn on Developer Mode on your phone: Settings, Privacy & Security, Developer Mode.

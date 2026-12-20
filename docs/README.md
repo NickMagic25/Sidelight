@@ -5,6 +5,7 @@ How each part of Sidelight works: what it does, how to use it, the design behind
 
 | Page | What it covers |
 |---|---|
+| [Quick start](quick-start.md) | From nothing to your first app on your phone, switching on Auto Refresh and Developer Mode, and fixes for the problems people hit most |
 | [Auto Refresh](auto-refresh.md) | Renewing apps before they stop opening: timing, warnings and retries |
 | [App Updates](app-updates.md) | Installing from an app's GitHub page or an AltStore, SideStore or Feather source, and keeping it up to date by itself |
 | [Install SideStore](sidestore.md) | Putting SideStore on an iPhone or iPad in one go with its pairing file, and the steps left on the phone |
