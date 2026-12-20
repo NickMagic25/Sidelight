@@ -13,7 +13,9 @@ use sidelight_core::developer::qh::certs::Cert;
 use sidelight_core::revocation::{self, Revocation};
 use sidelight_core::{AtTheLimit, CertificateIdentity, MobileProvision};
 use sidelight_utils::own_certificate::{self, DeviceKind, ImportRefusal, Refusal, Target};
-use sidelight_utils::{Bundle, Device, Package, PlistInfoTrait, Signer, SignerMode, SignerOptions};
+use sidelight_utils::{
+    Bundle, Device, Package, PlistInfoTrait, Signer, SignerMode, SignerOptions, addons,
+};
 use zeroize::Zeroizing;
 
 use super::device::{ThisMac, pick_device};
@@ -49,6 +51,12 @@ pub struct SignArgs {
     /// Perform ad-hoc signing (no certificate required)
     #[arg(long, short, num_args = 1..)]
     tweaks: Option<Vec<PathBuf>>,
+    /// Leave an add-on (an extension in the app's PlugIns, such as Widget or Widget.appex) out of the install
+    #[arg(long = "remove-addon", value_name = "NAME")]
+    remove_addons: Vec<String>,
+    /// Leave every add-on out of the install (saves an App ID each on a free Apple ID)
+    #[arg(long)]
+    remove_all_addons: bool,
     /// Register device and install after signing
     #[arg(long)]
     register_and_install: bool,
@@ -66,6 +74,26 @@ pub struct SignArgs {
     output: Option<PathBuf>,
     #[command(flatten)]
     mac: ThisMac,
+}
+
+/// The add-on folders to leave out: every one the app has, or the ones named (with or without `.appex`).
+fn addons_to_remove(args: &SignArgs, bundle: &Bundle) -> Vec<String> {
+    let has = addons::folders(bundle.bundle_dir());
+    if args.remove_all_addons {
+        return has;
+    }
+    let named: Vec<String> = args
+        .remove_addons
+        .iter()
+        .map(|name| match name.ends_with(".appex") {
+            true => name.clone(),
+            false => format!("{name}.appex"),
+        })
+        .collect();
+    for name in named.iter().filter(|name| !has.contains(name)) {
+        log::warn!("The app has no add-on named {name}");
+    }
+    named
 }
 
 pub async fn execute(args: SignArgs) -> Result<()> {
@@ -106,6 +134,7 @@ pub async fn execute(args: SignArgs) -> Result<()> {
         custom_name: args.name.clone(),
         custom_version: args.version.clone(),
         tweaks: args.tweaks.clone(),
+        removed_addons: addons_to_remove(&args, &bundle),
         mode: SignerMode::Pem,
         ..Default::default()
     };

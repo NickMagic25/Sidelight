@@ -584,3 +584,17 @@ sidestore_step_wireguard = "从 App\u00a0Store 获取 WireGuard：用 %{device} 
 sidestore_step_vpn = "在 SideStore 的 Settings › User Customizations 中轻点 Export WireGuard Config，把它添加到 WireGuard 并打开。然后打开 EMProxy (WireGuard) Server，重新打开 SideStore，并轻点 Settings › Developer Options › Start EMProxy。"
 sidestore_step_sign_in = "用同一个 Apple ID 登录 SideStore，然后在 My\u00a0Apps 中轻点 SideStore 旁的天数按钮（7\u00a0DAYS，付费 Apple ID 为 365\u00a0DAYS）。"
 sidestore_guide = "SideStore 官方指南"
+
+# Add-ons: an app's widgets, share buttons and keyboards, chosen on the install page
+options_addons = "附加组件"
+options_addons_remove_all = "全部移除"
+options_addons_keep_all = "全部保留"
+options_addons_note = "每个附加组件会占用免费 Apple ID 每周 10 个 App ID 中的一个。"
+addon_widget = "小组件"
+addon_share = "共享"
+addon_keyboard = "键盘"
+addon_safari = "Safari"
+addon_notifications = "通知"
+addon_siri = "Siri"
+addon_messages = "信息"
+addon_files = "文件"

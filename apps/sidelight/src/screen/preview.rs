@@ -240,15 +240,26 @@ impl Sidelight {
             // options (a second on, so the scroll handle still shows at the shot), 9 scrolled to its end with Signing
             // open.
             7..=10 => {
-                let Some(app) = ipa().and_then(|path| sidelight_utils::Package::new(path).ok())
+                let Some(mut app) = ipa().and_then(|path| sidelight_utils::Package::new(path).ok())
                 else {
                     return Task::none();
                 };
+                if std::env::var_os("SIDELIGHT_PREVIEW_ADDONS").is_some() {
+                    app.addons = made_up_addons();
+                }
                 let install = |m: package::Message| Task::done(Message::Install(m));
                 let refresh = std::env::var_os("SIDELIGHT_PREVIEW_REFRESH_OFF").is_none();
-                let open = Task::done(Message::Main(general::Message::Opened(app))).chain(install(
-                    package::Message::Set(package::Flag::AutoRefresh, refresh),
-                ));
+                let mut open = Task::done(Message::Main(general::Message::Opened(app))).chain(
+                    install(package::Message::Set(package::Flag::AutoRefresh, refresh)),
+                );
+                // `SIDELIGHT_PREVIEW_ADDONS_OFF=0,2`: those add-ons unticked; `all`: Remove All pressed.
+                let off = std::env::var("SIDELIGHT_PREVIEW_ADDONS_OFF").unwrap_or_default();
+                if off == "all" {
+                    open = open.chain(install(package::Message::AllAddons));
+                }
+                for place in off.split(',').filter_map(|n| n.parse().ok()) {
+                    open = open.chain(install(package::Message::Addon(place)));
+                }
                 let more = wait(1000).chain(install(package::Message::MoreOptions));
                 match board {
                     // `SIDELIGHT_PREVIEW_CLOSE`: More options opened and closed again first, to time the closing.
@@ -568,4 +579,55 @@ impl Sidelight {
             crate::sign_with::remember(store, Some(&tv), &chosen);
         }
     }
+}
+
+/// `SIDELIGHT_PREVIEW_ADDONS`: the preview app's made-up add-ons: `few` (3), `many` (7), `long` (3, with long
+/// names), `one`; none when not set.
+fn made_up_addons() -> Vec<sidelight_utils::addons::Addon> {
+    let list: &[(&str, &str, &str)] = match std::env::var("SIDELIGHT_PREVIEW_ADDONS").as_deref() {
+        Ok("few") => &[
+            ("Widgets", "Widgets", "com.apple.widgetkit-extension"),
+            ("Share", "Save to Arcade", "com.apple.share-services"),
+            ("Keys", "Pixel Keys", "com.apple.keyboard-service"),
+        ],
+        Ok("many") => &[
+            ("Widgets", "Widgets", "com.apple.widgetkit-extension"),
+            ("Share", "Save to Arcade", "com.apple.share-services"),
+            ("Keys", "Pixel Keys", "com.apple.keyboard-service"),
+            (
+                "Notify",
+                "Notification Content",
+                "com.apple.usernotifications.content-extension",
+            ),
+            ("Intents", "Siri Shortcuts", "com.apple.intents-service"),
+            (
+                "Sticker",
+                "Sticker Pack",
+                "com.apple.message-payload-provider",
+            ),
+            ("Helper", "Arcade Helper", "com.apple.example"),
+        ],
+        Ok("long") => &[
+            (
+                "A",
+                "Pixel Arcade Home Screen and Lock Screen Widgets",
+                "com.apple.widgetkit-extension",
+            ),
+            (
+                "B",
+                "Save the Current Level to Pixel Arcade Cloud",
+                "com.apple.share-services",
+            ),
+            ("C", "Pixel Keys", "com.apple.keyboard-service"),
+        ],
+        Ok("one") => &[("Widgets", "Widgets", "com.apple.widgetkit-extension")],
+        _ => &[],
+    };
+    list.iter()
+        .map(|(folder, name, point)| sidelight_utils::addons::Addon {
+            folder: format!("{folder}.appex"),
+            name: (*name).into(),
+            point: (*point).into(),
+        })
+        .collect()
 }

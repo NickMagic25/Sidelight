@@ -1,5 +1,6 @@
 //! The signing tools: reading an app, changing and signing it, and putting it on a phone, an iPad or this Mac.
 
+pub mod addons;
 pub mod app_sources;
 pub mod apple_tv;
 mod battery;

@@ -19,6 +19,7 @@ How each part of Sidelight works: what it does, how to use it, the design behind
 | [Install from your phone](install-from-your-phone.md) | Sending an app from Safari on your phone, and the computer installing it |
 | [Apple TV](apple-tv.md) | Pairing with an Apple TV over Wi-Fi, installing there, and renewing its apps |
 | [Your own certificate](own-certificate.md) | Installing with your own .p12 and profiles instead of an Apple ID |
+| [Add-ons](add-ons.md) | Choosing which of an app's widgets, share buttons and keyboards go onto the device, to save App IDs |
 | [Coping with Apple's changes](apple-changes.md) | Spotting changes on Apple's side early, and everything Sidelight contacts |
 | [Troubleshooting](troubleshooting.md) | Problems you may meet, and what to do |
 | [Code signing policy](code-signing.md) | Code signing policy: how the downloads are signed, and by whom |

@@ -584,3 +584,17 @@ sidestore_step_wireguard = "Hae WireGuard App\u00a0Storesta: skannaa tämä kood
 sidestore_step_vpn = "SideStoressa Settings › User Customizations: napauta Export WireGuard Config, lisää se WireGuardiin ja laita päälle. Laita sitten päälle EMProxy (WireGuard) Server, avaa SideStore uudelleen ja napauta Settings › Developer Options › Start EMProxy."
 sidestore_step_sign_in = "Kirjaudu SideStoreen samalla Apple ID:llä ja napauta sitten My\u00a0Apps -kohdassa SideStoren vieressä päiväpainiketta (7\u00a0DAYS, maksullisella Apple ID:llä 365\u00a0DAYS)."
 sidestore_guide = "SideStoren oma ohje"
+
+# Add-ons: an app's widgets, share buttons and keyboards, chosen on the install page
+options_addons = "Lisäosat"
+options_addons_remove_all = "Poista kaikki"
+options_addons_keep_all = "Säilytä kaikki"
+options_addons_note = "Jokainen lisäosa käyttää yhden ilmaisen Apple ID:n 10 viikoittaisesta App ID:stä."
+addon_widget = "Widget"
+addon_share = "Jaa"
+addon_keyboard = "Näppäimistö"
+addon_safari = "Safari"
+addon_notifications = "Ilmoitukset"
+addon_siri = "Siri"
+addon_messages = "Viestit"
+addon_files = "Tiedostot"

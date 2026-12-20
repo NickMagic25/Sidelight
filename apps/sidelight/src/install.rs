@@ -212,6 +212,18 @@ pub(crate) async fn run_installation(
         let _ = (cert, until);
     }
     let original_id = package.get_bundle_identifier();
+    if let Some(id) = original_id
+        .as_deref()
+        .filter(|_| options.mode != SignerMode::None)
+    {
+        let (data, gone) = (get_data_path(), &options.removed_addons);
+        let signed = app.get_bundle_identifier();
+        let kept =
+            sidelight_utils::addons::remember(&data, id, signed.as_deref(), gone, &package.addons);
+        if let Err(e) = kept {
+            log::warn!("The add-ons chosen weren't kept: {e}");
+        }
+    }
     match list_step(&options, certificate.is_some()) {
         ListStep::Keep => {
             step("progress_saving", 95);
@@ -323,6 +335,16 @@ async fn sign_with_certificate(
         );
     }
     Ok((app, signer.options, notes, choice.until))
+}
+
+/// The starting choices for `package`: those for its kind of app, and the add-ons left out when it was last installed.
+pub(crate) fn start_options(package: &Package) -> SignerOptions {
+    let mut options = SignerOptions::default();
+    package.load_into_signer_options(&mut options);
+    if let Some(id) = package.get_bundle_identifier() {
+        options.removed_addons = sidelight_utils::addons::remembered(&get_data_path(), &id);
+    }
+    options
 }
 
 /// A date in the app's language, with its year.

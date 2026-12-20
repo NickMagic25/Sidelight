@@ -1,0 +1,44 @@
+Subject: [PATCH] Snap a picture to the pixel grid whole
+
+The GPU renderer snaps each corner of an image or SVG to the nearest
+pixel with WGSL's round(), which takes a half to the even side. A
+picture a whole number of pixels tall whose top falls exactly on a half
+pixel (a 13-point symbol centred in a 28-point button at 100%: 7.5
+points in) then had its top and bottom pulled opposite ways: 65.5 went
+to 66 and 78.5 to 78, so 13 rows of picture were drawn in 12 and the
+nearest-pixel sampling left one row out. For a 1-pixel line that row is
+the whole line: the Add-ons list's Remove All lost its minus, and Keep
+All's plus lost its crossbar. The other way round (64.5 to 64, 77.5 to
+78) a row was doubled. The quad shader already nudges past the half
+(round(pos + 0.001)) for this reason; images are now snapped the same
+way, corners and clip alike, so a whole-pixel picture keeps its size.
+Nothing moves unless a corner is within a thousandth of a pixel below
+a half. Not fixed upstream as of iced_wgpu 0.14.0, the newest release;
+drop this copy once a release carries a fix.
+
+---
+ src/shader/image.wgsl |    9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/src/shader/image.wgsl b/src/shader/image.wgsl
+index 3a237c3..863f2fa 100644
+--- a/src/shader/image.wgsl
++++ b/src/shader/image.wgsl
+@@ -85,12 +85,13 @@ fn vs_main(input: VertexInput) -> VertexOutput {
+     let d = uv - uv_center;
+     out.uv = vec2<f32>(d.x * cos_r - d.y * sin_r, d.x * sin_r + d.y * cos_r) + uv_center;
+ 
+-    // Snap position to the pixel grid
++    // Snap position to the pixel grid, nudged past a half first as the quad shader snaps: round() takes a half to the
++    // even side, so a picture with its edges on half pixels had them pulled opposite ways and lost or gained a row.
+     if bool(input.snap) {
+-        out.position = round(out.position);
++        out.position = round(out.position + vec4(0.001, 0.001, 0.0, 0.0));
+         out.clip_bounds = vec4(
+-            round(out.clip_bounds.xy),
+-            round(out.clip_bounds.xy + out.clip_bounds.zw) - out.clip_bounds.xy,
++            round(out.clip_bounds.xy + vec2(0.001, 0.001)),
++            round(out.clip_bounds.xy + out.clip_bounds.zw + vec2(0.001, 0.001)) - out.clip_bounds.xy,
+         );
+     }
+ 

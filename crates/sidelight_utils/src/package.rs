@@ -1,7 +1,9 @@
 //! An .ipa file: a zip whose Payload folder holds the app. It is copied into a work folder first, so the
 //! original can be moved or deleted while it is signed, and everything made from it goes in that folder too.
 
-use crate::{Bundle, Error, PlistInfoTrait, SignerApp, SignerOptions, cgbi, stage::Stage};
+use crate::{
+    Bundle, Error, PlistInfoTrait, SignerApp, SignerOptions, addons::Addon, cgbi, stage::Stage,
+};
 use plist::{Dictionary, Value};
 use std::{
     fs,
@@ -19,6 +21,8 @@ pub struct Package {
     info: Dictionary,
     entries: Vec<String>,
     pub app_icon_data: Option<Vec<u8>>,
+    /// The app's own add-ons, in the order the file lists them.
+    pub addons: Vec<Addon>,
 }
 
 impl Package {
@@ -39,6 +43,7 @@ impl Package {
         let info: Dictionary = plist::from_bytes(&read_entry(&mut zip, info_path)?)?;
         let app_folder = info_path.trim_end_matches("/Info.plist").to_owned();
         let app_icon_data = icon(&mut zip, &app_folder, &info);
+        let addons = addons(&mut zip, &entries, &app_folder);
 
         Ok(Self {
             package_file: copy,
@@ -46,6 +51,7 @@ impl Package {
             info,
             entries,
             app_icon_data,
+            addons,
         })
     }
 
@@ -151,6 +157,42 @@ fn read_entry(zip: &mut ZipArchive<fs::File>, name: &str) -> Result<Vec<u8>, Err
         return Err(Error::PackageNotAsDescribed);
     }
     Ok(bytes)
+}
+
+/// The app's own add-ons: each folder `PlugIns/<name>.appex` directly inside it, read from its Info.plist.
+/// One whose plist can't be read is still listed, by its folder's name.
+fn addons(zip: &mut ZipArchive<fs::File>, entries: &[String], app_folder: &str) -> Vec<Addon> {
+    let inside = format!("{app_folder}/PlugIns/");
+    let mut found = Vec::new();
+    for entry in entries {
+        let Some(folder) = entry
+            .strip_prefix(&inside)
+            .and_then(|rest| rest.strip_suffix("/Info.plist"))
+            .filter(|folder| folder.ends_with(".appex") && !folder.contains('/'))
+        else {
+            continue;
+        };
+        let info: Option<Dictionary> = read_entry(zip, entry)
+            .ok()
+            .and_then(|bytes| plist::from_bytes(&bytes).ok());
+        let text = |key: &str| {
+            let value = info.as_ref()?.get(key)?.as_string()?;
+            Some(value.trim().to_owned()).filter(|v| !v.is_empty())
+        };
+        let point = info
+            .as_ref()
+            .and_then(|info| info.get("NSExtension")?.as_dictionary())
+            .and_then(|ext| ext.get("NSExtensionPointIdentifier")?.as_string())
+            .unwrap_or_default();
+        found.push(Addon {
+            folder: folder.to_owned(),
+            name: text("CFBundleDisplayName")
+                .or_else(|| text("CFBundleName"))
+                .unwrap_or_else(|| folder.trim_end_matches(".appex").to_owned()),
+            point: point.to_owned(),
+        });
+    }
+    found
 }
 
 /// The app's icon as an ordinary PNG. Names come from the iPhone icons, then the iPad's, then the old
@@ -357,6 +399,59 @@ mod tests {
             into.path(),
         );
         (into, result)
+    }
+
+    #[test]
+    fn add_ons_are_listed_by_folder_with_their_name_and_kind() {
+        let info = |body: &str| {
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>{body}</dict></plist>"#
+            )
+        };
+        let widget = info(
+            "<key>CFBundleDisplayName</key><string>Weather</string><key>NSExtension</key><dict><key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string></dict>",
+        );
+        let (_stage, path) = zip_of(
+            &[
+                (
+                    "Payload/A.app/PlugIns/Widget.appex/Info.plist",
+                    widget.as_bytes(),
+                    0o644,
+                ),
+                (
+                    "Payload/A.app/PlugIns/Odd.appex/Info.plist",
+                    b"not a plist",
+                    0o644,
+                ),
+                (
+                    "Payload/A.app/PlugIns/Widget.appex/Deep.appex/Info.plist",
+                    b"",
+                    0o644,
+                ),
+                (
+                    "Payload/A.app/Frameworks/F.framework/Info.plist",
+                    b"",
+                    0o644,
+                ),
+                ("Payload/B.app/PlugIns/Other.appex/Info.plist", b"", 0o644),
+            ],
+            &[],
+        );
+        let mut zip = ZipArchive::new(fs::File::open(&path).unwrap()).unwrap();
+        let entries: Vec<String> = zip.file_names().map(str::to_owned).collect();
+        let found = addons(&mut zip, &entries, "Payload/A.app");
+        let mut got: Vec<_> = found
+            .iter()
+            .map(|a| (a.folder.as_str(), a.name.as_str(), a.point.as_str()))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                ("Odd.appex", "Odd", ""),
+                ("Widget.appex", "Weather", "com.apple.widgetkit-extension")
+            ]
+        );
     }
 
     #[test]

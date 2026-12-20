@@ -18,6 +18,8 @@ pub struct SignerOptions {
     pub mode: SignerMode,
     pub install_mode: SignerInstallMode,
     pub tweaks: Option<Vec<PathBuf>>,
+    /// Add-ons left out of the app, by their folder in `PlugIns` (such as `Widget.appex`).
+    pub removed_addons: Vec<String>,
     pub app: SignerApp,
     /// Refreshed automatically before the signature runs out.
     pub refresh: bool,

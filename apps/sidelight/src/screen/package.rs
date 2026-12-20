@@ -10,6 +10,7 @@ use iced::widget::{Column, button, column, container, hover, image, row, stack, 
 use iced::{Border, Color, Element, Radians, Rotation, Shadow, Task, Vector, padding};
 use rust_i18n::t;
 use sidelight_store::RefreshDevice;
+use sidelight_utils::addons::Addon;
 use sidelight_utils::own_certificate::Refusal;
 use sidelight_utils::{Package, PlistInfoTrait, SignerInstallMode, SignerMode, SignerOptions};
 
@@ -18,8 +19,8 @@ use crate::app_updates::follow::Following;
 use tiny_skia::{FillRule, Mask, PathBuilder, Transform};
 
 use super::parts::{
-    group, gutter, help, in_group, labelled, line, lined, main_button, menu, menu_item, menu_row,
-    note, page_list, select, setting, setting_with, small, text_field, words,
+    group, gutter, headed, help, in_group, labelled, line, lined, main_button, menu, menu_item,
+    menu_row, note, page_list, select, setting, setting_with, small, text_field, words,
 };
 use crate::appearance::{
     self, Align, GAP, INTER_SEMIBOLD, Look, MENU_GAP_NEAR, Symbol, nudge, popover, ringed, shift,
@@ -47,6 +48,9 @@ pub enum Message {
     Picked(Pick, Vec<PathBuf>),
     /// A tweak or bundle taken off the list, by its place in it.
     Remove(usize),
+    /// An add-on ticked or unticked, by its place in the app's list; and all of them at once.
+    Addon(usize),
+    AllAddons,
     ClearIcon,
     ClearEntitlements,
     MoreOptions,
@@ -364,6 +368,21 @@ impl PackageScreen {
                     tweaks.remove(place);
                 }
             }
+            Message::Addon(place) => {
+                let folder = self.addons().get(place).map(|a| a.folder.clone());
+                if let Some(folder) = folder {
+                    let removed = &mut self.options.removed_addons;
+                    match removed.iter().position(|f| *f == folder) {
+                        Some(at) => drop(removed.remove(at)),
+                        None => removed.push(folder),
+                    }
+                }
+            }
+            Message::AllAddons => {
+                let all: Vec<String> = self.addons().iter().map(|a| a.folder.clone()).collect();
+                let kept = all.iter().any(|f| !self.options.removed_addons.contains(f));
+                self.options.removed_addons = if kept { all } else { Vec::new() };
+            }
             Message::ClearIcon => {
                 self.options.custom_icon = None;
                 self.chosen_icon = None;
@@ -388,6 +407,13 @@ impl PackageScreen {
             | Message::CopyId => self.menu = None,
         }
         Task::none()
+    }
+
+    /// The app's add-ons.
+    fn addons(&self) -> &[Addon] {
+        self.selected_package
+            .as_ref()
+            .map_or(&[], |package| package.addons.as_slice())
     }
 
     /// The app's own name, bundle ID or version, empty if it has none.
@@ -715,13 +741,18 @@ impl PackageScreen {
         let place = |k: usize, group: Element<'static, Message>| shift(parts.groups[k].1, group);
         let fade = |k: usize| look.fade(parts.groups[k].0);
         let fixed_id = certificate.and_then(|c| c.fixed_id.clone());
+        let general = self.general_group(fade(0));
+        let top_right = match self.addons_group(fade(0)) {
+            Some(addons) => column![addons, general].spacing(GAP).into(),
+            None => general,
+        };
         let left = column![
             place(0, self.app_group(fade(0), parts.groups[0].0, pkg, fixed_id)),
             place(1, self.entitlements_group(fade(1))),
             place(2, self.tweaks_group(fade(2))),
         ];
         let right = column![
-            place(0, self.general_group(fade(0))),
+            place(0, top_right),
             place(1, self.advanced_group(fade(1), certificate.is_some())),
             place(2, self.install_group(fade(2), certificate.is_some())),
         ];
@@ -820,6 +851,55 @@ impl PackageScreen {
         let note =
             container(note(look, t!("options_entitlements_warn"))).padding(in_group(6.0, 10.0));
         group(look, t!("options_entitlements"), column![row, note])
+    }
+
+    /// The app's add-ons, each with a tick: the ticked ones are installed. None for an app without any.
+    fn addons_group(&self, look: Look) -> Option<Element<'static, Message>> {
+        let addons = self.addons();
+        if addons.is_empty() {
+            return None;
+        }
+        // "Keep exactly as it came" changes nothing in the app, so the list is shown but can't be changed.
+        let free = self.options.mode != SignerMode::None;
+        let removed = &self.options.removed_addons;
+        // With nothing changed in the app, every add-on stays, whatever was chosen before.
+        let kept = |a: &Addon| !free || !removed.contains(&a.folder);
+        let (all_label, all_symbol) = match addons.iter().any(kept) {
+            true => (t!("options_addons_remove_all"), Symbol::Minus),
+            false => (t!("options_addons_keep_all"), Symbol::Plus),
+        };
+        let all = small(
+            look,
+            all_label.into(),
+            Some(all_symbol),
+            free.then_some(Message::AllAddons),
+        );
+        let mut rows = Column::new();
+        for (i, addon) in addons.iter().enumerate() {
+            if i > 0 {
+                rows = rows.push(line(look));
+            }
+            let ink = if free { look.text } else { look.dim };
+            let kind =
+                addon_kind(&addon.point).map(|kind| words(kind, appearance::TEXT_HELP, look.dim));
+            let row = row![
+                tick(look, kept(addon)),
+                lined(words(addon.name.clone(), appearance::TEXT, ink)),
+                kind
+            ]
+            .spacing(9)
+            .align_y(Center);
+            rows = rows.push(
+                button(row)
+                    .width(Fill)
+                    .padding([if i > 0 { 6.5 } else { 7.0 }, 12.0])
+                    .style(move |_, status| style::bare(look, status))
+                    .on_press_maybe(free.then_some(Message::Addon(i))),
+            );
+        }
+        let note = container(note(look, t!("options_addons_note"))).padding(in_group(8.0, 10.0));
+        let body = column![rows, line(look), note];
+        Some(headed(look, t!("options_addons"), Some(all), false, body))
     }
 
     fn tweaks_group(&self, look: Look) -> Element<'static, Message> {
@@ -1159,6 +1239,23 @@ async fn pick(kind: Pick) -> Vec<PathBuf> {
         Choose::Folders => dialog.pick_folders().unwrap_or_default(),
         Choose::File | Choose::SaveAs => dialog.pick_file().into_iter().collect(),
     }
+}
+
+/// What an add-on is, from what it plugs into; none for a kind with no name here.
+fn addon_kind(point: &str) -> Option<std::borrow::Cow<'static, str>> {
+    Some(match point {
+        "com.apple.widgetkit-extension" | "com.apple.widget-extension" => t!("addon_widget"),
+        "com.apple.share-services" => t!("addon_share"),
+        "com.apple.keyboard-service" => t!("addon_keyboard"),
+        "com.apple.Safari.web-extension" | "com.apple.Safari.extension" => t!("addon_safari"),
+        "com.apple.usernotifications.service" | "com.apple.usernotifications.content-extension" => {
+            t!("addon_notifications")
+        }
+        "com.apple.intents-service" | "com.apple.intents-ui-service" => t!("addon_siri"),
+        "com.apple.message-payload-provider" => t!("addon_messages"),
+        "com.apple.fileprovider-nonui" | "com.apple.fileprovider-actionsui" => t!("addon_files"),
+        _ => return None,
+    })
 }
 
 /// Tick boxes, one to a row with a line between rows, each with its flag; one with none is greyed.

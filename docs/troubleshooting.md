@@ -229,8 +229,9 @@ Apple doesn't publish these numbers; they are what sideloading tools consistentl
   year. Auto Refresh renews them before then ([auto-refresh.md](auto-refresh.md)).
 - At most 3 sideloaded apps at once on each device. The phone refuses a fourth.
 - At most 10 App IDs in 7 days. Every new app takes one, and every app extension inside it (widgets, share
-  extensions) another. Ticking "Only Register Main Bundle" registers only the app itself; its extensions may then not
-  work. Installing the same app again reuses its App ID.
+  extensions) another. To save App IDs, untick the add-ons you don't need under More options
+  ([add-ons.md](add-ons.md)). Ticking "Only Register Main Bundle" registers only the app itself; its extensions may then
+  not work. Installing the same app again reuses its App ID.
 
 ### "Installed with another Apple ID"
 - Cause: the copy already on the phone was signed with a different Apple ID (another team). Installing over it keeps

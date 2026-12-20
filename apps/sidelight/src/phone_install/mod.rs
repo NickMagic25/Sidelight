@@ -15,7 +15,7 @@ use std::time::Instant;
 use chrono::Utc;
 use rust_i18n::t;
 use sidelight_store::AccountStore;
-use sidelight_utils::{PlistInfoTrait, SignerOptions};
+use sidelight_utils::PlistInfoTrait;
 
 use crate::background::{Threads, run};
 use crate::install::SignWith;
@@ -467,8 +467,7 @@ async fn install_to(
         log::info!("Phone install: to {} with your own certificate", phone.name);
     }
 
-    let mut options = SignerOptions::default();
-    package.load_into_signer_options(&mut options);
+    let mut options = crate::install::start_options(&package);
     options.custom_identifier = custom_identifier;
     options.refresh = refresh;
     tell_window(Heard::Started {

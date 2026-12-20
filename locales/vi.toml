@@ -584,3 +584,17 @@ sidestore_step_wireguard = "Tải WireGuard từ App\u00a0Store: quét mã này 
 sidestore_step_vpn = "Trong SideStore, Settings › User Customizations: chạm Export WireGuard Config, thêm vào WireGuard và bật lên. Sau đó bật EMProxy (WireGuard) Server, mở lại SideStore và chạm Settings › Developer Options › Start EMProxy."
 sidestore_step_sign_in = "Đăng nhập SideStore bằng cùng Apple ID, rồi trong My\u00a0Apps chạm nút số ngày cạnh SideStore (7\u00a0DAYS, hoặc 365\u00a0DAYS với Apple ID trả phí)."
 sidestore_guide = "Hướng dẫn của SideStore"
+
+# Add-ons: an app's widgets, share buttons and keyboards, chosen on the install page
+options_addons = "Tiện ích bổ sung"
+options_addons_remove_all = "Gỡ tất cả"
+options_addons_keep_all = "Giữ tất cả"
+options_addons_note = "Mỗi tiện ích bổ sung dùng một trong 10 App ID mỗi tuần của Apple ID miễn phí."
+addon_widget = "Widget"
+addon_share = "Chia sẻ"
+addon_keyboard = "Bàn phím"
+addon_safari = "Safari"
+addon_notifications = "Thông báo"
+addon_siri = "Siri"
+addon_messages = "Tin nhắn"
+addon_files = "Tệp"

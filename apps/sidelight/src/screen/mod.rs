@@ -14,7 +14,7 @@ use iced::{Element, Subscription, Task, window};
 use rust_i18n::t;
 use sidelight_store::AccountStore;
 use sidelight_utils::SignerApp;
-use sidelight_utils::{Device, SignerOptions, on_cable};
+use sidelight_utils::{Device, on_cable};
 
 use crate::certificate_reset::ConfirmationRequest;
 use crate::refresh::ConnectedDevices;
@@ -154,6 +154,12 @@ fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Mes
                         Message::Install(package::Message::Set(package::Flag::AutoRefresh, true))
                     }
                     "install" => Message::Install(package::Message::RequestInstallation),
+                    "more" => Message::Install(package::Message::MoreOptions),
+                    "addon" => match rest.parse() {
+                        Ok(i) => Message::Install(package::Message::Addon(i)),
+                        Err(_) => continue,
+                    },
+                    "all-addons" => Message::Install(package::Message::AllAddons),
                     "refresh" => match rest.split_once(' ') {
                         Some((udid, app)) => Message::RefreshNow {
                             udid: udid.into(),
@@ -1118,8 +1124,7 @@ impl Sidelight {
 
     /// The install page for `app`, as if it had been dropped on the main page.
     fn open_app(&mut self, app: sidelight_utils::Package) -> Task<Message> {
-        let mut options = SignerOptions::default();
-        app.load_into_signer_options(&mut options);
+        let options = crate::install::start_options(&app);
         self.screen = Screen::Install(package::PackageScreen::new(Some(app), options));
         if self.main_window.is_none() {
             self.let_go_of_package(); // the window was closed while it was read

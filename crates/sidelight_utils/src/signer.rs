@@ -79,6 +79,11 @@ impl Signer {
         if options.mode == SignerMode::None {
             return Ok(());
         }
+        // Chosen add-ons go first: they get no ID, profile or signature.
+        let removed = crate::addons::remove(bundle.bundle_dir(), &options.removed_addons)?;
+        if removed > 0 {
+            log::info!("Left out {removed} add-on(s) of the app");
+        }
         let entitled = entitled_parts(bundle)?;
 
         if let Some(name) = &options.custom_name {
@@ -889,6 +894,39 @@ mod tests {
             .iter()
             .map(|(f, id)| (f.to_string(), Some(id.to_string())))
             .collect()
+    }
+
+    #[test]
+    fn chosen_addons_are_left_out_of_the_bundle() {
+        let dir = std::env::temp_dir().join(format!("sidelight-addons-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bundle = app(&dir, &[], true);
+        let options = SignerOptions {
+            removed_addons: vec!["Ext.appex".into()],
+            ..Default::default()
+        };
+        let mut signer = Signer::new(None, options);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(signer.modify_bundle(&bundle, &Some("ABCDE12345".into())))
+            .unwrap();
+        let left: Vec<_> = entitled_parts(&bundle)
+            .unwrap()
+            .iter()
+            .map(|p| {
+                p.bundle_dir()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        let gone = !bundle.bundle_dir().join("PlugIns").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(gone);
+        assert_eq!(left, ["UpdateTest.app"]);
     }
 
     #[test]

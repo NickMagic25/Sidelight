@@ -584,3 +584,17 @@ sidestore_step_wireguard = "Pobierz WireGuard z App\u00a0Store: zeskanuj ten kod
 sidestore_step_vpn = "W SideStore, Settings › User Customizations: stuknij Export WireGuard Config, dodaj go w WireGuard i włącz. Potem włącz EMProxy (WireGuard) Server, otwórz ponownie SideStore i stuknij Settings › Developer Options › Start EMProxy."
 sidestore_step_sign_in = "Zaloguj się w SideStore tym samym Apple ID, a potem w My\u00a0Apps stuknij przycisk dni obok SideStore (7\u00a0DAYS, a z płatnym Apple ID 365\u00a0DAYS)."
 sidestore_guide = "Przewodnik SideStore"
+
+# Add-ons: an app's widgets, share buttons and keyboards, chosen on the install page
+options_addons = "Dodatki"
+options_addons_remove_all = "Usuń wszystkie"
+options_addons_keep_all = "Zachowaj wszystkie"
+options_addons_note = "Każdy dodatek zużywa jeden z 10 App ID tygodniowo w darmowym Apple ID."
+addon_widget = "Widżet"
+addon_share = "Udostępnianie"
+addon_keyboard = "Klawiatura"
+addon_safari = "Safari"
+addon_notifications = "Powiadomienia"
+addon_siri = "Siri"
+addon_messages = "Wiadomości"
+addon_files = "Pliki"
