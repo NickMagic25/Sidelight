@@ -3,8 +3,9 @@
 
 Starts from the metainfo file attached to an earlier release, or the repository's own when none has one, and writes
 `upload/<app id>.metainfo.xml` with a <release> entry for the latest release first in <releases>: its version (the
-release's name), date, page and notes (each "## " heading a paragraph, each "* " line a list item, up to "New
-Contributors"). Does nothing when the file already lists that version.
+release's tag without its "v"), date, page and notes (each "## " heading a paragraph, each "- " or "* " line a list
+item with its bold, code and links as plain text, up to "New Contributors" or the update summary). Does nothing when
+the file already lists that version.
 """
 import html
 import json
@@ -25,6 +26,13 @@ def fetch(url):
         return answer.read()
 
 
+def plain(text):
+    """Markdown's links, bold and code as plain text: AppStream descriptions have no bold or links."""
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"\*\*(.+?)\*\*", r"\1", text).replace("`", "")
+    return html.escape(text, quote=False)
+
+
 def notes(body):
     parts, items = [], []
 
@@ -34,13 +42,13 @@ def notes(body):
             items.clear()
 
     for line in body.replace("\r", "").splitlines():
-        if "New Contributors" in line:
+        if "New Contributors" in line or line.startswith("<!--"):
             break
         if line.startswith("## "):
             end_list()
-            parts.append(f"<p>{html.escape(line[3:], quote=False)}</p>")
-        elif line.startswith("* "):
-            items.append(html.escape(re.sub(r"in https://github\.com.*", "", line[2:]), quote=False))
+            parts.append(f"<p>{plain(line[3:])}</p>")
+        elif line.startswith(("- ", "* ")):
+            items.append(plain(re.sub(r" in https://github\.com.*", "", line[2:])))
         else:
             end_list()
     end_list()
@@ -50,7 +58,7 @@ def notes(body):
 def main():
     releases = json.loads(fetch(f"https://api.github.com/repos/{REPO}/releases"))
     latest = releases[0]
-    version, date = latest["name"], latest["published_at"].split("T")[0]
+    version, date = latest["tag_name"].removeprefix("v"), latest["published_at"].split("T")[0]
     print(f"Latest version: {version} ({date})")
 
     attached = next((a["browser_download_url"] for r in releases for a in r.get("assets", [])
