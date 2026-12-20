@@ -205,7 +205,9 @@ impl Lines {
                 for app in &phone.apps {
                     let app_path = app.path.to_string_lossy().into_owned();
                     let mut line = app_line(udid, app);
-                    if store.signing_blocked(&phone.account) {
+                    if store.sign_in_ended(&phone.account) {
+                        line = format!("{line} · {}", t!("tray_sign_in_ended"));
+                    } else if store.signing_blocked(&phone.account) {
                         line = format!("{line} · {}", t!("tray_signing_blocked"));
                     }
                     let entry = making.submenu(&format!("app {udid} {app_path}"), &line);

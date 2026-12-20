@@ -122,6 +122,38 @@ pub(super) fn at_start<'a, M: 'a>(part: impl Into<Element<'a, M>>) -> Element<'a
     container(part).width(Fill).into()
 }
 
+/// Lines already balanced, each centred.
+pub(super) fn centred<'a>(
+    lines: String,
+    size: f32,
+    height: f32,
+    color: Color,
+    font: iced::Font,
+) -> text::Text<'a> {
+    text(lines)
+        .size(size)
+        .line_height(height)
+        .color(color)
+        .font(font)
+        .align_x(Center)
+}
+
+/// A box 400 wide over the whole window, title bar too; opaque, so nothing behind it can be pressed meanwhile.
+pub(super) fn over_window<'a, M: 'a>(
+    look: Look,
+    body: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    let dialog = container(body)
+        .width(400)
+        .padding(Padding::new(18.0).bottom(16.0))
+        .style(move |_| style::menu_box(look, 14.0));
+    iced::widget::opaque(
+        container(dialog)
+            .center(Fill)
+            .style(move |_| style::scrim(look)),
+    )
+}
+
 /// A box's title: its mark, then the title, from where reading starts.
 pub(super) fn box_title<'a, M: 'a>(mark: Symbol, tint: Color, title: String) -> Element<'a, M> {
     let title = text(title).size(14).font(INTER_SEMIBOLD);

@@ -112,11 +112,22 @@ pub enum Error {
 /// Apple's answer for an Apple ID locked after too many sign-in attempts; only iforgot.apple.com unlocks it.
 pub const ACCOUNT_LOCKED: i64 = -20209;
 
+/// The developer services' answer to a saved sign-in Apple no longer accepts: only signing in again ends it.
+pub const SIGN_IN_ENDED: i64 = 1100;
+
 impl Error {
     /// Apple has locked the Apple ID: more attempts only keep it locked.
     pub fn account_locked(&self) -> bool {
         matches!(self, Error::AuthSrpWithMessage(ACCOUNT_LOCKED, _))
     }
+}
+
+/// Whether an error, as words, is Apple ending the saved sign-in (`SIGN_IN_ENDED`).
+pub fn sign_in_ended(error: &str) -> bool {
+    let code = format!("Developer API error {SIGN_IN_ENDED}");
+    error
+        .match_indices(&code)
+        .any(|(at, _)| !error[at + code.len()..].starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// The web client for Apple's services: Apple's own root certificate added to those trusted, header names in the
@@ -154,4 +165,36 @@ fn mock_apple() -> Result<Option<(std::net::SocketAddr, reqwest::Certificate)>, 
     let address = address.parse().map_err(|_| Error::Parse)?;
     let root = reqwest::Certificate::from_der(&std::fs::read(file)?)?;
     Ok(Some((address, root)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, sign_in_ended};
+
+    #[test]
+    fn an_ended_sign_in_is_recognised_in_every_way_it_is_written() {
+        let error = |code: i64| Error::DeveloperApi {
+            url: "https://developerservices2.apple.com/services/QH65B2/listTeams.action".into(),
+            result_code: code,
+            http_code: Some(200),
+            message: "Your session has expired. Please log in.".into(),
+        };
+        assert!(sign_in_ended(&error(1100).to_string()));
+        assert!(sign_in_ended(&format!(
+            "Failed to create session: {}",
+            error(1100)
+        )));
+        assert!(sign_in_ended(
+            "Error: Developer API error 1100: Your session has expired. Please log in."
+        ));
+        for other in [
+            error(11001).to_string(),
+            error(7460).to_string(),
+            "The sign-in has expired. Sign in again for a new code.".into(),
+            "Authentication SRP error -20209: This Apple Account has been locked.".into(),
+            String::new(),
+        ] {
+            assert!(!sign_in_ended(&other), "{other}");
+        }
+    }
 }

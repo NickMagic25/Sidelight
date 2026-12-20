@@ -47,6 +47,10 @@ pub struct AccountStore {
     /// Apple IDs whose apps Auto Refresh leaves alone: Apple stopped them signing apps (written only when there are some).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     signing_blocked: BTreeSet<String>,
+    /// Apple IDs whose saved sign-in Apple has ended: nothing is signed with them until they sign in again (written
+    /// only when there are some).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    sign_in_ended: BTreeSet<String>,
     /// What each device signs with, by UDID ("no-device" for a file saved with none): "apple-id" or
     /// "certificate:<fingerprint>" (written only when there are some).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -85,6 +89,14 @@ fn is_off(on: &bool) -> bool {
     !*on
 }
 
+/// Puts `email` in `set` or takes it out; `true` when that changed it.
+fn mark(set: &mut BTreeSet<String>, email: &str, on: bool) -> bool {
+    match on {
+        true => set.insert(email.to_string()),
+        false => set.remove(email),
+    }
+}
+
 impl Default for AccountStore {
     fn default() -> Self {
         Self {
@@ -99,6 +111,7 @@ impl Default for AccountStore {
             check_updates: switched_on(),
             show_icon: switched_on(),
             signing_blocked: BTreeSet::new(),
+            sign_in_ended: BTreeSet::new(),
             sign_with: BTreeMap::new(),
             window: None,
             path: None,
@@ -194,8 +207,12 @@ impl AccountStore {
         self.save().await
     }
 
+    /// A new Apple ID becomes the one in use; one signed in again leaves the choice as it was.
     fn put_in_use(&mut self, account: GsaAccount) {
-        self.selected_account = Some(account.email.clone());
+        self.sign_in_ended.remove(&account.email);
+        if !self.accounts.contains_key(&account.email) || self.selected_account.is_none() {
+            self.selected_account = Some(account.email.clone());
+        }
         self.accounts.insert(account.email.clone(), account);
     }
 
@@ -214,6 +231,7 @@ impl AccountStore {
     fn forget(&mut self, email: &str) {
         self.accounts.remove(email);
         self.signing_blocked.remove(email);
+        self.sign_in_ended.remove(email);
         if self.selected_account.as_deref() == Some(email) {
             self.selected_account = None;
         }
@@ -287,10 +305,28 @@ impl AccountStore {
 
     /// Notes whether the Apple ID's signing is blocked; `true` when that changed (only then is the file written).
     pub fn set_signing_blocked_sync(&mut self, email: &str, blocked: bool) -> Result<bool, Error> {
-        let changed = match blocked {
-            true => self.signing_blocked.insert(email.to_string()),
-            false => self.signing_blocked.remove(email),
-        };
+        let changed = mark(&mut self.signing_blocked, email, blocked);
+        if changed {
+            self.save_sync()?;
+        }
+        Ok(changed)
+    }
+
+    /// Apple has ended this Apple ID's saved sign-in: it signs nothing until signed in again.
+    pub fn sign_in_ended(&self, email: &str) -> bool {
+        self.sign_in_ended.contains(email)
+    }
+
+    /// The Apple IDs whose sign-in Apple has ended, A to Z.
+    pub fn signed_out(&self) -> impl Iterator<Item = &String> {
+        self.sign_in_ended.iter()
+    }
+
+    /// Notes whether Apple has ended the Apple ID's sign-in (only for an account still saved); `true` when that
+    /// changed (only then is the file written). A new sign-in clears it.
+    pub fn set_sign_in_ended_sync(&mut self, email: &str, ended: bool) -> Result<bool, Error> {
+        let changed =
+            self.accounts.contains_key(email) && mark(&mut self.sign_in_ended, email, ended);
         if changed {
             self.save_sync()?;
         }
@@ -582,6 +618,51 @@ mod tests {
         removed.accounts_remove_sync("name@example.com").unwrap();
         std::fs::remove_file(&path).ok();
         assert!(!removed.signing_blocked("name@example.com"));
+    }
+
+    #[test]
+    fn an_ended_sign_in_is_kept_until_the_apple_id_signs_in_again() {
+        let path = scratch("sign_in_ended");
+        let mut store: AccountStore = serde_json::from_str(OLD_FILE).unwrap();
+        store.path = Some(path.clone());
+        let email = "name@example.com".to_string();
+        let account = GsaAccount::new(email.clone(), "N".into(), "1".into(), "t".into(), "".into());
+        store.accounts_add_sync(account.clone()).unwrap();
+        let untouched = std::fs::read_to_string(&path).unwrap();
+        let ended =
+            |store: &mut AccountStore, on| store.set_sign_in_ended_sync(&email, on).unwrap();
+
+        assert!(!store.set_sign_in_ended_sync("not saved", true).unwrap());
+        assert!(ended(&mut store, true) && !ended(&mut store, true));
+        let loaded = AccountStore::load_sync(&Some(path.clone())).unwrap();
+        assert!(loaded.sign_in_ended(&email));
+        assert_eq!(loaded.signed_out().collect::<Vec<_>>(), [&email]);
+
+        let mut again = loaded.clone();
+        let other = GsaAccount::new(
+            "b@example.com".into(),
+            "B".into(),
+            "2".into(),
+            "t".into(),
+            "".into(),
+        );
+        again.accounts_add_sync(other).unwrap();
+        again.accounts_add_sync(account).unwrap();
+        assert!(!again.sign_in_ended(&email), "a new sign-in clears it");
+        let chosen = again.selected_account().map(|a| a.email().as_str());
+        assert_eq!(
+            chosen,
+            Some("b@example.com"),
+            "signing in again keeps the one in use"
+        );
+        let mut removed = loaded;
+        removed.accounts_remove_sync(&email).unwrap();
+        assert!(!removed.sign_in_ended(&email));
+        assert!(
+            !untouched.contains("sign_in_ended"),
+            "written only when some"
+        );
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]

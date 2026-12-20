@@ -52,6 +52,8 @@ pub enum Message {
     Menu(Option<Menu>),
     // The Apple IDs, each by its place in the list (`email_at`).
     ShowLogin,
+    /// Sign in again as this Apple ID, whose sign-in Apple has ended.
+    AppleIdAgain(String),
     SelectAccount(usize),
     ExportP12(usize),
     RemoveAccount(usize),
@@ -376,14 +378,14 @@ impl SettingsScreen {
             }
             let on = chosen == Some(email);
             // Why Auto Refresh leaves this Apple ID's apps alone, under its email.
-            let blocked = store.signing_blocked(email);
-            let why = blocked.then(|| {
-                words(
-                    t!("settings_signing_blocked"),
-                    appearance::TEXT_HELP,
-                    look.amber_text,
-                )
-            });
+            let ended = store.sign_in_ended(email);
+            let why = match (ended, store.signing_blocked(email)) {
+                (true, _) => Some("settings_sign_in_ended"),
+                (false, true) => Some("settings_signing_blocked"),
+                (false, false) => None,
+            };
+            let noted = why.is_some();
+            let why = why.map(|key| words(t!(key), appearance::TEXT_HELP, look.amber_text));
             let name = column![words(email.as_str(), appearance::TEXT, look.text)]
                 .push(why)
                 .spacing(2);
@@ -396,6 +398,15 @@ impl SettingsScreen {
             if on && let Some(teams) = self.teams.get(email.as_str()).filter(|t| t.len() > 1) {
                 row = row.push(self.team_picker(look, email, account.team_id(), teams));
             }
+            if ended {
+                let again = Message::AppleIdAgain(email.clone());
+                row = row.push(small(
+                    look,
+                    t!("remote_sign_in_again").into(),
+                    None,
+                    Some(again),
+                ));
+            }
             let open = self.menu == Some(Menu::Account(index));
             let toggle = Message::Menu((!open).then_some(Menu::Account(index)));
             let more = small(look, String::new(), Some(Symbol::More), Some(toggle));
@@ -406,8 +417,8 @@ impl SettingsScreen {
                 MENU_GAP_NEAR,
                 Message::Menu(None),
             ));
-            let row = container(row).padding([if blocked { 8 } else { 0 }, 12]);
-            body = body.push(if blocked { row } else { row.center_y(42) });
+            let row = container(row).padding([if noted { 8 } else { 0 }, 12]);
+            body = body.push(if noted { row } else { row.center_y(42) });
         }
         let add = small(
             look,

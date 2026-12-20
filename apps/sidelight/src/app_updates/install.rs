@@ -400,7 +400,7 @@ impl Reach for Devices {
         }
         let account = signing_account(&store, &app.signer);
         Now::AppleId {
-            signed_in: account.is_some(),
+            signed_in: account.is_some_and(|a| !store.sign_in_ended(a.email())),
             blocked: account.is_some_and(|a| store.signing_blocked(a.email())),
             team: account.map(|a| a.team_id().clone()).unwrap_or_default(),
         }

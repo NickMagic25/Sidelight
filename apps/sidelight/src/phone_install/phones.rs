@@ -97,6 +97,17 @@ pub fn plan(
         .selected_account()
         .map(|a| a.email().clone())
         .ok_or_else(|| t!("error_sign_in_first").to_string())?;
+    let own = &phone.account;
+    let usable = store.get_account(own).is_some() && !store.signing_blocked(own);
+    // Apple has ended the sign-in it would use: signed in again at the computer first, never a second copy.
+    let signs = if usable && phone.listed(original_id).is_some() {
+        own
+    } else {
+        &chosen
+    };
+    if store.sign_in_ended(signs) {
+        return Err(t!("progress_sign_in_ended").to_string());
+    }
     let Some(listed) = phone.listed(original_id) else {
         return Ok(InstallPlan {
             account: chosen,
@@ -106,8 +117,6 @@ pub fn plan(
             second_copy: false,
         });
     };
-    let own = &phone.account;
-    let usable = store.get_account(own).is_some() && !store.signing_blocked(own);
     Ok(InstallPlan {
         account: if usable { own.clone() } else { chosen },
         custom_identifier: listed.bundle_id.clone().filter(|_| usable),
@@ -317,5 +326,23 @@ pub(crate) mod tests {
         let (s, dir) = store(&[], None, &[]);
         assert!(plan("com.game.one", &p, &s).is_err()); // signed out altogether
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An Apple ID whose sign-in Apple ended is signed in again first, never swapped for a second copy.
+    #[test]
+    fn an_ended_sign_in_waits_for_signing_in_again() {
+        let p = phone("A", "iPad", None, &["com.game.one"]);
+        let accounts = ["own@example.com", "chosen@example.com"];
+        for (ended, app, refused) in [
+            ("own@example.com", "com.game.one", true),
+            ("own@example.com", "com.new.app", false), // not its Apple ID's app
+            ("chosen@example.com", "com.new.app", true),
+            ("chosen@example.com", "com.game.one", false), // signed with its own Apple ID
+        ] {
+            let (mut s, dir) = store(&accounts, Some("chosen@example.com"), &[]);
+            s.set_sign_in_ended_sync(ended, true).unwrap();
+            assert_eq!(plan(app, &p, &s).is_err(), refused, "{ended} {app}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 }

@@ -116,6 +116,17 @@ impl LoginWindow {
         (window, opened.discard().chain(operation::focus(EMAIL)))
     }
 
+    /// The window for signing in again as `email`: filled in, the password next.
+    pub fn for_apple_id(email: String) -> (Self, Task<Message>) {
+        let (mut window, opened) = Self::new();
+        window.email = email;
+        let ahead = window.fetch_ahead();
+        (
+            window,
+            Task::batch([opened.chain(operation::focus(PASSWORD)), ahead]),
+        )
+    }
+
     /// Test builds' board 18 while signing in (`SIDELIGHT_PREVIEW_BUSY`).
     pub fn preview_busy(&mut self) {
         self.waiting = true;

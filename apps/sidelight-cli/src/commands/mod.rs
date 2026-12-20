@@ -112,8 +112,21 @@ pub async fn signed_in() -> Result<DeveloperSession> {
         anyhow!("No account selected. Please login first using 'sidelight-cli account login'")
     })?;
     log::info!("Restoring session for {}...", account.email());
-    let token = account.xcode_gs_token().clone();
-    Ok(DeveloperSession::new(account.adsid().clone(), token, anisette()).await?)
+    let (email, token) = (account.email().clone(), account.xcode_gs_token().clone());
+    let session = DeveloperSession::new(account.adsid().clone(), token, anisette()).await;
+    // Marked as the app marks it (read again: Auto Refresh may have written meanwhile), so the app asks too.
+    let ended = matches!(&session, Err(e) if sidelight_core::sign_in_ended(&e.to_string()));
+    if ended || session.is_ok() {
+        let _ = saved_accounts()
+            .await?
+            .set_sign_in_ended_sync(&email, ended);
+    }
+    match session {
+        Err(e) if ended => Err(anyhow::Error::new(e).context(format!(
+            "Apple has ended the sign-in for {email}: sign in again with 'sidelight-cli account login'"
+        ))),
+        session => Ok(session?),
+    }
 }
 
 /// The account's only team, or the one picked from its list.

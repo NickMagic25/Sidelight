@@ -88,6 +88,9 @@ impl Sidelight {
             return Task::none();
         };
         let signed_in = self.store.as_ref().and_then(|s| s.selected_account());
+        let ended = signed_in
+            .map(|a| a.email().clone())
+            .filter(|e| self.store.as_ref().is_some_and(|s| s.sign_in_ended(e)));
         let device = self.selected_device.as_ref();
         let by_certificate = self.store.as_ref().is_some_and(|store| {
             crate::sign_with::resolve(store, &self.certificates, device) != Chosen::AppleId
@@ -96,7 +99,7 @@ impl Sidelight {
             package::Message::Back => Task::done(Message::Back),
             package::Message::ChangeAccount | package::Message::AddAppleId => {
                 let _ = page.update(package::Message::Menu(None));
-                self.open_login()
+                self.open_login(None)
             }
             package::Message::PickAppleId(email) => {
                 let _ = page.update(package::Message::Menu(None));
@@ -134,7 +137,20 @@ impl Sidelight {
                     && signed_in.is_none() =>
             {
                 self.install_after_sign_in = true;
-                self.open_login()
+                self.open_login(None)
+            }
+            // Its sign-in ended: the box first, and the install once it's signed in again.
+            package::Message::RequestInstallation
+                if page.options.mode == SignerMode::Pem && !by_certificate =>
+            {
+                match ended {
+                    Some(email) => {
+                        self.install_after_sign_in = true;
+                        self.sign_in_again = Some(email);
+                        Task::none()
+                    }
+                    None => self.start_install(),
+                }
             }
             package::Message::RequestInstallation => self.start_install(),
             message => page.update(message).map(Message::Install),

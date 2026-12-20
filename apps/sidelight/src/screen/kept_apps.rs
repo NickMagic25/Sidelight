@@ -38,7 +38,21 @@ fn remove_folder(folder: &Path) {
 
 impl Sidelight {
     /// Renews the kept app at folder `app` on the device `udid` now, away from Auto Refresh's own passes.
-    pub(super) fn refresh_now(&self, udid: String, app: String) -> Task<Message> {
+    pub(super) fn refresh_now(&mut self, udid: String, app: String) -> Task<Message> {
+        // Its Apple ID must sign in again first: the window's box says so.
+        let phone = self
+            .store
+            .as_ref()
+            .and_then(|s| s.get_refresh_device(&udid));
+        if let Some(account) = phone.map(|p| p.account.clone())
+            && self
+                .store
+                .as_ref()
+                .is_some_and(|s| s.sign_in_ended(&account))
+        {
+            self.put_off.remove(&account);
+            return Task::done(Message::ShowWindow);
+        }
         if let (Some(connected), Some(store)) = (CONNECTED.get().cloned(), self.store.clone()) {
             let _ = run(Threads::One, move || async move {
                 let Some(phone) = store.get_refresh_device(&udid) else {
@@ -56,7 +70,10 @@ impl Sidelight {
                 let refreshed = refresher
                     .refresh_app(&store, phone, kept, &device, None)
                     .await;
-                if let Err(e) = refreshed {
+                // An ended sign-in was told of where it was marked (install::signed_in).
+                if let Err(e) = refreshed
+                    && !sidelight_core::sign_in_ended(&e)
+                {
                     log::error!("Refresh Now: {:?} on {udid} failed: {e}", kept.path);
                     let (name, phone_name) = (app_name(kept), &phone.name);
                     let text = match sidelight_utils::signing_blocked(&e) {

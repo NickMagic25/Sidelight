@@ -3,13 +3,13 @@ use std::collections::HashMap;
 
 use iced::Alignment::Center;
 use iced::padding;
-use iced::widget::{Column, column, container, image, row, scrollable, text};
-use iced::{Color, Element, Fill, Font, Shrink, Task};
+use iced::widget::{Column, column, container, image, row, scrollable};
+use iced::{Color, Element, Fill, Shrink, Task};
 use rust_i18n::t;
 use sidelight_utils::Device;
 
 use super::package::{icon_picture, icon_shadow};
-use super::parts::{main_button, words};
+use super::parts::{centred, main_button, words};
 use super::plain_error::{PlainError, failure, percent_text};
 use super::sidestore::PhoneSteps;
 use crate::appearance::{
@@ -375,16 +375,6 @@ impl ProgressScreen {
             .width(Fill)
             .into()
     }
-}
-
-/// Lines already balanced, each centred.
-fn centred<'a>(lines: String, size: f32, height: f32, color: Color, font: Font) -> text::Text<'a> {
-    text(lines)
-        .size(size)
-        .line_height(height)
-        .color(color)
-        .font(font)
-        .align_x(Center)
 }
 
 fn gap_below<'a>(part: impl Into<Element<'a, Message>>, gap: f32) -> Element<'a, Message> {

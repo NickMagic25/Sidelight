@@ -66,6 +66,9 @@ pub fn plain_error(raw: &str) -> PlainError {
     if connection_lost(raw) {
         return plain("progress_connection_lost");
     }
+    if sidelight_core::sign_in_ended(raw) {
+        return plain("progress_sign_in_ended");
+    }
     if raw.contains(&format!("error {}:", sidelight_core::ACCOUNT_LOCKED)) {
         return plain("login_locked");
     }
@@ -279,10 +282,12 @@ mod tests {
 
     #[test]
     fn plain_error_passes_unknown_text_through() {
-        let raw = "Error: Developer API error 1100: Your session has expired. Please log in.";
+        let raw = "Error: Developer API error 9999: Something unforeseen.";
         let e = plain_error(raw);
         assert_eq!(e.body, raw);
         assert!(e.apps.is_empty());
         assert_eq!(e.title, "Installation Failed");
+        let ended = "Error: Developer API error 1100: Your session has expired. Please log in.";
+        assert_eq!(plain_error(ended).body, t!("progress_sign_in_ended"));
     }
 }

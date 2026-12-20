@@ -1,9 +1,9 @@
 //! The update box: a newer Sidelight on GitHub, offered over the window before anything else can be pressed; then
 //! its download and install, or why it stopped.
 use iced::Alignment::Center;
+use iced::Element;
 use iced::Length::Fill;
 use iced::widget::{Column, Space, button, column, container, hover, row, text};
-use iced::{Element, Padding};
 use rust_i18n::t;
 
 use super::parts::{self, INDENT};
@@ -172,16 +172,7 @@ impl UpdateBox {
             container(top).width(Fill),
             Space::new().height(self.body_height())
         ];
-        let dialog = container(column![top, answers].spacing(16).width(Fill))
-            .width(WIDTH)
-            .padding(Padding::new(PAD).bottom(16.0))
-            .style(move |_| style::menu_box(look, 14.0));
-        // Over the whole window, title bar too; opaque, so nothing behind it can be pressed meanwhile.
-        iced::widget::opaque(
-            container(dialog)
-                .center(Fill)
-                .style(move |_| style::scrim(look)),
-        )
+        parts::over_window(look, column![top, answers].spacing(16).width(Fill))
     }
 }
 

@@ -15,7 +15,8 @@ impl Sidelight {
         screen.close_menu_after(&message);
         let page = |task: Task<Asked>| task.map(Message::Settings);
         match message {
-            Asked::ShowLogin => self.open_login(),
+            Asked::ShowLogin => self.open_login(None),
+            Asked::AppleIdAgain(email) => self.open_login(Some(email)),
             Asked::ResetAnisetteData => {
                 self.login_windows
                     .values_mut()

@@ -4,7 +4,7 @@
 //! `_THREE` = 1 for screen 13's 3-app limit, `_PHONES` = how many trusted phones screen 19 has, `_TRUST` the Trust
 //! line. Also `_WIFI` (Settings' Wi-Fi row), `_MENU` (screen 14's open menu), `_SAID` (18 and 19's longest messages, or
 //! `locked`), `_BLOCKED` (13 failed by Apple's block), `_LOST` (13's cable pulled), `_TV` (an Apple TV listed) and
-//! `_PAIRING` (its pairing box).
+//! `_PAIRING` (its pairing box); `_SIGNED_OUT=later` and `_AGAIN` (18) for an ended sign-in.
 //! `_CERT`: your own certificate, made up: `empty`, `box`, `one` on 14; `menu`, `chosen`, `missing` on 7 (with `_TV`),
 //! and the other refusals there: `notv`, `otherapps`, `revoked`.
 use iced::Task;
@@ -171,6 +171,9 @@ impl Sidelight {
             self.preview_certificates(shown);
         }
         self.tv_pairing = super::tv_pairing::preview();
+        if std::env::var("SIDELIGHT_PREVIEW_SIGNED_OUT").as_deref() == Ok("later") {
+            self.put_off.insert("name@example.com".into());
+        }
         if let (Some(seen), Some(phone)) = (super::trust::preview(), self.devices.first()) {
             self.untrusted.insert(phone.device_id, seen);
         }
@@ -403,7 +406,8 @@ impl Sidelight {
             // The sign-in window, photographed in place of the main one: 18 typing the password, 19 the code half in.
             18 | 19 => {
                 use super::windows::login_window::{Message as Login, PASSWORD};
-                let open = self.open_login();
+                let again = std::env::var_os("SIDELIGHT_PREVIEW_AGAIN").is_some();
+                let open = self.open_login(again.then(|| "name@example.com".into()));
                 let Some(id) = self.login_windows.keys().copied().next() else {
                     return Task::none();
                 };
@@ -415,7 +419,9 @@ impl Sidelight {
                 {
                     window.preview_busy();
                 }
-                let fill = if board == 18 {
+                let fill = if again {
+                    Task::none()
+                } else if board == 18 {
                     let refused = match std::env::var("SIDELIGHT_PREVIEW_SAID").as_deref() {
                         Ok("locked") => sidelight_core::Error::AuthSrpWithMessage(
                             sidelight_core::ACCOUNT_LOCKED,

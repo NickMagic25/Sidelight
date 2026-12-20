@@ -402,6 +402,9 @@ fn the_other_platforms_expect_no_mac_option() {
 }
 
 fn check(actual: &str) {
+    // The version as a mark, so a new version needs no new recording.
+    let version = format!("sidelight-cli {}", env!("CARGO_PKG_VERSION"));
+    let actual = actual.replace(&version, "sidelight-cli <version>");
     let path = fixtures().join("commands/expected.txt");
     let recorded = fs::read_to_string(&path)
         .unwrap_or_default()
