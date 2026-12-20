@@ -414,6 +414,31 @@ impl Sidelight {
                         _ => Task::none(),
                     })
             }
+            // Apps and Profiles with made-up details: 21 Info, 22 Apps, 23 Profiles; `SIDELIGHT_PREVIEW_SCROLL` scrolls it.
+            21..=23 => {
+                let tab = [
+                    super::device_view::Tab::Info,
+                    super::device_view::Tab::Apps,
+                    super::device_view::Tab::Profiles,
+                ][board as usize - 21];
+                let y = std::env::var("SIDELIGHT_PREVIEW_SCROLL")
+                    .ok()
+                    .and_then(|y| y.parse().ok())
+                    .unwrap_or(0.0);
+                Task::done(Message::OpenSettings)
+                    .chain(Task::done(Message::Settings(settings::Message::OpenApps)))
+                    .chain(Task::done(Message::DeviceView(
+                        super::device_view::Message::Tab(tab),
+                    )))
+                    .chain(wait(300))
+                    .chain(iced::widget::operation::scroll_to(
+                        super::device_view::SCROLL,
+                        iced::widget::scrollable::AbsoluteOffset {
+                            x: None,
+                            y: Some(y),
+                        },
+                    ))
+            }
             // The sign-in window, photographed in place of the main one: 18 typing the password, 19 the code half in.
             18 | 19 => {
                 use super::windows::login_window::{Message as Login, PASSWORD};

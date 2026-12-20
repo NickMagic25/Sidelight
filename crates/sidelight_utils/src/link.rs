@@ -4,6 +4,7 @@
 use idevice::{
     IdeviceService, RsdService, afc::AfcClient, installation_proxy::InstallationProxyClient,
     misagent::MisagentClient, provider::IdeviceProvider,
+    springboardservices::SpringBoardServicesClient,
 };
 
 use crate::Error;
@@ -33,4 +34,5 @@ impl DeviceLink {
     service!(misagent, MisagentClient);
     service!(installation_proxy, InstallationProxyClient);
     service!(afc, AfcClient);
+    service!(springboard, SpringBoardServicesClient);
 }

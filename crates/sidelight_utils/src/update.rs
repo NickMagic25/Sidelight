@@ -53,13 +53,13 @@ impl Record {
     }
 }
 
-/// Every file in `app`, and every folder (for a full install, which makes empty ones too). Like
-/// the normal install, links are left out.
-fn scan(app: &Path) -> Result<(Files, Vec<String>), Error> {
-    let mut files = Files::new();
-    let mut folders = Vec::new();
-    let mut dirs = vec![app.to_path_buf()];
-    let mut buf = vec![0u8; 1 << 20];
+/// Every file in `app` with its size and digest, and every folder (for a full install, which makes empty ones
+/// too). Like the normal install, links are left out. Reading them moves the bar through `SCANNED` of sending's
+/// share first: a big app takes a while.
+async fn scan<F: FnMut(i32) -> S, S: Future<Output = ()>>(
+    app: &Path,
+    progress: &mut F,
+) -> Result<(Files, Vec<String>), Error> {
     let name_of = |path: &Path| {
         let parts: Vec<_> = path
             .strip_prefix(app)
@@ -69,6 +69,7 @@ fn scan(app: &Path) -> Result<(Files, Vec<String>), Error> {
             .collect();
         parts.join("/")
     };
+    let (mut found, mut folders, mut dirs) = (Vec::new(), Vec::new(), vec![app.to_path_buf()]);
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(&dir)? {
             let entry = entry?;
@@ -76,27 +77,32 @@ fn scan(app: &Path) -> Result<(Files, Vec<String>), Error> {
             if kind.is_dir() {
                 folders.push(name_of(&entry.path()));
                 dirs.push(entry.path());
-                continue;
+            } else if kind.is_file() {
+                found.push((entry.path(), entry.metadata()?.len()));
             }
-            if !kind.is_file() {
-                continue;
-            }
-            let mut file = std::fs::File::open(entry.path())?;
-            let mut hasher = Sha256::new();
-            let mut size = 0u64;
-            loop {
-                let n = file.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                hasher.update(&buf[..n]);
-                size += n as u64;
-            }
-            files.insert(
-                name_of(&entry.path()),
-                (size, hex::encode(hasher.finalize())),
-            );
         }
+    }
+    let total = found.iter().map(|(_, size)| size).sum::<u64>().max(1);
+    let (mut files, mut buf, mut done, mut shown) = (Files::new(), vec![0u8; 1 << 20], 0u64, 0);
+    for (path, _) in found {
+        let mut file = std::fs::File::open(&path)?;
+        let mut hasher = Sha256::new();
+        let mut size = 0u64;
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            size += n as u64;
+            done += n as u64;
+            let now = (done.min(total) * SCANNED / total) as i32;
+            if now != shown {
+                shown = now;
+                progress(now).await;
+            }
+        }
+        files.insert(name_of(&path), (size, hex::encode(hasher.finalize())));
     }
     folders.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
     Ok((files, folders))
@@ -178,7 +184,7 @@ pub(crate) async fn install_whole<F: Progress<S>, S: Future<Output = ()> + Send>
     app: &PathBuf,
     progress: F,
 ) -> Result<(), Error> {
-    let (files, folders) = scan(app)?;
+    let (files, folders) = scan(app, &mut progress.clone()).await?;
     send_all(link, app, &files, &folders, progress).await
 }
 
@@ -202,7 +208,7 @@ pub(crate) async fn install<F: Progress<S>, S: Future<Output = ()> + Send>(
         .map(str::to_string)
         .ok_or(Error::BundleInfoPlistMissing)?;
     let record = records.join(udid).join(format!("{bundle_id}.txt"));
-    let (files, folders) = scan(app)?;
+    let (files, folders) = scan(app, &mut progress.clone()).await?;
 
     let mut sent = false;
     if let Some(old) = Record::load(&record).filter(|_| try_changes) {
@@ -403,9 +409,12 @@ async fn send_files<F: FnMut(i32) -> S, S: Future<Output = ()>>(
     Ok(())
 }
 
-/// How far sending has got, out of the 50 it takes of the step's 100.
+/// The share of the step's 100 that reading the app before sending takes.
+const SCANNED: u64 = 10;
+
+/// How far sending has got, from `SCANNED` to the 50 it reaches before the device installs.
 fn sent_share(done: u64, total: u64) -> i32 {
-    (done.min(total) * 50 / total.max(1)) as i32
+    (SCANNED + done.min(total) * (50 - SCANNED) / total.max(1)) as i32
 }
 
 async fn run_install<F: Progress<S>, S: Future<Output = ()> + Send>(
@@ -451,7 +460,7 @@ mod tests {
             shares.iter().filter(|&&s| s < 50).count() > 100,
             "many steps on the way, not one at the end"
         );
-        assert_eq!(sent_share(0, 0), 0);
+        assert_eq!(sent_share(0, 0), SCANNED as i32);
     }
 
     fn files(list: &[(&str, u64, &str)]) -> Files {

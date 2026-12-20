@@ -234,6 +234,9 @@ async fn sign(
 
     match &apple {
         Some((session, team)) => {
+            if let Some(device) = device {
+                signer.follow_installed(bundle, device, team).await;
+            }
             signer.modify_bundle(bundle, &Some(team.clone())).await?;
             if let Some(device) = device {
                 log::info!("Registering device: {} ({})", device.name, device.udid);

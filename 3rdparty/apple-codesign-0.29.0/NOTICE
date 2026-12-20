@@ -5,3 +5,7 @@ This copy carries one change made in Impactor (https://github.com/claration/impa
 Copyright 2025 Samara M: signed programs are given mode 755
 (patches/apple-codesign-0.29.0/0001-apply-0o755-perms.patch). The change is under the same
 Mozilla Public License 2.0.
+
+Sidelight adds one more: the bytes read for file digests are counted, so signing can show how far
+it has got (patches/apple-codesign-0.29.0/0002-count-bytes-read.patch). It is under the same
+Mozilla Public License 2.0.

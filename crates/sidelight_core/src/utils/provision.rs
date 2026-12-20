@@ -18,6 +18,7 @@ pub struct MobileProvision {
     name: String,
     uuid: String,
     team: Option<String>,
+    team_name: String,
     platforms: Vec<String>,
     devices: Vec<String>,
     all_devices: bool,
@@ -60,6 +61,7 @@ impl MobileProvision {
             name: text("Name"),
             uuid: text("UUID"),
             team: texts("TeamIdentifier").into_iter().next(),
+            team_name: text("TeamName"),
             platforms: texts("Platform"),
             devices: texts("ProvisionedDevices"),
             all_devices: field("ProvisionsAllDevices").and_then(Value::as_boolean) == Some(true),
@@ -98,6 +100,11 @@ impl MobileProvision {
 
     pub fn team(&self) -> Option<&str> {
         self.team.as_deref()
+    }
+
+    /// The team's name as Apple shows it (empty when the profile doesn't say).
+    pub fn team_name(&self) -> &str {
+        &self.team_name
     }
 
     pub fn for_ios(&self) -> bool {

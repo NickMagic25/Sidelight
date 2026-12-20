@@ -1,6 +1,6 @@
 == full
 name Some("Shown") executable Some("Pkg") id Some("com.example.pkg") bundle name Some("Pkg") version Some("3.1")
-icon 86 b7afd23907c22e33
+icon 107 438fa654b87b7e75
 options: app Default single profile false name None
 copy named "stage.ipa"
 bundle "Pkg.app" App
@@ -10,6 +10,12 @@ icon 107 4ae6959d3da48599
 options: app Default single profile false name None
 copy named "stage.ipa"
 bundle "Pkg.app" App
+== icon names with their ending
+name None executable None id Some("com.example.old") bundle name None version None
+icon 149 5571ad485f17cbd1
+options: app Default single profile false name None
+copy named "stage.ipa"
+bundle "Old.app" App
 == side store inside
 name None executable None id Some("com.kdt.livecontainer") bundle name None version None
 icon none

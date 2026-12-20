@@ -532,7 +532,7 @@ async fn xpc_to(
     Ok(xpc)
 }
 
-fn shown_name(info: &Value) -> Option<String> {
+pub(crate) fn shown_name(info: &Value) -> Option<String> {
     let info = info.as_dictionary()?;
     let name = ["CFBundleDisplayName", "CFBundleName", "CFBundleExecutable"]
         .iter()

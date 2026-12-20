@@ -10,6 +10,7 @@ pub use utils::revocation;
 
 use std::time::Duration;
 
+pub use apple_codesign::cryptography::count_digested_bytes;
 pub use apple_codesign::{AppleCodesignError, SettingsScope, SigningSettings, UnifiedSigner};
 pub use omnisette::AnisetteConfiguration;
 pub use utils::{

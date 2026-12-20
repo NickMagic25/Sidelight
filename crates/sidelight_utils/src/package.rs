@@ -8,7 +8,7 @@ use crate::{
 use plist::{Dictionary, Value};
 use std::{
     fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
@@ -63,6 +63,11 @@ impl Package {
 
     /// Unpacks the package into its work folder and returns the app in Payload.
     pub fn get_package_bundle(&self) -> Result<Bundle, Error> {
+        self.get_package_bundle_showing(|_| {})
+    }
+
+    /// As [Self::get_package_bundle], telling `shown` the share unpacked so far, from 0 to 1, as it goes.
+    pub fn get_package_bundle_showing(&self, shown: impl FnMut(f32)) -> Result<Bundle, Error> {
         // Unpacked afresh (a retry would meet the first try's links); only what the zip makes goes, never the lock.
         for top in self.entries.iter().filter_map(|e| e.split('/').next()) {
             let path = self.stage.path().join(top);
@@ -82,6 +87,7 @@ impl Package {
         unpack(
             &mut ZipArchive::new(fs::File::open(&self.package_file)?)?,
             self.stage.path(),
+            shown,
         )?;
         let app = fs::read_dir(self.payload())?
             .flatten()
@@ -94,13 +100,33 @@ impl Package {
     /// The file to install or export: a fresh .ipa of the unpacked Payload when `path` is a folder (the signed
     /// app), otherwise the copy as it came. Both are in the work folder, so use it before the package is dropped.
     pub fn get_archive_based_on_path(&self, path: &PathBuf) -> Result<PathBuf, Error> {
+        self.get_archive_showing(path, |_| {})
+    }
+
+    /// As [Self::get_archive_based_on_path], telling `shown` the share packed so far, from 0 to 1, as it goes.
+    pub fn get_archive_showing(
+        &self,
+        path: &PathBuf,
+        mut shown: impl FnMut(f32),
+    ) -> Result<PathBuf, Error> {
         if !path.is_dir() {
             return Ok(self.package_file.clone());
         }
         let out = self.stage.path().join("resigned.ipa");
         let mut zip = ZipWriter::new(fs::File::create(&out)?);
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-        add_folder(&mut zip, &self.payload(), self.stage.path(), options)?;
+        let (mut done, total) = (0, folder_bytes(&self.payload()).max(1));
+        let mut packed = |bytes: u64| {
+            done += bytes;
+            shown(done as f32 / total as f32);
+        };
+        add_folder(
+            &mut zip,
+            &self.payload(),
+            self.stage.path(),
+            options,
+            &mut packed,
+        )?;
         zip.finish()?;
         Ok(out)
     }
@@ -209,8 +235,8 @@ fn addons(zip: &mut ZipArchive<fs::File>, entries: &[String], app_folder: &str) 
     found
 }
 
-/// The app's icon as an ordinary PNG. Names come from the iPhone icons, then the iPad's, then the old
-/// top-level list; each is tried at 3x, 2x, 1x and plain, and the first file with anything in it is used.
+/// The app's widest icon as an ordinary PNG, from its iPhone, iPad and old lists of names (old ones end
+/// in ".png"), at every scale.
 fn icon(zip: &mut ZipArchive<fs::File>, app_folder: &str, info: &Dictionary) -> Option<Vec<u8>> {
     let strings = |list: Option<&Value>| {
         let list = list
@@ -243,12 +269,25 @@ fn icon(zip: &mut ZipArchive<fs::File>, app_folder: &str, info: &Dictionary) -> 
     }
 
     let candidates = names.iter().flat_map(|name| {
+        let name = name.strip_suffix(".png").unwrap_or(name);
         ["@3x.png", "@2x.png", "@1x.png", ".png"].map(|scale| format!("{app_folder}/{name}{scale}"))
     });
-    candidates
+    let found = candidates
         .filter_map(|path| read_entry(zip, &path).ok())
-        .find(|png| !png.is_empty())
-        .map(cgbi::normalize)
+        .filter(|png| !png.is_empty())
+        .map(cgbi::normalize);
+    found.fold(None, |best: Option<Vec<u8>>, png| match &best {
+        Some(kept) if png_width(kept) >= png_width(&png) => best,
+        _ => Some(png),
+    })
+}
+
+/// A PNG's width (0 without a header).
+fn png_width(png: &[u8]) -> u32 {
+    match (png.get(12..16), png.get(16..20)) {
+        (Some(b"IHDR"), Some(w)) => u32::from_be_bytes([w[0], w[1], w[2], w[3]]),
+        _ => 0,
+    }
 }
 
 /// Adds everything under `folder` to the zip, named from `root` with forward slashes, in the order the
@@ -258,6 +297,7 @@ fn add_folder(
     folder: &Path,
     root: &Path,
     options: SimpleFileOptions,
+    packed: &mut dyn FnMut(u64),
 ) -> Result<(), Error> {
     for entry in fs::read_dir(folder)? {
         let path = entry?.path();
@@ -267,20 +307,48 @@ fn add_folder(
         let name = relative.to_string_lossy().replace('\\', "/");
         if path.is_file() {
             zip.start_file(name, options)?;
-            io::copy(&mut fs::File::open(&path)?, zip)?;
+            let (mut file, mut buffer) = (fs::File::open(&path)?, vec![0u8; 1 << 20]);
+            loop {
+                let read = file.read(&mut buffer)?;
+                if read == 0 {
+                    break;
+                }
+                zip.write_all(&buffer[..read])?;
+                packed(read as u64);
+            }
         } else if path.is_dir() {
             zip.add_directory(name, options)?;
-            add_folder(zip, &path, root, options)?;
+            add_folder(zip, &path, root, options, packed)?;
         }
     }
     Ok(())
 }
 
+/// The bytes of every file in `folder`, its folders' included.
+pub fn folder_bytes(folder: &Path) -> u64 {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => folder_bytes(&entry.path()),
+            Ok(kind) if kind.is_file() => entry.metadata().map_or(0, |m| m.len()),
+            _ => 0,
+        })
+        .sum()
+}
+
 /// Unpacks `zip` into `into`, a fresh work folder. Each file stops at the size the zip gives it, so a faked
 /// app can't fill the drive; links are made last, so nothing is written through one.
-fn unpack(zip: &mut ZipArchive<fs::File>, into: &Path) -> Result<(), Error> {
+fn unpack(
+    zip: &mut ZipArchive<fs::File>,
+    into: &Path,
+    mut shown: impl FnMut(f32),
+) -> Result<(), Error> {
     let into = into.canonicalize()?;
     let mut links = Vec::new();
+    let total: u64 = (0..zip.len())
+        .filter_map(|i| Some(zip.by_index_raw(i).ok()?.size()))
+        .sum();
+    let (mut done, mut buffer) = (0u64, vec![0u8; 1 << 20]);
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i)?;
         let path = into.join(entry.enclosed_name().ok_or(Error::PackageNotAsDescribed)?);
@@ -299,7 +367,18 @@ fn unpack(zip: &mut ZipArchive<fs::File>, into: &Path) -> Result<(), Error> {
             links.push((path, target));
             continue;
         }
-        if io::copy(&mut capped, &mut fs::File::create(&path)?)? > size {
+        let (mut file, mut written) = (fs::File::create(&path)?, 0);
+        loop {
+            let read = capped.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            file.write_all(&buffer[..read])?;
+            written += read as u64;
+            done += read as u64;
+            shown(done as f32 / total.max(1) as f32);
+        }
+        if written > size {
             return Err(Error::PackageNotAsDescribed);
         }
         #[cfg(unix)]
@@ -411,6 +490,7 @@ mod tests {
         let result = unpack(
             &mut ZipArchive::new(fs::File::open(path).unwrap()).unwrap(),
             into.path(),
+            |_| {},
         );
         (into, result)
     }
@@ -551,6 +631,35 @@ mod tests {
         assert!(package.stage.path().join(".in-use").exists());
         let f = app.bundle_dir().join("F.framework/Versions/Current/F");
         assert_eq!(fs::read(f).unwrap(), b"framework");
+    }
+
+    /// Unpacking and packing report their share piece by piece, climbing to the whole.
+    #[test]
+    fn unpacking_and_packing_climb_as_they_go() {
+        let plist = br#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>a.b</string></dict></plist>"#;
+        let program = vec![7u8; 3 * MB];
+        let (_stage, path) = zip_of(
+            &[
+                ("Payload/A.app/A", &program, 0o755),
+                ("Payload/A.app/Info.plist", plist, 0o644),
+            ],
+            &[],
+        );
+        let package = Package::new(path).unwrap();
+        let climbs = |shares: &[f32]| {
+            assert!(shares.len() > 3, "{shares:?}");
+            assert!(shares.windows(2).all(|w| w[0] <= w[1]));
+            assert_eq!(*shares.last().unwrap(), 1.0);
+        };
+        let mut unpacking = Vec::new();
+        let app = package.get_package_bundle_showing(|share| unpacking.push(share));
+        climbs(&unpacking);
+        let mut packing = Vec::new();
+        let dir = app.unwrap().bundle_dir().clone();
+        package
+            .get_archive_showing(&dir, |share| packing.push(share))
+            .unwrap();
+        climbs(&packing);
     }
 
     #[test]

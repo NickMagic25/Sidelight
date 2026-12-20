@@ -146,6 +146,29 @@ pub(crate) fn bare(look: Look, _status: button::Status) -> button::Style {
     }
 }
 
+/// A row of tabs: a well round them.
+pub(crate) fn segments(look: Look) -> container::Style {
+    container::Style {
+        background: Some(look.fill.into()),
+        border: edge(look.line, RADIUS),
+        ..container::Style::default()
+    }
+}
+
+/// One tab: the chosen one raised, the others bare until the pointer is over them.
+pub(crate) fn segment(look: Look, chosen: bool, status: button::Status) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    let (fill, line) = match (chosen, hovered) {
+        (true, _) => (look.raised2, look.line),
+        (false, true) => (look.raised, Color::TRANSPARENT),
+        (false, false) => (Color::TRANSPARENT, Color::TRANSPARENT),
+    };
+    button::Style {
+        text_color: if chosen { look.text } else { look.dim },
+        ..plain(look, fill, line, RADIUS_SMALL)
+    }
+}
+
 /// A settings or options group: the fill, a fine border, corners 12.
 pub(crate) fn group(look: Look) -> container::Style {
     container::Style {

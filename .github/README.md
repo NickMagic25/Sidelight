@@ -30,6 +30,7 @@ Big updates in seconds, no certificate to buy, and no iTunes on Windows.
 | Feature&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | In short |
 |:--|:--|
 | **[Auto Refresh you can leave alone](#auto-refresh-you-can-leave-alone)** | Renews your apps before the 7 days are up, over cable or Wi-Fi, and tells you if it can't. |
+| **[Apps and Profiles](#apps-and-profiles)** | See every app you've sideloaded on a device and the days each has left, renew one now, and clear out old profiles. |
 | **[App Updates](#app-updates)** | Paste an app's GitHub page, or an AltStore, SideStore or Feather source, once. Sidelight installs the app, then keeps it up to date by itself, and your app data stays as it was. |
 | **[Install SideStore](#install-sidestore)** | One button gets the newest SideStore, installs it on your phone and gives it its pairing file. Then it shows what's left to do on the phone. |
 | **[Updates in seconds](#updates-in-seconds)** | Only what changed gets sent. A 7.1 GB game update went across and installed in 2 seconds. |
@@ -58,6 +59,19 @@ phone through the Reminders app. It'll never put an older version back over one 
 
 <div align="center">
 <img src="images/install-dark.png" width="628" alt="The install page with Auto Refresh switched on">
+</div>
+
+### Apps and Profiles
+
+See what's on your iPhone, iPad or Apple TV: every app you've sideloaded, with its icon and the days it has left, and
+the profiles that keep those apps opening. Apps on Auto Refresh come first, each with a menu to renew it now or stop
+refreshing it. Profiles that have run out or been replaced can be cleared in one go, and the ones your apps still need
+are never touched. It's in Settings, under This device.
+
+<a href="../docs/apps-and-profiles.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
+
+<div align="center">
+<img src="images/apps-dark.png" width="880" alt="Apps and Profiles: the Apps tab with an Auto Refresh app's menu open, and the Profiles tab with old profiles ready to remove">
 </div>
 
 ### App Updates

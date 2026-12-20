@@ -233,7 +233,7 @@ If the computer is off, or the phone stays out of reach, the warnings on the com
 - one reminder per app per phone, in a Reminders list named "Sidelight" in iCloud (made if missing), titled "Refresh <app> on <phone>", with the notes "Join Wi-Fi with Tailscale on, or plug it into the computer.";
 - due, with an alert, 2 days before the app stops opening, moved earlier into the daytime (09:00 to 21:00, the computer's time) when that falls at night (`alert_time()`);
 - moved to the new date after every renewal, by any route, so it goes off only once renewals have stopped, even if the computer has been switched off since; one that was marked as completed or deleted is recreated at the next renewal;
-- removed by Forget App, or by unticking "Also remind me in the Reminders app".
+- removed by Stop Auto Refresh, or by unticking "Also remind me in the Reminders app".
 
 Reminders are made only while the switch and the tick-box are both on. With the switch off, ones made earlier are still moved after renewals, so none goes off for an app that was renewed (`reminder_step()`). macOS's question about Reminders is asked only when someone is at the computer: when the switch is turned on or the tick-box ticked. The checker never asks, and gives Reminders 30 s at most. Sidelight finds its reminder again by its title in any of its 15 languages (`is_for()`), so two Macs on one iCloud account share one reminder and no technical key shows in it. When Reminders access is withdrawn, or the Mac's Reminders aren't kept in iCloud, Sidelight says once that it can't reach Reminders and leaves them alone. The app's `Info.plist` carries `NSRemindersFullAccessUsageDescription`, and the signed Mac app carries the Reminders entitlement the hardened runtime requires.
 

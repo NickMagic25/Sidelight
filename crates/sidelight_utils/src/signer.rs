@@ -68,6 +68,28 @@ impl Signer {
         }
     }
 
+    /// Before `modify_bundle`, with no bundle ID chosen: an app this team already put on `device` under the app's own
+    /// ID (as Xcode installs it) is updated there, keeping its saves, not installed again beside it with the team's ID.
+    pub async fn follow_installed(&mut self, bundle: &Bundle, device: &Device, team_id: &str) {
+        if self.options.custom_identifier.is_some() || self.options.mode == SignerMode::Adhoc {
+            return;
+        }
+        let Some(id) = bundle.get_bundle_identifier() else {
+            return;
+        };
+        let team_of = async |id: &str| match device.installed_keychain(id).await {
+            Ok(Some((team, _))) => Some(team),
+            _ => None,
+        };
+        let ours = Some(team_id.to_owned());
+        if team_of(&team_identifier(&id, team_id)).await.is_none()
+            && team_of(&id).await == Some(ours)
+        {
+            log::info!("Updating {id}, already on the device from this team under its own ID");
+            self.options.custom_identifier = Some(id);
+        }
+    }
+
     /// Makes the chosen changes to the app before it is signed. Without a custom bundle ID, an Apple ID
     /// signing gives the app (and its extensions) one of its own: the original with the team's ID after it.
     pub async fn modify_bundle(
@@ -130,7 +152,7 @@ impl Signer {
         let original_id = bundle.get_bundle_identifier();
         if options.mode != SignerMode::Adhoc && options.custom_identifier.is_none() {
             if let (Some(id), Some(team)) = (&original_id, team_id) {
-                self.options.custom_identifier = Some(format!("{id}.{team}"));
+                self.options.custom_identifier = Some(team_identifier(id, team));
             }
         }
         let options = &self.options;
@@ -539,8 +561,34 @@ impl DeveloperServices for DeveloperSession {
     }
 }
 
+/// The ID an Apple ID signing gives an app: its own with the team's ID after it, added once (an app taken back off a
+/// device already has it, and doubling it would make a second app with empty saves).
+fn team_identifier(id: &str, team: &str) -> String {
+    match id.ends_with(&format!(".{team}")) {
+        true => id.to_owned(),
+        false => format!("{id}.{team}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn team_id_added_once() {
+        use super::team_identifier;
+        assert_eq!(
+            team_identifier("com.game.one", "TEAM123456"),
+            "com.game.one.TEAM123456"
+        );
+        assert_eq!(
+            team_identifier("com.game.one.TEAM123456", "TEAM123456"),
+            "com.game.one.TEAM123456"
+        );
+        assert_eq!(
+            team_identifier("com.game.one.OTHER12345", "TEAM123456"),
+            "com.game.one.OTHER12345.TEAM123456"
+        );
+    }
+
     use super::*;
     use crate::{PlistInfoTrait, SignerOptions};
     use sidelight_core::{SettingsScope, SigningSettings, UnifiedSigner};

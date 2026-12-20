@@ -6,8 +6,8 @@ use iced::Task;
 use rust_i18n::t;
 use sidelight_utils::Device;
 
-use super::{CONNECTED, Message, Sidelight, saved_settings};
-use crate::background::{Threads, run};
+use super::{CONNECTED, Message, Sidelight, device_view, saved_settings};
+use crate::background::{Threads, run, task};
 use crate::refresh::{ConnectedDevices, Refresher, app_name, signing_blocked_notice};
 use crate::tray::Tray;
 
@@ -37,8 +37,15 @@ fn remove_folder(folder: &Path) {
 }
 
 impl Sidelight {
-    /// Renews the kept app at folder `app` on the device `udid` now, away from Auto Refresh's own passes.
+    /// Renews the kept app at folder `app` on the device `udid` now, away from Auto Refresh's own passes. Apps and
+    /// Profiles hears when it ends, however it ends.
     pub(super) fn refresh_now(&mut self, udid: String, app: String) -> Task<Message> {
+        let ended = {
+            let (udid, app) = (udid.clone(), app.clone());
+            move |()| {
+                Message::DeviceView(device_view::Message::Refreshed(udid.clone(), app.clone()))
+            }
+        };
         // Its Apple ID must sign in again first: the window's box says so.
         let phone = self
             .store
@@ -51,10 +58,14 @@ impl Sidelight {
                 .is_some_and(|s| s.sign_in_ended(&account))
         {
             self.put_off.remove(&account);
-            return Task::done(Message::ShowWindow);
+            return Task::batch([Task::done(Message::ShowWindow), Task::done(ended(()))]);
         }
-        if let (Some(connected), Some(store)) = (CONNECTED.get().cloned(), self.store.clone()) {
-            let _ = run(Threads::One, move || async move {
+        let Some((connected, store)) = CONNECTED.get().cloned().zip(self.store.clone()) else {
+            return Task::batch([Task::done(Message::UpdateTray), Task::done(ended(()))]);
+        };
+        let refreshing = task(
+            Threads::One,
+            move || async move {
                 let Some(phone) = store.get_refresh_device(&udid) else {
                     return;
                 };
@@ -88,9 +99,10 @@ impl Sidelight {
                     };
                     crate::remote::notice(&text);
                 }
-            });
-        }
-        Task::done(Message::UpdateTray)
+            },
+            ended,
+        );
+        Task::batch([Task::done(Message::UpdateTray), refreshing])
     }
 
     /// No longer refreshes the app at folder `app` on device `udid`: its kept copy and any reminder go.

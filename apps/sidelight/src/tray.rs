@@ -1,5 +1,5 @@
 //! The icon in the menu bar (Mac) or the notification area (Windows, Linux), and its menu: Open, Update Available,
-//! each app kept for Auto Refresh with when it runs out (Refresh Now, Forget), and Quit.
+//! each app kept for Auto Refresh with when it runs out (Refresh Now, Stop Auto Refresh), and Quit.
 use std::collections::{HashMap, HashSet};
 
 use rust_i18n::t;

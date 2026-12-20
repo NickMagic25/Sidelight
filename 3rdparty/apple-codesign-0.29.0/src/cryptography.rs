@@ -645,6 +645,18 @@ impl<'a> From<Vec<u8>> for Digest<'a> {
     }
 }
 
+thread_local! {
+    /// Where [MultiDigest::from_reader] adds the bytes it reads on this thread, if anywhere.
+    static DIGEST_COUNTER: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicU64>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// From now on, the bytes read for file digests on this thread are added to `counter` (`None`: no longer counted),
+/// so a caller can show how far its own signing has got.
+pub fn count_digested_bytes(counter: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>) {
+    DIGEST_COUNTER.with(|slot| *slot.borrow_mut() = counter);
+}
+
 /// Holds multiple computed digests for content.
 pub struct MultiDigest {
     pub sha1: Digest<'static>,
@@ -660,6 +672,7 @@ impl MultiDigest {
         let mut sha256 = DigestType::Sha256.as_hasher()?;
 
         let mut buffer = [0u8; 16384];
+        let counter = DIGEST_COUNTER.with(|slot| slot.borrow().clone());
 
         loop {
             let read = reader.read(&mut buffer)?;
@@ -669,6 +682,9 @@ impl MultiDigest {
 
             sha1.update(&buffer[0..read]);
             sha256.update(&buffer[0..read]);
+            if let Some(counter) = &counter {
+                counter.fetch_add(read as u64, std::sync::atomic::Ordering::Relaxed);
+            }
         }
 
         let sha1 = sha1.finish().as_ref().to_vec();

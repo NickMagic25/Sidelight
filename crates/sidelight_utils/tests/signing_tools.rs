@@ -818,6 +818,10 @@ fn packages() {
     let icon_3x = scaled("Payload/Pkg.app/Icon60", "3x");
     let icon_2x = scaled("Payload/Pkg.app/Icon60", "2x");
     let old_1x = scaled("Payload/Pkg.app/Old", "1x");
+    let (icon_76, old_76) = (
+        scaled("Icon76", "2x"),
+        scaled("Payload/Old.app/Icon76", "2x"),
+    );
     let cases: Vec<(&str, Vec<(&str, Option<Vec<u8>>)>)> = vec![
         (
             "full",
@@ -849,6 +853,20 @@ fn packages() {
                 ),
                 (&old_1x, Some(png(3, 3, 3))),
                 ("Payload/Pkg.app/Icon76.png", Some(Vec::new())),
+            ],
+        ),
+        (
+            "icon names with their ending",
+            vec![
+                (
+                    "Payload/Old.app/Info.plist",
+                    Some(plist_xml(&[
+                        ("CFBundleIdentifier", s("com.example.old")),
+                        icons("CFBundleIconFiles", &["Icon29.png", &icon_76]),
+                    ])),
+                ),
+                ("Payload/Old.app/Icon29.png", Some(png(2, 2, 4))),
+                (&old_76, Some(png(5, 5, 5))),
             ],
         ),
         (

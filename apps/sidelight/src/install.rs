@@ -153,20 +153,18 @@ pub(crate) async fn run_installation(
             (app, options)
         }
         SignerMode::Adhoc => {
-            step("progress_extracting", 50);
             let mut signer = Signer::new(None, options.clone());
-            let app = package.get_package_bundle().map_err(|e| e.to_string())?;
-            step("progress_signing", 70);
+            let app = unpacked(package, steps)?;
+            step("progress_signing", 50);
             signer
                 .modify_bundle(&app, &None)
                 .await
                 .map_err(|e| e.to_string())?;
-            signer.sign_bundle(&app).await.map_err(|e| e.to_string())?;
+            sign_showing(&signer, &app, steps).await?;
             (app, signer.options)
         }
         _ => {
-            step("progress_extracting", 50);
-            let app = package.get_package_bundle().map_err(|e| e.to_string())?;
+            let app = unpacked(package, steps)?;
             (app, options.clone())
         }
     };
@@ -180,9 +178,9 @@ pub(crate) async fn run_installation(
             }
         }
         SignerInstallMode::Export => {
-            step("progress_exporting", 90);
+            let packing = climbing(steps, t!("progress_exporting").to_string(), 90);
             let file = package
-                .get_archive_based_on_path(&app.bundle_dir())
+                .get_archive_showing(&app.bundle_dir(), packing)
                 .map_err(|e| e.to_string())?;
             save_as(&file, t!("dialog_save_package"), "package.ipa").await?;
         }
@@ -288,8 +286,7 @@ async fn sign_with_certificate(
         }
     }
 
-    step("progress_extracting", 50);
-    let app = package.get_package_bundle().map_err(|e| e.to_string())?;
+    let app = unpacked(package, steps)?;
     let own_id = app.get_bundle_identifier().unwrap_or_default();
     let export = options.install_mode == SignerInstallMode::Export;
     let target = Target {
@@ -303,7 +300,7 @@ async fn sign_with_certificate(
     let choice = own_certificate::choose(&cert, &target, std::time::SystemTime::now())
         .map_err(|refusal| refusal_words(&refusal, &device_name).0)?;
 
-    step("progress_signing", 70);
+    step("progress_signing", 50);
     let mut options = options.clone();
     options.custom_identifier = Some(choice.app_id.clone());
     let identity = cert.identity().await.map_err(|e| e.to_string())?;
@@ -315,7 +312,7 @@ async fn sign_with_certificate(
     let left = signer
         .use_own_profiles(&app, &choice)
         .map_err(|e| e.to_string())?;
-    signer.sign_bundle(&app).await.map_err(|e| e.to_string())?;
+    sign_showing(&signer, &app, steps).await?;
 
     let mut notes = Vec::new();
     if !left.is_empty() {
@@ -450,19 +447,19 @@ async fn sign_with_apple_id(
             .map_err(|e| e.to_string())?;
     }
 
-    step(t!("progress_extracting").to_string(), 50);
     let mut signer = Signer::new(Some(identity), options.clone());
-    let app = package.get_package_bundle().map_err(|e| e.to_string())?;
+    let app = unpacked(package, steps)?;
 
-    step(t!("progress_signing").to_string(), 70);
+    step(t!("progress_signing").to_string(), 50);
+    if let Some(device) = device {
+        waking.ready().await?;
+        signer.follow_installed(&app, device, team).await;
+    }
     signer
         .modify_bundle(&app, &Some(team.clone()))
         .await
         .map_err(|e| e.to_string())?;
     // Installed before from another Apple ID: its keychain group is kept, if the person agrees (asks the device).
-    if device.is_some() {
-        waking.ready().await?;
-    }
     if let Some(device) = device
         && let Some(other) = signer.keep_installed_keychain(&app, device, team).await
     {
@@ -475,8 +472,67 @@ async fn sign_with_apple_id(
         .register_bundle(&app, &session, team, false)
         .await
         .map_err(|e| e.to_string())?;
-    signer.sign_bundle(&app).await.map_err(|e| e.to_string())?;
+    sign_showing(&signer, &app, steps).await?;
     Ok((app, signer.options, team.clone()))
+}
+
+/// Unpacks `package`, Unpacking's bar climbing from 40 to 49 as it goes: a big app takes a while.
+fn unpacked(package: &Package, steps: &Sender<(String, i32)>) -> Result<Bundle, String> {
+    let unpacking = climbing(steps, t!("progress_extracting").to_string(), 40);
+    package
+        .get_package_bundle_showing(unpacking)
+        .map_err(|e| e.to_string())
+}
+
+/// A step's report of its share done (0 to 1): the bar climbs from `from` to `from + 9` under `words`,
+/// sent only as its number changes.
+fn climbing(steps: &Sender<(String, i32)>, words: String, from: i32) -> impl FnMut(f32) {
+    let (steps, mut at) = (steps.clone(), -1);
+    move |share| {
+        let now = from + (share.clamp(0.0, 1.0) * 9.0) as i32;
+        if now != at {
+            at = now;
+            let _ = steps.send((words.clone(), now));
+        }
+    }
+}
+
+/// Signs `app`, Signing's bar climbing from 50 to 69 as the signer reads its files: a big app takes minutes.
+async fn sign_showing(
+    signer: &Signer,
+    app: &Bundle,
+    steps: &Sender<(String, i32)>,
+) -> Result<(), String> {
+    use std::sync::{Arc, atomic::AtomicU64, atomic::Ordering::Relaxed};
+    // Every file is read twice, once for each of the two lists of files a signature seals.
+    let total = (2 * sidelight_utils::folder_bytes(app.bundle_dir())).max(1);
+    // Only this signing's reads: it runs on this thread, never pausing, while an Auto Refresh may sign on another.
+    let read = Arc::new(AtomicU64::new(0));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (ending, counted, steps, words) = (
+        done.clone(),
+        read.clone(),
+        steps.clone(),
+        t!("progress_signing").to_string(),
+    );
+    // The signer works without pausing, so the bar is moved from a thread of its own.
+    let bar = std::thread::spawn(move || {
+        let mut shown = 0;
+        while !ending.load(Relaxed) {
+            let now = 50 + (19 * counted.load(Relaxed) / total).min(19) as i32;
+            if now != shown {
+                shown = now;
+                let _ = steps.send((words.clone(), now));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+    });
+    sidelight_core::count_digested_bytes(Some(read));
+    let signed = signer.sign_bundle(app).await;
+    sidelight_core::count_digested_bytes(None);
+    done.store(true, Relaxed);
+    let _ = bar.join();
+    signed.map_err(|e| e.to_string())
 }
 
 /// Puts the signed app on the device: a phone gets what changed since it was last sent, and a pairing file if the app

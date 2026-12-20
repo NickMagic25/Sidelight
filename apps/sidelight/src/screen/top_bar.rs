@@ -108,6 +108,7 @@ impl Sidelight {
         let look = self.look();
         let title = match &self.screen {
             Screen::Settings(_) => Some(t!("settings")),
+            Screen::Device(_) => Some(t!("device_view_title")),
             _ => None,
         };
         let align = if title.is_some() {

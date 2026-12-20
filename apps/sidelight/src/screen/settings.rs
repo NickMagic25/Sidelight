@@ -74,6 +74,8 @@ pub enum Message {
     // This device, Pairing files, Troubleshooting
     Device(utilities::Message),
     CopyUdid,
+    /// Apps and Profiles, for this device.
+    OpenApps,
     /// Forget This Apple TV.
     ForgetTv,
     ResetAnisetteData,
@@ -581,6 +583,18 @@ impl SettingsScreen {
             line(look),
             setting(look, t!("settings_udid"), None, udid),
         ];
+        if !device.is_mac {
+            let open = small(
+                look,
+                t!("device_view_open").into(),
+                None,
+                Some(Message::OpenApps),
+            );
+            let help = Some(t!("device_view_open_help").into());
+            body = body
+                .push(line(look))
+                .push(setting(look, t!("device_view_title"), help, open));
+        }
         if device.apple_tv {
             let forget = small(
                 look,

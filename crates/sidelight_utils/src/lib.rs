@@ -7,6 +7,7 @@ mod battery;
 mod blocked;
 mod bundle;
 mod cgbi;
+pub mod contents;
 mod device;
 pub mod device_service_setup;
 mod device_watch;
@@ -37,7 +38,7 @@ pub use options::{
     SignerApp, SignerAppReal, SignerEmbedding, SignerFeatures, SignerInstallMode, SignerMode,
     SignerOptions,
 };
-pub use package::{Package, app_info_plist};
+pub use package::{Package, app_info_plist, folder_bytes};
 pub use signer::Signer;
 pub use stage::{Stage, free_space, free_space_at, remove_left_stages};
 pub use tweak::Tweak;

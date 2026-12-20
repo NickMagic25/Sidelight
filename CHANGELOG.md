@@ -5,6 +5,10 @@ Newest first. Most entries link to the document that explains how the change wor
 ## [Unreleased]
 
 ### Added
+- **Apps and Profiles.** Settings' This device opens a page showing a device's details, every app sideloaded on it
+  with its icon and the days it has left, and its provisioning profiles. Auto Refresh apps come first, each with a
+  "…" menu to Refresh it now or Stop Auto Refresh. Remove All takes off the profiles that have run out or been
+  replaced, and every app keeps opening. ([apps-and-profiles.md](docs/apps-and-profiles.md))
 - **Choose an app's add-ons.** Under More options, an app with widgets, share buttons or keyboards shows a list with
   a tick box for each and a Remove All button. An add-on left out takes no App ID, which matters on a free Apple
   ID's 10 a week, and the choice is remembered for the app, so Auto Refresh keeps them out. `sidelight-cli sign` has
@@ -13,7 +17,20 @@ Newest first. Most entries link to the document that explains how the change wor
 - **Linux on 64-bit Arm.** An AppImage for arm64 (aarch64) computers, `Sidelight-linux-aarch64.appimage`, with
   `sidelight-cli-linux-aarch64` beside it. It is built the same way as the x86_64 one and updates itself too.
 
+### Changed
+- **The install bar keeps moving on big apps.** Unpacking, signing, reading the app before sending it and saving it
+  to a file each move with the bytes done, so a large game no longer sits on one number for minutes. Signing's count
+  comes from a small change to the bundled `apple-codesign` library, carried in `patches/`.
+- **The menu bar's Forget App is now Stop Auto Refresh**, in every language, the same words the Apps and Profiles
+  page uses.
+
 ### Fixed
+- **Installing over an app already on the device could put a second copy beside it, with empty saves.** A copy of
+  an app copied back off a device already ends in the team's ID, and installing it again added the ID a second time,
+  which made it a separate app. It's now added once. An app the same team put on the device under its own ID, as
+  Xcode does, is updated where it is.
+- **Some apps showed a plain tile instead of their icon.** Icons an app lists with their `.png` ending are now found,
+  and the largest is shown.
 - **Apps with an Apple Watch app that has widgets of its own now install.** Sidelight gave the app and the Watch app a new ID
   with your team's ID but never looked inside the Watch app, so its widgets kept the old ID and the phone refused the install
   (`AppexBundleIDNotPrefixed`). Every app and extension at any depth now gets the new ID in place of the old at its start,

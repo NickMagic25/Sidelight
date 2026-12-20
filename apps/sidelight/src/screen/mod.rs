@@ -14,7 +14,7 @@ use iced::{Element, Subscription, Task, window};
 use rust_i18n::t;
 use sidelight_store::AccountStore;
 use sidelight_utils::SignerApp;
-use sidelight_utils::{Device, on_cable};
+use sidelight_utils::{Device, SignerInstallMode, SignerMode, on_cable};
 
 use crate::certificate_reset::ConfirmationRequest;
 use crate::refresh::ConnectedDevices;
@@ -25,6 +25,7 @@ use windows::login_window;
 pub(crate) mod certificates;
 mod code_entry;
 mod device_service;
+mod device_view;
 pub(crate) mod general;
 pub(crate) mod github_link;
 mod guide;
@@ -124,7 +125,8 @@ fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Mes
                     "choose-tv" => Message::DeviceChosen(
                         Device::apple_tv(<_>::default(), rest.into(), None).device_id,
                     ),
-                    "choose" => Message::ChooseUdid(rest.into()),
+                    "choose" => Message::ChooseUdid(rest.into(), false),
+                    "drop" => Message::ChooseUdid(rest.into(), true),
                     "shot" => Message::TestShot(rest.into(), None),
                     "code" => Message::TvPairing(tv_pairing::Message::Code(rest.into())),
                     "pair" => Message::TvPairing(tv_pairing::Message::Pair),
@@ -154,6 +156,8 @@ fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Mes
                         Message::Install(package::Message::Set(package::Flag::AutoRefresh, true))
                     }
                     "install" => Message::Install(package::Message::RequestInstallation),
+                    "export" => Message::Install(package::Message::Mode(SignerInstallMode::Export)),
+                    "adhoc" => Message::Install(package::Message::Signing(SignerMode::Adhoc)),
                     "more" => Message::Install(package::Message::MoreOptions),
                     "addon" => match rest.parse() {
                         Ok(i) => Message::Install(package::Message::Addon(i)),
@@ -168,6 +172,13 @@ fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Mes
                         None => continue,
                     },
                     "settings" => Message::OpenSettings,
+                    "apps" => Message::Settings(settings::Message::OpenApps),
+                    "tab" => Message::DeviceView(device_view::Message::Tab(match rest {
+                        "apps" => device_view::Tab::Apps,
+                        "profiles" => device_view::Tab::Profiles,
+                        _ => device_view::Tab::Info,
+                    })),
+                    "remove-old" => Message::DeviceView(device_view::Message::RemoveOld),
                     "on" => Message::Settings(settings::Message::ToggleRemote(true)),
                     "off" => Message::Settings(settings::Message::ToggleRemote(false)),
                     "check" => Message::Settings(settings::Message::CheckNow),
@@ -233,6 +244,8 @@ pub enum Message {
     },
     Main(general::Message),
     Settings(settings::Message),
+    /// Apps and Profiles (device_view.rs).
+    DeviceView(device_view::Message),
     Certificates(certificates::Message),
     GitHubLink(github_link::Message),
     /// The Install SideStore box's steps.
@@ -260,7 +273,8 @@ pub enum Message {
     Scaled(window::Id, f32),
     /// A device chosen in the device menu, by its number.
     DeviceChosen(u32),
-    ChooseUdid(String),
+    /// Test commands: a device chosen, or dropped for 10 seconds (`true`), by its UDID.
+    ChooseUdid(String, bool),
     DeviceConnected(Device),
     DeviceDisconnected(u32),
     /// "Pair an Apple TV…" chosen in the device menu, and its box's own messages.
@@ -329,6 +343,8 @@ pub struct Sidelight {
     screen: Screen,
     /// The page Settings was opened from, for its Back.
     before_settings: Option<Box<Screen>>,
+    /// Settings, while Apps and Profiles is open over it.
+    before_device: Option<Box<Screen>>,
     /// The install page, kept while its progress shows, for Back after a failure.
     install_page: Option<package::PackageScreen>,
     devices: Vec<Device>,
@@ -395,6 +411,7 @@ pub struct Sidelight {
 enum Screen {
     Main(general::GeneralScreen),
     Settings(settings::SettingsScreen),
+    Device(device_view::DeviceScreen),
     Install(package::PackageScreen),
     Progress(progress::ProgressScreen),
 }
@@ -430,6 +447,7 @@ impl Sidelight {
         let app = Self {
             screen: Screen::Main(Default::default()),
             before_settings: None,
+            before_device: None,
             install_page: None,
             devices: Vec::new(),
             selected_device: None,
@@ -671,7 +689,18 @@ impl Sidelight {
                 self.chosen = self.selected_device.as_ref().map(|d| d.udid.clone());
                 self.settings_device_changed()
             }
-            Message::ChooseUdid(udid) => match self.devices.iter().find(|d| d.udid == udid) {
+            Message::ChooseUdid(udid, drop) => match self.devices.iter().find(|d| d.udid == udid) {
+                // As a phone on Wi-Fi does as it locks: gone, and back 10 seconds later.
+                Some(device) if drop => {
+                    let (id, device) = (device.device_id, device.clone());
+                    let wait =
+                        || async { tokio::time::sleep(std::time::Duration::from_secs(10)).await };
+                    let back =
+                        crate::background::task(crate::background::Threads::One, wait, move |_| {
+                            Message::DeviceConnected(device.clone())
+                        });
+                    Task::batch([self.disconnected(id), back])
+                }
                 Some(device) => self.update(Message::DeviceChosen(device.device_id)),
                 None => {
                     log::info!("Test command: no device {udid} in the list");
@@ -792,12 +821,14 @@ impl Sidelight {
             }
             Message::Back => {
                 self.back();
-                Task::none()
+                // Settings, under Apps and Profiles, catches up with a device chosen there.
+                self.settings_device_changed()
             }
             Message::TabPressed { shift: true } => focus_previous(),
             Message::TabPressed { shift: false } => focus_next(),
             Message::Main(message) => self.on_main(message),
             Message::Settings(message) => self.on_settings(message),
+            Message::DeviceView(message) => self.on_device_view(message),
             Message::Certificates(message) => self.on_certificates(message),
             Message::GitHubLink(message) => self.on_github_link(message),
             Message::SideStore(message) => self.on_sidestore(message),
@@ -956,6 +987,7 @@ impl Sidelight {
                 // exit runs no drops: the chosen app's work folder is removed here first
                 self.install_page = None;
                 self.before_settings = None;
+                self.before_device = None;
                 self.screen = Screen::Main(Default::default());
                 let _swap = crate::self_update::quitting();
                 std::process::exit(0);
@@ -985,7 +1017,10 @@ impl Sidelight {
                 }
                 Task::none()
             }
-            Message::TestScrollEnd => iced::widget::operation::snap_to_end(settings::SCROLL),
+            Message::TestScrollEnd => iced::widget::operation::snap_to_end(match self.screen {
+                Screen::Device(_) => device_view::SCROLL,
+                _ => settings::SCROLL,
+            }),
             Message::TestSignIn(step) => match (step, self.login_windows.keys().next().copied()) {
                 (None, _) => self.open_login(None),
                 (Some(step), Some(id)) => self.sign_in(id, step),
@@ -1091,6 +1126,91 @@ impl Sidelight {
         reading
     }
 
+    /// Apps and Profiles for the chosen device, over Settings.
+    fn open_device_view(&mut self) -> Task<Message> {
+        let Some(device) = self.selected_device.clone() else {
+            return Task::none();
+        };
+        let (page, reading) = match preview::board() {
+            Some(_) => (
+                device_view::preview(device, Default::default()),
+                Task::none(),
+            ),
+            None => (
+                device_view::DeviceScreen::new(device.clone()),
+                self.read_device(device),
+            ),
+        };
+        let left = std::mem::replace(&mut self.screen, Screen::Device(page));
+        self.before_device = Some(Box::new(left));
+        reading
+    }
+
+    /// Reads Apps and Profiles' details from `device`, reaching an Apple TV first.
+    fn read_device(&self, device: Device) -> Task<Message> {
+        use crate::background::{Threads, task};
+        let phone = self
+            .store
+            .as_ref()
+            .and_then(|s| s.get_refresh_device(&device.udid));
+        let kept = phone.iter().flat_map(|p| &p.apps).filter_map(|kept| {
+            let folder = kept.path.to_string_lossy().into_owned();
+            Some((kept.bundle_id.clone()?, folder))
+        });
+        let kept = kept.collect();
+        let udid = device.udid.clone();
+        task(
+            Threads::One,
+            move || async move {
+                let device = crate::install::reach_apple_tv(&device).await?;
+                device_view::read(&device, kept).await
+            },
+            move |read| Message::DeviceView(device_view::Message::Read(udid.clone(), read)),
+        )
+    }
+
+    fn on_device_view(&mut self, message: device_view::Message) -> Task<Message> {
+        use crate::background::{Threads, task};
+        let Screen::Device(page) = &mut self.screen else {
+            return Task::none();
+        };
+        if message
+            .device()
+            .is_some_and(|udid| udid != page.device.udid)
+        {
+            return Task::none();
+        }
+        let (device, old) = (page.device.clone(), page.old_profiles());
+        page.update(message.clone());
+        match message {
+            // After Remove All, failed part way too, and a Refresh: what the device holds now.
+            device_view::Message::Reload
+            | device_view::Message::Removed(..)
+            | device_view::Message::Refreshed(..) => self.read_device(device),
+            device_view::Message::Refresh(folder) => self.refresh_now(device.udid, folder),
+            device_view::Message::Stop(folder) => self.forget(&device.udid, &folder),
+            device_view::Message::RemoveOld => {
+                let udid = device.udid.clone();
+                task(
+                    Threads::One,
+                    move || async move {
+                        let device = crate::install::reach_apple_tv(&device).await?;
+                        let removing = device.remove_profiles(&old);
+                        match tokio::time::timeout(device_view::WAIT, removing).await {
+                            Ok(Ok(())) => Ok(()),
+                            Ok(Err(e)) => Err(plain_error::notice_error(&e.to_string())),
+                            Err(_) => Err(t!("device_view_no_answer").to_string()),
+                        }
+                    },
+                    move |done| {
+                        Message::DeviceView(device_view::Message::Removed(udid.clone(), done))
+                    },
+                )
+            }
+            _ => Task::none(),
+        }
+    }
+
     /// Back: from Settings to where it was opened, from an install's progress to its install page, else home.
     fn back(&mut self) {
         let before = match &self.screen {
@@ -1098,6 +1218,7 @@ impl Sidelight {
             Screen::Install(_) => None,
             Screen::Progress(_) => self.install_page.take().map(Screen::Install),
             Screen::Settings(_) => self.before_settings.take().map(|page| *page),
+            Screen::Device(_) => self.before_device.take().map(|page| *page),
         };
         match before {
             Some(page) => self.screen = page,
@@ -1452,7 +1573,7 @@ impl Sidelight {
         }
         let top = match self.screen {
             // Settings' header keeps to its page's width.
-            Screen::Settings(_) => parts::middle(self.view_top_bar()),
+            Screen::Settings(_) | Screen::Device(_) => parts::middle(self.view_top_bar()),
             _ => self.view_top_bar(),
         };
         let mut page = vec![parts::gutter(top)];
@@ -1545,6 +1666,7 @@ impl Sidelight {
                     )
                     .map(Message::Settings);
             }
+            Screen::Device(page) => return page.view(look).map(Message::DeviceView),
             Screen::Progress(page) => page.view(look).map(Message::Progress),
         };
         parts::gutter(page)
@@ -1778,6 +1900,40 @@ impl Sidelight {
             Screen::Settings(screen) => screen
                 .device_changed(self.selected_device.clone())
                 .map(Message::Settings),
+            // Apps and Profiles follows the device menu: another device is read; this Mac goes back to Settings.
+            // Its own device only dropped off (a phone on Wi-Fi, as it locks): the page stays, and reads it again on its return.
+            Screen::Device(page) if self.chosen.as_deref() == Some(page.device.udid.as_str()) => {
+                let back = self
+                    .selected_device
+                    .clone()
+                    .filter(|d| d.udid == page.device.udid);
+                // Back, or reached another way (on Wi-Fi once its cable is out): reached as it is now from here on.
+                match back {
+                    Some(device) => {
+                        let away = std::mem::take(&mut page.away);
+                        page.device = device.clone();
+                        if !away {
+                            return Task::none();
+                        }
+                        page.problem = None;
+                        self.read_device(device)
+                    }
+                    None => {
+                        page.away = true;
+                        Task::none()
+                    }
+                }
+            }
+            Screen::Device(page) => match self.selected_device.clone() {
+                Some(device) if !device.is_mac => {
+                    *page = device_view::DeviceScreen::new(device.clone());
+                    self.read_device(device)
+                }
+                _ => {
+                    self.back();
+                    self.settings_device_changed()
+                }
+            },
             _ => Task::none(),
         }
     }
@@ -1789,6 +1945,7 @@ impl Sidelight {
         let old = (
             self.install_page.take(),
             self.before_settings.take(),
+            self.before_device.take(),
             std::mem::replace(&mut self.screen, start),
         );
         std::thread::spawn(move || drop(old));
