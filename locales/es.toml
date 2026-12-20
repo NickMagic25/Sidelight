@@ -50,7 +50,7 @@ settings_system_language = "Sistema"
 settings_reset_adi = "Restablecer datos de Anisette"
 
 utilities_loading = "Cargando…"
-utilities_refresh_installed_apps = "Actualizar aplicaciones instaladas"
+utilities_refresh_installed_apps = "Recargar lista de aplicaciones"
 utilities_install_pairing = "Instalar archivo de vinculación"
 utilities_use_remote_pairing = "Dar a las apps el archivo de emparejamiento más nuevo"
 utilities_no_device_connected = "Ningún dispositivo conectado"

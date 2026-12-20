@@ -50,7 +50,7 @@ settings_system_language = "System"
 settings_reset_adi = "Anisette-Daten zurücksetzen"
 
 utilities_loading = "Laden…"
-utilities_refresh_installed_apps = "Installierte Apps neu laden"
+utilities_refresh_installed_apps = "App-Liste neu laden"
 utilities_install_pairing = "Installiere Pairing"
 utilities_use_remote_pairing = "Apps die neuere Kopplungsdatei geben"
 utilities_no_device_connected = "Kein Gerät Verbunden"

@@ -50,7 +50,7 @@ settings_system_language = "使用系統語言"
 settings_reset_adi = "重置 Anisette 資料"
 
 utilities_loading = "載入中···"
-utilities_refresh_installed_apps = "重新整理已安裝的應用程式"
+utilities_refresh_installed_apps = "重新載入應用程式清單"
 utilities_install_pairing = "安裝配對檔案"
 utilities_use_remote_pairing = "為 App 提供較新的配對檔案"
 utilities_no_device_connected = "尚未連線裝置"

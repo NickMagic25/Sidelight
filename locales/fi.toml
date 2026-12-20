@@ -50,7 +50,7 @@ settings_system_language = "Järjestelmä"
 settings_reset_adi = "Nollaa Anisette-tiedot"
 
 utilities_loading = "Ladataan…"
-utilities_refresh_installed_apps = "Päivitä Asennetut Sovellukset"
+utilities_refresh_installed_apps = "Lataa Sovelluslista Uudelleen"
 utilities_install_pairing = "Asenna Paritus"
 utilities_use_remote_pairing = "Anna sovelluksille uudempi paritustiedosto"
 utilities_no_device_connected = "Ei Laitetta Yhdistettynä"

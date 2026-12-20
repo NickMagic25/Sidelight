@@ -50,7 +50,7 @@ settings_system_language = "Hệ thống"
 settings_reset_adi = "Đặt lại dữ liệu Anisette"
 
 utilities_loading = "Đang tải công cụ…"
-utilities_refresh_installed_apps = "Làm mới các ứng dụng đã cài đặt"
+utilities_refresh_installed_apps = "Tải lại danh sách ứng dụng"
 utilities_install_pairing = "Cài đặt ghép nối"
 utilities_use_remote_pairing = "Cấp cho ứng dụng tệp ghép đôi mới hơn"
 utilities_no_device_connected = "Chưa có thiết bị nào được kết nối"

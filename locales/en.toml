@@ -244,7 +244,7 @@ signing_certificate = "Your Certificate"
 signing_certificate_help = "Signs it with your own certificate"
 
 utilities_loading = "Loading…"
-utilities_refresh_installed_apps = "Refresh Installed Apps"
+utilities_refresh_installed_apps = "Reload App List"
 utilities_install_pairing = "Install Pairing"
 utilities_use_remote_pairing = "Give apps the newer pairing file"
 utilities_no_device_connected = "No device connected"
