@@ -67,7 +67,8 @@ The release workflow publishes each portable as a zip holding `Sidelight.exe`, `
 ```sh
 make linux PROFILE=release APPIMAGE=1
 ```
-This builds Sidelight, sidelight-cli and the helper, then `dist/Sidelight-<suffix>.appimage` with the helper inside,
+This builds Sidelight, sidelight-cli and the helper for the machine's own processor (x86_64 or aarch64), then
+`dist/Sidelight-<suffix>.appimage` with the helper inside,
 made by fixed releases of linuxdeploy and the AppImage runtime (the Makefile's `LINUXDEPLOY` and `RUNTIME`), each
 checked against its SHA-256 first.
 For refresh from anywhere, the plain `dist/Sidelight-<suffix>` needs the helper, `dist/sidelight-tailnet`, in the same

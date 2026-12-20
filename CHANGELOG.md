@@ -4,6 +4,10 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ## [Unreleased]
 
+### Added
+- **Linux on 64-bit Arm.** An AppImage for arm64 (aarch64) computers, `Sidelight-linux-aarch64.appimage`, with
+  `sidelight-cli-linux-aarch64` beside it. It is built the same way as the x86_64 one and updates itself too.
+
 ## [1.2.1] - 2026-12-19
 
 ### Fixed

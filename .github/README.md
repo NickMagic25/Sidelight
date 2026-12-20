@@ -383,7 +383,7 @@ on this page was actually measured.
 
 <a href="#getting-started"><img src="images/step-1.svg" width="24" align="absmiddle" alt="1"></a> Download Sidelight
 and open it. On Windows without iTunes, hit **Set up** on the main page first. On Linux, make the AppImage runnable
-first (`chmod +x Sidelight-linux-x86_64.appimage`), and check `usbmuxd` is installed.
+first (`chmod +x Sidelight-linux-*.appimage`), and check `usbmuxd` is installed.
 
 <a href="#getting-started"><img src="images/step-2.svg" width="24" align="absmiddle" alt="2"></a> Plug in your phone and
 tap **Trust** on it.
@@ -418,11 +418,12 @@ downloads it from GitHub, checks it and reopens, with your settings and apps exa
 | Windows 11 (x64) | `Sidelight-windows-x86_64-setup.exe`, the installer |
 | Windows 11 (x64), no install | `Sidelight-windows-x86_64-portable.zip`: unzip all of it, since the two programs inside need to stay together |
 | Linux (x86_64) | `Sidelight-linux-x86_64.appimage`: make it runnable and open it, no install needed |
+| Linux (arm64) | `Sidelight-linux-aarch64.appimage`, the same for 64-bit Arm computers |
 | Command line | `sidelight-cli` for each, on the same page |
 
 Windows code signing has been applied for through SignPath Foundation. See the [Code signing policy](../docs/code-signing.md).
 
-The Mac app, both Windows downloads and the Linux AppImage update themselves. Copies built from the source don't check
+The Mac app, both Windows downloads and the Linux AppImages update themselves. Copies built from the source don't check
 for updates.
 
 </details>

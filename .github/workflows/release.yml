@@ -1,6 +1,6 @@
 # Builds every download on GitHub's own machines, and for a version tag (v*) makes a draft release of them: the Mac's
-# universal disk image (signed and notarized), the Windows installer and portable zip (x86_64), Linux's AppImage
-# (x86_64), and sidelight-cli for each system. `make` still builds the other Windows architectures, not released yet.
+# universal disk image (signed and notarized), the Windows installer and portable zip (x86_64), Linux's AppImages
+# (x86_64 and arm64), and sidelight-cli for each system. `make` still builds the other Windows architectures, not released yet.
 name: Release
 
 on:
@@ -164,6 +164,8 @@ jobs:
           # Built on the oldest Ubuntu GitHub still offers, so the AppImage starts on older systems as well.
           - arch: x86_64
             runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
