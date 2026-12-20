@@ -930,6 +930,63 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_watch_app_is_left_out_with_its_own_extensions() {
+        let dir = std::env::temp_dir().join(format!("sidelight-watch-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bundle = app(&dir, &[], true);
+        let watch = bundle.bundle_dir().join("Watch/Watch.app");
+        std::fs::create_dir_all(watch.join("PlugIns/Widget.appex")).unwrap();
+        for (folder, id) in [
+            (watch.clone(), "io.github.second-light.UpdateTest.watch"),
+            (
+                watch.join("PlugIns/Widget.appex"),
+                "io.github.second-light.UpdateTest.watch.widget",
+            ),
+        ] {
+            let mut info = plist::Dictionary::new();
+            info.insert("CFBundleIdentifier".into(), id.into());
+            info.insert("CFBundleExecutable".into(), "Program".into());
+            plist::Value::Dictionary(info)
+                .to_file_xml(folder.join("Info.plist"))
+                .unwrap();
+            std::fs::copy(fixture("Tweak.dylib"), folder.join("Program")).unwrap();
+        }
+        let named = |bundle: &Bundle| {
+            let mut names: Vec<_> = entitled_parts(bundle)
+                .unwrap()
+                .iter()
+                .map(|p| {
+                    p.bundle_dir()
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect();
+            names.sort();
+            names
+        };
+        assert!(named(&bundle).contains(&"Watch.app".to_owned()));
+        let options = SignerOptions {
+            removed_addons: vec!["Watch/Watch.app".into(), "Ext.appex".into()],
+            ..Default::default()
+        };
+        let mut signer = Signer::new(None, options);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(signer.modify_bundle(&bundle, &Some("ABCDE12345".into())))
+            .unwrap();
+        let left = named(&bundle);
+        let gone = !bundle.bundle_dir().join("Watch").exists()
+            && !bundle.bundle_dir().join("PlugIns").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(gone);
+        assert_eq!(left, ["UpdateTest.app"]);
+    }
+
+    #[test]
     fn own_wildcard_signs_every_part() {
         let (left, embedded, kept) = own("wild", &["*"], false);
         assert!(left.is_empty());

@@ -57,6 +57,9 @@ pub struct SignArgs {
     /// Leave every add-on out of the install (saves an App ID each on a free Apple ID)
     #[arg(long)]
     remove_all_addons: bool,
+    /// Leave the app's Apple Watch app out of the install
+    #[arg(long)]
+    remove_watch_app: bool,
     /// Register device and install after signing
     #[arg(long)]
     register_and_install: bool,
@@ -76,22 +79,34 @@ pub struct SignArgs {
     mac: ThisMac,
 }
 
-/// The add-on folders to leave out: every one the app has, or the ones named (with or without `.appex`).
+/// The add-ons left out: those named, the Watch apps, or all.
 fn addons_to_remove(args: &SignArgs, bundle: &Bundle) -> Vec<String> {
     let has = addons::folders(bundle.bundle_dir());
     if args.remove_all_addons {
         return has;
     }
-    let named: Vec<String> = args
+    let mut named: Vec<String> = args
         .remove_addons
         .iter()
-        .map(|name| match name.ends_with(".appex") {
-            true => name.clone(),
-            false => format!("{name}.appex"),
-        })
+        .map(
+            |name| match name.ends_with(".appex") || name.starts_with("Watch/") {
+                true => name.clone(),
+                false => format!("{name}.appex"),
+            },
+        )
         .collect();
     for name in named.iter().filter(|name| !has.contains(name)) {
         log::warn!("The app has no add-on named {name}");
+    }
+    if args.remove_watch_app {
+        let watch: Vec<_> = has
+            .into_iter()
+            .filter(|f| f.starts_with("Watch/"))
+            .collect();
+        if watch.is_empty() {
+            log::warn!("The app has no Apple Watch app");
+        }
+        named.extend(watch);
     }
     named
 }

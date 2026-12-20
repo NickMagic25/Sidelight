@@ -1,7 +1,8 @@
 # Add-ons
 
 Many apps carry small extra parts inside them: a widget, a share button, a keyboard, a Siri shortcut. Apple calls them
-extensions and keeps them in the app's `PlugIns` folder; Sidelight calls them add-ons. With a free Apple ID every
+extensions and keeps them in the app's `PlugIns` folder; Sidelight calls them add-ons. An app may also carry an Apple
+Watch version of itself in its `Watch` folder; the list shows it too, as one more add-on marked Apple Watch. With a free Apple ID every
 add-on takes one of the 10 App IDs a week (see [Limits of a free Apple ID](troubleshooting.md#limits-of-a-free-apple-id)),
 so an app with five add-ons uses six. Sidelight lets you choose which add-ons go onto the device, and leave the rest out.
 
@@ -12,6 +13,9 @@ with a tick box for each one and the kind it is (Widget, Share, Keyboard and so 
 changes unless you change it.
 
 - Untick an add-on to leave it out. It isn't registered with Apple, so it takes no App ID, and it isn't put on the device.
+  Unticking an app's Apple Watch app leaves out the whole Watch app, with the widgets inside it, so nothing goes to a
+  watch. Sidelight doesn't install apps on a watch itself: this only decides whether the Watch part of an iPhone app is
+  carried along.
 - "Remove All" unticks every add-on; the button then reads "Keep All".
 - The list is greyed out when Signing is "Leave as it is", because nothing is changed then.
 - An app with no add-ons shows no list.
@@ -38,16 +42,17 @@ sidelight-cli sign --package App.ipa --apple-id --register-and-install --remove-
 sidelight-cli sign --package App.ipa --apple-id --register-and-install --remove-all-addons
 ```
 
-`--remove-addon` takes an add-on's folder name, with or without `.appex`, and can be given more than once. The command
-line doesn't keep a choice between runs.
+`--remove-addon` takes an add-on's folder name, with or without `.appex` (a Watch app as `Watch/<name>.app`), and can be
+given more than once. `--remove-watch-app` leaves out every Apple Watch app, and `--remove-all-addons` leaves out
+everything in the list. The command line doesn't keep a choice between runs.
 
 ## How it works
 
-- `Package` lists the add-ons straight from the .ipa's file list (each `PlugIns/<name>.appex`), reading each one's
-  `Info.plist` for its name and kind, so nothing is unpacked to show the list.
+- `Package` lists the add-ons straight from the .ipa's file list (each `PlugIns/<name>.appex` and each
+  `Watch/<name>.app`), reading each one's `Info.plist` for its name and kind, so nothing is unpacked to show the list.
 - The names left out are in `SignerOptions.removed_addons`. `modify_bundle` deletes those folders before anything is
   registered or signed (`crates/sidelight_utils/src/addons.rs`), so they get no App ID, profile or signature. A link is
-  never followed, and only a plain `.appex` folder name counts.
+  never followed, and only a plain `.appex` name in `PlugIns` or a plain `.app` name in `Watch` counts.
 - The choice is kept in `addon_choices.json` in the data folder, per app (by its bundle ID as it came), with the ID it
   has on the device. Apps followed on GitHub keep it with their other options, and Auto Refresh renews the copy Sidelight
   already kept, which has the add-ons out.
@@ -57,4 +62,5 @@ line doesn't keep a choice between runs.
 ## Tests
 
 `crates/sidelight_utils/src/addons.rs` tests the removal, the links and the kept choices; `package.rs` tests reading the
-list from a zip; `signer.rs` tests that `modify_bundle` leaves a chosen add-on out of the signed parts.
+list from a zip; `signer.rs` tests that `modify_bundle` leaves a chosen add-on, or a Watch app with the extensions inside it, out of the
+signed parts. A Watch app that is kept was not tried on a real watch.

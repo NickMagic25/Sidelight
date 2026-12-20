@@ -1,11 +1,10 @@
-//! An app's add-ons (its `PlugIns/*.appex` folders: widgets, share buttons, keyboards): which ones an install
-//! leaves out, and the choice kept for the next install of the same app. Each add-on takes one of a free Apple
-//! ID's 10 App IDs a week.
+//! An app's add-ons (its `PlugIns/*.appex` folders and its Watch app): which ones an install leaves out, and the
+//! choice kept for the next install of the same app. Each takes one of a free Apple ID's 10 App IDs a week.
 
 use std::{
     collections::BTreeMap,
     fs,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 use crate::Error;
@@ -13,52 +12,71 @@ use crate::Error;
 /// The kept choices, in the data folder.
 const FILE: &str = "addon_choices.json";
 
+/// The `point` of a Watch app, which has no extension point.
+pub const WATCH: &str = "watch-app";
+
 /// One add-on of an app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Addon {
-    /// Its folder inside `PlugIns`, such as `Widget.appex`: what a choice names.
+    /// As a choice names it: `Widget.appex` (in `PlugIns`) or `Watch/Name.app`.
     pub folder: String,
     /// What it is called: its display name, else its bundle name, else its folder's.
     pub name: String,
-    /// What it plugs into (`NSExtensionPointIdentifier`), such as `com.apple.widgetkit-extension`.
+    /// What it plugs into (`NSExtensionPointIdentifier`), or `WATCH`.
     pub point: String,
 }
 
-/// The folder name a choice may hold: one plain `.appex` name, never a path.
-fn plain(folder: &str) -> bool {
-    let mut parts = Path::new(folder).components();
-    matches!(parts.next(), Some(Component::Normal(_)))
-        && parts.next().is_none()
-        && folder.ends_with(".appex")
+/// One plain name, never a path.
+fn plain(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none()
 }
 
-/// The add-ons the app at `app` has, by their folder in `PlugIns`.
+/// Where a choice is inside the app: a plain `.appex` in `PlugIns`, or `Watch/<plain>.app`; anything else is none.
+fn place(folder: &str) -> Option<PathBuf> {
+    match folder.strip_prefix("Watch/") {
+        Some(app) if plain(app) && app.ends_with(".app") => Some(Path::new("Watch").join(app)),
+        None if plain(folder) && folder.ends_with(".appex") => {
+            Some(Path::new("PlugIns").join(folder))
+        }
+        _ => None,
+    }
+}
+
+/// The add-ons the app at `app` has, as a choice names them.
 pub fn folders(app: &Path) -> Vec<String> {
-    let mut found: Vec<String> = fs::read_dir(app.join("PlugIns"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| plain(name))
-        .collect();
+    let mut found = Vec::new();
+    for (dir, prefix) in [("PlugIns", ""), ("Watch", "Watch/")] {
+        found.extend(
+            fs::read_dir(app.join(dir))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .map(|name| format!("{prefix}{name}"))
+                .filter(|folder| place(folder).is_some()),
+        );
+    }
     found.sort();
     found
 }
 
-/// Takes the named add-ons out of the app at `app`, and the `PlugIns` folder too when none are left. Gives
-/// how many were taken out. A name that isn't there, or isn't a plain `.appex` name, changes nothing.
+/// Takes the named add-ons out of the app at `app` (and an emptied `PlugIns` or `Watch`), giving how many went.
 pub fn remove(app: &Path, folders: &[String]) -> Result<usize, Error> {
-    let plug_ins = app.join("PlugIns");
     let mut taken = 0;
-    for folder in folders.iter().filter(|f| plain(f)) {
-        let path = plug_ins.join(folder);
+    for inside in folders.iter().filter_map(|folder| place(folder)) {
+        let path = app.join(inside);
         if path.is_dir() && !path.is_symlink() {
             fs::remove_dir_all(&path)?;
             taken += 1;
         }
     }
-    if taken > 0 && fs::read_dir(&plug_ins)?.next().is_none() {
-        fs::remove_dir(&plug_ins)?;
+    if taken > 0 {
+        for dir in ["PlugIns", "Watch"].map(|name| app.join(name)) {
+            if dir.is_dir() && !dir.is_symlink() && fs::read_dir(&dir)?.next().is_none() {
+                fs::remove_dir(&dir)?;
+            }
+        }
     }
     Ok(taken)
 }
@@ -156,9 +174,13 @@ mod tests {
     }
 
     #[test]
-    fn only_plain_appex_names_count() {
-        for good in ["Widget.appex", "A B.appex"] {
-            assert!(plain(good), "{good}");
+    fn only_an_appex_in_plug_ins_or_an_app_in_watch_is_a_place() {
+        for (good, inside) in [
+            ("Widget.appex", "PlugIns/Widget.appex"),
+            ("A B.appex", "PlugIns/A B.appex"),
+            ("Watch/Game Watch.app", "Watch/Game Watch.app"),
+        ] {
+            assert_eq!(place(good), Some(Path::new(inside).to_path_buf()), "{good}");
         }
         for bad in [
             "",
@@ -168,8 +190,14 @@ mod tests {
             "/etc.appex",
             "Widget",
             "Widget.app",
+            "Watch/",
+            "Watch/Widget.appex",
+            "Watch/../Widget.app",
+            "Watch/a/b.app",
+            "Watch//x.app",
+            "Frameworks/X.app",
         ] {
-            assert!(!plain(bad), "{bad:?}");
+            assert_eq!(place(bad), None, "{bad:?}");
         }
     }
 
@@ -187,6 +215,34 @@ mod tests {
         assert_eq!(remove(&app, &["B.appex".into()]).unwrap(), 1);
         assert!(!app.join("PlugIns").exists(), "an empty PlugIns goes too");
         assert_eq!(remove(&app, &["B.appex".into()]).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_watch_app_goes_with_its_folder_and_is_listed() {
+        let dir = crate::Stage::new("addons").unwrap();
+        let app = app_with(dir.path(), &["W.appex"]);
+        fs::create_dir_all(app.join("Watch/Game Watch.app/PlugIns/Inner.appex")).unwrap();
+        fs::create_dir_all(app.join("Watch/Other.app")).unwrap();
+        fs::write(app.join("Watch/stray.txt"), b"x").unwrap();
+        assert_eq!(
+            folders(&app),
+            ["W.appex", "Watch/Game Watch.app", "Watch/Other.app"]
+        );
+        let n = remove(&app, &["Watch/Game Watch.app".into()]).unwrap();
+        assert_eq!(n, 1);
+        assert!(!app.join("Watch/Game Watch.app").exists());
+        assert!(app.join("Watch/Other.app").is_dir() && app.join("PlugIns/W.appex").is_dir());
+        assert_eq!(remove(&app, &["Watch/Other.app".into()]).unwrap(), 1);
+        assert!(
+            app.join("Watch/stray.txt").is_file(),
+            "a Watch folder with something left stays"
+        );
+        fs::remove_file(app.join("Watch/stray.txt")).unwrap();
+        assert_eq!(
+            remove(&app, &["W.appex".into(), "Watch/none.app".into()]).unwrap(),
+            1
+        );
+        assert!(!app.join("Watch").exists() && !app.join("PlugIns").exists());
     }
 
     #[cfg(unix)]

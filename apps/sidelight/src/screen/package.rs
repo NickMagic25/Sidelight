@@ -10,7 +10,7 @@ use iced::widget::{Column, button, column, container, hover, image, row, stack, 
 use iced::{Border, Color, Element, Radians, Rotation, Shadow, Task, Vector, padding};
 use rust_i18n::t;
 use sidelight_store::RefreshDevice;
-use sidelight_utils::addons::Addon;
+use sidelight_utils::addons::{Addon, WATCH};
 use sidelight_utils::own_certificate::Refusal;
 use sidelight_utils::{Package, PlistInfoTrait, SignerInstallMode, SignerMode, SignerOptions};
 
@@ -1254,6 +1254,7 @@ fn addon_kind(point: &str) -> Option<std::borrow::Cow<'static, str>> {
         "com.apple.intents-service" | "com.apple.intents-ui-service" => t!("addon_siri"),
         "com.apple.message-payload-provider" => t!("addon_messages"),
         "com.apple.fileprovider-nonui" | "com.apple.fileprovider-actionsui" => t!("addon_files"),
+        WATCH => t!("addon_watch"),
         _ => return None,
     })
 }

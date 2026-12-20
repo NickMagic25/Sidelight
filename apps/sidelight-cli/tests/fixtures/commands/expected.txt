@@ -61,6 +61,7 @@ err|       --custom-version <VERSION>       Custom bundle version to set
 err|   -t, --tweaks <TWEAKS>...             Perform ad-hoc signing (no certificate required)
 err|       --remove-addon <NAME>            Leave an add-on (an extension in the app's PlugIns, such as Widget or Widget.appex) out of the install
 err|       --remove-all-addons              Leave every add-on out of the install (saves an App ID each on a free Apple ID)
+err|       --remove-watch-app               Leave the app's Apple Watch app out of the install
 err|       --register-and-install           Register device and install after signing
 err|       --update                         Send only what changed since the last install to this device
 err|       --udid <UDID>                    Device UDID to register and install to (will prompt if not provided)
@@ -86,6 +87,7 @@ out|       --custom-version <VERSION>       Custom bundle version to set
 out|   -t, --tweaks <TWEAKS>...             Perform ad-hoc signing (no certificate required)
 out|       --remove-addon <NAME>            Leave an add-on (an extension in the app's PlugIns, such as Widget or Widget.appex) out of the install
 out|       --remove-all-addons              Leave every add-on out of the install (saves an App ID each on a free Apple ID)
+out|       --remove-watch-app               Leave the app's Apple Watch app out of the install
 out|       --register-and-install           Register device and install after signing
 out|       --update                         Send only what changed since the last install to this device
 out|       --udid <UDID>                    Device UDID to register and install to (will prompt if not provided)

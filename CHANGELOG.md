@@ -8,7 +8,8 @@ Newest first. Most entries link to the document that explains how the change wor
 - **Choose an app's add-ons.** Under More options, an app with widgets, share buttons or keyboards shows a list with
   a tick box for each and a Remove All button. An add-on left out takes no App ID, which matters on a free Apple
   ID's 10 a week, and the choice is remembered for the app, so Auto Refresh keeps them out. `sidelight-cli sign` has
-  `--remove-addon` and `--remove-all-addons`. ([add-ons.md](docs/add-ons.md))
+  `--remove-addon` and `--remove-all-addons`. An app's Apple Watch app is listed too, so it can be left out with its
+  widgets; `--remove-watch-app` does the same. ([add-ons.md](docs/add-ons.md))
 - **Linux on 64-bit Arm.** An AppImage for arm64 (aarch64) computers, `Sidelight-linux-aarch64.appimage`, with
   `sidelight-cli-linux-aarch64` beside it. It is built the same way as the x86_64 one and updates itself too.
 

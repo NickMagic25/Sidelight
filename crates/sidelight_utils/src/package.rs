@@ -2,7 +2,8 @@
 //! original can be moved or deleted while it is signed, and everything made from it goes in that folder too.
 
 use crate::{
-    Bundle, Error, PlistInfoTrait, SignerApp, SignerOptions, addons::Addon, cgbi, stage::Stage,
+    Bundle, Error, PlistInfoTrait, SignerApp, SignerOptions, addons, addons::Addon, cgbi,
+    stage::Stage,
 };
 use plist::{Dictionary, Value};
 use std::{
@@ -159,18 +160,23 @@ fn read_entry(zip: &mut ZipArchive<fs::File>, name: &str) -> Result<Vec<u8>, Err
     Ok(bytes)
 }
 
-/// The app's own add-ons: each folder `PlugIns/<name>.appex` directly inside it, read from its Info.plist.
-/// One whose plist can't be read is still listed, by its folder's name.
+/// The app's own add-ons, read from their Info.plist: each folder `PlugIns/<name>.appex` directly inside it, and each
+/// Apple Watch app `Watch/<name>.app`. One whose plist can't be read is still listed, by its folder's name.
 fn addons(zip: &mut ZipArchive<fs::File>, entries: &[String], app_folder: &str) -> Vec<Addon> {
-    let inside = format!("{app_folder}/PlugIns/");
+    let (plug_ins, watch) = (
+        format!("{app_folder}/PlugIns/"),
+        format!("{app_folder}/Watch/"),
+    );
     let mut found = Vec::new();
     for entry in entries {
-        let Some(folder) = entry
-            .strip_prefix(&inside)
-            .and_then(|rest| rest.strip_suffix("/Info.plist"))
-            .filter(|folder| folder.ends_with(".appex") && !folder.contains('/'))
-        else {
-            continue;
+        let in_folder = |inside: &String, ending: &str| {
+            let folder = entry.strip_prefix(inside)?.strip_suffix("/Info.plist")?;
+            (folder.ends_with(ending) && !folder.contains('/')).then_some(folder)
+        };
+        let (folder, is_watch) = match (in_folder(&plug_ins, ".appex"), in_folder(&watch, ".app")) {
+            (Some(folder), _) => (folder.to_owned(), false),
+            (_, Some(folder)) => (format!("Watch/{folder}"), true),
+            _ => continue,
         };
         let info: Option<Dictionary> = read_entry(zip, entry)
             .ok()
@@ -179,17 +185,25 @@ fn addons(zip: &mut ZipArchive<fs::File>, entries: &[String], app_folder: &str) 
             let value = info.as_ref()?.get(key)?.as_string()?;
             Some(value.trim().to_owned()).filter(|v| !v.is_empty())
         };
-        let point = info
-            .as_ref()
-            .and_then(|info| info.get("NSExtension")?.as_dictionary())
-            .and_then(|ext| ext.get("NSExtensionPointIdentifier")?.as_string())
-            .unwrap_or_default();
+        let point = match is_watch {
+            true => addons::WATCH,
+            false => info
+                .as_ref()
+                .and_then(|info| info.get("NSExtension")?.as_dictionary())
+                .and_then(|ext| ext.get("NSExtensionPointIdentifier")?.as_string())
+                .unwrap_or_default(),
+        };
+        let stem = folder.rsplit('/').next().unwrap_or(&folder);
         found.push(Addon {
-            folder: folder.to_owned(),
             name: text("CFBundleDisplayName")
                 .or_else(|| text("CFBundleName"))
-                .unwrap_or_else(|| folder.trim_end_matches(".appex").to_owned()),
+                .unwrap_or_else(|| {
+                    stem.rsplit_once('.')
+                        .map_or(stem, |(name, _)| name)
+                        .to_owned()
+                }),
             point: point.to_owned(),
+            folder,
         });
     }
     found
@@ -411,6 +425,7 @@ mod tests {
         let widget = info(
             "<key>CFBundleDisplayName</key><string>Weather</string><key>NSExtension</key><dict><key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string></dict>",
         );
+        let watch = info("<key>CFBundleName</key><string>Game</string>");
         let (_stage, path) = zip_of(
             &[
                 (
@@ -434,6 +449,17 @@ mod tests {
                     0o644,
                 ),
                 ("Payload/B.app/PlugIns/Other.appex/Info.plist", b"", 0o644),
+                (
+                    "Payload/A.app/Watch/Game Watch.app/Info.plist",
+                    watch.as_bytes(),
+                    0o644,
+                ),
+                (
+                    "Payload/A.app/Watch/Game Watch.app/PlugIns/Inner.appex/Info.plist",
+                    widget.as_bytes(),
+                    0o644,
+                ),
+                ("Payload/A.app/Watch/Bare.app/Info.plist", b"", 0o644),
             ],
             &[],
         );
@@ -449,6 +475,8 @@ mod tests {
             got,
             [
                 ("Odd.appex", "Odd", ""),
+                ("Watch/Bare.app", "Bare", addons::WATCH),
+                ("Watch/Game Watch.app", "Game", addons::WATCH),
                 ("Widget.appex", "Weather", "com.apple.widgetkit-extension")
             ]
         );
