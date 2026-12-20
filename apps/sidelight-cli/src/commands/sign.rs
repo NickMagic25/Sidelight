@@ -88,16 +88,20 @@ fn addons_to_remove(args: &SignArgs, bundle: &Bundle) -> Vec<String> {
     let mut named: Vec<String> = args
         .remove_addons
         .iter()
-        .map(
-            |name| match name.ends_with(".appex") || name.starts_with("Watch/") {
+        .filter_map(|name| {
+            let lower = name.to_ascii_lowercase();
+            let wanted = match lower.ends_with(".appex") || lower.starts_with("watch/") {
                 true => name.clone(),
                 false => format!("{name}.appex"),
-            },
-        )
+            };
+            // Matched whatever the case, to the folder's own name: a file system may or may not care about it.
+            let found = has.iter().find(|f| f.eq_ignore_ascii_case(&wanted));
+            if found.is_none() {
+                log::warn!("The app has no add-on named {wanted}");
+            }
+            found.cloned()
+        })
         .collect();
-    for name in named.iter().filter(|name| !has.contains(name)) {
-        log::warn!("The app has no add-on named {name}");
-    }
     if args.remove_watch_app {
         let watch: Vec<_> = has
             .into_iter()

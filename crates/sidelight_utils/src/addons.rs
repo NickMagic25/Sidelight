@@ -5,12 +5,16 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Component, Path, PathBuf},
+    sync::Mutex,
 };
 
 use crate::Error;
 
 /// The kept choices, in the data folder.
 const FILE: &str = "addon_choices.json";
+
+/// One change to the file at a time: two installs finishing together would each write from what they read.
+static WRITING: Mutex<()> = Mutex::new(());
 
 /// The `point` of a Watch app, which has no extension point.
 pub const WATCH: &str = "watch-app";
@@ -65,6 +69,11 @@ pub fn folders(app: &Path) -> Vec<String> {
 pub fn remove(app: &Path, folders: &[String]) -> Result<usize, Error> {
     let mut taken = 0;
     for inside in folders.iter().filter_map(|folder| place(folder)) {
+        // Nothing is followed out of the app: neither the folder holding the add-on nor the add-on itself is a link.
+        let held = inside.parent().map(|dir| app.join(dir));
+        if held.is_some_and(|dir| dir.is_symlink()) {
+            continue;
+        }
         let path = app.join(inside);
         if path.is_dir() && !path.is_symlink() {
             fs::remove_dir_all(&path)?;
@@ -130,6 +139,7 @@ pub fn remember(
         .filter(|f| present.iter().any(|a| &a.folder == *f))
         .cloned()
         .collect();
+    let _held = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = load(data);
     if removed.is_empty() {
         if all.remove(app_id).is_none() {
@@ -146,6 +156,11 @@ pub fn remember(
         );
     }
     fs::create_dir_all(data)?;
+    // A file that can't be read is kept aside, not written over without trace.
+    let file = data.join(FILE);
+    if fs::read(&file).is_ok_and(|bytes| serde_json::from_slice::<Choices>(&bytes).is_err()) {
+        fs::rename(&file, data.join(format!("{FILE}.bad")))?;
+    }
     let temp = data.join(format!("{FILE}.new"));
     let json = serde_json::to_vec_pretty(&all).map_err(std::io::Error::other)?;
     fs::write(&temp, json)?;
@@ -292,6 +307,59 @@ mod tests {
             removed_count(dir.path(), "com.example.two"),
             1,
             "the other app's stays"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plug_ins_folder_that_is_a_link_is_left_alone() {
+        let dir = crate::Stage::new("addons").unwrap();
+        let outside = dir.path().join("elsewhere");
+        fs::create_dir_all(outside.join("X.appex")).unwrap();
+        let app = dir.path().join("Game.app");
+        fs::create_dir_all(&app).unwrap();
+        std::os::unix::fs::symlink(&outside, app.join("PlugIns")).unwrap();
+        assert_eq!(remove(&app, &["X.appex".into()]).unwrap(), 0);
+        assert!(outside.join("X.appex").is_dir());
+    }
+
+    #[test]
+    fn installs_finishing_together_each_keep_their_choice() {
+        let dir = crate::Stage::new("addons").unwrap();
+        let present = [addon("A.appex")];
+        std::thread::scope(|scope| {
+            for n in 0..16 {
+                let (data, present) = (dir.path(), &present);
+                scope.spawn(move || {
+                    let id = format!("com.example.app{n}");
+                    remember(data, &id, None, &["A.appex".into()], present).unwrap();
+                });
+            }
+        });
+        for n in 0..16 {
+            assert_eq!(
+                remembered(dir.path(), &format!("com.example.app{n}")).len(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_aside_when_a_choice_is_saved() {
+        let dir = crate::Stage::new("addons").unwrap();
+        fs::write(dir.path().join(FILE), b"{ not json").unwrap();
+        remember(
+            dir.path(),
+            "com.example.one",
+            None,
+            &["A.appex".into()],
+            &[addon("A.appex")],
+        )
+        .unwrap();
+        assert_eq!(remembered(dir.path(), "com.example.one"), ["A.appex"]);
+        assert_eq!(
+            fs::read(dir.path().join(format!("{FILE}.bad"))).unwrap(),
+            b"{ not json"
         );
     }
 

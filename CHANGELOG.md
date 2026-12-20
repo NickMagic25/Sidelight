@@ -16,8 +16,9 @@ Newest first. Most entries link to the document that explains how the change wor
 ### Fixed
 - **Thin icons could lose their middle row on Windows and Linux at 100% scale.** The graphics card's picture shader
   rounded a half pixel to the even side, so a 13-point icon that started on a half pixel was drawn in 12 rows and a
-  one-pixel line (a minus, a plus's crossbar) vanished. Pictures are now rounded as the shapes already were. The Mac
-  and the software renderer were not affected, and the Mac's pictures are unchanged. The shader is `iced_wgpu` 0.14.0
+  one-pixel line (a minus, a plus's crossbar) vanished. Pictures are now rounded as the shapes already were. The
+  software renderer was not affected, and neither was the Mac on a Retina screen (the Mac's pictures there are
+  unchanged); a Mac screen at 100% had the same fault and gets the same fix. The shader is `iced_wgpu` 0.14.0
   carried in `3rdparty/` with its one change in `patches/`.
 
 ## [1.2.1] - 2026-12-19

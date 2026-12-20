@@ -582,7 +582,7 @@ impl Sidelight {
 }
 
 /// `SIDELIGHT_PREVIEW_ADDONS`: the preview app's made-up add-ons: `few` (3 and a Watch app), `many` (7 and a Watch app), `long` (3, with long
-/// names), `one`; none when not set.
+/// names), `same` (3 with one name), `one`; none when not set.
 fn made_up_addons() -> Vec<sidelight_utils::addons::Addon> {
     let list: &[(&str, &str, &str)] = match std::env::var("SIDELIGHT_PREVIEW_ADDONS").as_deref() {
         Ok("few") => &[
@@ -629,6 +629,11 @@ fn made_up_addons() -> Vec<sidelight_utils::addons::Addon> {
                 "com.apple.share-services",
             ),
             ("C", "Pixel Keys", "com.apple.keyboard-service"),
+        ],
+        Ok("same") => &[
+            ("Widgets", "Pixel Arcade", "com.apple.widgetkit-extension"),
+            ("Share", "Pixel Arcade", "com.apple.share-services"),
+            ("Intents", "Pixel Arcade", "com.apple.example"),
         ],
         Ok("one") => &[("Widgets", "Widgets", "com.apple.widgetkit-extension")],
         _ => &[],

@@ -428,10 +428,7 @@ impl Reach for Devices {
                 SignWith::AppleId(account.ok_or_else(|| failed(t!("error_sign_in_first").into()))?)
             }
         };
-        // The choices saved at the first install, as they were.
-        let mut options: SignerOptions =
-            serde_json::from_value(app.options.clone()).map_err(|e| failed(e.to_string()))?;
-        options.custom_identifier = Some(app.installed_id.clone());
+        let mut options = update_options(app, &crate::defaults::get_data_path()).map_err(failed)?;
         options.refresh = store.refreshes().get(&app.udid).is_some_and(|phone| {
             phone
                 .apps
@@ -486,6 +483,15 @@ impl Reach for Devices {
     fn once(&self, key: String) -> bool {
         self.told.lock().unwrap().insert(key)
     }
+}
+
+/// The choices saved at the first install, as they were, except the add-ons left out: the latest choice counts.
+fn update_options(app: &FollowedApp, data: &Path) -> Result<SignerOptions, String> {
+    let mut options: SignerOptions =
+        serde_json::from_value(app.options.clone()).map_err(|e| e.to_string())?;
+    options.removed_addons = sidelight_utils::addons::remembered(data, &app.original_id);
+    options.custom_identifier = Some(app.installed_id.clone());
+    Ok(options)
 }
 
 #[cfg(test)]
@@ -978,5 +984,42 @@ mod tests {
         );
         assert!(file.exists(), "kept for the next try");
         assert!(AppUpdates::load(&list).apps[0].waiting.is_some());
+    }
+
+    #[test]
+    fn an_update_leaves_out_the_add_ons_last_chosen_not_those_saved_at_the_first_install() {
+        let dir = scratch("update-options");
+        let mut app = followed("f1", "U1");
+        app.installed_id = "com.example.tiny.TEAM".into();
+        app.options = serde_json::json!({ "removed_addons": ["Old.appex"], "custom_name": "Mine" });
+        let present = [sidelight_utils::addons::Addon {
+            folder: "New.appex".into(),
+            name: "New".into(),
+            point: String::new(),
+        }];
+        sidelight_utils::addons::remember(
+            &dir,
+            "com.example.tiny",
+            None,
+            &["New.appex".into()],
+            &present,
+        )
+        .unwrap();
+        let options = update_options(&app, &dir).unwrap();
+        assert_eq!(options.removed_addons, ["New.appex"]);
+        assert_eq!(options.custom_name.as_deref(), Some("Mine"));
+        assert_eq!(
+            options.custom_identifier.as_deref(),
+            Some("com.example.tiny.TEAM")
+        );
+        // Ticking everything again brings them all back at the next update.
+        sidelight_utils::addons::remember(&dir, "com.example.tiny", None, &[], &present).unwrap();
+        assert!(
+            update_options(&app, &dir)
+                .unwrap()
+                .removed_addons
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

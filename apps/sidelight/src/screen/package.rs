@@ -874,6 +874,18 @@ impl PackageScreen {
             Some(all_symbol),
             free.then_some(Message::AllAddons),
         );
+        // Add-ons often carry the app's own name: when two read the same, the folder's name tells them apart.
+        let shown = |a: &Addon| match addons.iter().filter(|b| b.name == a.name).count() > 1 {
+            true => {
+                let file = a.folder.rsplit('/').next().unwrap_or(&a.folder);
+                format!(
+                    "{} ({})",
+                    a.name,
+                    file.rsplit_once('.').map_or(file, |f| f.0)
+                )
+            }
+            false => a.name.clone(),
+        };
         let mut rows = Column::new();
         for (i, addon) in addons.iter().enumerate() {
             if i > 0 {
@@ -884,7 +896,7 @@ impl PackageScreen {
                 addon_kind(&addon.point).map(|kind| words(kind, appearance::TEXT_HELP, look.dim));
             let row = row![
                 tick(look, kept(addon)),
-                lined(words(addon.name.clone(), appearance::TEXT, ink)),
+                lined(words(shown(addon), appearance::TEXT, ink)),
                 kind
             ]
             .spacing(9)
