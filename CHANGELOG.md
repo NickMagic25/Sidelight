@@ -4,7 +4,7 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ## [Unreleased]
 
-## [1.3.0] - 2026-12-21
+## [1.3.0] - 2026-12-20
 
 ### Added
 - **Apps and Profiles.** Settings' This device opens a page showing a device's details, every app sideloaded on it
