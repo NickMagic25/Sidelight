@@ -3,7 +3,6 @@
 pub mod addons;
 pub mod app_sources;
 pub mod apple_tv;
-mod battery;
 mod blocked;
 mod bundle;
 mod cgbi;
@@ -12,6 +11,7 @@ mod device;
 pub mod device_service_setup;
 mod device_watch;
 pub mod github_releases;
+mod in_use;
 pub mod link;
 pub mod log_mask;
 mod options;

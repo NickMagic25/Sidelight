@@ -19,10 +19,12 @@ use super::{Line, Why};
 pub(crate) const FIRST_LOOK: Duration = Duration::from_secs(60);
 /// Between looks at a page.
 const EVERY: chrono::TimeDelta = chrono::TimeDelta::hours(6);
-/// A page is never asked twice within this, Check Now included.
+/// A page isn't asked twice within this, unless Check Now is pressed.
 const PAGE_GAP: Duration = Duration::from_secs(10 * 60);
-/// Check Now asks a source (no GitHub limit to keep) again after this.
-const SOURCE_GAP: Duration = Duration::from_secs(60);
+/// Check Now pressed again within this is answered from the same read (GitHub allows 60 reads an hour).
+const PRESSED_GAP: Duration = Duration::from_secs(15);
+/// An app found in use is looked at again after this, not at every look: reading the device's log takes seconds.
+const IN_USE_GAP: Duration = Duration::from_secs(10 * 60);
 
 /// Why a new file wasn't taken.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +45,8 @@ pub(crate) enum Refused {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Done {
     Updated,
+    /// The device already had it (put on some other way): dropped without a notice.
+    AlreadyThere,
     NotYet(Why),
 }
 
@@ -59,6 +63,8 @@ pub(crate) trait World {
     ) -> Result<Option<Waiting>, Refused>;
     async fn install(&self, app: &FollowedApp, now_marked: bool) -> Result<Done, String>;
     fn notice(&self, text: &str);
+    /// Check Now's answer.
+    fn answer(&self, title: &str, text: &str);
 }
 
 /// What the updater remembers between looks.
@@ -72,6 +78,10 @@ pub(crate) struct State {
     pub retry: HashMap<String, (Instant, Duration)>,
     /// The menu's line for each app, by id.
     pub lines: HashMap<String, Line>,
+    /// Apps Check Now was pressed for since the last look: asked at once, and answered.
+    pub pressed: HashSet<String>,
+    /// Apps found in use: not looked at again before this.
+    pub in_use: HashMap<String, Instant>,
 }
 
 impl State {
@@ -82,28 +92,26 @@ impl State {
             limit_until: None,
             retry: HashMap::new(),
             lines: HashMap::new(),
+            pressed: HashSet::new(),
+            in_use: HashMap::new(),
         }
     }
 }
 
-/// Whether `app`'s page is due: a minute after start, then every 6 hours, Check Now at once, but never within 10
-/// minutes of the page's last request (a minute, for Check Now on a source with nothing waiting).
+/// Whether `app`'s page is due: when Check Now is pressed, else a minute after start, then every 6 hours, never within
+/// 10 minutes of the page's last request.
 pub(crate) fn due(
     app: &FollowedApp,
     now: DateTime<Utc>,
     started: Instant,
     asked: Option<Instant>,
-    now_marked: bool,
+    pressed: bool,
 ) -> bool {
-    let gap = match now_marked && !app.source.is_empty() && app.waiting.is_none() {
-        true => SOURCE_GAP,
-        false => PAGE_GAP,
-    };
-    if asked.is_some_and(|at| at.elapsed() < gap) {
-        return false;
+    if pressed {
+        return asked.is_none_or(|at| at.elapsed() >= PRESSED_GAP);
     }
-    if now_marked {
-        return true;
+    if asked.is_some_and(|at| at.elapsed() < PAGE_GAP) {
+        return false;
     }
     if started.elapsed() < FIRST_LOOK {
         return false;
@@ -123,8 +131,9 @@ fn settled(app: &FollowedApp, state: &State) -> Line {
     }
 }
 
-/// One look: each due page asked once, its apps' new files fetched, then the waiting updates installed. A Check Now
-/// mark lasts until its app has nothing waiting: its update installed (charging or not), or nothing new found.
+/// One look: each due page asked once, its apps' new files fetched, then the waiting updates installed, then each app
+/// Check Now was pressed for answered. A Check Now mark lasts until its app has nothing waiting: its update installed
+/// (in use or not), or nothing new found.
 pub(crate) async fn look<W: World>(
     state: &mut State,
     world: &W,
@@ -136,8 +145,13 @@ pub(crate) async fn look<W: World>(
     let mut places: Vec<&str> = Vec::new();
     for app in &saved.apps {
         let asked = state.asked.get(app.place()).copied();
-        if due(app, now, state.started, asked, marked.contains(&app.id))
-            && !places.contains(&app.place())
+        if due(
+            app,
+            now,
+            state.started,
+            asked,
+            state.pressed.contains(&app.id),
+        ) && !places.contains(&app.place())
         {
             places.push(app.place());
         }
@@ -151,10 +165,19 @@ pub(crate) async fn look<W: World>(
     }
 
     let saved = AppUpdates::load(list);
+    let mut told = HashSet::new();
     for app in saved.apps.iter().filter(|a| a.waiting.is_some()) {
-        install(state, world, app, marked.contains(&app.id)).await;
+        if install(state, world, app, marked.contains(&app.id)).await {
+            told.insert(app.id.clone());
+        }
     }
     let saved = AppUpdates::load(list);
+    for app in saved.apps.iter().filter(|a| state.pressed.contains(&a.id)) {
+        if !told.contains(&app.id) {
+            answer(state, world, app);
+        }
+    }
+    state.pressed.clear();
     marked.retain(|id| {
         saved
             .apps
@@ -444,24 +467,66 @@ fn seen<W: World>(
     state.lines.insert(app.id.clone(), line);
 }
 
-/// A waiting update installed, unless a failure's wait hasn't passed.
-async fn install<W: World>(state: &mut State, world: &W, app: &FollowedApp, now_marked: bool) {
+/// Check Now's notice: the app's line under its device's name, or when GitHub will be asked again.
+fn answer<W: World>(state: &State, world: &W, app: &FollowedApp) {
+    let line = state
+        .lines
+        .get(&app.id)
+        .cloned()
+        .unwrap_or_else(|| settled(app, state));
+    let limit = state
+        .limit_until
+        .filter(|until| *until > SystemTime::now() && app.source.is_empty());
+    let text = match (&line, limit) {
+        (Line::CouldntCheck, Some(until)) => t!(
+            "github_refused_limit",
+            time = crate::screen::github_link::clock(until)
+        )
+        .to_string(),
+        _ => crate::tray::update_line(app, &line),
+    };
+    world.answer(
+        &t!("notice_update_checked", device = app.device_name),
+        &text,
+    );
+}
+
+/// A waiting update installed, unless a failure's wait hasn't passed or the app was in use a moment ago. True when a
+/// notice already said how it went (updated, or failed).
+async fn install<W: World>(
+    state: &mut State,
+    world: &W,
+    app: &FollowedApp,
+    now_marked: bool,
+) -> bool {
     let wait = state.retry.get(&app.id).copied();
-    if !now_marked && wait.is_some_and(|(at, _)| at > Instant::now()) {
-        return;
+    let in_use = state
+        .in_use
+        .get(&app.id)
+        .is_some_and(|at| *at > Instant::now());
+    if !now_marked && (in_use || wait.is_some_and(|(at, _)| at > Instant::now())) {
+        return false;
     }
     let Some(waiting) = &app.waiting else {
-        return;
+        return false;
     };
     let version = waiting.version.short.clone();
     match world.install(app, now_marked).await {
-        Ok(Done::Updated) => {
+        Ok(done @ (Done::Updated | Done::AlreadyThere)) => {
             state.retry.remove(&app.id);
+            state.in_use.remove(&app.id);
             state.lines.insert(app.id.clone(), Line::UpToDate);
+            return done == Done::Updated;
         }
         Ok(Done::NotYet(why)) => {
-            if why == Why::ByHand {
-                state.retry.insert(app.id.clone(), next_try(wait));
+            match why {
+                Why::ByHand => _ = state.retry.insert(app.id.clone(), next_try(wait)),
+                Why::InUse | Why::InUseUnknown => {
+                    _ = state
+                        .in_use
+                        .insert(app.id.clone(), Instant::now() + IN_USE_GAP)
+                }
+                _ => {}
             }
             state
                 .lines
@@ -486,8 +551,10 @@ async fn install<W: World>(state: &mut State, world: &W, app: &FollowedApp, now_
                     why: Why::Reach,
                 },
             );
+            return true;
         }
     }
+    false
 }
 
 /// When to try again after a failure: 30 minutes, then twice the last wait, up to 6 hours.
@@ -500,7 +567,6 @@ fn next_try(last: Option<(Instant, Duration)>) -> (Instant, Duration) {
 pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(30 * 60);
 pub(crate) const RETRY_MAX: Duration = Duration::from_secs(6 * 60 * 60);
 
-/// Changes the saved entry for `app` (found again by its id).
 /// Whether a release still offered (a test version only if they're used) holds the file with checksum `sha`.
 fn still_offered(releases: &[GhRelease], use_tests: bool, sha: &str) -> bool {
     releases
@@ -510,6 +576,7 @@ fn still_offered(releases: &[GhRelease], use_tests: bool, sha: &str) -> bool {
         .any(|a| super::hex(&a.file.key()) == sha)
 }
 
+/// Changes the saved entry for `app` (found again by its id).
 fn save(list: &Path, app: &FollowedApp, edit: impl FnOnce(&mut FollowedApp)) {
     let changed = AppUpdates::change(list, |l| {
         if let Some(a) = l.apps.iter_mut().find(|a| a.id == app.id) {
@@ -598,6 +665,9 @@ pub(crate) mod tests {
         fn notice(&self, text: &str) {
             self.notices.borrow_mut().push(text.into());
         }
+        fn answer(&self, title: &str, text: &str) {
+            self.notices.borrow_mut().push(format!("{title} | {text}"));
+        }
     }
 
     pub(crate) fn followed(id: &str, udid: &str) -> FollowedApp {
@@ -664,56 +734,146 @@ pub(crate) mod tests {
     #[test]
     fn never_twice_in_ten_minutes() {
         let app = followed("a", "U");
+        let started = Instant::now() - FIRST_LOOK;
         let asked = Some(Instant::now() - Duration::from_secs(180));
-        assert!(!due(
-            &app,
-            Utc::now(),
-            Instant::now() - FIRST_LOOK,
-            asked,
-            true
-        ));
+        assert!(!due(&app, Utc::now(), started, asked, false));
         let asked = Some(Instant::now() - PAGE_GAP);
-        assert!(due(
-            &app,
-            Utc::now(),
-            Instant::now() - FIRST_LOOK,
-            asked,
-            true
-        ));
+        assert!(due(&app, Utc::now(), started, asked, false));
     }
 
+    /// Check Now means check now: a page or a source, even read a moment ago or with an update waiting, before the
+    /// first minute; only a second press within seconds is answered from the same read.
     #[test]
-    fn check_now_asks_a_source_again_after_a_minute() {
+    fn check_now_always_asks() {
         let (source, _) = from_source(&[]);
-        let started = Instant::now() - FIRST_LOOK;
-        let asked = Some(Instant::now() - Duration::from_secs(90));
-        assert!(due(&source, Utc::now(), started, asked, true));
-        assert!(
-            !due(&source, Utc::now(), started, asked, false),
-            "only for Check Now"
+        let mut waiting = followed("a", "U");
+        waiting.waiting = Some(Waiting::default());
+        let just_started = Instant::now();
+        let asked = Some(Instant::now() - Duration::from_secs(20));
+        for app in [&source, &followed("a", "U"), &waiting] {
+            assert!(due(app, Utc::now(), just_started, asked, true));
+            assert!(due(app, Utc::now(), just_started, None, true));
+            assert!(!due(app, Utc::now(), just_started, asked, false));
+        }
+        let a_moment_ago = Some(Instant::now() - Duration::from_secs(5));
+        assert!(!due(&source, Utc::now(), just_started, a_moment_ago, true));
+    }
+
+    fn pressed(state: &mut State, id: &str) {
+        state.pressed.insert(id.into());
+    }
+
+    /// Every press gets one notice, under the device's name: what the menu line says.
+    #[test]
+    fn check_now_answers_once() {
+        let dir = scratch("answers");
+        let list = list_with(&dir, vec![followed("a", "U1")]);
+        let fake = answered(listed(&[("1.0", false, &[("Tiny.ipa", Some("a"))])]));
+        let mut state = State::new(Instant::now());
+        pressed(&mut state, "a");
+        run(look(&mut state, &fake, &list, &mut HashSet::new()));
+        assert_eq!(
+            *fake.pages.borrow(),
+            ["o/n"],
+            "asked before the first minute"
         );
-        let page = followed("a", "U");
-        assert!(
-            !due(&page, Utc::now(), started, asked, true),
-            "GitHub pages keep 10 minutes"
+        assert_eq!(
+            *fake.notices.borrow(),
+            ["iPhone: checked just now | Tiny: , up to date"]
         );
-        let just = Some(Instant::now() - Duration::from_secs(20));
-        assert!(!due(&source, Utc::now(), started, just, true));
-        let mut waiting = source.clone();
-        waiting.waiting = Some(Waiting {
-            file: "bb.ipa".into(),
-            sha256: "bb".repeat(32),
-            tag: "1.1".into(),
-            date: "2026-12-16".into(),
-            version: sidelight_store::AppVersion {
-                short: "1.1".into(),
-                build: "2".into(),
-            },
-        });
+        run(look(&mut state, &fake, &list, &mut HashSet::new()));
+        assert_eq!(fake.notices.borrow().len(), 1, "answered once");
+    }
+
+    /// Under GitHub's limit the answer says when it can be asked again.
+    #[test]
+    fn check_now_under_the_limit_says_when() {
+        let dir = scratch("answer-limit");
+        let list = list_with(&dir, vec![followed("a", "U1")]);
+        let fake = Fake::default();
+        let until = SystemTime::now() + Duration::from_secs(3600);
+        *fake.answer.borrow_mut() = Some(Err(ReadError::Limit { until }));
+        let mut state = State::new(Instant::now());
+        pressed(&mut state, "a");
+        run(look(&mut state, &fake, &list, &mut HashSet::new()));
+        let said = &fake.notices.borrow()[0];
+        let time = crate::screen::github_link::clock(until);
         assert!(
-            !due(&waiting, Utc::now(), started, asked, true),
-            "an update already waiting only needs installing"
+            said.contains("GitHub asks Sidelight to wait") && said.contains(&time),
+            "{said}"
         );
+    }
+
+    /// An update found and installed is said by the install's own notices, not again; a failed one too.
+    #[test]
+    fn check_now_installing_says_it_once() {
+        for install in [Ok(Done::Updated), Err("the device said no".to_string())] {
+            let (list, fake) = one_waiting(&format!("answer-install-{}", install.is_ok()));
+            *fake.install.borrow_mut() = Some(install);
+            let mut state = State::new(Instant::now());
+            pressed(&mut state, "a");
+            let mut marked = HashSet::from(["a".to_string()]);
+            run(look(&mut state, &fake, &list, &mut marked));
+            assert!(
+                fake.notices
+                    .borrow()
+                    .iter()
+                    .all(|n| !n.contains("checked just now")),
+                "{:?}",
+                fake.notices.borrow()
+            );
+        }
+        let (list, fake) = one_waiting("answer-already");
+        *fake.install.borrow_mut() = Some(Ok(Done::AlreadyThere));
+        let mut state = State::new(Instant::now());
+        pressed(&mut state, "a");
+        run(look(
+            &mut state,
+            &fake,
+            &list,
+            &mut HashSet::from(["a".to_string()]),
+        ));
+        assert_eq!(
+            fake.notices.borrow().len(),
+            1,
+            "already there: still answered"
+        );
+        let (list, fake) = one_waiting("answer-reach");
+        *fake.install.borrow_mut() = Some(Ok(Done::NotYet(Why::Reach)));
+        let mut state = State::new(Instant::now());
+        pressed(&mut state, "a");
+        run(look(
+            &mut state,
+            &fake,
+            &list,
+            &mut HashSet::from(["a".to_string()]),
+        ));
+        assert_eq!(
+            *fake.notices.borrow(),
+            ["iPhone: checked just now | Tiny: 1.1 next time iPhone is in reach"]
+        );
+    }
+
+    /// An app found in use isn't looked at again for a while (reading the device's log takes seconds), unless
+    /// Check Now asks.
+    #[test]
+    fn in_use_is_looked_at_again_later() {
+        let (list, fake) = one_waiting("in-use");
+        *fake.install.borrow_mut() = Some(Ok(Done::NotYet(Why::InUse)));
+        let mut state = after_first_minute();
+        run(look(&mut state, &fake, &list, &mut HashSet::new()));
+        run(look(&mut state, &fake, &list, &mut HashSet::new()));
+        assert_eq!(fake.installs.get(), 1);
+        run(look(
+            &mut state,
+            &fake,
+            &list,
+            &mut HashSet::from(["a".to_string()]),
+        ));
+        assert_eq!(fake.installs.get(), 2, "Check Now doesn't wait");
+        state.in_use.insert("a".into(), Instant::now());
+        run(look(&mut state, &fake, &list, &mut HashSet::new()));
+        assert_eq!(fake.installs.get(), 3);
     }
 
     #[test]
@@ -829,6 +989,8 @@ pub(crate) mod tests {
                     short: "1.2".into(),
                     build: "1".into(),
                 },
+                in_use_since: None,
+                in_use_last: None,
             });
             let list = list_with(&dir, vec![app]);
             let fake = answered(listed(listing));
@@ -1104,6 +1266,8 @@ pub(crate) mod tests {
                 short: "1.1".into(),
                 build: "2".into(),
             },
+            in_use_since: None,
+            in_use_last: None,
         })));
         (list, fake)
     }
@@ -1143,12 +1307,9 @@ pub(crate) mod tests {
         let (list, fake) = one_waiting("mark");
         *fake.install.borrow_mut() = Some(Ok(Done::NotYet(Why::Reach)));
         let mut marked = HashSet::from(["a".to_string()]);
-        run(look(
-            &mut State::new(Instant::now()),
-            &fake,
-            &list,
-            &mut marked,
-        ));
+        let mut state = State::new(Instant::now());
+        pressed(&mut state, "a");
+        run(look(&mut state, &fake, &list, &mut marked));
         assert!(marked.contains("a"), "still out of reach: the mark stays");
         *fake.install.borrow_mut() = Some(Ok(Done::Updated));
         AppUpdates::change(&list, |l| l.apps[0].waiting = None).unwrap(); // as the install leaves it

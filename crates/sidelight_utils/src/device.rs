@@ -194,7 +194,10 @@ impl Device {
     }
 
     /// What the device says about one installed app, if it is there.
-    async fn installed_info(&self, bundle_id: &str) -> Result<Option<Dictionary>, Error> {
+    pub(crate) async fn installed_info(
+        &self,
+        bundle_id: &str,
+    ) -> Result<Option<Dictionary>, Error> {
         let mut apps = self.link(INSTALLATION_LABEL)?.installation_proxy().await?;
         let mut found = apps
             .get_apps(Some("User"), Some(vec![bundle_id.to_owned()]))

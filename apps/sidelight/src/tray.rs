@@ -463,8 +463,8 @@ fn app_line(udid: &str, app: &RefreshApp) -> String {
     format!("{}: {state}{away}", crate::refresh::app_name(app))
 }
 
-/// "LiveContainer: 3.9.0 next time iPhone is charging": a followed app's line, with a test build's release and day.
-fn update_line(app: &FollowedApp, line: &Line) -> String {
+/// "LiveContainer: 3.9.0 next time iPhone is in reach": a followed app's line, with a test build's release and day.
+pub(crate) fn update_line(app: &FollowedApp, line: &Line) -> String {
     let (name, device) = (&app.name, &app.device_name);
     let shown = |version: &str, tag: &str, date: &str| {
         let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok();
@@ -494,8 +494,8 @@ fn update_line(app: &FollowedApp, line: &Line) -> String {
             };
             let key = match why {
                 Why::Reach => "app_update_next_reach",
-                Why::Charging => "app_update_next_charging",
-                Why::ChargeUnknown => "app_update_charge_unknown",
+                Why::InUse => "app_update_in_use",
+                Why::InUseUnknown => "app_update_in_use_unknown",
                 Why::Room => "app_update_room",
                 Why::OtherTeam => "app_update_other_team",
                 Why::SignIn => "app_update_sign_in",
@@ -764,12 +764,12 @@ mod update_tests {
                 "LiveContainer: 3.9.0 next time iPhone is in reach",
             ),
             (
-                waiting(Why::Charging),
-                "LiveContainer: 3.9.0 next time iPhone is charging",
+                waiting(Why::InUse),
+                "LiveContainer: 3.9.0 waiting, it's in use on iPhone",
             ),
             (
-                waiting(Why::ChargeUnknown),
-                "LiveContainer: 3.9.0 waiting, can't tell if iPhone is charging",
+                waiting(Why::InUseUnknown),
+                "LiveContainer: 3.9.0 waiting, can't tell if it's in use on iPhone",
             ),
             (
                 waiting(Why::Room),
@@ -812,11 +812,11 @@ mod update_tests {
         app.waiting.as_mut().unwrap().date = "2026-12-16".into();
         let line = Line::Waiting {
             version: "3.9.0".into(),
-            why: Why::Charging,
+            why: Why::Reach,
         };
         assert_eq!(
             update_line(&app, &line),
-            "LiveContainer: 3.9.0, nightly of 16 December next time iPhone is charging"
+            "LiveContainer: 3.9.0, nightly of 16 December next time iPhone is in reach"
         );
     }
 }

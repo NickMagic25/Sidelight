@@ -24,10 +24,10 @@ pub(crate) enum Line {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Why {
     Reach,
-    Charging,
+    InUse,
+    InUseUnknown,
     Room,
     OtherTeam,
-    ChargeUnknown,
     /// The Apple ID that installed it is signed out, or Apple has stopped it signing.
     SignIn,
     /// The install met a question: it's to be installed from the window.
@@ -153,8 +153,18 @@ use sidelight_utils::github_releases::{Asset, GhRelease, Page, ReadError, Releas
 /// Between looks.
 const LOOK_GAP: Duration = Duration::from_secs(60);
 
-/// Apps whose update Check Now asked for, and whether a look should start at once.
-static MARKED: Mutex<(Vec<String>, bool)> = Mutex::new((Vec::new(), false));
+/// Check Now's apps: to install in reach (kept until installed), to ask and answer at the next look; look at once.
+struct Asked {
+    marked: Vec<String>,
+    pressed: Vec<String>,
+    wake: bool,
+}
+
+static ASKED: Mutex<Asked> = Mutex::new(Asked {
+    marked: Vec::new(),
+    pressed: Vec::new(),
+    wake: false,
+});
 static WAKE: Condvar = Condvar::new();
 /// The menu's lines from the last look, by app.
 static LINES: Mutex<Option<HashMap<String, Line>>> = Mutex::new(None);
@@ -188,6 +198,10 @@ impl check::World for Updater {
     fn notice(&self, text: &str) {
         crate::remote::notice(text);
     }
+    fn answer(&self, title: &str, text: &str) {
+        log::info!("Check Now: {text}");
+        crate::notices::show(title, text);
+    }
 }
 
 /// The updater's own thread, with room for an install nested in a look (a usual thread's 2 MB isn't enough).
@@ -212,7 +226,10 @@ pub(crate) fn start() -> std::thread::JoinHandle<()> {
         };
         let mut state = check::State::new(Instant::now());
         loop {
-            let before: HashSet<String> = MARKED.lock().unwrap().0.iter().cloned().collect();
+            let mut asked = ASKED.lock().unwrap();
+            state.pressed = std::mem::take(&mut asked.pressed).into_iter().collect();
+            let before: HashSet<String> = asked.marked.iter().cloned().collect();
+            drop(asked);
             let mut marked = before.clone();
             runtime.block_on(check::look(&mut state, &updater, &list_path(), &mut marked));
             let mut lines = LINES.lock().unwrap();
@@ -223,28 +240,31 @@ pub(crate) fn start() -> std::thread::JoinHandle<()> {
             }
             *lines = Some(state.lines.clone());
             drop(lines);
-            let mut now = MARKED.lock().unwrap();
+            let mut asked = ASKED.lock().unwrap();
             // Kept: marks the look left, and any Check Now made while it ran.
-            now.0
+            asked
+                .marked
                 .retain(|id| marked.contains(id) || !before.contains(id));
-            if !now.1 {
-                now = WAKE.wait_timeout(now, LOOK_GAP).unwrap().0;
+            if !asked.wake {
+                asked = WAKE.wait_timeout(asked, LOOK_GAP).unwrap().0;
             }
-            now.1 = false;
+            asked.wake = false;
         }
     })
 }
 
-/// Check Now: the apps' pages asked (unless asked in the last 10 minutes), and a waiting update installed the next
-/// time its device is in reach, charging or not.
+/// Check Now: asked at once and answered by a notice; a waiting update installed once in reach, in use or not.
 pub(crate) fn check_now(ids: impl IntoIterator<Item = String>) {
-    let mut marked = MARKED.lock().unwrap();
+    let mut asked = ASKED.lock().unwrap();
     for id in ids {
-        if !marked.0.contains(&id) {
-            marked.0.push(id);
+        if !asked.marked.contains(&id) {
+            asked.marked.push(id.clone());
+        }
+        if !asked.pressed.contains(&id) {
+            asked.pressed.push(id);
         }
     }
-    marked.1 = true;
+    asked.wake = true;
     WAKE.notify_one();
 }
 

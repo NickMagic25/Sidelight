@@ -80,8 +80,9 @@ Loads of sideloaded apps put their new versions on GitHub, or list them in an Al
 Hit **Paste a link** under the drop area and paste the app's GitHub page or the source's link. For a source, pick the
 app from its list; apps that won't run on your device are greyed out with the reason. Sidelight installs the newest
 version for you, then keeps an eye on the page or source and puts every new version on by itself, and your app data
-stays as it was. Your phone only updates while it's plugged in to charge, so an app you're using doesn't get closed on
-you, and the **App Updates** menu in the menu bar or tray lets you check right away or stop. Every download is checked
+stays as it was. Your phone doesn't need to be plugged in: an update only waits while you're using the app, so it
+doesn't get closed on you. The **App Updates** menu in the menu bar or tray lets you check right away, with a notice
+saying what it found, or stop. Every download is checked
 against GitHub's or the source's checksum, and Sidelight never puts an older version or a different app over yours.
 
 <a href="../docs/app-updates.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>

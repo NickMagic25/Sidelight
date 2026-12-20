@@ -59,8 +59,11 @@ Once installed, the app is followed. About a minute after Sidelight starts, and 
 looks at the app's GitHub page or source. When a newer version is out, it downloads it and installs it over the one on your device, with
 the same choices you made on the install page. Your data stays.
 
-- **On an iPhone or iPad,** an update installs only while the device is plugged in to charge (a full battery still on
-  its charger counts), so an app you're using isn't closed under you. Most updates go in overnight.
+- **On an iPhone or iPad,** an update installs as soon as the device is in reach, plugged in or not, but never while
+  you're using the app, because installing an app closes it. To tell, Sidelight reads the device's activity log for a
+  few seconds: an app in use writes to it all the time, and one that's closed or paused in the background doesn't. If
+  the app is in use, Sidelight looks again 10 minutes later. An app found in use every time for a whole day is updated
+  anyway, so an update never waits for ever. An app that's open but doing nothing at all may not show up as in use.
 - **On an Apple TV,** an update installs the next time it's in reach. **On This Mac,** it installs straight away.
 - **Away from home,** with Refresh from anywhere on, updates reach the device through Tailscale too.
 
@@ -79,12 +82,13 @@ If an update fails, Sidelight tries again after 30 minutes, then after longer an
 ## The menu
 
 In the menu bar (Mac) or the system tray (Windows and Linux), **App Updates** lists each followed app under its
-device, with a line saying where it stands, for example "LiveContainer: 3.9.0 next time iPhone is charging". Each app
+device, with a line saying where it stands, for example "LiveContainer: 3.9.0 next time iPhone is in reach". Each app
 has:
 
-- **Check Now:** looks at the page or source at once and installs a waiting update now, plugged in or not. A GitHub
-  page is read at most once every 10 minutes, because GitHub limits how often it can be asked; a source is read again
-  after a minute.
+- **Check Now:** asks the page or source straight away, every time, and a notice says what it found: up to date, the
+  new version going on, or why it waits. A waiting update goes on as soon as the device is in reach, even if the app
+  is in use. GitHub allows 60 page reads an hour from each computer; if they're used up, the notice says when it can
+  be asked again.
 - **Open GitHub Page**, or **Open Source's Website** for an app from a source: opens it in your browser.
 - **Stop Updating:** the app stays on your device; Sidelight just stops following it.
 
@@ -103,12 +107,14 @@ Turning the **Updates from** row off on the install page also stops following th
 | The box | There's no source at that link / This source lists no apps | The link is wrong, or the source is empty. |
 | The box | (source) gives no checksum for (app) | See Checksums above. Press Install Anyway to go ahead. |
 | The box | The file downloaded isn't the app (source) lists | The source points to a different app's file. Nothing was installed. |
-| The menu | next time (device) is charging | The update is downloaded and goes in when the iPhone or iPad is next plugged in. |
+| The menu | waiting, it's in use on (device) | The update is downloaded and goes in once you stop using the app. |
+| The menu | waiting, can't tell if it's in use on (device) | The device didn't let Sidelight read its activity log. The update goes in a day later, or straight away with Check Now. |
 | The menu | next time (device) is in reach | The device isn't connected or on the same Wi-Fi right now. |
 | The menu | (device) signs with another account | The device now installs with a different Apple ID or certificate. Install the app again from its link. |
 | The menu | sign in again in Settings | The Apple ID that installed it needs signing in again. |
 | The menu | held, its source no longer gives a checksum | See Checksums above. Nothing was downloaded. |
 | A notice | it's another app / it's made for another kind of device | The newest release's file isn't the same app, or isn't for this device. Nothing was installed. |
+| A notice | (device): checked just now | Check Now's answer, with the app's line from the menu. |
 | A notice | it isn't an app Sidelight can open | The file downloaded whole, but it isn't a working app. Nothing was installed, and it isn't downloaded again. |
 
 ## Privacy
@@ -118,4 +124,6 @@ with nothing about you or your devices, and downloads app files from GitHub's do
 source says the file is. While a source's list is open in the box, each app's icon is fetched from the address the
 source gives; icons are never saved. Downloads are kept in Sidelight's data folder only until they're
 installed, and any left over are cleared when Sidelight starts. GitHub and each source's website see your computer's
-IP address, as any website does.
+IP address, as any website does. To tell whether an app is in use, Sidelight reads the device's activity log for up to
+8 seconds, over the same connection it installs with, looking only for the app's own program; nothing from the log is
+kept or sent anywhere.

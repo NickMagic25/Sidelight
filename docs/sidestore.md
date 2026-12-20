@@ -38,7 +38,7 @@ The box says which version is there.
 ## Keeping it up to date
 
 SideStore installed this way is followed by [App Updates](app-updates.md), like an app installed from its GitHub page:
-a new stable version goes on by itself, on an iPhone or iPad while it's plugged in to charge. Auto Refresh renews it
+a new stable version goes on by itself once your iPhone or iPad is in reach, but not while SideStore is in use. Auto Refresh renews it
 before it runs out, as it does every app.
 
 ## Which SideStore

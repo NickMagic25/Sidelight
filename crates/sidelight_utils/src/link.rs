@@ -3,7 +3,7 @@
 
 use idevice::{
     IdeviceService, RsdService, afc::AfcClient, installation_proxy::InstallationProxyClient,
-    misagent::MisagentClient, provider::IdeviceProvider,
+    misagent::MisagentClient, os_trace_relay::OsTraceRelayClient, provider::IdeviceProvider,
     springboardservices::SpringBoardServicesClient,
 };
 
@@ -35,4 +35,5 @@ impl DeviceLink {
     service!(installation_proxy, InstallationProxyClient);
     service!(afc, AfcClient);
     service!(springboard, SpringBoardServicesClient);
+    service!(os_trace, OsTraceRelayClient);
 }

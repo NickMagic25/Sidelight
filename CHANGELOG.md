@@ -23,6 +23,11 @@ Newest first. Most entries link to the document that explains how the change wor
   comes from a small change to the bundled `apple-codesign` library, carried in `patches/`.
 - **The menu bar's Forget App is now Stop Auto Refresh**, in every language, the same words the Apps and Profiles
   page uses.
+- **App Updates no longer wait for a charger.** An update goes on as soon as your iPhone or iPad is in reach, but
+  never while you're using the app: Sidelight reads the device's activity log for a few seconds to tell. An app in use
+  every time for a whole day is updated anyway. ([app-updates.md](docs/app-updates.md#keeping-it-up-to-date))
+- **Check Now always checks.** It asks the GitHub page or source every time it's pressed (a page used to be read at
+  most every 10 minutes), and a notice says what it found, or when GitHub can be asked again.
 
 ### Fixed
 - **Installing over an app already on the device could put a second copy beside it, with empty saves.** A copy of
