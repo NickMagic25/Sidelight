@@ -233,6 +233,14 @@ Apple doesn't publish these numbers; they are what sideloading tools consistentl
   ([add-ons.md](add-ons.md)). Ticking "Only Register Main Bundle" registers only the app itself; its extensions may then
   not work. Installing the same app again reuses its App ID.
 
+### An extension "has an ID that doesn't start with its app's ID"
+- Cause: the phone only accepts an extension (a widget, a share button) whose bundle ID starts with its app's ID, and a Watch
+  app's widgets must start with the Watch app's. Sidelight gives every app and extension inside the app, the Watch app's
+  widgets too, the new ID in place of the old at its start. An extension that never started with its app's ID (an odd app, or
+  one added with Add Bundle) keeps its own ID, and the phone refuses it.
+- What to do: the failed screen names the extension. Untick it in the Add-ons list under More options (or untick the Apple Watch
+  app that holds it), or take it out of the Tweaks list if you added it there, and install again ([add-ons.md](add-ons.md)).
+
 ### "Installed with another Apple ID"
 - Cause: the copy already on the phone was signed with a different Apple ID (another team). Installing over it keeps
   its files, but the new copy can't read what the old one kept in the keychain, so some apps start from scratch, and a

@@ -50,6 +50,29 @@ pub fn failure(raw: &str, apple_id_signed: bool) -> PlainError {
     failure
 }
 
+/// The device refusing an extension whose ID doesn't start with its app's.
+const ID_NOT_PREFIXED: [&str; 2] = [
+    "AppexBundleIDNotPrefixed",
+    "does not have expected identifier prefix",
+];
+
+/// That refusal in plain words, naming the extension when the device's words do (the first `.appex` in its text).
+fn id_not_prefixed(raw: &str) -> Option<String> {
+    ID_NOT_PREFIXED
+        .iter()
+        .any(|words| raw.contains(words))
+        .then(|| {
+            let named = raw.split_once(".appex").and_then(|(path, _)| {
+                let start = path.rfind(['/', '\\', '"', '\'']).map_or(0, |i| i + 1);
+                Some(format!("{}.appex", &path[start..])).filter(|_| start < path.len())
+            });
+            match named {
+                Some(bundle) => t!("progress_bundle_id", bundle = bundle).to_string(),
+                None => t!("progress_bundle_id_unnamed").to_string(),
+            }
+        })
+}
+
 pub fn plain_error(raw: &str) -> PlainError {
     let title = t!("progress_failed").to_string();
     let plain = |key: &str| PlainError {
@@ -74,6 +97,13 @@ pub fn plain_error(raw: &str) -> PlainError {
     }
     if raw.contains(sidelight_utils::PACKAGE_NOT_AS_DESCRIBED) {
         return plain("progress_app_file_faked");
+    }
+    if let Some(body) = id_not_prefixed(raw) {
+        return PlainError {
+            title,
+            body,
+            apps: Vec::new(),
+        };
     }
     let Some(at) = raw.find(THREE_APPS) else {
         return PlainError {
@@ -168,6 +198,26 @@ mod tests {
     #[test]
     fn percent_text_hides_over_100() {
         assert_eq!(percent_text(101), None);
+    }
+
+    #[test]
+    fn an_extension_whose_id_does_not_start_with_its_apps_is_named_in_plain_words() {
+        let raw = "Appex bundle at \"/Payload/Spotify.app/Watch/WatchApp.app/PlugIns/WatchWidgetExtension.appex\" with identifier \"old.widget\" does not have expected identifier prefix \"new.watch.\"";
+        let shown = plain_error(raw).body;
+        for words in [
+            "WatchWidgetExtension.appex",
+            "Add-ons list",
+            "Apple Watch",
+            "Tweaks list",
+        ] {
+            assert!(shown.contains(words), "{shown}");
+        }
+        assert_eq!(
+            plain_error(&format!("AppexBundleIDNotPrefixed ({raw})")).body,
+            shown
+        );
+        let unnamed = plain_error("AppexBundleIDNotPrefixed").body;
+        assert!(unnamed.starts_with("An add-on has an ID"), "{unnamed}");
     }
 
     #[test]

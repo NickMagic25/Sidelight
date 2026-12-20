@@ -32,6 +32,9 @@ They are different things. "Only Register Main Bundle" (under Advanced) keeps ev
 own profile, so they may stop working. Leaving an add-on out removes it completely and saves its App ID. Use
 the list when you know which add-ons you don't need.
 
+A Watch app's own widgets are registered and signed with it, each with an App ID, so leaving the Watch app out saves
+those too.
+
 Add-ons you add yourself as tweaks (an `.appex` in the Tweaks list) are copied in after the chosen add-ons are removed,
 so a tweak's add-on is never left out by this list.
 

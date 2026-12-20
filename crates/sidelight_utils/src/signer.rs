@@ -84,8 +84,6 @@ impl Signer {
         if removed > 0 {
             log::info!("Left out {removed} add-on(s) of the app");
         }
-        let entitled = entitled_parts(bundle)?;
-
         if let Some(name) = &options.custom_name {
             bundle.set_name(name)?;
         }
@@ -136,10 +134,12 @@ impl Signer {
             }
         }
         let options = &self.options;
-        if let (Some(new_id), Some(original_id)) = (&options.custom_identifier, &original_id) {
-            for part in &entitled {
-                part.set_matching_identifier(original_id, new_id)?;
-            }
+        if let Some(new_id) = options
+            .custom_identifier
+            .as_ref()
+            .filter(|_| original_id.is_some())
+        {
+            bundle.rewrite_identifiers(new_id)?;
         }
 
         self.give_certificate(bundle).await?;
@@ -929,20 +929,18 @@ mod tests {
         assert_eq!(left, ["UpdateTest.app"]);
     }
 
-    #[test]
-    fn a_chosen_watch_app_is_left_out_with_its_own_extensions() {
-        let dir = std::env::temp_dir().join(format!("sidelight-watch-out-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let bundle = app(&dir, &[], true);
+    /// A Watch app with a widget inside it, IDs as the phone app's plus `.watch` and `.watch.widget`; the Watch app's folder.
+    fn add_watch_app(bundle: &Bundle) -> std::path::PathBuf {
+        let main = bundle.get_bundle_identifier().unwrap();
         let watch = bundle.bundle_dir().join("Watch/Watch.app");
-        std::fs::create_dir_all(watch.join("PlugIns/Widget.appex")).unwrap();
         for (folder, id) in [
-            (watch.clone(), "io.github.second-light.UpdateTest.watch"),
+            (watch.clone(), format!("{main}.watch")),
             (
                 watch.join("PlugIns/Widget.appex"),
-                "io.github.second-light.UpdateTest.watch.widget",
+                format!("{main}.watch.widget"),
             ),
         ] {
+            std::fs::create_dir_all(&folder).unwrap();
             let mut info = plist::Dictionary::new();
             info.insert("CFBundleIdentifier".into(), id.into());
             info.insert("CFBundleExecutable".into(), "Program".into());
@@ -951,6 +949,15 @@ mod tests {
                 .unwrap();
             std::fs::copy(fixture("Tweak.dylib"), folder.join("Program")).unwrap();
         }
+        watch
+    }
+
+    #[test]
+    fn a_chosen_watch_app_is_left_out_with_its_own_extensions() {
+        let dir = std::env::temp_dir().join(format!("sidelight-watch-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bundle = app(&dir, &[], true);
+        add_watch_app(&bundle);
         let named = |bundle: &Bundle| {
             let mut names: Vec<_> = entitled_parts(bundle)
                 .unwrap()
@@ -984,6 +991,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(gone);
         assert_eq!(left, ["UpdateTest.app"]);
+    }
+
+    #[tokio::test]
+    async fn a_watch_apps_widgets_are_registered_under_the_new_id() {
+        let dir = std::env::temp_dir().join(format!("sidelight-watch-ids-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bundle = app(&dir, &[], true);
+        let main = bundle.get_bundle_identifier().unwrap();
+        add_watch_app(&bundle);
+        let mut signer = Signer::new(None, SignerOptions::default());
+        let team = "TEAM123456".to_owned();
+        signer
+            .modify_bundle(&bundle, &Some(team.clone()))
+            .await
+            .unwrap();
+        let apple = Apple::new();
+        signer
+            .register_with(&bundle, &apple, &team, false)
+            .await
+            .unwrap();
+        let prefix = format!("profile {team} AID-");
+        let mut asked: Vec<String> = apple
+            .log
+            .borrow()
+            .iter()
+            .filter_map(|line| line.strip_prefix(&prefix).map(str::to_owned))
+            .collect();
+        asked.sort();
+        let new = format!("{main}.{team}");
+        let mut expected = vec![
+            new.clone(),
+            format!("{new}.ext"),
+            format!("{new}.watch"),
+            format!("{new}.watch.widget"),
+        ];
+        expected.sort();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(asked, expected);
     }
 
     #[test]

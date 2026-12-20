@@ -480,28 +480,19 @@ fn bundle_changes() {
             ),
         ],
     );
-    let ext = Bundle::new(&ext_dir).unwrap();
     let mut out = String::new();
 
-    // No match: the file is left exactly as it was.
+    // A part that isn't an app or extension is not rewritten, and the rest follow the new ID.
     let untouched = app.join("Res.bundle/Info.plist");
-    std::fs::write(&untouched, "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>org.other</string></dict></plist>").unwrap();
+    std::fs::write(&untouched, "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.example.main</string></dict></plist>").unwrap();
     let before = std::fs::read(&untouched).unwrap();
-    let res = Bundle::new(app.join("Res.bundle")).unwrap();
-    writeln!(
-        out,
-        "no match: {}",
-        result(res.set_matching_identifier("com.example.main", "new.id"))
-    )
-    .unwrap();
-    assert_eq!(before, std::fs::read(&untouched).unwrap());
-
     writeln!(
         out,
         "matching: {}",
-        result(ext.set_matching_identifier("com.example.main", "new.id.TEAM"))
+        result(main.rewrite_identifiers("new.id.TEAM"))
     )
     .unwrap();
+    assert_eq!(before, std::fs::read(&untouched).unwrap());
     writeln!(out, "{}", plist_text(&ext_dir.join("Info.plist"))).unwrap();
     writeln!(out, "name: {}", result(main.set_name("New Name"))).unwrap();
     writeln!(out, "version: {}", result(main.set_version("2.0"))).unwrap();

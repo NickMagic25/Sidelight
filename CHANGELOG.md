@@ -14,6 +14,12 @@ Newest first. Most entries link to the document that explains how the change wor
   `sidelight-cli-linux-aarch64` beside it. It is built the same way as the x86_64 one and updates itself too.
 
 ### Fixed
+- **Apps with an Apple Watch app that has widgets of its own now install.** Sidelight gave the app and the Watch app a new ID
+  with your team's ID but never looked inside the Watch app, so its widgets kept the old ID and the phone refused the install
+  (`AppexBundleIDNotPrefixed`). Every app and extension at any depth now gets the new ID in place of the old at its start,
+  the ties between the Watch app and its phone app follow, and an extension whose ID doesn't start with its app's keeps its
+  own. If the phone still refuses one, the failed screen names it and says to untick it in the Add-ons list. Found and first
+  fixed by Nikan Zeyaei in pull request 67, whose approach this follows. ([troubleshooting.md](docs/troubleshooting.md))
 - **Thin icons could lose their middle row on Windows and Linux at 100% scale.** The graphics card's picture shader
   rounded a half pixel to the even side, so a 13-point icon that started on a half pixel was drawn in 12 rows and a
   one-pixel line (a minus, a plus's crossbar) vanished. Pictures are now rounded as the shapes already were. The

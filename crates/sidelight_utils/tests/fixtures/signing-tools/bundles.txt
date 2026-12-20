@@ -12,6 +12,7 @@ Main.app/nodot/Y.appex AppExtension entitlements true name None executable None 
 Main.app/plain.d/X.framework Framework entitlements false name None executable None id Some("com.example.x") bundle name None version None
 Main.app/Frameworks/A.framework/Frameworks/Inner.framework Framework entitlements false name None executable None id Some("com.example.inner") bundle name None version None
 Main.app/PlugIns/Ext.appex/Frameworks/E.framework Framework entitlements false name None executable None id Some("com.example.e") bundle name None version None
+Main.app/Watch/W.app/Frameworks/WF.framework Framework entitlements false name None executable None id Some("com.example.wf") bundle name None version None
 kind .app: App
 kind .appex: AppExtension
 kind .framework: Framework
