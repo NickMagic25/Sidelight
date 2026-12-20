@@ -24,15 +24,15 @@ You need:
 - a computer (Mac, Windows or Linux)
 - a USB cable
 - an Apple ID. A free one is fine, and a separate one just for sideloading keeps your main one out of any trouble
-- the app's `.ipa` file ([where do I get one?](#where-do-i-get-an-app-file))
+- the app's `.ipa` file (don't have one? [Click here](#where-do-i-get-an-app-file))
 
 ### 1. Download Sidelight and open it
 
 Grab the download for your computer from the [latest release](https://github.com/second-light/sidelight/releases/latest).
 
 - **Mac:** open the `.dmg` and drag Sidelight into Applications.
-- **Windows:** run the installer. If the main page asks for Apple's device service, press **Set up** once. That's how Windows works without iTunes. If Windows says it "protected your PC", [here's what to click](#windows-and-linux-help).
-- **Linux:** make the AppImage runnable, make sure `usbmuxd` is installed, then open it. [More on Linux](#windows-and-linux-help).
+- **Windows:** run the installer. If Windows says it "protected your PC", click **More info**, then **Run anyway**. The Windows downloads aren't code-signed yet, so it does this. If the main page asks for Apple's device service, press **Set up** once. That's how Windows works without iTunes.
+- **Linux:** make the AppImage runnable, make sure `usbmuxd` is installed, then open it. If you have trouble, [click here](#windows-and-linux-help).
 
 ### 2. Plug in your phone and tap Trust
 
@@ -48,7 +48,7 @@ If the phone doesn't ask, unplug it and plug it in again.
 <img src="../.github/images/quick-start-phone-trust.png" width="240" alt="The phone asking Trust This Computer, with Trust and Don't Trust buttons">
 </div>
 
-You only do this once per computer. After it, your phone can [work over Wi-Fi too](#my-phone-isnt-found).
+You only do this once per computer. After that your phone can work over Wi-Fi too. If your phone isn't found, [click here](#my-phone-isnt-found).
 
 ### 3. Drop in the app
 
@@ -70,13 +70,17 @@ You only sign in once. After that, the Sign with row shows your Apple ID.
 
 ### 5. Switch on Auto Refresh and press Install
 
-A new app starts with **Auto Refresh** off. Switch it on, then press **Install**. [Why you want it](#auto-refresh).
+A new app starts with **Auto Refresh** off. Switch it on, then press **Install**. Not sure why you'd want it? [Click here](#auto-refresh).
 
 <div align="center">
 <img src="../.github/images/install-dark.png" width="560" alt="The install page with the Auto Refresh switch on">
 </div>
 
+<div align="center">
+
 Keep your phone connected until Sidelight says **Finished!**
+
+</div>
 
 <div align="center">
 <img src="../.github/images/quick-start-finished.png" width="560" alt="Sidelight saying Finished, with the app now on the phone">
@@ -103,7 +107,11 @@ The first time you open the app, your phone may say **Untrusted Developer**. To 
 <img src="../.github/images/quick-start-phone-device-management.png" width="240" alt="VPN and Device Management showing your Apple ID under Developer App">
 </div>
 
-That's it, the app is on your phone. Keep reading to make sure it stays there.
+<div align="center">
+
+That's it. The app is on your phone. Keep reading to make sure it stays there.
+
+</div>
 
 ## Auto Refresh
 
@@ -121,13 +129,13 @@ Switch **Auto Refresh** on, on the install page, before you press **Install**. A
 <img src="../.github/images/quick-start-auto-refresh-off.png" width="560" alt="The install page with the Auto Refresh switch off">
 </div>
 
-It works with an Apple ID only, so it isn't offered when you install with [your own certificate](own-certificate.md).
+It works with an Apple ID only, so it isn't offered when you install with your own certificate. Want to know more? [Click here](own-certificate.md).
 
 ### What to leave running
 
-- **Sidelight.** You can close its window: it keeps going in the menu bar on a Mac, or the system tray on Windows and Linux. Once your first app is on Auto Refresh, Sidelight also starts with your computer.
+- **Sidelight.** You can close its window: it keeps going in the menu bar on a Mac, or the system tray on Windows and Linux. On GNOME without a tray icon (Fedora, for example), Sidelight still runs after you close the window. Open it again from your apps. Once your first app is on Auto Refresh, Sidelight also starts with your computer.
 - **Your computer,** switched on and awake.
-- **Your phone,** plugged in, or unlocked on the same Wi-Fi as your computer, now and then. Sidelight renews each app when it has about 3 days left. Away from home, [Refresh from anywhere](refresh-from-anywhere.md) does it over the internet.
+- **Your phone,** plugged in, or unlocked on the same Wi-Fi as your computer, now and then. Sidelight renews each app when it has about 3 days left. Away from home, Refresh from anywhere does it over the internet. Want to know more? [Click here](refresh-from-anywhere.md).
 
 ### Check it's working
 
@@ -143,7 +151,7 @@ Seeing "runs out in 2 days" or less means Sidelight hasn't been able to reach yo
 
 Install the app again with Auto Refresh on. Use the same Apple ID and the app's data stays.
 
-More about how it works: [Auto Refresh](auto-refresh.md).
+Want the full details? [Click here](auto-refresh.md).
 
 ## Questions
 
@@ -177,8 +185,8 @@ More: [Sign-in](sign-in.md) and [Troubleshooting](troubleshooting.md#signing-in-
 
 ### The app won't open
 
-- **"Untrusted Developer".** Follow [step 7](#7-trust-the-app-and-open-it).
-- **"Developer Mode Required".** Follow [step 6](#6-turn-on-developer-mode).
+- **"Untrusted Developer".** That's step 7 above. [Click here](#7-trust-the-app-and-open-it) to jump to it.
+- **"Developer Mode Required".** That's step 6 above. [Click here](#6-turn-on-developer-mode) to jump to it.
 - **It opened before and now closes straight away.** Its 7 days ran out. Install it again with the same Apple ID, and switch Auto Refresh on so it doesn't happen again. Your app's data stays.
 
 ### The install failed
@@ -198,7 +206,7 @@ More: [Troubleshooting](troubleshooting.md#installing).
 
 Sidelight doesn't come with apps. An app file ends in `.ipa` or `.tipa`. Developers usually share theirs on the app's GitHub page, under Releases, or on their own website. Download it to your computer and drop it on Sidelight, as in step 3.
 
-If the app is on GitHub, there's an easier way. Press **Paste a link** under the drop area and paste the app's GitHub page. Sidelight installs the newest version and keeps it up to date for you. [More on App Updates](app-updates.md).
+If the app is on GitHub, there's an easier way. Press **Paste a link** under the drop area and paste the app's GitHub page. Sidelight installs the newest version and keeps it up to date for you. Want to know more? [Click here](app-updates.md).
 
 Only install apps from people you trust.
 
@@ -206,6 +214,7 @@ Only install apps from people you trust.
 
 - **Windows says "Windows protected your PC".** The Windows downloads aren't code-signed yet. Click **More info**, then **Run anyway**. [Code signing policy](code-signing.md).
 - **Linux: nothing happens, or it closes straight away.** Make the file runnable with `chmod +x Sidelight-linux-*.appimage`, then open it. Install `usbmuxd` from your distribution too, or Sidelight can't see any phone. If it closes at once on an X11 desktop, download the newest AppImage or install `libxkbcommon-x11` (`libxkbcommon-x11-0` on Ubuntu and Debian).
+- **Linux: it says it can't mount the AppImage.** Install `fuse3` from your distribution (it's called the same on Ubuntu, Debian, Fedora and Arch), or start it with `--appimage-extract-and-run`. You don't need `libfuse2`.
 
 More: [Troubleshooting](troubleshooting.md).
 
