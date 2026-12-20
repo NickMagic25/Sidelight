@@ -34,6 +34,7 @@ Big updates in seconds, no certificate to buy, and no iTunes on Windows.
 | **[App Updates](#app-updates)** | Paste an app's GitHub page, or an AltStore, SideStore or Feather source, once. Sidelight installs the app, then keeps it up to date by itself, and your app data stays as it was. |
 | **[Install SideStore](#install-sidestore)** | One button gets the newest SideStore, installs it on your phone and gives it its pairing file. Then it shows what's left to do on the phone. |
 | **[Updates in seconds](#updates-in-seconds)** | Only what changed gets sent. A 7.1 GB game update went across and installed in 2 seconds. |
+| **[Choose an app's add-ons](#choose-an-apps-add-ons)** | Leave out the widgets, share buttons and keyboards you don't need, so a free Apple ID's 10 App IDs a week go further. |
 | **[Sign-in that works](#sign-in-that-works)** | Verification codes actually turn up, even on accounts that only get them by text. If sign-in breaks, it fixes itself. |
 | **[Plug in and go](#plug-in-and-go)** | Asks your phone to trust your computer for you, then sets it up so you can ditch the cable. |
 | **[Windows without iTunes](#windows-without-itunes)** | One Set up button grabs Apple's device service straight from Apple. That's it. |
@@ -63,7 +64,7 @@ phone through the Reminders app. It'll never put an older version back over one 
 
 ### Apps and Profiles
 
-See what's on your iPhone, iPad or Apple TV: every app you've sideloaded, with its icon and the days it has left, and
+See what's on your iPhone, iPad or Apple TV: every app you've sideloaded, with its icon and the days it has left and
 the profiles that keep those apps opening. Apps on Auto Refresh come first, each with a menu to renew it now or stop
 refreshing it. Profiles that have run out or been replaced can be cleared in one go, and the ones your apps still need
 are never touched. It's in Settings, under This device.
@@ -124,6 +125,21 @@ the copy on your phone doesn't match (say you installed it another way, or from 
 and sends the whole thing instead.
 
 <a href="../docs/fast-update.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
+
+### Choose an app's add-ons
+
+Lots of apps carry little extras inside them, like widgets, share buttons and keyboards. On a free Apple ID every one
+of them takes one of your 10 App IDs a week, so an app with five add-ons uses six. Under **More options**, Sidelight
+lists an app's add-ons with a tick box for each. Untick the ones you don't want and they're left out completely: no App
+ID used, and nothing put on your device. **Remove All** unticks the lot. Sidelight remembers your choice for each app, so
+Auto Refresh and updates keep leaving them out. If the app comes with an Apple Watch version, it's in the list too, so
+you can leave out the Watch app and its widgets.
+
+<a href="../docs/add-ons.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
+
+<div align="center">
+<img src="images/addons-dark.png" width="628" alt="More options with the Add-ons list: a tick box for each widget, share button and keyboard, and the Remove All button">
+</div>
 
 ### Sign-in that works
 
@@ -402,7 +418,7 @@ New to sideloading? The [Quick start](../docs/quick-start.md) walks you through 
 
 <a href="#getting-started"><img src="images/step-1.svg" width="24" align="absmiddle" alt="1"></a> Download Sidelight
 and open it. On Windows without iTunes, hit **Set up** on the main page first. On Linux, make the AppImage runnable
-first (`chmod +x Sidelight-linux-*.appimage`), and check `usbmuxd` is installed.
+first (`chmod +x Sidelight-linux-x86_64.appimage`, or `Sidelight-linux-aarch64.appimage` on an Arm computer), and check `usbmuxd` is installed.
 
 <a href="#getting-started"><img src="images/step-2.svg" width="24" align="absmiddle" alt="2"></a> Plug in your phone and
 tap **Trust** on it.

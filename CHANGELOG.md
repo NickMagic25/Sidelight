@@ -4,6 +4,8 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-21
+
 ### Added
 - **Apps and Profiles.** Settings' This device opens a page showing a device's details, every app sideloaded on it
   with its icon and the days it has left, and its provisioning profiles. Auto Refresh apps come first, each with a
@@ -32,6 +34,11 @@ Newest first. Most entries link to the document that explains how the change wor
   most every 10 minutes), and a notice says what it found, or when GitHub can be asked again.
 
 ### Fixed
+- **When Apple ends an Apple ID's saved sign-in, Sidelight now says so and offers Sign in again.** Apple ends saved
+  sign-ins now and then (on 19 December it ended everyone's), and refreshes failed with "Your session has expired". Sidelight
+  now marks that Apple ID, stops retrying it, and shows a box with Sign in again and the email filled in. Settings, the menu bar
+  or tray, installs, App Updates, installs from your phone and the command line all follow the same rule.
+  ([troubleshooting.md](docs/troubleshooting.md))
 - **Installing over an app already on the device could put a second copy beside it, with empty saves.** A copy of
   an app copied back off a device already ends in the team's ID, and installing it again added the ID a second time,
   which made it a separate app. It's now added once. An app the same team put on the device under its own ID, as

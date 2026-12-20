@@ -32,7 +32,7 @@ Grab the download for your computer from the [latest release](https://github.com
 
 - **Mac:** open the `.dmg` and drag Sidelight into Applications.
 - **Windows:** run the installer. If Windows says it "protected your PC", click **More info**, then **Run anyway**. The Windows downloads aren't code-signed yet, so it does this. If the main page asks for Apple's device service, press **Set up** once. That's how Windows works without iTunes.
-- **Linux:** make the AppImage runnable, make sure `usbmuxd` is installed, then open it. If you have trouble, [click&nbsp;here](#windows-and-linux-help).
+- **Linux:** take `Sidelight-linux-x86_64.appimage` for most computers, or `Sidelight-linux-aarch64.appimage` for Arm ones (a 64-bit Raspberry Pi, for example). Make it runnable (`chmod +x` followed by the file's name, or Properties in your file manager), make sure `usbmuxd` is installed, then open it. If you have trouble, [click&nbsp;here](#windows-and-linux-help).
 
 ### 2. Plug in your phone and tap Trust
 
@@ -233,7 +233,7 @@ Only install apps from people you trust.
 ### Windows and Linux help
 
 - **Windows says "Windows protected your PC".** The Windows downloads aren't code-signed yet. Click **More info**, then **Run anyway**. [Code signing policy](code-signing.md).
-- **Linux: nothing happens, or it closes straight away.** Make the file runnable with `chmod +x Sidelight-linux-*.appimage`, then open it. Install `usbmuxd` from your distribution too, or Sidelight can't see any phone. If it closes at once on an X11 desktop, download the newest AppImage or install `libxkbcommon-x11` (`libxkbcommon-x11-0` on Ubuntu and Debian).
+- **Linux: nothing happens, or it closes straight away.** Make the file runnable with `chmod +x` followed by its name (`Sidelight-linux-x86_64.appimage` or `Sidelight-linux-aarch64.appimage`), then open it. Install `usbmuxd` from your distribution too, or Sidelight can't see any phone. If it closes at once on an X11 desktop, download the newest AppImage or install `libxkbcommon-x11` (`libxkbcommon-x11-0` on Ubuntu and Debian).
 - **Linux: it says it can't mount the AppImage.** Install `fuse3` from your distribution (it's called the same on Ubuntu, Debian, Fedora and Arch), or start it with `--appimage-extract-and-run`. You don't need `libfuse2`.
 
 <div align="center">
