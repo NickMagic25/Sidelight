@@ -150,6 +150,7 @@ fn main() -> iced::Result {
     .title(APP_NAME)
     .theme(|app: &screen::Sidelight, _| app.look().theme())
     .settings(defaults::app_settings())
+    .scale_factor(screen::Sidelight::zoom)
     .run()
 }
 

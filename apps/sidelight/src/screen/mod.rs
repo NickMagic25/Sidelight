@@ -315,6 +315,11 @@ pub enum Message {
     /// Linux: a moment after the main window moved or resized, to save its place if it stayed put.
     #[cfg(target_os = "linux")]
     PlaceSettled,
+    /// A window's size, in its own points.
+    /// The main window opened or changed size: measure it.
+    Measure(window::Id),
+    /// Its screen's size and its own, in the screen's points.
+    Measured(window::Id, Option<iced::Size>, iced::Size),
     Quit,
     SignIn(window::Id, login_window::Message),
     /// A question from the work going on (certificate_reset.rs), and the answer to the first waiting.
@@ -513,6 +518,16 @@ impl Sidelight {
         opened
             .then(window::scale_factor)
             .map(move |scale| Message::Scaled(id, scale))
+            .chain(Task::done(Message::Measure(id)))
+    }
+
+    fn measure(id: window::Id) -> Task<Message> {
+        window::monitor_size(id).then(move |monitor| {
+            window::size(id).map(move |size| {
+                let zoom = appearance::drawn();
+                Message::Measured(id, monitor.map(|monitor| monitor * zoom), size * zoom)
+            })
+        })
     }
 
     /// Changes the settings file as it is on disk (a refresh pass may have written it since this
@@ -644,6 +659,26 @@ impl Sidelight {
                 crate::window_place::settled();
                 Task::none()
             }
+            Message::Measure(id) if self.main_window == Some(id) => Self::measure(id),
+            Message::Measure(_) => Task::none(),
+            Message::Measured(id, monitor, size) if self.main_window == Some(id) => {
+                if let Some(monitor) = monitor {
+                    appearance::set_screen(monitor);
+                }
+                let fit = appearance::screen_fit();
+                appearance::set_zoom(appearance::zoom_for(size, fit));
+                if fit == 1.0 {
+                    return Task::none();
+                }
+                // A small screen: the window may be, and if too big is made, smaller.
+                let least = appearance::LEAST * (fit / appearance::drawn());
+                let small = window::set_min_size(id, Some(least));
+                match monitor.is_some_and(|monitor| size.height > monitor.height) {
+                    true => small.chain(window::resize(id, least)),
+                    false => small,
+                }
+            }
+            Message::Measured(..) => Task::none(),
             Message::Scaled(id, scale) => {
                 if self.main_window == Some(id) {
                     self.scale = scale;
@@ -1454,7 +1489,18 @@ impl Sidelight {
         window::close(id)
     }
 
+    /// How big a window draws: the main one grows with its size, the sign-in windows don't.
+    pub(crate) fn zoom(&self, id: window::Id) -> f32 {
+        if self.login_windows.contains_key(&id) {
+            return appearance::SCALE;
+        }
+        // Asked by iced as it opens the window or draws its next frame at it.
+        appearance::set_drawn(appearance::zoom());
+        appearance::zoom()
+    }
+
     pub fn subscription(&self) -> Subscription<Message> {
+        let resized = window::resize_events().map(|(id, _)| Message::Measure(id));
         // A preview shows only its fake devices.
         let devices = match preview::board() {
             Some(_) => Subscription::none(),
@@ -1554,6 +1600,7 @@ impl Sidelight {
             subscriptions::phone_installs(),
             subscriptions::later_starts(),
             windows,
+            resized,
             tab,
             remote,
             motion,
@@ -1657,7 +1704,7 @@ impl Sidelight {
             Screen::Main(page) => {
                 let free = self.github_link.is_none() && self.sidestore.is_none();
                 let sidestore = self.selected_device.as_ref().is_some_and(phone_or_ipad);
-                page.view(look, self.scale, free, sidestore)
+                page.view(look, self.scale * appearance::zoom(), free, sidestore)
                     .map(Message::Main)
             }
             Screen::Settings(page) => {

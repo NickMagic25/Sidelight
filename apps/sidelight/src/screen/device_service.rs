@@ -213,12 +213,15 @@ pub fn view(look: Look, setup: &Setup) -> Element<'_, Message> {
             Some(t!("devsvc_try_again")),
         ),
     };
+    let bar = matches!(*setup, Setup::Downloading { total, .. } if total > 0);
+    // Words take the room left, so a long line wraps and never squeezes the button; with a bar they keep their own width.
+    let wide = if bar { iced::Length::Shrink } else { Fill };
     let mut line = row![status(
         look,
         tone,
         words.into(),
         vec![(help.into(), false)],
-        iced::Length::Shrink
+        wide
     )]
     .spacing(GAP)
     .align_y(Alignment::Center);
@@ -228,7 +231,9 @@ pub fn view(look: Look, setup: &Setup) -> Element<'_, Message> {
         let bar = parts::progress(look, done as f32 / total as f32, BAR_W, BAR_H);
         line = line.push(bar);
     }
-    line = line.push(Space::new().width(Fill));
+    if bar {
+        line = line.push(Space::new().width(Fill));
+    }
     if let Some(button) = button {
         line = line.push(parts::small(
             look,

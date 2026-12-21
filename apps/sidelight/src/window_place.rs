@@ -7,6 +7,8 @@ use iced::{Task, window};
 
 /// Opens the main window where it was left.
 pub(crate) fn open() -> (window::Id, Task<window::Id>) {
+    // A new window starts at the smallest zoom; its size then sets it.
+    crate::appearance::set_zoom(crate::appearance::SCALE);
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut settings = crate::defaults::main_window();
     #[cfg(target_os = "linux")]
@@ -122,10 +124,12 @@ mod linux_place {
             return;
         };
         let least = settings.min_size.unwrap_or(settings.size);
-        settings.size = Size::new(
-            ((place.right - place.left) as f32).max(least.width),
-            ((place.bottom - place.top) as f32).max(least.height),
-        );
+        // The place is kept in the screen's points; a window's size is asked in the page's.
+        let size = Size::new(
+            (place.right - place.left) as f32,
+            (place.bottom - place.top) as f32,
+        ) * (1.0 / crate::appearance::drawn());
+        settings.size = Size::new(size.width.max(least.width), size.height.max(least.height));
         settings.maximized = place.maximised;
     }
 
@@ -142,7 +146,8 @@ mod linux_place {
                 // In points, which the window library turns back into the same pixels. Moved first, so the place
                 // read as the new size arrives is already the new one.
                 let inside = inside * (1.0 / scale);
-                window::move_to(id, inside.position()).chain(window::resize(id, inside.size()))
+                let size = inside.size() * (1.0 / crate::appearance::drawn());
+                window::move_to(id, inside.position()).chain(window::resize(id, size))
             })
         })
     }
@@ -330,8 +335,8 @@ mod linux_place {
             WindowPlace {
                 left,
                 top,
-                right: left + size.width.round() as i32,
-                bottom: top + size.height.round() as i32,
+                right: left + (size.width * crate::appearance::drawn()).round() as i32,
+                bottom: top + (size.height * crate::appearance::drawn()).round() as i32,
                 maximised: false,
                 pixels: before.and_then(|before| before.pixels),
             }
