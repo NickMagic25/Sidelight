@@ -10,6 +10,8 @@ Newest first. Most entries link to the document that explains how the change wor
   The pairing you made with the TV's code is all it needs. ([apple-tv.md](docs/apple-tv.md#away-from-the-tv))
 
 ### Changed
+- **A touch of the icon's gold.** Switches, tick boxes and round selectors are gold when on or chosen, in the app and on
+  the Install from your phone page. Buttons stay blue.
 - **The Settings button is bigger**, filling the main page's top right corner.
 - **Everything is bigger, and grows with the window.** The window opens bigger, with text, buttons and rows 15% larger,
   and they keep growing as you make it larger or full screen. On a small screen it shrinks to fit.

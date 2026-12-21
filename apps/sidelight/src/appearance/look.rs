@@ -32,6 +32,10 @@ pub(crate) struct Look {
     pub knob_off: Color,
     pub knob_on: Color,
     pub menu_shadow: Color,
+    /// The icon's gold, for what's switched on or chosen: flat for edges, top to bottom for fills.
+    pub gold: Color,
+    pub gold_top: Color,
+    pub gold_bottom: Color,
 }
 
 impl Look {
@@ -61,6 +65,9 @@ impl Look {
         knob_off: color!(0xb9c4d6),
         knob_on: color!(0x0b1527),
         menu_shadow: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
+        gold: color!(0xf5c17a),
+        gold_top: color!(0xf8d596),
+        gold_bottom: color!(0xf3ae67),
     };
 
     pub const LIGHT: Look = Look {
@@ -89,6 +96,9 @@ impl Look {
         knob_off: color!(0xffffff),
         knob_on: color!(0xffffff),
         menu_shadow: Color::from_rgba8(0x1e, 0x32, 0x5a, 0.18),
+        gold: color!(0xd18b2c),
+        gold_top: color!(0xe2a645),
+        gold_bottom: color!(0xc47822),
     };
 
     /// The computer's mode; with none, light on Linux (as GNOME's apps), else Night Window.
@@ -129,7 +139,16 @@ impl Look {
             knob_off: f(self.knob_off),
             knob_on: f(self.knob_on),
             menu_shadow: f(self.menu_shadow),
+            gold: f(self.gold),
+            gold_top: f(self.gold_top),
+            gold_bottom: f(self.gold_bottom),
         }
+    }
+
+    pub fn gold_fill(self) -> iced::Background {
+        let down = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI));
+        let both = down.add_stop(0.0, self.gold_top);
+        iced::Gradient::Linear(both.add_stop(1.0, self.gold_bottom)).into()
     }
 
     /// A control under the pointer: 6% toward white in dark, toward black in light.

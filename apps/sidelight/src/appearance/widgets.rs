@@ -13,7 +13,7 @@ use iced::{
 
 use super::{Look, Symbol, symbol_stroke};
 
-/// On or off settings: 30 x 18, the accent when on.
+/// On or off settings: 30 x 18, gold when on.
 pub(crate) fn switch<'a, M: Clone + 'a>(
     look: Look,
     on: bool,
@@ -53,13 +53,17 @@ fn track<'a, M: 'a>(look: Look, on: bool) -> container::Container<'a, M> {
         .height(18)
         .padding(iced::padding::top(2).left(if on { 14.0 } else { 2.0 }))
         .style(move |_| container::Style {
-            background: Some(if on { look.accent } else { look.line }.into()),
+            background: Some(if on {
+                look.gold_fill()
+            } else {
+                look.line.into()
+            }),
             border: iced::border::rounded(9.0),
             ..container::Style::default()
         })
 }
 
-/// The install options' tick box: 16 x 16, corners 4, the accent with its tick when on.
+/// The install options' tick box: 16 x 16, corners 4, gold with its tick when on.
 pub(crate) fn tick<'a, M: 'a>(look: Look, on: bool) -> Element<'a, M> {
     let inside: Element<'a, M> = if on {
         symbol_stroke(Symbol::Check, 12.0, 2.4, look.on_accent).into()
@@ -71,9 +75,13 @@ pub(crate) fn tick<'a, M: 'a>(look: Look, on: bool) -> Element<'a, M> {
         .height(16)
         .center(16)
         .style(move |_| container::Style {
-            background: Some(if on { look.accent } else { look.fill }.into()),
+            background: Some(if on {
+                look.gold_fill()
+            } else {
+                look.fill.into()
+            }),
             border: Border {
-                color: if on { look.accent } else { look.dash },
+                color: if on { look.gold } else { look.dash },
                 width: 1.25,
                 radius: 4.0.into(),
             },
@@ -82,7 +90,7 @@ pub(crate) fn tick<'a, M: 'a>(look: Look, on: bool) -> Element<'a, M> {
         .into()
 }
 
-/// The chosen Apple ID: a 16 px ring, filled to a thick accent ring when chosen.
+/// The chosen Apple ID: a 16 px ring, filled to a thick gold ring when chosen.
 pub(crate) fn radio<'a, M: 'a>(look: Look, on: bool) -> Element<'a, M> {
     container(Space::new())
         .width(16)
@@ -90,7 +98,7 @@ pub(crate) fn radio<'a, M: 'a>(look: Look, on: bool) -> Element<'a, M> {
         .style(move |_| container::Style {
             background: Some(look.fill.into()),
             border: Border {
-                color: if on { look.accent } else { look.dash },
+                color: if on { look.gold } else { look.dash },
                 width: if on { 5.0 } else { 1.25 },
                 radius: 8.0.into(),
             },

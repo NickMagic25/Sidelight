@@ -16,9 +16,10 @@
 /* Look B (the notes' design/phone-page): an iPhone look in Sidelight's colours (appearance/look.rs). One column on a
    phone; on a wider screen the app in a big card above its settings (sideways, the settings beside the button). */
 :root { color-scheme: light dark; --bg: #eef2f8; --sf: #ffffff; --rs2: #eaeff7; --ln: #d5deeb; --tx: #17223a;
-  --dim: #5b6a84; --acc: #2c60d6; --acctx: #ffffff; --well: rgba(44,96,214,.10); --amber: #9a5408; --good: #1a7a4b; }
+  --dim: #5b6a84; --acc: #2c60d6; --acctx: #ffffff; --well: rgba(44,96,214,.10); --amber: #9a5408; --good: #1a7a4b;
+  --on: linear-gradient(#e2a645, #c47822); }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #0f1726; --sf: #162135; --rs2: #22324e; --ln: #25344f; --tx: #dce6f5; --dim: #8a9ab5; --acc: #86adff;
+  :root { --on: linear-gradient(#f8d596, #f3ae67); --bg: #0f1726; --sf: #162135; --rs2: #22324e; --ln: #25344f; --tx: #dce6f5; --dim: #8a9ab5; --acc: #86adff;
     --acctx: #0b1527; --well: rgba(134,173,255,.12); --amber: #ffc46b; --good: #6fd3a0; }
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -55,7 +56,7 @@ header p { font-size: 15px; color: var(--dim); padding: 8px 4px 0; }
   transition: background .2s; }
 .sw i { position: absolute; top: 2px; inset-inline-start: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff;
   box-shadow: 0 2px 5px rgba(0,0,0,.2); transition: transform .2s; }
-input:checked + .sw { background: var(--acc); }
+input:checked + .sw { background: var(--on); }
 input:checked + .sw i { transform: translateX(20px); }
 [dir=rtl] input:checked + .sw i { transform: translateX(-20px); }
 input:focus-visible + .sw, .cap:focus-visible, .lnk:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }

@@ -1773,9 +1773,9 @@ impl Sidelight {
                 }))
                 .center(18)
                 .style(move |_| container::Style {
-                    background: picked.then(|| look.accent.into()),
+                    background: picked.then(|| look.gold_fill()),
                     border: iced::Border {
-                        color: if picked { look.accent } else { look.dash },
+                        color: if picked { look.gold } else { look.dash },
                         width: 1.5,
                         radius: 9.0.into(),
                     },
