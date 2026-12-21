@@ -17,6 +17,10 @@ Newest first. Most entries link to the document that explains how the change wor
   and they keep growing as you make it larger or full screen. On a small screen it shrinks to fit.
 - **The main page is easier to see**: a bigger circle, words and buttons in the drop area, sitting a little lower.
 
+### Fixed
+- **Titles, headings and buttons on Windows use Sidelight's own font.** They were drawn in one of Windows' fonts, so
+  they didn't match the rest of the window, the Mac or Linux.
+
 ## [1.3.0] - 2026-12-20
 
 ### Added

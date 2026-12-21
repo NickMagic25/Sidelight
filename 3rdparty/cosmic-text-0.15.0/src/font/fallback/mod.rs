@@ -280,9 +280,9 @@ impl<'a> FontFallbackIter<'a> {
         let default_family = self.default_families[self.default_i - 1];
         let default_family_name = self.font_system.db().family_name(default_family);
 
+        // The nearest weight comes first (`get_font_matches`); a variable font draws the exact one.
         self.font_match_keys
             .iter()
-            .filter(|m_key| m_key.font_weight_diff == 0)
             .find(|m_key| self.face_contains_family(m_key.id, default_family_name))
     }
 

@@ -255,6 +255,40 @@ mod tests {
         assert_eq!(fit("", 10.0, size, font), "");
     }
 
+    /// Every weight of Inter is drawn from its one file, even where the system has a font at exactly that weight
+    /// (3rdparty cosmic-text's `default_font_match_key`: Windows drew semi-bold words in its Segoe UI Semibold).
+    #[test]
+    fn every_weight_is_drawn_in_inter() {
+        use ct::Fallback as _;
+        use iced::advanced::graphics::text::{cosmic_text as ct, to_attributes};
+        let mut db = ct::fontdb::Database::new();
+        db.load_font_data(include_bytes!("./InterVariable.ttf").to_vec());
+        let inter = db.faces().next().unwrap().clone();
+        // Stand-ins for the system's own font at the weights Inter's file isn't listed at.
+        let system_font = ct::PlatformFallback.common_fallback()[0];
+        for weight in [500, 600] {
+            let mut face = inter.clone();
+            face.families = vec![(system_font.into(), inter.families[0].1)];
+            face.weight = ct::Weight(weight);
+            db.push_face_info(face);
+        }
+        let mut system = ct::FontSystem::new_with_locale_and_db("en-US".into(), db);
+        for font in [INTER, INTER_MEDIUM, INTER_SEMIBOLD] {
+            let mut buffer = ct::Buffer::new(&mut system, ct::Metrics::new(13.0, 17.0));
+            let attributes = to_attributes(font);
+            buffer.set_text(
+                &mut system,
+                "Settings",
+                &attributes,
+                ct::Shaping::Basic,
+                None,
+            );
+            let glyphs: Vec<_> = buffer.layout_runs().flat_map(|run| run.glyphs).collect();
+            assert_eq!(glyphs.len(), 8);
+            assert!(glyphs.iter().all(|g| g.font_id == inter.id), "{font:?}");
+        }
+    }
+
     /// A no-break space holds its words on one line wherever the lines break.
     #[test]
     fn a_no_break_space_is_never_a_line_break() {

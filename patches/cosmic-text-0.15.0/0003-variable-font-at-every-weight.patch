@@ -1,0 +1,36 @@
+Subject: [PATCH] Draw every weight of a variable font from that font
+
+InterVariable.ttf is one file listed at one weight (400) that draws every
+weight. The family asked for was only accepted at exactly the weight asked
+for, so Inter at 500 or 600 was passed over, and the search went on through
+the platform's fallback fonts at that exact weight, reaching Inter only if
+none had it. Windows has Segoe UI at 600, so semi-bold words were drawn in
+it; medium was right only because Segoe UI has no 500, and the Mac and most
+Linux systems because their fallback fonts have neither.
+
+The family asked for now comes first at its nearest weight (get_font_matches
+puts it in front), and a variable font draws the exact one. The fallback
+fonts and their order are unchanged. Upstream (0.19, commit 5b9e2f258)
+checks the font's wght axis instead, for the fallback fonts too, which would
+change how letters Inter doesn't have are drawn. Drop this copy once iced
+uses 0.19 or later.
+
+---
+  src/font/fallback/mod.rs | 2 +-
+  1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/font/fallback/mod.rs b/src/font/fallback/mod.rs
+index 00b7218..dc8e41f 100644
+--- a/src/font/fallback/mod.rs
++++ b/src/font/fallback/mod.rs
+@@ -280,9 +280,9 @@ impl<'a> FontFallbackIter<'a> {
+         let default_family = self.default_families[self.default_i - 1];
+         let default_family_name = self.font_system.db().family_name(default_family);
+ 
++        // The nearest weight comes first (`get_font_matches`); a variable font draws the exact one.
+         self.font_match_keys
+             .iter()
+-            .filter(|m_key| m_key.font_weight_diff == 0)
+             .find(|m_key| self.face_contains_family(m_key.id, default_family_name))
+     }
+ 
