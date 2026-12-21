@@ -2,6 +2,7 @@
 //! the back arrow and the page's name first, the device menu on the right.
 use iced::Alignment::Center;
 use iced::Length::Fill;
+use iced::alignment::Vertical;
 use iced::widget::{Row, Space, button, container, row, text};
 use iced::{Element, padding};
 use idevice::usbmuxd::Connection;
@@ -94,9 +95,19 @@ fn menu_width(devices: &[Device]) -> f32 {
 }
 
 fn square<'a>(look: Look, s: Symbol, message: Message) -> Element<'a, Message> {
-    button(container(symbol(s, 16.0, look.text)).center(Fill))
-        .width(appearance::SQUARE)
-        .height(appearance::SQUARE)
+    sized(look, s, appearance::SQUARE, 16.0, message)
+}
+
+fn sized<'a>(
+    look: Look,
+    s: Symbol,
+    side: f32,
+    drawn: f32,
+    message: Message,
+) -> Element<'a, Message> {
+    button(container(symbol(s, drawn, look.text)).center(Fill))
+        .width(side)
+        .height(side)
         .padding(0)
         .style(move |_, status| style::square(look, status))
         .on_press(message)
@@ -117,6 +128,11 @@ impl Sidelight {
             Align::Left
         };
         let devices = self.device_menu_button(look, align);
+        let (tall, beside) = match title {
+            Some(_) => (appearance::SQUARE, Vertical::Center),
+            // The device's chip keeps its place under a taller Settings button.
+            None => (appearance::GEAR, Vertical::Bottom),
+        };
         let top = match title {
             Some(title) => row![
                 square(look, Symbol::Back, Message::Back),
@@ -129,13 +145,16 @@ impl Sidelight {
             None => row![
                 devices,
                 Space::new().width(Fill),
-                square(look, Symbol::Cog, Message::OpenSettings),
+                sized(
+                    look,
+                    Symbol::Cog,
+                    appearance::GEAR,
+                    23.0,
+                    Message::OpenSettings
+                ),
             ],
         };
-        top.spacing(10)
-            .height(appearance::SQUARE)
-            .align_y(Center)
-            .into()
+        top.spacing(10).height(tall).align_y(beside).into()
     }
 
     fn device_menu_button(&self, look: Look, align: Align) -> Element<'_, Message> {

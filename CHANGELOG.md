@@ -4,6 +4,9 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ## [Unreleased]
 
+### Changed
+- **The Settings button is bigger**, filling the main page's top right corner.
+
 ## [1.3.0] - 2026-12-20
 
 ### Added

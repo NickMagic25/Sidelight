@@ -1589,7 +1589,11 @@ impl Sidelight {
         }
         page.push(self.view_page());
         let margins = iced::Padding::new(appearance::MARGIN)
-            .top(appearance::PAGE_TOP)
+            .top(match self.screen {
+                // Their top rows have a title and no Settings button.
+                Screen::Settings(_) | Screen::Device(_) => appearance::PAGE_TOP,
+                _ => appearance::PAGE_TOP_GEAR,
+            })
             .right(appearance::MARGIN - appearance::GUTTER);
         let base: Element<'_, Message> = container(column(page).spacing(appearance::GAP))
             .padding(margins)

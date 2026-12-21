@@ -39,6 +39,13 @@ pub(crate) const RADIUS_SMALL: f32 = 8.0;
 pub(crate) const MAIN_H: f32 = 38.0;
 pub(crate) const SMALL_H: f32 = 28.0;
 pub(crate) const SQUARE: f32 = 34.0;
+pub(crate) const GEAR: f32 = 48.0; // the Settings button
+/// On the Mac its taller row grows upwards, so nothing under it moves.
+pub(crate) const PAGE_TOP_GEAR: f32 = if cfg!(target_os = "macos") {
+    PAGE_TOP - (GEAR - SQUARE)
+} else {
+    PAGE_TOP
+};
 pub(crate) const FIELD_H: f32 = 32.0;
 pub(crate) const TEXT_HELP: f32 = 12.0;
 pub(crate) const TEXT: f32 = 13.0;
