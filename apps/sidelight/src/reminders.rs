@@ -192,6 +192,7 @@ fn usable() -> bool {
 pub async fn set_reminder(
     app: &RefreshApp,
     phone: &str,
+    tv: bool,
     create: bool,
     ask: bool,
 ) -> Result<(), String> {
@@ -224,7 +225,11 @@ pub async fn set_reminder(
     let runs_out: DateTime<Local> = crate::refresh::runs_out(app).with_timezone(&Local);
     let alert = alert_time(runs_out);
     let title = title(&name, phone);
-    let notes = rust_i18n::t!("reminder_notes").to_string();
+    let notes = match (tv, create) {
+        (true, true) => rust_i18n::t!("notice_reach_apple_tv_tailscale", phone = phone),
+        (true, false) => rust_i18n::t!("notice_reach_apple_tv", phone = phone),
+        (false, _) => rust_i18n::t!("reminder_notes"),
+    };
     save(&store, &list, existing, &title, &notes, alert)?;
     log::info!("Reminder for {name} on {phone} set for {alert}");
     Ok(())

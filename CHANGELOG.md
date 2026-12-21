@@ -4,6 +4,11 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ## [Unreleased]
 
+### Added
+- **Refresh from anywhere reaches Apple TVs.** With the free Tailscale app on the TV, signed in to the same account,
+  Auto Refresh and App Updates carry on when the computer and the TV aren't on the same Wi-Fi, the TV asleep or not.
+  The pairing you made with the TV's code is all it needs. ([apple-tv.md](docs/apple-tv.md#away-from-the-tv))
+
 ### Changed
 - **The Settings button is bigger**, filling the main page's top right corner.
 - **The main page is easier to see**: a bigger circle, words and buttons in the drop area, sitting a little lower.

@@ -145,10 +145,10 @@ pub(crate) async fn install_waiting_with<R: Reach>(
         Found::Far(device, direct, hold) => (device, Some(direct), Some(hold)),
         Found::TooBig => {
             if reach.once(format!("{}:too-big:{version}", app.id)) {
-                reach.notice(&t!(
-                    "remote_needs_full_install",
-                    app = app.name,
-                    phone = app.device_name
+                reach.notice(&crate::remote::reach::full_install_notice(
+                    &app.name,
+                    &app.device_name,
+                    app.apple_tv,
                 ));
             }
             return Ok(Done::NotYet(Why::Reach));
@@ -380,7 +380,7 @@ impl Reach for Devices {
             return Found::Near(device);
         }
         let store = saved_store();
-        let Some(phone) = crate::phone_install::phones::set_up(&store)
+        let Some(phone) = crate::phone_install::phones::away(&store)
             .into_iter()
             .find(|p| p.udid == app.udid)
         else {

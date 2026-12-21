@@ -9,13 +9,19 @@ use sidelight_store::{AccountStore, RefreshDevice, RemoteLink};
 
 use crate::remote::setup;
 
-/// The phones an app can be sent to: an iPhone or iPad set up for refresh from anywhere (an app on Auto Refresh and
-/// a pairing file), by name.
+/// The phones the page can send an app to: those `away` gives, less any Apple TV, which can't open the page.
 pub fn set_up(store: &AccountStore) -> Vec<RefreshDevice> {
+    let mut phones = away(store);
+    phones.retain(|d| !d.apple_tv);
+    phones
+}
+
+/// The devices set up for refresh from anywhere (an app on Auto Refresh and a pairing file), by name.
+pub fn away(store: &AccountStore) -> Vec<RefreshDevice> {
     let mut phones: Vec<RefreshDevice> = store
         .refreshes()
         .values()
-        .filter(|d| d.through_tailscale() && setup::pairing_path(&d.udid).exists())
+        .filter(|d| d.through_tailscale() && setup::paired(&d.udid))
         .cloned()
         .collect();
     phones.sort_by(|a, b| a.name.cmp(&b.name).then(a.udid.cmp(&b.udid)));

@@ -189,9 +189,7 @@ impl Refresher {
                     .ok()
                     .and_then(|devices| devices.get(udid).cloned());
                 // A phone that can't be reached counts as not connected.
-                // An Apple TV's pairing is for this network only, not for Tailscale.
-                let paired =
-                    phone.through_tailscale() && crate::remote::setup::pairing_path(udid).exists();
+                let paired = crate::remote::setup::paired(udid);
                 let waits = self.local_only.lock().unwrap().contains(&app.path);
                 let way = route(connected.is_some(), remote_on, phone.is_mac, paired, waits);
                 let found = match (way, connected) {
@@ -253,10 +251,10 @@ impl Refresher {
                     }
                     Err(e) if e == FULL_INSTALL => {
                         self.local_only.lock().unwrap().insert(app.path.clone());
-                        let text = t!(
-                            "remote_needs_full_install",
-                            app = app_name(app),
-                            phone = phone.name
+                        let text = crate::remote::reach::full_install_notice(
+                            &app_name(app),
+                            &phone.name,
+                            phone.apple_tv,
                         );
                         self.notice(&app.path, &text);
                     }
@@ -317,8 +315,8 @@ impl Refresher {
                 time = time
             )
         };
-        let reach =
-            crate::remote::reach::reach_advice(phone.is_mac, phone.apple_tv, remote_on, name);
+        let paired = crate::remote::setup::paired(&phone.udid);
+        let reach = crate::remote::reach::reach_advice(phone, paired, remote_on);
         self.notice(&app.path, &format!("{state}{reach}"));
     }
 
@@ -346,7 +344,7 @@ impl Refresher {
                 !d.is_mac && !s.signing_blocked(&d.account) && !s.sign_in_ended(&d.account)
             };
             s.refreshes().values().filter(renewable).any(|d| {
-                let paired = crate::remote::setup::pairing_path(&d.udid).exists();
+                let paired = crate::remote::setup::paired(&d.udid);
                 d.apps
                     .iter()
                     .any(|a| keeps_awake(a, now, paired, local_only.contains(&a.path)))
@@ -365,7 +363,7 @@ impl Refresher {
     }
 
     /// Tries to reach a phone through Tailscale; saves where it was found. One notice when it
-    /// newly needs the cable (its pairing was refused).
+    /// newly needs pairing again (its pairing was refused).
     async fn reach_remote(&self, phone: &RefreshDevice) -> Option<(Device, bool)> {
         use crate::remote::PhoneState;
         let udid = &phone.udid;
@@ -386,6 +384,9 @@ impl Refresher {
                 );
                 if state == PhoneState::NeedsCable && before != Some(PhoneState::NeedsCable) {
                     notice(&t!("remote_needs_cable_notice", phone = phone.name));
+                }
+                if state == PhoneState::NeedsCode && before != Some(PhoneState::NeedsCode) {
+                    notice(&t!("remote_needs_code_notice", phone = phone.name));
                 }
                 None
             }
@@ -702,7 +703,7 @@ impl Refresher {
             #[cfg(target_os = "macos")]
             let moved = (step != ReminderStep::Nothing).then(|| {
                 let set = step == ReminderStep::Set;
-                (kept.clone(), phone.name.clone(), set)
+                (kept.clone(), phone.name.clone(), phone.apple_tv, set)
             });
             store
                 .add_or_update_refresh_device_sync(phone)
@@ -710,8 +711,8 @@ impl Refresher {
             // The reminder on the phone moves with the schedule (reminders.rs); never asks for
             // access here, where nobody may be at the computer.
             #[cfg(target_os = "macos")]
-            if let Some((moved, phone, create)) = moved {
-                let set = crate::reminders::set_reminder(&moved, &phone, create, false);
+            if let Some((moved, phone, tv, create)) = moved {
+                let set = crate::reminders::set_reminder(&moved, &phone, tv, create, false);
                 match tokio::time::timeout(REMINDER_LIMIT, set).await {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => log::warn!("Reminder not moved: {e}"),

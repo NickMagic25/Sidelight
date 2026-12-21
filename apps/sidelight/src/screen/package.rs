@@ -142,6 +142,11 @@ struct Moving {
     from: f32,
 }
 
+struct LastOn {
+    name: String,
+    apple_tv: bool,
+}
+
 pub struct PackageScreen {
     pub selected_package: Option<Package>,
     pub options: SignerOptions,
@@ -155,7 +160,7 @@ pub struct PackageScreen {
     /// Auto Refresh switched by hand: it no longer follows the chosen device.
     refresh_touched: bool,
     /// The app is on the chosen device's Auto Refresh list: the device's name, if it's the last app there.
-    last_on: Option<String>,
+    last_on: Option<LastOn>,
     /// Updates from GitHub, for an app from a GitHub link or one followed on the chosen device.
     pub github: Option<GitHubRow>,
     /// The device the row was looked up for (`github_for`).
@@ -265,9 +270,10 @@ impl PackageScreen {
             .as_ref()
             .and_then(|p| p.get_bundle_identifier());
         let on_list = device.zip(id).and_then(|(d, id)| d.on_list(&id));
-        self.last_on = device
-            .filter(|_| on_list == Some(true))
-            .map(|d| d.name.clone());
+        self.last_on = device.filter(|_| on_list == Some(true)).map(|d| LastOn {
+            name: d.name.clone(),
+            apple_tv: d.apple_tv,
+        });
         if !self.refresh_touched {
             self.options.refresh = on_list.is_some();
         }
@@ -275,8 +281,12 @@ impl PackageScreen {
 
     /// Switching Auto Refresh off for the device's last app on the list ends its set-up: said first.
     fn last_app_warning(&self) -> Option<String> {
-        let device = self.last_on.as_ref().filter(|_| !self.options.refresh)?;
-        Some(t!("auto_refresh_last_app", device = device).to_string())
+        let last = self.last_on.as_ref().filter(|_| !self.options.refresh)?;
+        let words = match last.apple_tv {
+            true => t!("auto_refresh_last_app_tv", device = last.name),
+            false => t!("auto_refresh_last_app", device = last.name),
+        };
+        Some(words.into())
     }
 
     /// Each part's opacity and offset now.

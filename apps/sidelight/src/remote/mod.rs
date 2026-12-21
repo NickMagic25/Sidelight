@@ -21,12 +21,20 @@ use tailnet::{TailnetHandle, TailnetProcess, TailnetStatus};
 pub enum PhoneState {
     Ready(DateTime<Utc>),
     NeedsCable,
+    NeedsCode,
     NeedsTrust,
     NoTailscale,
     NotReachable,
 }
 
 impl PhoneState {
+    pub fn unpaired(device: &RefreshDevice) -> Self {
+        match device.apple_tv {
+            true => PhoneState::NeedsCode,
+            false => PhoneState::NeedsCable,
+        }
+    }
+
     pub fn line(&self, now: DateTime<Utc>) -> String {
         match self {
             PhoneState::Ready(at) => {
@@ -44,6 +52,7 @@ impl PhoneState {
                 t!("remote_phone_ready", when = when).to_string()
             }
             PhoneState::NeedsCable => t!("remote_phone_needs_cable").to_string(),
+            PhoneState::NeedsCode => t!("remote_phone_needs_code").to_string(),
             PhoneState::NeedsTrust => t!("remote_phone_needs_trust").to_string(),
             PhoneState::NoTailscale => t!("remote_phone_no_tailscale").to_string(),
             PhoneState::NotReachable => t!("remote_phone_not_reachable").to_string(),
@@ -313,6 +322,10 @@ pub async fn ready_handle() -> Option<TailnetHandle> {
     None
 }
 
+pub fn forget_state(udid: &str) {
+    hub_lock().phones.remove(udid);
+}
+
 /// Counts the helper's unanswered status requests in a row (`HUNG_AFTER`).
 pub fn note_status<T, E>(result: &Result<T, E>) {
     let mut hub = hub_lock();
@@ -421,7 +434,7 @@ pub async fn sign_out() -> Result<(), String> {
 /// How long "Check now" gives each phone.
 const CHECK_LIMIT: Duration = Duration::from_secs(30);
 
-/// "Check now": every iPhone and iPad in the Auto Refresh list reached through Tailscale at once,
+/// "Check now": every iPhone, iPad and Apple TV in the Auto Refresh list reached through Tailscale at once,
 /// each within `CHECK_LIMIT`; where each was found is saved. Read from the file, not the screen's
 /// copy, so a name saved meanwhile by pairing isn't lost.
 pub async fn check_now() -> Vec<(String, PhoneState)> {

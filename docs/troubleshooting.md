@@ -311,7 +311,8 @@ app is due 3 days before its profile ends, and Sidelight checks every 3 minutes 
 - Cause: the app is due and its phone hasn't been reachable. The notification comes from 2 days before the app stops
   opening, at most every 12 hours; the tray menu shows "*app*: runs out in *N* days".
 - What to do: as the notification says: unlock the phone on the same Wi-Fi as the computer, or plug it in. With
-  refresh from anywhere on: join any Wi-Fi with Tailscale on, or plug it in.
+  refresh from anywhere on: join any Wi-Fi with Tailscale on, or plug it in. An Apple TV has to be plugged in to power
+  (asleep is fine) and on the computer's Wi-Fi, or with refresh from anywhere on, have Tailscale on.
 
 ### "Couldn't refresh *app* on *device*: *reason*. Trying again in 30 minutes."
 - Cause: the refresh failed for the reason given. Sidelight tries again after 30 minutes, then waits twice as long each
@@ -360,6 +361,8 @@ Wi-Fi, never on mobile data alone. Another phone's Personal Hotspot counts as Wi
   match.
 - What to do: sign in to the Tailscale app on the phone with the same account as the computer. If it is there under
   another name, type its Tailscale name into the box under it and press "Save", or pick it from "Is it one of these?".
+- For an Apple TV there is no box: Sidelight tries every Apple TV on the account, so this means none is there. Install
+  Tailscale on the TV and sign in with the computer's account.
 
 ### "Plug it in once to set it up"
 - Cause: the phone has no remote pairing yet, or refused the one Sidelight had (after its trust settings were reset,
@@ -367,13 +370,20 @@ Wi-Fi, never on mobile data alone. Another phone's Personal Hotspot counts as Wi
   again."
 - What to do: plug the phone into the computer once, unlocked, and tap Trust.
 
+### "Pair it again from the device menu" (Apple TV)
+- Cause: the TV refused the pairing Sidelight has, because the computer was removed on the TV under Remote App and
+  Devices, for example, or the TV was forgotten in Sidelight. Sidelight leaves the TV alone until it's paired again.
+- A TV that refuses before it has ever been reached through Tailscale says "Can't reach it right now" instead, as it
+  could be another of your Apple TVs.
+- What to do: open the device menu, choose **Add an Apple TV…** and type the code the TV shows ([apple-tv.md](apple-tv.md)).
+
 ### "Unlock it and tap Trust"
 - Cause: Sidelight is pairing the phone for refresh from anywhere and the phone is waiting for Trust. The notification
   says "Unlock *phone* and tap Trust to finish setting up refresh from anywhere."
 - What to do: unlock the phone, tap Trust and enter the passcode. If no box appears, unplug the phone and plug it in
   again. The line clears once pairing finishes, whether or not it succeeded.
 
-### "*App* needs a full install: plug *phone* in or bring it home."
+### "*App* needs a full install: plug *phone* in or bring it home." or "... put this computer on the same Wi-Fi as *Apple TV*."
 - Cause: a refresh that has to send more than 100 MB of changed files through a Tailscale relay (1 GB over a direct
   connection) is too slow that way. The app waits until the phone is on the cable or the same Wi-Fi, without trying
   again every 3 minutes.

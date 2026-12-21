@@ -2,7 +2,7 @@
 
 [Auto Refresh](auto-refresh.md) can renew an app only while the phone is plugged in or on the computer's own Wi-Fi. An app signed with a free Apple ID stops opening after 7 days, so a phone that spends a week away from home comes back with apps that won't open.
 
-With refresh from anywhere, a Mac, Windows PC or Linux computer left switched on at home can renew those apps wherever the phone has gone, provided the phone is on some Wi-Fi network (at work, in a hotel or café, or another phone's Personal Hotspot) with the Tailscale app turned on.
+With refresh from anywhere, a Mac, Windows PC or Linux computer left switched on at home can renew those apps wherever the phone has gone, provided the phone is on some Wi-Fi network (at work, in a hotel or café, or another phone's Personal Hotspot) with the Tailscale app turned on. An [Apple TV](apple-tv.md#away-from-the-tv) is reached the same way.
 
 Sidelight reaches the phone through Apple's RemotePairing tunnel, the network service iOS 17 and later run for developer tools, carried across the internet by Tailscale. Tailscale's own Go code runs in a small helper program that ships with Sidelight and runs only while the feature is switched on.
 
@@ -10,7 +10,7 @@ Sidelight reaches the phone through Apple's RemotePairing tunnel, the network se
 
 - A Mac, Windows PC or Linux computer that stays switched on, with Sidelight running; Launch on Startup keeps Sidelight in the menu bar or tray. On Windows, use the installer or the portable zip and keep `sidelight-tailnet.exe` in the same folder as `Sidelight.exe`. On Linux, use the AppImage, or keep `sidelight-tailnet` in the same folder as a Sidelight you built yourself.
 - Apps installed with Auto Refresh ticked.
-- On each iPhone or iPad, the free Tailscale app from the App Store, signed in to the same Tailscale account as Sidelight.
+- On each iPhone, iPad or Apple TV, the free Tailscale app from the App Store, signed in to the same Tailscale account as Sidelight.
 - The phone joined to a Wi-Fi network when an app is due. Mobile data alone is not enough (see "Why the phone must be on Wi-Fi").
 
 ## Setting it up
@@ -22,6 +22,8 @@ Sidelight reaches the phone through Apple's RemotePairing tunnel, the network se
 5. At the same time, Sidelight asks each phone that is plugged in or on the same Wi-Fi to trust this computer, with the notice "Unlock <phone> and tap Trust to finish setting up refresh from anywhere." Unlock the phone, tap Trust and enter its passcode within 3 minutes. A phone that misses it is asked again the next time it is plugged in by cable.
 6. Under "Devices:", press "Check now". Each phone should read "Ready · reached just now".
 7. Leave the computer on with Sidelight running.
+
+An Apple TV skips step 5: the pairing made with its code is used.
 
 If a phone reads "Not found on your Tailscale", a box appears under it, "Its Tailscale name", with the account's iPhones and iPads offered under "Is it one of these?". Type or pick the name the Tailscale app on the phone shows for it (or its `100.x.y.z` address) and press Save; Sidelight checks it at once.
 
@@ -39,12 +41,13 @@ The section has the switch, the line "Refreshes your apps from anywhere, as long
 - "Starting…";
 - "Not working", with the reason (for example "Sidelight's Tailscale helper isn't running").
 
-"Devices:" lists each iPhone and iPad with Auto Refresh apps, with a coloured dot and one of these lines, then the "Check now" button:
+"Devices:" lists each iPhone, iPad and Apple TV with Auto Refresh apps, with a coloured dot and one of these lines, then the "Check now" button:
 
 - "Ready · reached 2 hours ago";
 - "Plug it in once to set it up": there is no pairing yet, or the phone refused the saved one;
+- "Pair it again from the device menu", for an Apple TV: its pairing is gone, or the TV refused it;
 - "Unlock it and tap Trust": a pairing is waiting for the Trust tap;
-- "Not found on your Tailscale": no device on the account answered with this phone's pairing (the name box appears);
+- "Not found on your Tailscale": no device on the account answered with this phone's pairing (the name box appears), or for an Apple TV, no Apple TV on the account;
 - "Can't reach it right now": on mobile data, Tailscale off, or the phone switched off;
 - "Not reached yet": paired, not tried yet;
 - and, under any of them, "Open Tailscale on it by <date>" when the phone's own Tailscale sign-in runs out within 14 days.
@@ -65,6 +68,7 @@ An app whose phone was last reached through Tailscale reads "<app>: runs out in 
 - "<app> on <phone> stops opening in 35 hours. Join any Wi-Fi with Tailscale on, or plug it in."
 - "Plug <phone> into this computer once, so Sidelight can refresh it from anywhere again."
 - "<app> needs a full install: plug <phone> in or bring it home."
+- For an Apple TV, in the place of those three: "Keep <TV> plugged in, with Tailscale on or on your computer's Wi-Fi (asleep is fine), so Sidelight can refresh it.", "Pair <TV> again (device menu, Add an Apple TV…), so Sidelight can refresh it." and "<app> needs a full install: put this computer on the same Wi-Fi as <TV>."
 - "Sign in to Tailscale again: this computer's sign-in runs out on <day>" and "Open the Tailscale app on <phone> to keep it signed in (it runs out on <day>)", each at most once a day.
 
 ## How it works
@@ -193,9 +197,9 @@ Pairing files are made readable only by their owner (0600) when made, whenever t
 
 iOS hides the name the phone was given in its settings, and every iPhone and iPad reports `localhost` as its host name, so Tailscale names it after its model: `ipad148` for `iPad14,8`, `iphone183` for `iPhone18,3`, then `ipad148-1`, `ipad148-2` for more of the same model on one account. `tailscale_name()` makes the same name from `ProductType`. In the status, a device's name is the first part of its `DNSName` (`<phone>.<tailnet>.ts.net`).
 
-`locate_and_open()` tries, in order: the address the phone was last reached at; a name or address typed in Settings; then the account's iOS devices named after the model, online ones first (`candidates()`). The right one is the one whose RemotePairing service accepts this phone's pairing file. Its address is saved and tried first from then on; a device's Tailscale address stays the same when the phone is renamed or changes network.
+`locate_and_open()` tries, in order: the address the phone was last reached at; a name or address typed in Settings; then the account's iOS devices named after the model, or for an Apple TV its tvOS devices, online ones first (`candidates()`, `could_be()`). The right one is the one whose RemotePairing service accepts this phone's pairing file. Its address is saved and tried first from then on; a device's Tailscale address stays the same when the phone is renamed or changes network.
 
-A refusal counts as "this phone has forgotten the pairing" only when it comes from a device that has to be this phone (`forgotten()`): its saved address, or the only device on the account named after its model. Anywhere else it may be another phone of the same model, and the next candidate is tried. When the pairing has been forgotten, its file goes to the Bin (it isn't deleted), one notice asks for the cable, Settings shows "Plug it in once to set it up", and later passes leave the phone alone until it is paired again.
+A refusal counts as "this phone has forgotten the pairing" only when it comes from a device that has to be this phone (`forgotten()`): its saved address, or the only device on the account named after its model. Anywhere else it may be another phone of the same model, and the next candidate is tried. When the pairing has been forgotten, its file goes to the Bin (it isn't deleted), one notice asks for the cable, Settings shows "Plug it in once to set it up", and later passes leave the phone alone until it is paired again. An Apple TV's pairing file is never binned, as it is also its only way in on the home Wi-Fi; `paired()` skips the TV until it is paired again.
 
 When no device answers, Settings shows "Not found on your Tailscale" and the name box. The names offered leave out devices already found to be another phone in the list. What is typed or picked is saved in `RemoteLink.typed_name` and tried first, like a found name; a `100.x.y.z` address works too.
 

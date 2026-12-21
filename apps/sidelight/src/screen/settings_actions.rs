@@ -72,6 +72,7 @@ impl Sidelight {
                     log::error!("{} not forgotten: {e}", tv.name);
                     return Task::none();
                 }
+                crate::remote::forget_state(&tv.udid);
                 Task::done(Message::DeviceDisconnected(tv.device_id))
             }
             // A preview's teams are made up (preview.rs), never asked of Apple.
@@ -284,7 +285,9 @@ fn remind_every_app(store: &AccountStore, on: bool) {
                 continue;
             }
             for app in &phone.apps {
-                if let Err(e) = crate::reminders::set_reminder(app, &phone.name, true, true).await {
+                let set =
+                    crate::reminders::set_reminder(app, &phone.name, phone.apple_tv, true, true);
+                if let Err(e) = set.await {
                     log::warn!("Reminder not set: {e}");
                 }
             }

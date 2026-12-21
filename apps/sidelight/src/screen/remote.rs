@@ -284,7 +284,7 @@ impl RemoteSection {
         }
     }
 
-    /// Each iPhone and iPad with Auto Refresh apps: a dot and its name, its state under it, then "Check now".
+    /// Each device with Auto Refresh apps, then "Check now".
     fn view_devices<'a>(
         &'a self,
         look: Look,
@@ -447,9 +447,12 @@ pub enum Tone {
 pub fn tone(state: Option<&PhoneState>) -> Tone {
     match state {
         Some(PhoneState::Ready(_)) => Tone::Good,
-        Some(PhoneState::NeedsCable | PhoneState::NeedsTrust | PhoneState::NoTailscale) => {
-            Tone::Action
-        }
+        Some(
+            PhoneState::NeedsCable
+            | PhoneState::NeedsCode
+            | PhoneState::NeedsTrust
+            | PhoneState::NoTailscale,
+        ) => Tone::Action,
         Some(PhoneState::NotReachable) | None => Tone::Quiet,
     }
 }
@@ -656,8 +659,8 @@ pub struct PhoneRow {
     pub tone: Tone,
 }
 
-/// Every iPhone and iPad in the Auto Refresh list (not a Mac or an Apple TV), by name: the state the last check left, else
-/// what's known without one (no pairing yet → plug it in once; reached before → when).
+/// Every device in the Auto Refresh list but this Mac, by name: the state the last check left, else
+/// what's known without one.
 pub fn phone_rows(
     devices: &HashMap<String, RefreshDevice>,
     states: &HashMap<String, PhoneState>,
@@ -673,7 +676,7 @@ pub fn phone_rows(
         .map(|d| {
             let state = states.get(&d.udid).cloned().or_else(|| {
                 if !has_pairing(&d.udid) {
-                    Some(PhoneState::NeedsCable)
+                    Some(PhoneState::unpaired(d))
                 } else {
                     d.remote.last_reached.map(PhoneState::Ready)
                 }
@@ -689,7 +692,8 @@ pub fn phone_rows(
                     Some(state) => state.line(now),
                     None => t!("remote_phone_not_checked").to_string(),
                 },
-                name_box: state == Some(PhoneState::NoTailscale),
+                // Every Apple TV on the account has been tried: a name wouldn't help.
+                name_box: state == Some(PhoneState::NoTailscale) && !d.apple_tv,
                 key_line,
                 tone: tone(state.as_ref()),
             }
@@ -1144,7 +1148,7 @@ mod tests {
     }
 
     #[test]
-    fn an_apple_tv_is_not_reached_through_tailscale() {
+    fn an_apple_tv_is_listed_in_its_own_words() {
         let mut tv = device("tv", "Living Room", false, RemoteLink::default());
         tv.apple_tv = true;
         let devices = HashMap::from([
@@ -1154,15 +1158,22 @@ mod tests {
                 device("ipad", "My iPad Air", false, RemoteLink::default()),
             ),
         ]);
-        let rows = phone_rows(&devices, &HashMap::new(), |_| true, None, now());
-        let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
-        assert_eq!(names, ["My iPad Air"]);
+        let rows = phone_rows(&devices, &HashMap::new(), |_| false, None, now());
+        assert_eq!(rows[0].name, "Living Room");
+        assert_eq!(rows[0].line, "Pair it again from the device menu");
+        assert_eq!(rows[0].tone, Tone::Action);
+        assert_eq!(rows[1].line, "Plug it in once to set it up");
+        let states = ["tv", "ipad"].map(|u| (u.to_string(), PhoneState::NoTailscale));
+        let rows = phone_rows(&devices, &HashMap::from(states), |_| true, None, now());
+        assert_eq!(rows[0].line, "Not found on your Tailscale");
+        assert_eq!([rows[0].name_box, rows[1].name_box], [false, true]);
     }
 
     #[test]
     fn tones() {
         assert_eq!(tone(Some(&PhoneState::Ready(now()))), Tone::Good);
         assert_eq!(tone(Some(&PhoneState::NeedsCable)), Tone::Action);
+        assert_eq!(tone(Some(&PhoneState::NeedsCode)), Tone::Action);
         assert_eq!(tone(Some(&PhoneState::NeedsTrust)), Tone::Action);
         assert_eq!(tone(Some(&PhoneState::NoTailscale)), Tone::Action);
         assert_eq!(tone(Some(&PhoneState::NotReachable)), Tone::Quiet);

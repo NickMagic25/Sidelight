@@ -17,15 +17,15 @@ pub struct RefreshDevice {
     /// How refresh from anywhere last reached it.
     #[serde(default)]
     pub remote: RemoteLink,
-    /// An Apple TV, reached on this computer's network only (`sidelight_utils::apple_tv`); left out when false.
+    /// An Apple TV (`sidelight_utils::apple_tv`); left out when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub apple_tv: bool,
 }
 
 impl RefreshDevice {
-    /// Whether refresh from anywhere reaches it through Tailscale: an iPhone or iPad, not a Mac or an Apple TV.
+    /// Whether refresh from anywhere reaches it through Tailscale: any device but this Mac.
     pub fn through_tailscale(&self) -> bool {
-        !self.is_mac && !self.apple_tv
+        !self.is_mac
     }
 
     /// The app on its list that an app with the bundle ID `original_id` updates in place: matched by the ID it

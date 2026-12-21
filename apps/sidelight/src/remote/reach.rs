@@ -21,16 +21,19 @@ pub fn already_renewed(on_device: Option<DateTime<Utc>>, ours: DateTime<Utc>) ->
     on_device.is_some_and(|theirs| theirs > ours)
 }
 
-/// The end of the "running out" notice: how the phone, or the Apple TV (`tv`), can be reached (no space before it in
+/// The end of the "running out" notice: how the phone or the Apple TV can be reached (no space before it in
 /// Chinese and Japanese).
-pub fn reach_advice(is_mac: bool, tv: bool, remote_on: bool, device: &str) -> String {
-    if is_mac {
+pub fn reach_advice(device: &RefreshDevice, paired: bool, remote_on: bool) -> String {
+    if device.is_mac {
         return String::new();
     }
-    let advice = match (tv, remote_on) {
-        (true, _) => rust_i18n::t!("notice_reach_apple_tv", phone = device),
+    let name = &device.name;
+    let advice = match (device.apple_tv, remote_on) {
+        (true, _) if !paired => rust_i18n::t!("remote_needs_code_notice", phone = name),
+        (true, true) => rust_i18n::t!("notice_reach_apple_tv_tailscale", phone = name),
+        (true, false) => rust_i18n::t!("notice_reach_apple_tv", phone = name),
         (false, true) => rust_i18n::t!("notice_reach_tailscale"),
-        (false, false) => rust_i18n::t!("notice_reach_same_wifi", phone = device),
+        (false, false) => rust_i18n::t!("notice_reach_same_wifi", phone = name),
     };
     let gap = match rust_i18n::locale().get(..2) {
         Some("zh" | "ja") => "",
@@ -39,9 +42,19 @@ pub fn reach_advice(is_mac: bool, tv: bool, remote_on: bool, device: &str) -> St
     format!("{gap}{advice}")
 }
 
-/// Reaches a phone through Tailscale: finds it, opens the tunnel and gives a `Device` that uses it,
+/// The notice for an app too big to send to `device` through Tailscale.
+pub fn full_install_notice(app: &str, device: &str, tv: bool) -> String {
+    match tv {
+        true => rust_i18n::t!("remote_needs_full_install_tv", app = app, phone = device),
+        false => rust_i18n::t!("remote_needs_full_install", app = app, phone = device),
+    }
+    .into()
+}
+
+/// Reaches a phone or an Apple TV through Tailscale: finds it, opens the tunnel and gives a `Device` that uses it,
 /// the phone's new `RemoteLink`, and whether the connection is direct. A pairing the phone refuses
-/// goes to the Bin (`NeedsCable`: it needs the cable once more). The state is kept in `Hub.phones`.
+/// goes to the Bin (`NeedsCable`: it needs the cable once more); an Apple TV's is kept (`NeedsCode`), as the home
+/// Wi-Fi uses it too. The state is kept in `Hub.phones`.
 pub async fn reach(device: &RefreshDevice) -> Result<(Device, RemoteLink, bool), PhoneState> {
     let result = reach_inner(device).await;
     let state = match &result {
@@ -109,7 +122,7 @@ async fn reach_inner(device: &RefreshDevice) -> Result<(Device, RemoteLink, bool
                 tunnel: Some(tunnel),
                 is_mac: false,
                 tablet: false,
-                apple_tv: false,
+                apple_tv: device.apple_tv,
                 wifi_pairing: None,
             };
             Ok((phone, link, direct))
@@ -202,21 +215,49 @@ mod tests {
 
     #[test]
     fn advice_lines() {
+        let device = |name: &str, apple_tv, is_mac| RefreshDevice {
+            udid: "u".into(),
+            name: name.into(),
+            account: "a".into(),
+            apps: Vec::new(),
+            is_mac,
+            remote: RemoteLink::default(),
+            apple_tv,
+        };
+        let ipad = device("My iPad", false, false);
         assert_eq!(
-            reach_advice(false, false, true, "My iPad"),
+            reach_advice(&ipad, true, true),
             " Join any Wi-Fi with Tailscale on, or plug it in."
         );
         assert_eq!(
-            reach_advice(false, false, false, "My iPad"),
+            reach_advice(&ipad, false, false),
             " Unlock My iPad on the same Wi-Fi as this computer, or plug it in, so Sidelight can refresh it."
         );
-        // An Apple TV is reached on the same Wi-Fi only, with refresh from anywhere on or off.
-        for remote_on in [true, false] {
-            assert_eq!(
-                reach_advice(false, true, remote_on, "Living Room"),
-                " Keep Living Room plugged in and on the same Wi-Fi as this computer (asleep is fine), so Sidelight can refresh it."
-            );
-        }
-        assert_eq!(reach_advice(true, false, true, "My Mac"), "");
+        let tv = device("Living Room", true, false);
+        assert_eq!(
+            reach_advice(&tv, true, false),
+            " Keep Living Room plugged in and on the same Wi-Fi as this computer (asleep is fine), so Sidelight can refresh it."
+        );
+        assert_eq!(
+            reach_advice(&tv, true, true),
+            " Keep Living Room plugged in, with Tailscale on or on your computer's Wi-Fi (asleep is fine), so Sidelight can refresh it."
+        );
+        assert_eq!(
+            reach_advice(&tv, false, true),
+            " Pair Living Room again (device menu, Add an Apple TV…), so Sidelight can refresh it."
+        );
+        assert_eq!(reach_advice(&device("My Mac", false, true), true, true), "");
+    }
+
+    #[test]
+    fn an_app_too_big_for_tailscale() {
+        assert_eq!(
+            full_install_notice("Game", "My iPad", false),
+            "Game needs a full install: plug My iPad in or bring it home."
+        );
+        assert_eq!(
+            full_install_notice("Game", "Living Room", true),
+            "Game needs a full install: put this computer on the same Wi-Fi as Living Room."
+        );
     }
 }

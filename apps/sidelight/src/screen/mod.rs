@@ -670,6 +670,7 @@ impl Sidelight {
                     return Task::none();
                 }
                 // Paired: listed (it's on this Wi-Fi) and chosen.
+                crate::remote::forget_state(&tv.udid);
                 self.tv_pairing = None;
                 self.chosen = Some(tv.udid.clone());
                 let listed = self.connected(tv.clone());

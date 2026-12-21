@@ -33,13 +33,10 @@ pub enum Candidate<'a> {
     Address(IpAddr),
 }
 
-/// Where to look for the phone, best first: what was typed in Settings, then the account's iOS
-/// devices named after its model (`ipad148`, `ipad148-1`, …), online ones first.
-pub fn candidates<'a>(
-    status: &'a TailnetStatus,
-    base: &str,
-    typed: Option<&str>,
-) -> Vec<Candidate<'a>> {
+/// Where to look for the device, best first: what was typed in Settings, then the account's devices
+/// it may be (`could_be`), online ones first.
+pub fn candidates<'a>(status: &'a TailnetStatus, device: &RefreshDevice) -> Vec<Candidate<'a>> {
+    let typed = device.remote.typed_name.as_deref();
     let mut out: Vec<Candidate<'a>> = Vec::new();
     if let Some(typed) = typed.map(str::trim).filter(|t| !t.is_empty()) {
         if let Ok(ip) = typed.parse::<IpAddr>() {
@@ -58,7 +55,7 @@ pub fn candidates<'a>(
     let mut found: Vec<&Peer> = status
         .peers
         .iter()
-        .filter(|p| p.os == "iOS" && is_named(&p.name, base))
+        .filter(|p| could_be(p, device))
         .collect();
     found.sort_by_key(|p| !p.online);
     for p in found {
@@ -70,6 +67,15 @@ pub fn candidates<'a>(
         }
     }
     out
+}
+
+/// Whether the account's device `p` may be `device`: for an iPhone or iPad, one named after its model (`ipad148`,
+/// `ipad148-1`, …); for an Apple TV, whose name there says nothing of which it is, any Apple TV.
+fn could_be(p: &Peer, device: &RefreshDevice) -> bool {
+    match device.apple_tv {
+        true => p.os == "tvOS",
+        false => p.os == "iOS" && is_named(&p.name, device.remote.name.as_deref().unwrap_or("")),
+    }
 }
 
 /// True when `name` is the model name `base` or a numbered copy of it (`ipad148`, `ipad148-1`).
@@ -255,6 +261,13 @@ pub fn pairing_path(udid: &str) -> PathBuf {
     get_data_path().join(format!("plume_{udid}.plist"))
 }
 
+/// Whether the device has a pairing to try: its file is there, and it isn't an Apple TV that refused it (whose file
+/// is kept), which waits to be paired again.
+pub fn paired(udid: &str) -> bool {
+    pairing_path(udid).exists()
+        && super::hub_lock().phones.get(udid) != Some(&PhoneState::NeedsCode)
+}
+
 /// Makes the phone's remote pairing (it must be on the cable or the same Wi-Fi): one attempt per
 /// phone at a time, the Trust notice first, 3 minutes to answer. On "Don't Trust" or no answer it
 /// stops until the next trigger. Also stores the phone's Tailscale name for `locate`.
@@ -368,8 +381,8 @@ pub fn pair_connected() {
 
 /// Finds the phone: the stored address first, then `candidates`. The right one is the one whose
 /// door accepts the phone's pairing file; its tunnel is kept. A refusal where only this phone can
-/// be (`forgotten`) means the pairing is gone (`NeedsCable`); nothing found on the account at all,
-/// `NoTailscale`.
+/// be (`forgotten`) means the pairing is gone (`PhoneState::unpaired`); nothing found on the account
+/// at all, `NoTailscale`.
 pub async fn locate_and_open(
     device: &RefreshDevice,
     handle: &TailnetHandle,
@@ -377,16 +390,13 @@ pub async fn locate_and_open(
 ) -> Result<(RemoteLink, TunnelLink), PhoneState> {
     let path = pairing_path(&device.udid);
     if !path.exists() {
-        return Err(PhoneState::NeedsCable);
+        return Err(PhoneState::unpaired(device));
     }
     make_private(&path);
     let known = &device.remote;
     let mut tries: Vec<IpAddr> = known.address.into_iter().collect();
-    for c in candidates(
-        status,
-        known.name.as_deref().unwrap_or(""),
-        known.typed_name.as_deref(),
-    ) {
+    let found = candidates(status, device);
+    for c in &found {
         let ip = match c {
             Candidate::Peer(p) if !p.online => continue,
             Candidate::Peer(p) => p
@@ -395,25 +405,25 @@ pub async fn locate_and_open(
                 .copied()
                 .find(IpAddr::is_ipv4)
                 .or(p.ips.first().copied()),
-            Candidate::Address(ip) => Some(ip),
+            Candidate::Address(ip) => Some(*ip),
         };
         if let Some(ip) = ip.filter(|ip| !tries.contains(ip)) {
             tries.push(ip);
         }
     }
     if tries.is_empty() {
-        return Err(PhoneState::NoTailscale);
+        return Err(none_online(device, &found));
     }
     for ip in tries {
         let stored_port = known.port.filter(|_| Some(ip) == known.address);
         match open_at(device, ip, stored_port, handle).await {
             Ok(found) => return Ok(found),
             Err(Tried::NoDoor) => {}
-            Err(Tried::NoPairing) => return Err(PhoneState::NeedsCable),
+            Err(Tried::NoPairing) => return Err(PhoneState::unpaired(device)),
             Err(Tried::Failed(sidelight_utils::Error::PairingRefused))
                 if forgotten(ip, known, status) =>
             {
-                return Err(PhoneState::NeedsCable);
+                return Err(PhoneState::unpaired(device));
             }
             Err(Tried::Failed(e)) => {
                 log::info!(
@@ -424,6 +434,15 @@ pub async fn locate_and_open(
         }
     }
     Err(PhoneState::NotReachable)
+}
+
+/// No device to try is online: an Apple TV on the account is only out of reach, as every one there is `found`; a
+/// phone may be there under another name, so Settings asks for it.
+fn none_online(device: &RefreshDevice, found: &[Candidate]) -> PhoneState {
+    match device.apple_tv && !found.is_empty() {
+        true => PhoneState::NotReachable,
+        false => PhoneState::NoTailscale,
+    }
 }
 
 /// Why a phone's pairing didn't open a tunnel at an address.
@@ -537,6 +556,26 @@ mod tests {
         }
     }
 
+    fn device(name: Option<&str>, typed: Option<&str>, apple_tv: bool) -> RefreshDevice {
+        RefreshDevice {
+            udid: "u".into(),
+            name: "Living Room".into(),
+            account: "a".into(),
+            apps: Vec::new(),
+            is_mac: false,
+            remote: RemoteLink {
+                name: name.map(Into::into),
+                typed_name: typed.map(Into::into),
+                ..RemoteLink::default()
+            },
+            apple_tv,
+        }
+    }
+
+    fn ipad(typed: Option<&str>) -> RefreshDevice {
+        device(Some("ipad148"), typed, false)
+    }
+
     fn names(c: &[Candidate]) -> Vec<String> {
         c.iter()
             .map(|c| match c {
@@ -557,7 +596,7 @@ mod tests {
     fn candidates_by_model_name() {
         let s = status();
         assert_eq!(
-            names(&candidates(&s, "ipad148", None)),
+            names(&candidates(&s, &ipad(None))),
             ["ipad148-1", "ipad148"]
         );
     }
@@ -566,13 +605,47 @@ mod tests {
     fn candidates_by_typed_address() {
         let s = status();
         assert_eq!(
-            names(&candidates(&s, "ipad148", Some("100.64.0.9"))),
+            names(&candidates(&s, &ipad(Some("100.64.0.9")))),
             ["100.64.0.9"]
         );
         assert_eq!(
-            names(&candidates(&s, "ipad148", Some("100.64.0.3"))),
+            names(&candidates(&s, &ipad(Some("100.64.0.3")))),
             ["ipad148-1", "ipad148"]
         );
+    }
+
+    #[test]
+    fn an_apple_tv_may_be_any_on_the_account_and_only_one_of_those() {
+        let mut s = status();
+        assert!(candidates(&s, &device(None, None, true)).is_empty());
+        s.peers.extend([
+            peer("apple-tv", "tvOS", false, "100.64.0.20"),
+            peer("bedroom", "tvOS", true, "100.64.0.21"),
+        ]);
+        assert_eq!(
+            names(&candidates(&s, &device(None, None, true))),
+            ["bedroom", "apple-tv"]
+        );
+        assert_eq!(
+            names(&candidates(&s, &ipad(None))),
+            ["ipad148-1", "ipad148"]
+        );
+        s.peers.pop();
+        let (tv, phone) = (device(None, None, true), ipad(None));
+        let state = |d| none_online(d, &candidates(&s, d));
+        assert_eq!(state(&tv), PhoneState::NotReachable); // there, but offline
+        assert_eq!(state(&phone), PhoneState::NoTailscale);
+        // Another TV refusing the pairing says nothing of this one, even as the only one there.
+        let ip = "100.64.0.20".parse().unwrap();
+        assert!(!forgotten(ip, &RemoteLink::default(), &s));
+    }
+
+    /// The Bin takes a pairing only on `NeedsCable`: an Apple TV's is its only way in at home too.
+    #[test]
+    fn an_apple_tvs_pairing_never_goes_to_the_bin() {
+        let state = |tv| PhoneState::unpaired(&device(None, None, tv));
+        assert_eq!(state(true), PhoneState::NeedsCode);
+        assert_eq!(state(false), PhoneState::NeedsCable);
     }
 
     #[test]
@@ -646,7 +719,7 @@ mod tests {
     fn candidates_by_typed_name() {
         let s = status();
         assert_eq!(
-            names(&candidates(&s, "ipad148", Some("Home-iPad"))),
+            names(&candidates(&s, &ipad(Some("Home-iPad")))),
             ["home-ipad", "ipad148-1", "ipad148"]
         );
     }
