@@ -122,11 +122,11 @@ impl GeneralScreen {
         };
         let well = container(symbol_stroke(
             Symbol::Import,
-            28.0,
+            35.0,
             1.6,
             if filled { look.on_accent } else { look.accent },
         ))
-        .center(64)
+        .center(80)
         .style(move |_| style::well(if filled { look.accent } else { look.well }));
         let words = column![
             container(well).padding(padding::bottom(8)),
@@ -135,7 +135,7 @@ impl GeneralScreen {
                 .font(INTER_SEMIBOLD)
                 .line_height(appearance::LINE),
             text(help)
-                .size(12.5)
+                .size(14)
                 .color(look.dim)
                 .line_height(appearance::LINE),
             container(
@@ -152,7 +152,8 @@ impl GeneralScreen {
         .align_x(Center);
         let area = mouse_area(stack![
             appearance::drop_back(look, lit, scale),
-            container(words).center(Fill),
+            // A little under the middle: the circle and title weigh more than the buttons.
+            container(words).center(Fill).padding(padding::top(24)),
         ])
         .on_press(Message::Import)
         .on_enter(Message::Pointed(true))
@@ -189,25 +190,31 @@ impl GeneralScreen {
     }
 }
 
+const BUTTON_H: f32 = 34.0;
+
+fn drop_button(
+    look: Look,
+    label: String,
+    mark: Symbol,
+    message: Message,
+) -> Element<'static, Message> {
+    super::parts::sized_small(look, label, Some(mark), Some(message), BUTTON_H, 14.0)
+}
+
 /// The quiet buttons under the drop area's words, or their room.
 fn shown(drawn: bool, button: Element<'static, Message>) -> Element<'static, Message> {
     match drawn {
         true => button,
-        false => Space::new().height(appearance::SMALL_H).into(),
+        false => Space::new().height(BUTTON_H).into(),
     }
 }
 
 fn install_sidestore(look: Look) -> Element<'static, Message> {
     let label = t!("sidestore_install").to_string();
-    super::parts::small(
-        look,
-        label,
-        Some(Symbol::Grid),
-        Some(Message::InstallSideStore),
-    )
+    drop_button(look, label, Symbol::Grid, Message::InstallSideStore)
 }
 
 fn paste_link(look: Look) -> Element<'static, Message> {
     let label = t!("github_paste_link").to_string();
-    super::parts::small(look, label, Some(Symbol::Link), Some(Message::PasteLink))
+    drop_button(look, label, Symbol::Link, Message::PasteLink)
 }

@@ -339,6 +339,18 @@ pub(super) fn small<M: Clone + 'static>(
     mark: Option<Symbol>,
     message: Option<M>,
 ) -> Element<'static, M> {
+    sized_small(look, label, mark, message, appearance::SMALL_H, 12.5)
+}
+
+/// The same button at another height and size of words.
+pub(super) fn sized_small<M: Clone + 'static>(
+    look: Look,
+    label: String,
+    mark: Option<Symbol>,
+    message: Option<M>,
+    height: f32,
+    size: f32,
+) -> Element<'static, M> {
     let ink = if message.is_some() {
         look.text
     } else {
@@ -346,17 +358,17 @@ pub(super) fn small<M: Clone + 'static>(
     };
     let square = label.is_empty();
     let inside = row![]
-        .push(mark.map(|mark| symbol(mark, 13.0, ink)))
-        .push((!square).then(|| text(label).size(12.5).font(INTER_MEDIUM).line_height(LINE)))
-        .spacing(6)
+        .push(mark.map(|mark| symbol(mark, size + 0.5, ink)))
+        .push((!square).then(|| text(label).size(size).font(INTER_MEDIUM).line_height(LINE)))
+        .spacing((size / 2.0).round())
         .align_y(Center);
     let (width, across, side) = if square {
-        (Fixed(appearance::SMALL_H), Fill, 0.0)
+        (Fixed(height), Fill, 0.0)
     } else {
-        (Shrink, Shrink, 13.0)
+        (Shrink, Shrink, height / 2.0 - 1.0)
     };
     button(container(inside).center_y(Fill).center_x(across))
-        .height(appearance::SMALL_H)
+        .height(height)
         .width(width)
         .padding([0.0, side])
         .style(move |_, status| style::small(look, status))

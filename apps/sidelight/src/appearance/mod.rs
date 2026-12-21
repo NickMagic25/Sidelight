@@ -50,6 +50,6 @@ pub(crate) const FIELD_H: f32 = 32.0;
 pub(crate) const TEXT_HELP: f32 = 12.0;
 pub(crate) const TEXT: f32 = 13.0;
 pub(crate) const TEXT_TITLE: f32 = 15.0;
-pub(crate) const TEXT_DROP: f32 = 17.0;
+pub(crate) const TEXT_DROP: f32 = 21.0;
 /// Inter's own line height (CSS's "normal", as in the design); iced's default is 1.3. For lines stacked one on another.
 pub(crate) const LINE: f32 = 1.21;

@@ -6,6 +6,7 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ### Changed
 - **The Settings button is bigger**, filling the main page's top right corner.
+- **The main page is easier to see**: a bigger circle, words and buttons in the drop area, sitting a little lower.
 
 ## [1.3.0] - 2026-12-20
 
