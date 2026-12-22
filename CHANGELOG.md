@@ -21,6 +21,8 @@ Newest first. Most entries link to the document that explains how the change wor
   Startup had started it. A browser it opened there no longer closes with it.
 - **On KDE, the tray icon comes as soon as the desktop is ready after you log in**, not half a minute later.
 - **If Sidelight can't reach GitHub when it starts, it looks for its own update again within the hour**, not a day later.
+- **On Linux, quitting Sidelight no longer leaves a dead folder in /tmp** ("Transport endpoint is not connected"),
+  which happened mostly on older systems such as Ubuntu 22.04. Ones left by earlier versions are cleared.
 
 ## [1.4.0] - 2026-12-22
 
