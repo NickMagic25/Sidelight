@@ -268,44 +268,112 @@ fn outside(dirs: &std::ffi::OsStr, mount: &Path) -> Option<std::ffi::OsString> {
     (!kept.is_empty()).then(|| std::env::join_paths(kept).ok())?
 }
 
-/// Starts the first of `programs` that can be started, holding none of this one's handles (`hand_down_nothing`), and
-/// waits on a thread of its own, logging a failed end by name alone (its arguments can hold a sign-in link).
-/// `refused` hears of an end that comes at once: no browser.
+/// `hand_down_nothing`, with nothing read or said either, and not ended by a Ctrl+C in the terminal Sidelight runs in.
+#[cfg(target_os = "linux")]
+fn set_apart(command: &mut std::process::Command) {
+    use std::process::Stdio;
+    std::os::unix::process::CommandExt::process_group(command, 0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    hand_down_nothing(command);
+}
+
+/// Starts `program` in a systemd unit of its own, `app-<name>-<unique>.scope`, holding none of this one's handles.
+/// Started plainly it's in Sidelight's, and systemd before 250 (Ubuntu 22.04) ends a login's unit with its main program,
+/// taking all in it along. None if it isn't running: no systemd here, a refusal, or no answer to either try in 2 s.
+#[cfg(target_os = "linux")]
+pub(crate) fn start_in_own_unit(
+    name: &str,
+    program: &std::process::Command,
+) -> Option<std::process::Child> {
+    // A unit's name escapes a dash inside a part; the desktop's portal reads from it which app is asking.
+    let name = name.replace('-', r"\x2d");
+    // Newer ones fill in a `${...}` in the arguments (an address, a folder's name) unless told not to, which those before
+    // 254 refuse to be told.
+    [Some("--expand-environment=no"), None]
+        .into_iter()
+        .find_map(|as_they_are| {
+            let unique = uuid::Uuid::new_v4().simple();
+            let mut scope = std::process::Command::new("systemd-run");
+            scope
+                .args(["--user", "--scope", "--collect", "--slice=app.slice"])
+                .arg(format!("--unit=app-{name}-{unique}.scope"))
+                .args(as_they_are)
+                .arg(program.get_program())
+                .args(program.get_args());
+            set_apart(&mut scope);
+            once_moved(scope, std::time::Duration::from_secs(2))
+        })
+}
+
+/// Starts `scope`, a systemd-run that moves itself to its unit and then becomes the program, and returns once it has
+/// moved. None, with nothing left running, if it hasn't within `limit`.
+#[cfg(target_os = "linux")]
+fn once_moved(
+    mut scope: std::process::Command,
+    limit: std::time::Duration,
+) -> Option<std::process::Child> {
+    let unit = |id: &str| std::fs::read(format!("/proc/{id}/cgroup")).ok();
+    let ours = unit("self")?;
+    let mut started = scope.spawn().ok()?;
+    let since = std::time::Instant::now();
+    while since.elapsed() < limit {
+        if unit(&started.id().to_string()).is_some_and(|its| its != ours) {
+            return Some(started);
+        }
+        if let Ok(Some(ended)) = started.try_wait() {
+            return ended.success().then_some(started); // moved and done since the look above, or refused
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let _ = started.kill();
+    let _ = started.wait();
+    None
+}
+
+/// Starts the first of `programs` that's installed, on a thread of its own that waits for its end: in a systemd unit of
+/// its own where it can be, so a browser outlives Sidelight, holding none of this one's handles. A failed end is logged
+/// by name alone (its arguments can hold a sign-in link). `refused` hears of one that comes at once: no browser.
 #[cfg(target_os = "linux")]
 pub fn start_apart(
     programs: impl IntoIterator<Item = std::process::Command>,
     refused: impl FnOnce() + Send + 'static,
 ) -> std::io::Result<()> {
     const AT_ONCE: std::time::Duration = std::time::Duration::from_secs(10);
-    use std::process::Stdio;
-    let mut tried = None;
-    for mut program in programs {
-        program
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        hand_down_nothing(&mut program);
-        match program.spawn() {
-            Ok(mut started) => {
-                let name = program.get_program().to_string_lossy().into_owned();
-                let since = std::time::Instant::now();
-                let _ = std::thread::Builder::new().spawn(move || match started.wait() {
-                    Ok(ended) if !ended.success() => {
-                        log::warn!(
-                            "{name}, started to open a page or a program, ended with {ended}"
-                        );
-                        if since.elapsed() < AT_ONCE {
-                            refused();
-                        }
-                    }
-                    _ => {}
-                });
-                return Ok(());
-            }
-            Err(e) => tried = Some(e),
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let installed = |program: &std::process::Command| {
+        std::env::split_paths(&path).any(|dir| dir.join(program.get_program()).is_file())
+    };
+    let mut programs = programs.into_iter();
+    let mut program = programs
+        .find(installed)
+        .ok_or(std::io::ErrorKind::NotFound)?;
+    std::thread::Builder::new().spawn(move || {
+        let name = Path::new(program.get_program())
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let since = std::time::Instant::now();
+        let started = start_in_own_unit(&name, &program).map_or_else(
+            || {
+                set_apart(&mut program);
+                program.spawn()
+            },
+            Ok,
+        );
+        let ended = match started.and_then(|mut started| started.wait()) {
+            Ok(ended) if ended.success() => return,
+            Ok(ended) => ended.to_string(),
+            Err(e) => e.to_string(),
+        };
+        log::warn!("{name}, started to open a page or a program, ended with {ended}");
+        if since.elapsed() < AT_ONCE {
+            refused();
         }
-    }
-    Err(tried.unwrap_or_else(|| std::io::ErrorKind::NotFound.into()))
+    })?;
+    Ok(())
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -346,6 +414,68 @@ mod tests {
         let listing = listing.expect("the second program ran");
         assert!(took < Duration::from_secs(2), "waited {took:?} for it");
         assert!(!listing.contains(&*pipe.to_string_lossy()), "{listing}");
+    }
+
+    /// The unit a process is in.
+    fn unit(id: &str) -> String {
+        std::fs::read_to_string(format!("/proc/{id}/cgroup")).unwrap()
+    }
+
+    /// Whether a user's systemd answers here: not in every container.
+    pub(crate) fn systemd_answers() -> bool {
+        let mut asked = std::process::Command::new("systemd-run");
+        let asked = asked.args(["--user", "--scope", "--quiet", "/bin/true"]);
+        let answers = asked.status().is_ok_and(|ended| ended.success());
+        if !answers {
+            eprintln!("no user systemd here: skipped");
+        }
+        answers
+    }
+
+    #[test]
+    fn a_program_started_apart_is_in_a_unit_of_its_own() {
+        if !systemd_answers() {
+            return;
+        }
+        let mut program = std::process::Command::new("/bin/sh");
+        let said = std::env::temp_dir().join(format!("sidelight-said-{}", std::process::id()));
+        let say = r#"printf %s "$2" > "$1.part"; mv "$1.part" "$1"; exec sleep 60"#;
+        let address = "https://a.b/?c=${HOME}&d=$$";
+        program.args(["-c", say, "sh"]).arg(&said).arg(address);
+        let mut started = super::start_in_own_unit("a-b.C", &program).unwrap();
+        let its = unit(&started.id().to_string());
+        let since = Instant::now();
+        while !said.exists() && since.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(&said).unwrap(), address);
+        let _ = std::fs::remove_file(&said);
+        started.kill().unwrap();
+        started.wait().unwrap();
+        assert!(its.contains(r"/app.slice/app-a\x2db.C-"), "{its}");
+        assert_ne!(its, unit("self"));
+    }
+
+    /// systemd refusing, not answering or not there: nothing is left running, so it's started plainly, once.
+    #[test]
+    fn a_program_systemd_doesnt_move_isnt_left_running() {
+        let limit = Duration::from_millis(300);
+        let run = |program: &str, args: &[&str]| {
+            let mut command = std::process::Command::new(program);
+            command.args(args);
+            super::once_moved(command, limit)
+        };
+        assert!(run("/nonexistent/systemd-run", &[]).is_none());
+        assert!(run("/bin/sh", &["-c", "exit 1"]).is_none());
+        let id = std::env::temp_dir().join(format!("sidelight-stuck-{}", std::process::id()));
+        let stuck = format!("echo $$ > {}; exec sleep 60", id.display());
+        let since = Instant::now();
+        assert!(run("/bin/sh", &["-c", &stuck]).is_none());
+        assert!(since.elapsed() < Duration::from_secs(2), "held up");
+        let pid = std::fs::read_to_string(&id).unwrap();
+        let _ = std::fs::remove_file(&id);
+        let left = std::path::Path::new("/proc").join(pid.trim()).exists();
+        assert!(!left, "still running");
     }
 
     #[test]

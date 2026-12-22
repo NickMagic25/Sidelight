@@ -873,6 +873,36 @@ fn the_waiter_hands_down_none_of_this_process_s_open_files() {
     assert!(!listing.contains(&*pipe.to_string_lossy()), "{listing}");
 }
 
+/// systemd before 250 ends a login's unit, and the shell in it, as Sidelight quits: the new copy never opened.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_new_copy_opens_in_a_unit_of_its_own() {
+    if !crate::tests::systemd_answers() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (program, unit) = (scratch.0.join("program"), scratch.0.join("unit"));
+    let write = format!(
+        "cat /proc/self/cgroup > {0}.part; mv {0}.part {0}",
+        unit.display()
+    );
+    shell_program(&program, &write);
+    let old = stand_in();
+    on_linux::open_once_gone(old.id(), &program).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(!unit.exists(), "started while the old process ran");
+    stop(old);
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if unit.exists() {
+            break;
+        }
+    }
+    let unit = fs::read_to_string(&unit).expect("it opened");
+    let own = r"/app.slice/app-io.github.second\x2dlight.Sidelight-";
+    assert!(unit.contains(own), "{unit}");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn only_the_appimage_s_own_leftovers_are_tidied() {
