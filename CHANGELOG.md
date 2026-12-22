@@ -17,6 +17,10 @@ Newest first. Most entries link to the document that explains how the change wor
   version can still leave it closed, once: open it yourself.
 - **A sign-in Apple answers with "possible environment mismatch" (-29004)** is tried once through another anisette
   server.
+- **On Linux, Sidelight opens again after updating itself on older systems too**, such as Ubuntu 22.04, when Launch on
+  Startup had started it. A browser it opened there no longer closes with it.
+- **On KDE, the tray icon comes as soon as the desktop is ready after you log in**, not half a minute later.
+- **If Sidelight can't reach GitHub when it starts, it looks for its own update again within the hour**, not a day later.
 
 ## [1.4.0] - 2026-12-22
 
