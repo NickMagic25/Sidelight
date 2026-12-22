@@ -526,6 +526,8 @@ fn once_gone(pid: u32) -> std::process::Command {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    // A group of its own: started from the Mac's login entry, macOS ends this process's group when it quits.
+    std::os::unix::process::CommandExt::process_group(&mut shell, 0);
     // The new copy takes nothing of this one's, such as the old AppImage's mount.
     #[cfg(target_os = "linux")]
     crate::hand_down_nothing(&mut shell);

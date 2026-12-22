@@ -831,6 +831,28 @@ fn stop(mut stand_in: std::process::Child) {
     stand_in.wait().expect("the stand-in is collected");
 }
 
+/// macOS ends whatever is left in a login entry's process group when Sidelight quits, so the waiter has its own.
+#[cfg(unix)]
+#[test]
+fn the_waiter_is_in_a_process_group_of_its_own() {
+    let mut old = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let mut waiter = once_gone(old.id()).arg("true").spawn().unwrap();
+    let ps = std::process::Command::new("ps")
+        .args(["-o", "pgid=", "-p", &waiter.id().to_string()])
+        .output()
+        .unwrap();
+    let _ = old.kill();
+    let _ = old.wait();
+    let _ = waiter.wait();
+    assert_eq!(
+        String::from_utf8_lossy(&ps.stdout).trim(),
+        waiter.id().to_string()
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn the_waiter_starts_the_program_only_once_the_old_process_has_ended() {
