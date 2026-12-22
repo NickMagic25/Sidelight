@@ -16,28 +16,43 @@ needs to talk to your device):
 3. Choose one and press **Install**. Sidelight downloads it, checks it against GitHub's checksum, and installs it with
    your Apple ID, as it does any app. Then it puts the pairing file in.
 4. The finished page lists what's left to do on the device. For both:
-   1. Trust your Apple ID in Settings › General › VPN & Device Management.
-   2. Turn on Developer Mode in Settings › Privacy & Security (this step is left out when it's already on). The device
+   1. Unlock the device and, if it asks whether to trust this computer, tap Trust. It asks the first time only, so this
+      step is left out after that.
+   2. Trust your Apple ID in Settings › General › VPN & Device Management.
+   3. Turn on Developer Mode in Settings › Privacy & Security (this step is left out when it's already on). The device
       restarts.
-   3. Get WireGuard from the App Store: scan the QR code with the device's camera.
+   4. Get WireGuard from the App Store: scan the first QR code with the device's camera.
+   5. In WireGuard, tap +, then Create from QR code, and scan the second one. Name it SideStore and turn it on.
 
 The steps are in your language; the names of SideStore's own buttons stay in English, as SideStore shows them. The guide
 button on that page opens the app's own instructions.
 
 ### Then, for SideStore
 
-1. In SideStore, Settings › User Customizations: tap Export WireGuard Config, add it in WireGuard and switch it on. Then
-   switch on EMProxy (WireGuard) Server, open SideStore again and tap Settings › Developer Options › Start EMProxy.
-2. Sign in to SideStore with the same Apple ID, then in My Apps tap the days button beside SideStore: 7 DAYS, or
-   365 DAYS with a paid Apple ID.
+Sign in to SideStore with the same Apple ID, then in My Apps tap the days button beside SideStore: 7 DAYS, or 365 DAYS
+with a paid Apple ID.
 
 ### Then, for LiveContainer
 
-1. Open LiveContainer, then SideStore with the button at the top left of its Apps page.
-2. In SideStore, set up WireGuard and EMProxy as above.
-3. Sign in to SideStore with the same Apple ID, then in My Apps tap Refresh All.
-4. Close SideStore and open LiveContainer again. In Settings, tap Import Certificate From SideStore. LiveContainer
+1. Open LiveContainer and tap the small SideStore icon at the top left of its Apps page, beside +. SideStore opens inside
+   LiveContainer, with a few first screens: the pairing file is already in, and where it asks for LocalDevVPN, tap Set Up
+   Later, as WireGuard does that job.
+2. Sign in to SideStore with the same Apple ID, then in My Apps tap Refresh All.
+3. Close SideStore and open LiveContainer again. In Settings, tap Import Certificate From SideStore. LiveContainer
    needs the certificate to run apps.
+
+## What Sidelight sets up for you
+
+A new SideStore, on its own or inside LiveContainer, gets these before it first opens. SideStore itself isn't changed, and
+one that already has settings keeps them.
+
+- **The pairing file**, of the kind SideStore can use on that iOS version ([without-the-cable.md](without-the-cable.md#the-pairing-file-switch)).
+- **WireGuard as its VPN.** "EMProxy (WireGuard) Server" is on in SideStore's Settings › User Customizations, so SideStore
+  starts it by itself each time it opens. The second QR code holds the WireGuard file that comes inside SideStore.
+- **A sign-in Apple accepts.** To sign in, SideStore has to describe itself to Apple as a Mac. Its own way of doing that on
+  the device is refused by Apple at the moment, with error -45063 among others
+  ([SideStore #1745](https://github.com/SideStore/SideStore/issues/1745)). So On-Device Anisette is off, and SideStore uses
+  `mac-ani.jkcoxson.com`, a server from SideStore's own list, run by one of its developers. You can change it in SideStore's Settings.
 
 ## When it's already on the device
 
@@ -69,6 +84,10 @@ before it runs out, as it does every app.
 - **The file isn't the right app:** Sidelight checks the downloaded app really is the one you chose before installing it,
   and stops if it isn't.
 - **The pairing file didn't go in:** unlock the device, keep it close, and press Just send a new pairing file.
-- **SideStore can't refresh on the device:** check WireGuard is on and EMProxy was started.
+- **SideStore can't refresh on the device:** check WireGuard is on, and that EMProxy (WireGuard) Server is on in SideStore's
+  Settings › User Customizations. If SideStore was put on by an older Sidelight, press Just send a new pairing file: from
+  iOS 26.4 it needs a newer kind.
+- **SideStore won't sign in, with error -45063:** a SideStore that has been opened before keeps its old settings. In its
+  Settings › User Customizations, turn On-Device Anisette off, then use Reset adi.pb, close it, open it again and sign in.
 - **LiveContainer asks for a certificate:** sign in to the SideStore inside it and refresh there first, then import the
   certificate in LiveContainer's Settings.

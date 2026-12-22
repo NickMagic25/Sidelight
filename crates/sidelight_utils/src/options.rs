@@ -220,6 +220,29 @@ impl SignerApp {
         !matches!(self, Self::Default | Self::AltStore)
     }
 
+    /// Where SideStore keeps its settings: in its own app folder, or LiveContainer's Documents. `id`: the installed app's.
+    pub fn sidestore_settings_path(&self, id: &str) -> Option<String> {
+        match self {
+            Self::SideStore => Some(format!("/Library/Preferences/{id}.plist")),
+            Self::LiveContainerAndSideStore => Some(
+                "/Documents/SideStore/Library/Preferences/com.SideStore.SideStore.plist".to_owned(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// On a device with this system version, only the newer kind of pairing file (RemotePairing) works in this app:
+    /// SideStore can't use a computer's record over its VPN from iOS 26.4, and the others take no record at all.
+    pub fn needs_newer_pairing(&self, system: &str) -> bool {
+        use crate::github_releases::{compare, numbers};
+        let from: &[u64] = match self {
+            Self::SideStore | Self::LiveContainer | Self::LiveContainerAndSideStore => &[26, 4],
+            Self::StikDebug | Self::ByeTunes | Self::AutoCapture => &[17, 4],
+            _ => return false,
+        };
+        compare(&numbers(system), from).is_ge()
+    }
+
     /// Where in the app's own Documents folder its pairing file goes.
     pub fn pairing_file_path(&self) -> Option<&'static str> {
         Some(match self {
@@ -248,6 +271,20 @@ impl fmt::Display for SignerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidestore_keeps_its_settings_in_its_own_folder_or_livecontainers() {
+        let path = |app: SignerApp| app.sidestore_settings_path("com.SideStore.SideStore.TEAM");
+        assert_eq!(
+            path(SignerApp::SideStore).unwrap(),
+            "/Library/Preferences/com.SideStore.SideStore.TEAM.plist"
+        );
+        assert_eq!(
+            path(SignerApp::LiveContainerAndSideStore).unwrap(),
+            "/Documents/SideStore/Library/Preferences/com.SideStore.SideStore.plist"
+        );
+        assert_eq!(path(SignerApp::LiveContainer), None);
+    }
 
     #[test]
     fn options_round_trip() {

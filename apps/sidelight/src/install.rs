@@ -202,9 +202,7 @@ pub(crate) async fn run_installation(
         SignerInstallMode::Install => {
             let device = device.ok_or_else(|| t!("error_no_device").to_string())?;
             waking.ready().await?;
-            if !install(&app, device, &options, steps).await? {
-                notes.push(t!("progress_no_pairing", device = device.shown_name()).to_string());
-            }
+            notes.extend(install(&app, device, &options, steps).await?);
         }
         SignerInstallMode::Export => {
             let packing = climbing(steps, t!("progress_exporting").to_string(), 90..=94);
@@ -670,20 +668,21 @@ async fn sign_showing(
     signed.map_err(|e| e.to_string())
 }
 
-/// Puts the signed app on the device: a phone gets what changed since it was last sent, and a pairing file if the app
-/// takes one (false if that didn't go in); the Mac installs it as its own app.
+/// Puts the signed app on the device: a phone gets what changed since it was last sent, then a new SideStore its
+/// settings and an app that takes one its pairing file (a note for each that didn't go in); the Mac installs it as its
+/// own app.
 async fn install(
     app: &Bundle,
     device: &Device,
     options: &SignerOptions,
     steps: &Sender<(String, i32)>,
-) -> Result<bool, String> {
+) -> Result<Vec<String>, String> {
     let installing = t!("progress_installing_step").to_string();
     if device.is_mac {
         let _ = steps.send((installing, 90));
         return sidelight_utils::install_app_mac(&app.bundle_dir())
             .await
-            .map(|()| true)
+            .map(|()| Vec::new())
             .map_err(|e| e.to_string());
     }
 
@@ -697,21 +696,29 @@ async fn install(
         let _ = sent.send((words.clone(), shown));
         Box::pin(async {})
     };
+    let id = options.custom_identifier.as_deref().unwrap_or_default();
+    let sets_up = options.app.sidestore_settings_path(id).is_some();
+    let new = sets_up && matches!(device.installed_version(id).await, Ok(None));
     let records = crate::defaults::get_update_records_path();
     device
         .install_app_update(&app.bundle_dir(), &records, true, None, taken)
         .await
         .map_err(|e| format!("Install error: {e}"))?;
 
-    if options.app.supports_pairing_file()
-        && let (Some(bundle_id), Some(place)) =
-            (&options.custom_identifier, options.app.pairing_file_path())
-    {
-        let sent =
-            crate::remote::setup::send_pairing_file(device, bundle_id.clone(), place.to_string());
-        return Ok(sent.await);
+    let mut notes = Vec::new();
+    if let Some(id) = &options.custom_identifier {
+        if let Err(e) = device.set_up_sidestore(id, options.app).await {
+            log::warn!("SideStore's settings didn't go into {id}: {e}");
+            // One already there was set up by hand (its settings can't be reached with some certificates).
+            notes.extend(new.then(|| t!("sidestore_step_vpn").to_string()));
+        }
+        if options.app.supports_pairing_file()
+            && !crate::remote::setup::send_pairing_file(device, id.clone(), options.app).await
+        {
+            notes.push(t!("progress_no_pairing", device = device.shown_name()).to_string());
+        }
     }
-    Ok(true)
+    Ok(notes)
 }
 
 /// The bar, 70 to 94, for how much of the app the device has taken: never back, as a failed update resends from 0.

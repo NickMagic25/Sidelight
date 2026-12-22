@@ -186,7 +186,7 @@ impl RemoteSection {
                 ]
                 .spacing(4)
                 .width(Fill);
-                items = items.push(row![qr_box(look, qr), words].spacing(12));
+                items = items.push(row![qr_box(look, qr).0, words].spacing(12));
             }
             _ => {
                 items = items.push(parts::help(
@@ -209,7 +209,7 @@ impl RemoteSection {
             TailscaleLine::Qr(_) => {
                 let mut items = column![].spacing(10);
                 if let Some(qr) = &self.qr {
-                    items = items.push(qr_box(look, qr));
+                    items = items.push(qr_box(look, qr).0);
                 }
                 items
                     .push(parts::words(t!("remote_scan"), appearance::TEXT, look.text))
@@ -739,17 +739,18 @@ pub fn page_address(status: &TailnetStatus) -> Option<String> {
 /// The QR picture of `data`, at whole pixels a module on Retina screens, as large as fits in its box.
 pub(super) fn qr_picture(data: String) -> Option<(String, image::Handle, u32)> {
     let (modules, _) = qr_pixels(&data, 1, QR_INK, [0; 4])?;
-    let scale = ((QR_BOX as u32 - 2) * 2 / modules).max(1);
+    let scale = ((QR_BOX as u32 - 2) * 2 / modules).max(4);
     qr_pixels(&data, scale, QR_INK, [0; 4])
         .map(|(side, px)| (data, image::Handle::from_rgba(side, side, px), side))
 }
 
-/// A QR picture on its paper, with a line round it.
+/// A QR picture on its paper, and the paper's side.
 pub(super) fn qr_box<'a, M: 'a>(
     look: Look,
     (_, handle, side): &(String, image::Handle, u32),
-) -> Element<'a, M> {
+) -> (Element<'a, M>, f32) {
     let shown = *side as f32 / 2.0;
+    let side = QR_BOX.max(shown + 2.0);
     let code = image(handle.clone())
         .width(shown)
         .height(shown)
@@ -759,8 +760,8 @@ pub(super) fn qr_box<'a, M: 'a>(
     } else {
         QR_PAPER_LIGHT
     };
-    container(code)
-        .center(QR_BOX)
+    let paper = container(code)
+        .center(side)
         .style(move |_| container::Style {
             background: Some(paper.into()),
             border: iced::Border {
@@ -769,13 +770,18 @@ pub(super) fn qr_box<'a, M: 'a>(
                 radius: 8.0.into(),
             },
             ..container::Style::default()
-        })
-        .into()
+        });
+    (paper.into(), side)
 }
 
 pub fn qr_pixels(data: &str, scale: u32, dark: [u8; 4], light: [u8; 4]) -> Option<(u32, Vec<u8>)> {
     const MARGIN: u32 = 2;
-    let code = qrcode::QrCode::new(data.as_bytes()).ok()?;
+    // A long one's modules: fewer and larger, for a camera.
+    let spare = match data.len() {
+        ..100 => qrcode::EcLevel::M,
+        _ => qrcode::EcLevel::L,
+    };
+    let code = qrcode::QrCode::with_error_correction_level(data.as_bytes(), spare).ok()?;
     let modules = code.width() as u32;
     let colors = code.to_colors();
     let side = (modules + 2 * MARGIN) * scale;

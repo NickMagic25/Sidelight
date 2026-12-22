@@ -396,6 +396,8 @@ impl SideStoreBox {
                     store: self.picked,
                     tablet: self.tablet,
                     developer_mode: self.found.developer_mode,
+                    asks_trust: !crate::remote::setup::pairing_path(&self.udid).exists(),
+                    tunnel: app.sidestore_tunnel(),
                     udid: self.udid.clone(),
                 });
                 return match self.setup() {
@@ -680,36 +682,40 @@ pub struct PhoneSteps {
     pub tablet: bool,
     /// None: the system has no Developer Mode, or didn't say; the step shows unless it's known to be on.
     pub developer_mode: Option<bool>,
+    /// No newer pairing with the device is kept yet: it asks to trust this computer.
+    pub asks_trust: bool,
+    /// SideStore's WireGuard file, for its QR code; without it, the steps say how to get it out of SideStore.
+    pub tunnel: Option<String>,
     /// The device they're for: an install that goes to another device doesn't show them.
     pub udid: String,
 }
 
 impl PhoneSteps {
-    /// The steps' words in order; the WireGuard step is the one with the QR code.
-    pub fn steps(&self) -> Vec<(String, bool)> {
+    /// The steps' words in order, each with what its QR code says, if it has one.
+    pub fn steps(&self) -> Vec<(String, Option<&str>)> {
         let device = if self.tablet { "iPad" } else { "iPhone" };
-        let mut steps = vec![(t!("sidestore_step_trust").to_string(), false)];
-        if self.developer_mode != Some(true) {
-            steps.push((
-                t!("sidestore_step_developer", device = device).to_string(),
-                false,
-            ));
-        }
-        steps.push((
-            t!("sidestore_step_wireguard", device = device).to_string(),
-            true,
-        ));
-        let last: &[&str] = match self.store {
-            Store::SideStore => &["sidestore_step_vpn", "sidestore_step_sign_in"],
-            Store::LiveContainer => &[
-                "livecontainer_step_open",
-                "sidestore_step_vpn",
-                "livecontainer_step_sign_in",
-                "livecontainer_step_certificate",
-            ],
-        };
-        steps.extend(last.iter().map(|key| (t!(*key).to_string(), false)));
-        steps
+        let live = self.store == Store::LiveContainer;
+        let scan = self.tunnel.as_deref();
+        let steps = [
+            (self.asks_trust, "sidestore_step_pair", None),
+            (true, "sidestore_step_trust", None),
+            (
+                self.developer_mode != Some(true),
+                "sidestore_step_developer",
+                None,
+            ),
+            (true, "sidestore_step_wireguard", Some(WIREGUARD)),
+            (scan.is_some(), "sidestore_step_tunnel", scan),
+            (live, "livecontainer_step_open", None),
+            (scan.is_none(), "sidestore_step_vpn", None),
+            (!live, "sidestore_step_sign_in", None),
+            (live, "livecontainer_step_sign_in", None),
+            (live, "livecontainer_step_certificate", None),
+        ];
+        let shown = steps.into_iter().filter(|(shown, ..)| *shown);
+        shown
+            .map(|(_, key, code)| (t!(key, device = device).to_string(), code))
+            .collect()
     }
 
     pub fn title(&self) -> String {
@@ -947,32 +953,36 @@ mod tests {
     }
 
     #[test]
-    fn developer_mode_is_left_out_only_when_known_on() {
-        let steps = |developer_mode| {
-            PhoneSteps {
-                store: Store::SideStore,
-                tablet: true,
-                developer_mode,
-                udid: String::new(),
-            }
-            .steps()
-            .len()
-        };
-        assert_eq!(steps(Some(true)), 4);
-        assert_eq!(steps(Some(false)), 5);
-        assert_eq!(steps(None), 5);
-        for (store, after) in [(Store::SideStore, 2), (Store::LiveContainer, 4)] {
+    fn the_steps_leave_out_what_is_done_already() {
+        let steps = |store, developer_mode, asks_trust, tunnel: Option<&str>| {
             let steps = PhoneSteps {
                 store,
-                tablet: false,
-                developer_mode: Some(true),
+                tablet: true,
+                developer_mode,
+                asks_trust,
+                tunnel: tunnel.map(Into::into),
                 udid: String::new(),
-            }
-            .steps();
-            let qr = steps.iter().position(|(_, qr)| *qr);
-            assert_eq!((qr, steps.len()), (Some(1), 2 + after));
-            let unsaid = steps.iter().find(|(said, _)| said.contains("_step_"));
+            };
+            let said = steps.steps();
+            let unsaid = said.iter().find(|(said, _)| said.contains("_step_"));
             assert!(unsaid.is_none(), "{unsaid:?}");
+            let codes = said.iter().enumerate();
+            let codes: Vec<_> = codes
+                .filter_map(|(n, (_, code))| Some((n, (*code)?.to_owned())))
+                .collect();
+            (said.len(), codes)
+        };
+        let (shop, tunnel) = (WIREGUARD.to_owned(), "[Interface]".to_owned());
+        for (store, after) in [(Store::SideStore, 1), (Store::LiveContainer, 3)] {
+            let short = steps(store, Some(true), false, Some("[Interface]"));
+            assert_eq!(
+                short,
+                (3 + after, vec![(1, shop.clone()), (2, tunnel.clone())])
+            );
+            assert_eq!(steps(store, Some(false), false, None).0, 4 + after);
+            assert_eq!(steps(store, None, true, None).0, 5 + after);
+            // Without its WireGuard file: said in words, one code only.
+            assert_eq!(steps(store, Some(true), false, None).1.len(), 1);
         }
     }
 

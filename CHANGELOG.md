@@ -10,6 +10,17 @@ Newest first. Most entries link to the document that explains how the change wor
   installs it and gives it its pairing file, then shows the steps left on the phone. LiveContainer comes with SideStore
   inside, and App Updates keeps it on the newest build. ([sidestore.md](docs/sidestore.md))
 
+### Changed
+- **Less to set up in SideStore.** A new SideStore, on its own or inside LiveContainer, is ready to use WireGuard and to
+  sign in when it first opens, and the finished page has a second QR code that gives WireGuard its settings.
+  ([sidestore.md](docs/sidestore.md#what-sidelight-sets-up-for-you))
+
+### Fixed
+- **SideStore couldn't reach the phone on iOS 26.4 and later**, because the pairing file it was given is one it can't use
+  there any more. SideStore, LiveContainer, StikDebug, ByeTunes and AutoCapture now get the newer kind where they need it.
+  Already have SideStore? Press Just send a new pairing file.
+  ([without-the-cable.md](docs/without-the-cable.md#the-pairing-file-switch))
+
 ## [1.4.0] - 2026-12-22
 
 ### Added

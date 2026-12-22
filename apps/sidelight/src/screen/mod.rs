@@ -1575,13 +1575,12 @@ impl Sidelight {
             }
             Action::SendPairing(bundle_id, app) => {
                 let device = self.selected_device.clone();
-                let place = app.pairing_file_path().unwrap_or_default();
                 task(
                     Threads::One,
                     move || async move {
                         let device = device.ok_or("no device chosen")?;
                         let _sending = crate::busy::sending_when_open(); // a quit waits for it
-                        crate::remote::setup::pairing_file(&device, &bundle_id, place).await
+                        crate::remote::setup::pairing_file(&device, &bundle_id, app).await
                     },
                     |sent| Message::SideStore(Box::Sent(sent)),
                 )

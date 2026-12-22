@@ -100,11 +100,11 @@ refreshed. Setting either up usually takes a few tools: one to download it, one 
 pairing file and copy it across.
 
 In Sidelight it's one button. Pick your phone, press **Install SideStore or LiveContainer** under the drop area and
-choose which one you want. Sidelight gets it from its GitHub page, checks it against GitHub's checksum, installs it and
-puts the pairing file in place. The finished page then lists the steps left on the phone, with a QR code that opens
-WireGuard (the VPN SideStore needs) in the App Store. App Updates keeps it up to date after that. If SideStore ever
-says its pairing file is missing or has stopped working, press the button again and choose **Just send a new pairing
-file**.
+choose which one you want. Sidelight gets it from its GitHub page, checks it against GitHub's checksum, installs it, puts
+the pairing file in place and sets SideStore up to use WireGuard, the VPN it needs. The finished page then lists the
+steps left on the phone, with two QR codes: one opens WireGuard in the App Store, the other gives WireGuard its settings.
+App Updates keeps it up to date after that. If SideStore ever says its pairing file is missing or has stopped working,
+press the button again and choose **Just send a new pairing file**.
 
 <a href="../docs/sidestore.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 

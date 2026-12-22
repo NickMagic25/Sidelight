@@ -201,6 +201,19 @@ impl Package {
         }
     }
 
+    /// SideStore's own WireGuard file, from the SideStore in this app, without its blank lines.
+    pub fn sidestore_tunnel(&self) -> Option<String> {
+        let name = self
+            .entries
+            .iter()
+            .find(|e| e.starts_with("Payload/") && e.ends_with("/SideStore.conf"))?;
+        let mut zip = ZipArchive::new(fs::File::open(&self.package_file).ok()?).ok()?;
+        let tunnel = String::from_utf8(read_entry(&mut zip, name).ok()?).ok()?;
+        let lines = tunnel.lines().map(str::trim).filter(|l| !l.is_empty());
+        let tunnel = lines.collect::<Vec<_>>().join("\n");
+        tunnel.starts_with("[Interface]").then_some(tunnel)
+    }
+
     /// Resets the choices for this kind of app.
     pub fn load_into_signer_options(&self, settings: &mut SignerOptions) {
         *settings = SignerOptions::new_for_app(self.kind());
@@ -591,6 +604,30 @@ mod tests {
             |_| {},
         );
         (into, result)
+    }
+
+    #[test]
+    fn sidestores_wireguard_file_is_read_from_the_app() {
+        let info = br#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict/></plist>"#;
+        let tunnel = |place: &str, said: &str| {
+            let files = [
+                ("Payload/A.app/Info.plist", &info[..], 0o644),
+                (place, said.as_bytes(), 0o644),
+            ];
+            let (_stage, path) = zip_of(&files, &[]);
+            Package::new(path).unwrap().sidestore_tunnel()
+        };
+        let inside = "Payload/A.app/Frameworks/SideStoreApp.framework/SideStore.conf";
+        let said =
+            "[Interface]\r\nAddress = 10.7.0.10/24\r\n\r\n[Peer]\r\nPersistentKeepalive = 25\r\n";
+        let kept = "[Interface]\nAddress = 10.7.0.10/24\n[Peer]\nPersistentKeepalive = 25";
+        assert_eq!(tunnel(inside, said).as_deref(), Some(kept));
+        assert_eq!(
+            tunnel("Payload/A.app/SideStore.conf", said).as_deref(),
+            Some(kept)
+        );
+        assert_eq!(tunnel(inside, "something else"), None);
+        assert_eq!(tunnel("Payload/A.app/Other.conf", said), None);
     }
 
     #[test]

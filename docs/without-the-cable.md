@@ -31,11 +31,16 @@ Install Pairing puts into apps that take a pairing file (SideStore, LiveContaine
 - On: a RemotePairing file, for apps that need it on iOS 17.4 and later; the same file refresh from anywhere uses,
   made with one Trust tap the first time (`Device::install_remote_pairing_record`).
 
+Some apps can only use the newer file, so they get that one whatever the switch says
+(`SignerApp::needs_newer_pairing`): SideStore and LiveContainer from iOS 26.4, and StikDebug, ByeTunes and AutoCapture
+from iOS 17.4.
+
 It is remembered between launches (`newer_pairing_files` in the settings file), and the pairing file sent
-automatically after an app is installed follows it too. With it on, that file is sent on a thread of its own, so an
+automatically after an app is installed follows it too. The newer file is sent on a thread of its own, so an
 install never waits for a Trust tap. It waits for any pairing that refresh from anywhere is making for the same phone,
 so the phone is asked to trust the computer only once. If the newer file can't be made (iOS before 17.4, Don't Trust,
-or no answer within 3 minutes), the app gets the computer's own pairing record instead; both outcomes are logged.
+or no answer within 3 minutes), the app gets the computer's own pairing record instead, except an app that can't use
+that one: then Sidelight says the file didn't go in. Both outcomes are logged.
 
 ## How it works
 

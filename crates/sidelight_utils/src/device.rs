@@ -1,11 +1,15 @@
 //! A phone or iPad: its name, the apps on it, and putting apps, profiles and pairing files onto it.
 
 use crate::{
-    Error, link::DeviceLink, options::SignerAppReal, remote::TunnelLink, wifi::KeptPairing,
+    Error,
+    link::DeviceLink,
+    options::{SignerApp, SignerAppReal},
+    remote::TunnelLink,
+    wifi::KeptPairing,
 };
 use idevice::{
-    IdeviceService, RemoteXpcClient,
-    afc::opcode::AfcFopenMode,
+    IdeviceError, IdeviceService, RemoteXpcClient,
+    afc::{AfcClient, errors::AfcError, opcode::AfcFopenMode},
     core_device_proxy::CoreDeviceProxy,
     house_arrest::HouseArrestClient,
     installation_proxy::InstallationProxyClient,
@@ -412,6 +416,26 @@ impl Device {
         write_into_app(&*provider, identifier, path, &pairing.to_bytes()).await
     }
 
+    /// SideStore's settings, put in before it first opens so nobody has to find them in it: WireGuard as its VPN, and a
+    /// sign-in Apple accepts (SideStore #1745). One that has settings keeps them.
+    pub async fn set_up_sidestore(&self, id: &String, app: SignerApp) -> Result<(), Error> {
+        let Some(path) = app.sidestore_settings_path(id) else {
+            return Ok(());
+        };
+        let provider = self.lockdown(HOUSE_ARREST_LABEL, NOT_ON_USB)?;
+        let house = HouseArrestClient::connect(&*provider).await?;
+        let mut files = match path.starts_with("/Documents/") {
+            true => house.vend_documents(id.clone()).await?,
+            false => house.vend_container(id.clone()).await?,
+        };
+        match files.get_file_info(&path).await {
+            Ok(_) => return Ok(()),
+            Err(IdeviceError::Afc(AfcError::ObjectNotFound)) => {}
+            Err(e) => return Err(e.into()),
+        }
+        write_file(&mut files, &path, &sidestore_settings()?).await
+    }
+
     /// The phone's remote pairing (refresh from anywhere): `<dir>/plume_<udid>.plist`, made if there isn't one
     /// (the phone asks to Trust this computer), readable only by this user either way.
     pub async fn ensure_remote_pairing(&self, dir: PathBuf) -> Result<RpPairingFile, Error> {
@@ -605,7 +629,6 @@ pub struct StoreApps {
 
 impl StoreApps {
     fn among(apps: &HashMap<String, Value>) -> Self {
-        use crate::options::SignerApp;
         let mut found = Self::default();
         for (id, info) in apps {
             let Some(keys) = info.as_dictionary() else {
@@ -651,15 +674,36 @@ async fn write_into_app(
         .await?
         .vend_documents(identifier.clone())
         .await?;
+    write_file(&mut documents, path, bytes).await
+}
+
+async fn write_file(files: &mut AfcClient, path: &str, bytes: &[u8]) -> Result<(), Error> {
     for folder in folders_above(path) {
-        documents.mk_dir(&folder).await?;
+        files.mk_dir(&folder).await?;
     }
-    documents
+    files
         .open(path, AfcFopenMode::Wr)
         .await?
         .write_entire(bytes)
         .await?;
     Ok(())
+}
+
+/// By the names SideStore 0.7 reads them under (its `UserDefaults+AltStore.swift`).
+fn sidestore_settings() -> Result<Vec<u8>, Error> {
+    let settings = Dictionary::from_iter([
+        ("enableEMPforWireguard", Value::from(true)),
+        ("useOnDeviceAnisette", false.into()),
+        ("menuAnisetteURL", "https://mac-ani.jkcoxson.com".into()),
+        (
+            "customAnisetteClientInfo",
+            "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+                .into(),
+        ),
+    ]);
+    let mut bytes = Vec::new();
+    Value::Dictionary(settings).to_writer_binary(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Each folder `path` is in, outermost first, as the phone names them.
@@ -908,7 +952,7 @@ pub async fn install_app_mac(_app_path: &PathBuf) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Device, Dictionary, StoreApps, Value, folders_above};
+    use super::{Device, Dictionary, StoreApps, Value, folders_above, sidestore_settings};
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     use super::{InstalledCopy, Path, PathBuf, mac_apps};
 
@@ -1051,5 +1095,16 @@ mod tests {
         }
         #[cfg(unix)] // Windows reads a leading "//" as a network share.
         assert_eq!(folders_above("//a//b/c"), ["/a", "/a/b"]);
+    }
+
+    #[test]
+    fn sidestore_starts_with_wireguard_on_and_a_sign_in_apple_accepts() {
+        let settings: Dictionary = plist::from_bytes(&sidestore_settings().unwrap()).unwrap();
+        let on = |key: &str| settings[key].as_boolean();
+        assert_eq!(on("enableEMPforWireguard"), Some(true));
+        assert_eq!(on("useOnDeviceAnisette"), Some(false));
+        // Apple refuses `macOS;` here (SideStore #1745).
+        let client = settings["customAnisetteClientInfo"].as_string().unwrap();
+        assert!(client.contains("<Mac OS X;"), "{client}");
     }
 }
