@@ -52,7 +52,7 @@ pub(crate) fn host() -> Option<Host> {
     }
 }
 
-/// Looks for a tray now, off the window's thread: at start, every 30 s and when Settings opens.
+/// Looks for a tray now, off the window's thread: as `subscriptions::tray_times` asks and when Settings opens.
 pub(crate) fn look() -> Option<Host> {
     // Kept for the looks; made again if it failed.
     static BUS: Mutex<Option<Connection>> = Mutex::new(None);

@@ -306,23 +306,60 @@ fn opens_window(event: &TrayIconEvent) -> bool {
 }
 
 /// The tray's menu made again every 30 s, so the time each app has left stays right, and as a followed app's line changes.
-/// On Linux it first looks for the desktop's tray, so the icon follows one added or taken away.
+/// On Linux it first looks for the desktop's tray, so the icon follows one added or taken away (`tray_turn`).
 pub(crate) fn tray_times() -> Subscription<Message> {
     Subscription::run(|| {
         fed_by(|send| {
             let mut seen = 0;
+            #[cfg(target_os = "linux")]
+            let mut soon = SOON;
             loop {
                 #[cfg(target_os = "linux")]
                 {
-                    crate::linux_tray::look();
+                    let look = || crate::linux_tray::look().is_some();
+                    let there = look();
+                    let _ = send.unbounded_send(Message::UpdateTray);
+                    let wait = crate::app_updates::wait_for_change;
+                    seen = tray_turn(seen, there, &mut soon, look, wait);
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    seen = crate::app_updates::wait_for_change(seen, TRAY_TURN);
                     let _ = send.unbounded_send(Message::UpdateTray);
                 }
-                seen = crate::app_updates::wait_for_change(seen, Duration::from_secs(30));
-                #[cfg(not(target_os = "linux"))]
-                let _ = send.unbounded_send(Message::UpdateTray);
             }
         })
     })
+}
+
+const TRAY_TURN: Duration = Duration::from_secs(30);
+/// The seconds a missing tray is looked for every second.
+#[cfg(target_os = "linux")]
+const SOON: u64 = 60;
+
+/// Linux's wait for the next making of the menu, which ends as a tray comes. At a login, or as the desktop's panel starts
+/// again, the tray can be missing for some seconds: with `soon` seconds left it's looked for every second, then each turn.
+#[cfg(target_os = "linux")]
+fn tray_turn(
+    seen: u64,
+    there: bool,
+    soon: &mut u64,
+    look: impl Fn() -> bool,
+    wait: impl Fn(u64, Duration) -> u64,
+) -> u64 {
+    if there {
+        *soon = SOON;
+        return wait(seen, TRAY_TURN);
+    }
+    let looks = TRAY_TURN.as_secs().min(*soon);
+    for _ in 0..looks {
+        *soon -= 1;
+        let now = wait(seen, Duration::from_secs(1));
+        if now != seen || look() {
+            return now;
+        }
+    }
+    wait(seen, TRAY_TURN - Duration::from_secs(looks))
 }
 
 /// Each hour, for Sidelight's own updates (only in a copy that updates itself).
@@ -590,5 +627,62 @@ mod settled_tests {
         drop(changed);
         let told: Vec<_> = futures::executor::block_on(told.collect());
         assert_eq!(told, [dragged, opened, dragged]);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tray_tests {
+    use std::cell::{Cell, RefCell};
+    use std::time::Duration;
+
+    use super::{SOON, tray_turn};
+
+    /// The waits of `turns` turns on a desktop whose tray comes after `comes` seconds, a followed app's line changing
+    /// after `changes`, and whether the tray was found.
+    fn waits(turns: usize, comes: u64, changes: u64) -> (Vec<u64>, bool) {
+        let (passed, waits) = (Cell::new(0), RefCell::new(Vec::new()));
+        let look = || passed.get() >= comes;
+        let wait = |seen: u64, most: Duration| {
+            waits
+                .borrow_mut()
+                .extend(Some(most.as_secs()).filter(|s| *s > 0));
+            passed.set(passed.get() + most.as_secs());
+            seen.max(u64::from(passed.get() >= changes))
+        };
+        let (mut seen, mut soon) = (0, SOON);
+        for _ in 0..turns {
+            seen = tray_turn(seen, look(), &mut soon, look, wait);
+        }
+        (waits.take(), look())
+    }
+
+    const NEVER: u64 = u64::MAX;
+
+    /// At a login the desktop's panel starts after Sidelight: the icon came up to 30 s later.
+    #[test]
+    fn a_tray_that_comes_after_sidelight_is_found_within_a_second() {
+        assert_eq!(waits(1, 3, NEVER), (vec![1; 3], true));
+        assert_eq!(waits(2, 45, NEVER), (vec![1; 45], true));
+        assert_eq!(waits(2, 0, NEVER), (vec![30, 30], true), "there at once");
+    }
+
+    #[test]
+    fn a_desktop_with_no_tray_is_asked_every_second_for_a_minute_only() {
+        let mut minute = vec![1; 60];
+        minute.extend([30, 30]);
+        assert_eq!(waits(4, NEVER, NEVER), (minute, false));
+    }
+
+    #[test]
+    fn a_change_ends_the_turn_with_or_without_a_tray() {
+        assert_eq!(waits(1, NEVER, 5).0, vec![1; 5]);
+        let looks = waits(6, NEVER, 5).0.iter().filter(|s| **s == 1).count();
+        assert_eq!(looks, 60, "the minute isn't cut short");
+        let mut soon = 0;
+        assert_eq!(tray_turn(0, true, &mut soon, || true, |_, _| 7), 7);
+        assert_eq!(
+            soon, SOON,
+            "a tray that goes is looked for every second again"
+        );
     }
 }

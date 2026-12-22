@@ -114,12 +114,7 @@ pub(crate) fn check() -> iced::Task<Message> {
                 .await
                 .map_err(|e| e.to_string())
         },
-        |found| {
-            Message::UpdateFound(found.unwrap_or_else(|e| {
-                log::warn!("Couldn't look for Sidelight's updates: {e}");
-                None
-            }))
-        },
+        Message::UpdateFound,
     )
 }
 

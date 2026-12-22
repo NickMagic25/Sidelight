@@ -303,8 +303,8 @@ pub enum Message {
     Progress(progress::Message),
     /// The update box's buttons.
     Update(update::Message),
-    /// GitHub's answer: a newer Sidelight, or none (or no answer).
-    UpdateFound(Option<sidelight_utils::self_update::Release>),
+    /// GitHub's answer: a newer Sidelight, or none; or why there's no answer.
+    UpdateFound(Result<Option<sidelight_utils::self_update::Release>, String>),
     /// Each hour while Sidelight runs: a day since the last look, or since Later, shows the box again.
     UpdateTick,
     UpdateStep(sidelight_utils::self_update::Step),
@@ -2017,11 +2017,19 @@ impl Sidelight {
         Task::none()
     }
 
-    /// GitHub's answer. The tray says so while a newer Sidelight waits.
+    /// GitHub's answer. The tray says so while a newer Sidelight waits. No answer (at a login the network can come after
+    /// Sidelight) isn't a day's look: `update_tick` asks again within the hour.
     fn update_found(
         &mut self,
-        found: Option<sidelight_utils::self_update::Release>,
+        found: Result<Option<sidelight_utils::self_update::Release>, String>,
     ) -> Task<Message> {
+        let found = match found {
+            Ok(found) => found,
+            Err(e) => {
+                log::warn!("Couldn't look for Sidelight's updates: {e}");
+                return Task::none();
+            }
+        };
         self.update_checked = Some(std::time::Instant::now());
         let changed =
             self.update_found.as_ref().map(|r| &r.version) != found.as_ref().map(|r| &r.version);
