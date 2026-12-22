@@ -26,9 +26,9 @@ Auto Refresh and updates of an app you follow on GitHub keep them out too. Tick 
 An add-on that is left out is gone from the installed copy, so what it did stops: no widget on the Home Screen, no
 keyboard in the list. The app itself still opens. Installing again with the add-on ticked puts it back.
 
-## Add-ons and "Only Register Main Bundle"
+## Add-ons and "Use one App ID"
 
-They are different things. "Only Register Main Bundle" (under Advanced) keeps every add-on but gives them all the app's
+They are different things. "Use one App ID" (under Advanced) keeps every add-on but gives them all the app's
 own profile, so they may stop working. Leaving an add-on out removes it completely and saves its App ID. Use
 the list when you know which add-ons you don't need.
 

@@ -2,6 +2,16 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
+## Unreleased
+
+### Changed
+- **A tidier More options.** "Support older versions" is now "Install on older iOS (may not open)", "Only Register Main
+  Bundle" is now "Use one App ID (add-ons may not work)", and "Replace Substrate with ElleKit" sits with the tweaks.
+
+### Removed
+- **Force Liquid Glass, Force iPad Fullscreen and Force Pro Motion**, which did little or nothing for most apps. An app
+  installed with one of them loses it the next time Sidelight signs it.
+
 ## [1.4.0] - 2026-12-22
 
 ### Added

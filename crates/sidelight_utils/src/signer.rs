@@ -134,18 +134,8 @@ impl Signer {
                 true.into(),
             ),
             (
-                features.support_ipad_fullscreen,
-                "UIRequiresFullScreen",
-                true.into(),
-            ),
-            (
                 features.support_game_mode,
                 "GCSupportsGameMode",
-                true.into(),
-            ),
-            (
-                features.support_pro_motion,
-                "CADisableMinimumFrameDurationOnPhone",
                 true.into(),
             ),
         ];
@@ -179,18 +169,6 @@ impl Signer {
         }
         for tweak in tweaks {
             Tweak::new(tweak, bundle).await?.apply().await?;
-        }
-
-        // Liquid Glass: iOS 26 draws it only for programs built with its own SDK.
-        if options.features.support_liquid_glass {
-            bundle.set_info_plist_key("UIDesignRequiresCompatibility", false)?;
-            let program = bundle
-                .get_executable()
-                .map(|name| bundle.bundle_dir().join(name));
-            let program = program
-                .filter(|p| p.exists())
-                .ok_or(Error::BundleInfoPlistMissing)?;
-            MachO::new(&program)?.replace_sdk_version("26.0.0")?;
         }
         Ok(())
     }

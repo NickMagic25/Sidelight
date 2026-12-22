@@ -82,7 +82,7 @@ title of its own.
   With the groups kept it can see both, and a lookup for a single item may return the newer one. Keeping the groups
   from the first install over the other tool's copy means no second item is made.
 - Only the main app's signature gets the kept groups. App extensions are signed with the default groups.
-- With "Only Register Main Bundle" and a custom entitlements file, the file replaces the entitlements, kept groups
+- With "Use one App ID" and a custom entitlements file, the file replaces the entitlements, kept groups
   included.
 - Ad hoc signing and installs without signing don't use it, and the device has to be reachable when the app is signed.
 - The "another Apple ID" dialog hasn't been tried on a device, as that needs a second team. It uses the same lookup as

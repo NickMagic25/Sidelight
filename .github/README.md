@@ -323,7 +323,7 @@ Sidelight installs any `.ipa` or `.tipa` on your Apple devices, Apple-silicon Ma
 install page lets you tweak an app before it goes on:
 
 - Rename it, or change its bundle ID and version.
-- Force File Sharing, iPad full screen, Game Mode, ProMotion or Liquid Glass, and add your own entitlements.
+- Force File Sharing or Game Mode, and add your own entitlements.
 - Inject `.deb` and `.dylib` tweaks, add `.framework`, `.bundle` and `.appex` folders, and swap Cydia Substrate for
   ElleKit.
 - Install without a signature for jailbroken devices and TrollStore, or leave an app signed the way it already is.

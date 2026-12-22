@@ -46,12 +46,8 @@ impl SignerOptions {
 pub struct SignerFeatures {
     pub support_minimum_os_version: bool,
     pub support_file_sharing: bool,
-    pub support_ipad_fullscreen: bool,
     pub support_game_mode: bool,
-    pub support_pro_motion: bool,
-    pub support_liquid_glass: bool,
     pub support_ellekit: bool,
-    pub remove_url_schemes: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -248,6 +244,17 @@ impl fmt::Display for SignerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Apps already on a device were saved with ticks that are gone now: their choices still load.
+    #[test]
+    fn choices_saved_with_ticks_that_are_gone_still_load() {
+        let saved = serde_json::json!({ "features": {
+            "support_file_sharing": true, "support_liquid_glass": true,
+            "support_pro_motion": true, "support_ipad_fullscreen": true, "remove_url_schemes": true,
+        }});
+        let options: SignerOptions = serde_json::from_value(saved).unwrap();
+        assert!(options.features.support_file_sharing);
+    }
 
     #[test]
     fn options_round_trip() {

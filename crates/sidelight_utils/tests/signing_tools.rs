@@ -284,15 +284,11 @@ fn options() {
     let f = &d.features;
     writeln!(
         out,
-        "default features: {} {} {} {} {} {} {} {}",
+        "default features: {} {} {} {}",
         f.support_minimum_os_version,
         f.support_file_sharing,
-        f.support_ipad_fullscreen,
         f.support_game_mode,
-        f.support_pro_motion,
-        f.support_liquid_glass,
         f.support_ellekit,
-        f.remove_url_schemes,
     )
     .unwrap();
     check("options", &out);
@@ -1303,11 +1299,7 @@ async fn changes_before_signing() {
     let f = &mut options.features;
     f.support_minimum_os_version = true;
     f.support_file_sharing = true;
-    f.support_ipad_fullscreen = true;
     f.support_game_mode = true;
-    f.support_pro_motion = true;
-    f.support_liquid_glass = true;
-    f.remove_url_schemes = true;
     let mut signer = Signer::new(None, options);
     let r = signer
         .modify_bundle(&Bundle::new(&app).unwrap(), &team)
@@ -1387,16 +1379,6 @@ async fn changes_before_signing() {
         signer.options.custom_identifier
     )
     .unwrap();
-
-    // Liquid Glass when the program is missing.
-    let app = test_app(&dir.join("noexec"));
-    std::fs::remove_file(app.join("UpdateTest")).unwrap();
-    let mut options = SignerOptions::default();
-    options.features.support_liquid_glass = true;
-    let r = Signer::new(None, options)
-        .modify_bundle(&Bundle::new(&app).unwrap(), &None)
-        .await;
-    writeln!(out, "== liquid glass, no program: {}", result(r)).unwrap();
 
     // A broken icon file.
     let app = test_app(&dir.join("badicon"));

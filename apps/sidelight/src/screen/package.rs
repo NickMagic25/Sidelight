@@ -78,11 +78,8 @@ pub enum Message {
 pub enum Flag {
     OlderVersions,
     FileSharing,
-    IpadFullscreen,
     GameMode,
-    ProMotion,
     OneProfile,
-    LiquidGlass,
     ElleKit,
     AutoRefresh,
 }
@@ -451,11 +448,8 @@ impl PackageScreen {
         match flag {
             Flag::OlderVersions => &mut o.features.support_minimum_os_version,
             Flag::FileSharing => &mut o.features.support_file_sharing,
-            Flag::IpadFullscreen => &mut o.features.support_ipad_fullscreen,
             Flag::GameMode => &mut o.features.support_game_mode,
-            Flag::ProMotion => &mut o.features.support_pro_motion,
             Flag::OneProfile => &mut o.embedding.single_profile,
-            Flag::LiquidGlass => &mut o.features.support_liquid_glass,
             Flag::ElleKit => &mut o.features.support_ellekit,
             Flag::AutoRefresh => &mut o.refresh,
         }
@@ -997,7 +991,11 @@ impl PackageScreen {
         .spacing(8)
         .padding(in_group(8.0, 12.0))
         .wrap(); // the second goes below rather than break its words
-        group(look, t!("options_tweaks"), body.push(add))
+        // For an app that arrives already tweaked: added tweaks get ElleKit anyway
+        let ellekit = self.options.features.support_ellekit;
+        let ellekit = [(t!("options_ellekit"), ellekit, Some(Flag::ElleKit))];
+        let body = body.push(add).push(line(look)).push(ticked(look, ellekit));
+        group(look, t!("options_tweaks"), body)
     }
 
     fn general_group(&self, look: Look) -> Element<'static, Message> {
@@ -1013,17 +1011,7 @@ impl PackageScreen {
                 f.support_file_sharing,
                 Flag::FileSharing,
             ),
-            (
-                t!("options_ipad_fullscreen"),
-                f.support_ipad_fullscreen,
-                Flag::IpadFullscreen,
-            ),
             (t!("options_game_mode"), f.support_game_mode, Flag::GameMode),
-            (
-                t!("options_pro_motion"),
-                f.support_pro_motion,
-                Flag::ProMotion,
-            ),
         ];
         let ticks = ticks.map(|(name, on, flag)| (name, on, Some(flag)));
         group(look, t!("options_general"), ticked(look, ticks))
@@ -1037,16 +1025,6 @@ impl PackageScreen {
                 t!("options_register_main_bundle"),
                 o.embedding.single_profile,
                 Some(Flag::OneProfile),
-            ),
-            (
-                t!("options_liquid_glass"),
-                o.features.support_liquid_glass,
-                Some(Flag::LiquidGlass),
-            ),
-            (
-                t!("options_ellekit"),
-                o.features.support_ellekit,
-                Some(Flag::ElleKit),
             ),
             (
                 t!("options_auto_refresh"),

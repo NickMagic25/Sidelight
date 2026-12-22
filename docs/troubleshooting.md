@@ -274,7 +274,7 @@ Apple doesn't publish these numbers; they are what sideloading tools consistentl
 - At most 3 sideloaded apps at once on each device. The phone refuses a fourth.
 - At most 10 App IDs in 7 days. Every new app takes one, and every app extension inside it (widgets, share
   extensions) another. To save App IDs, untick the add-ons you don't need under More options
-  ([add-ons.md](add-ons.md)). Ticking "Only Register Main Bundle" registers only the app itself; its extensions may then
+  ([add-ons.md](add-ons.md)). Ticking "Use one App ID" registers only the app itself; its extensions may then
   not work. Installing the same app again reuses its App ID.
 
 ### An extension "has an ID that doesn't start with its app's ID"
