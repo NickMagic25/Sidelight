@@ -19,6 +19,8 @@ mod macos_app;
 #[cfg(target_os = "linux")]
 mod menu_entry;
 mod motion;
+#[cfg(target_os = "linux")]
+mod mount;
 mod notices;
 mod phone_install;
 mod picker;
@@ -47,6 +49,9 @@ use tray_icon::menu;
 pub const APP_NAME: &str = "Sidelight";
 
 fn main() -> iced::Result {
+    // First of all: the shortest run ends right after.
+    #[cfg(target_os = "linux")]
+    let apart = mount::keep_helper_apart();
     // The Windows installer, before it replaces this program: 0 when the copy running agreed to quit.
     if std::env::args().any(|a| a == "--quit-running") {
         std::process::exit(match relaunch::ask_running_copy_to_quit() {
@@ -57,6 +62,10 @@ fn main() -> iced::Result {
     sidelight_utils::log_mask::init_logging(
         "error,sidelight=warn,sidelight::app_updates=info,sidelight::notices=info",
     );
+    #[cfg(target_os = "linux")]
+    if let Err(e) = apart {
+        log::info!("The AppImage's mount stays in Sidelight's own systemd unit: {e}");
+    }
     rustls::crypto::ring::default_provider()
         .install_default()
         .ok();
@@ -110,10 +119,12 @@ fn main() -> iced::Result {
         gtk_turn::take();
     }
 
-    // Work folders left by a run that was quit or crashed, now and every hour.
+    // Work folders and dead mounts left by a run that was quit or crashed, now and every hour.
     std::thread::spawn(|| {
         loop {
             sidelight_utils::remove_left_stages();
+            #[cfg(target_os = "linux")]
+            mount::clear_dead();
             std::thread::sleep(std::time::Duration::from_secs(60 * 60));
         }
     });
