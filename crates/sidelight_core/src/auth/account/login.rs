@@ -23,6 +23,8 @@ use crate::{AnisetteConfiguration, Error, asked_again, results, routes};
 
 /// Apple's answers at the password step that mean stale anisette data: -22410 ("could not be completed"), -45061.
 const STALE_ANISETTE: [i64; 2] = [-22410, -45061];
+/// "Possible environment mismatch": it can stay with one server's machine identity.
+const ENVIRONMENT_MISMATCH: i64 = -29004;
 
 impl Account {
     /// A sign-in with the anisette data fetched `ahead`, else through the first route whose anisette server answers
@@ -62,6 +64,7 @@ impl Account {
         let (email, password) = details()?;
         let mut reset = false;
         let mut faults = 0;
+        let mut mismatched = false;
         // A refused first step moves on to the next route (kept once the teams load: DeveloperSession::keep_route)
         let mut state = loop {
             match account.login_email_pass(&email, &password).await {
@@ -83,6 +86,11 @@ impl Account {
                     }
                     reset = true;
                     account = account.fresh_anisette(&format!("apple {ec}")).await?;
+                }
+                // Once only: it may be caution that more tries feed
+                Err(e @ Error::AuthSrpWithMessage(ENVIRONMENT_MISMATCH, _)) if !mismatched => {
+                    mismatched = true;
+                    account = account.next_route(e).await?
                 }
                 result => break result?,
             }
