@@ -12,6 +12,12 @@ Newest first. Most entries link to the document that explains how the change wor
 - **Force Liquid Glass, Force iPad Fullscreen and Force Pro Motion**, which did little or nothing for most apps. An app
   installed with one of them loses it the next time Sidelight signs it.
 
+### Fixed
+- **On a Mac, Sidelight opens again after updating itself** when Launch on Startup had started it. The update to this
+  version can still leave it closed, once: open it yourself.
+- **A sign-in Apple answers with "possible environment mismatch" (-29004)** is tried once through another anisette
+  server.
+
 ## [1.4.0] - 2026-12-22
 
 ### Added
