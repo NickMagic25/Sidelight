@@ -16,8 +16,8 @@ first looks for a copy of the app already on the device:
 - A copy signed by the same team (the same Apple ID): it installs as usual, signing the new copy with that copy's
   keychain groups. With `RUST_LOG=info` the log shows `Keeping the installed copy's keychain groups: [...]`.
 - A copy signed by another team: a dialog titled "Installed with another Apple ID" names the other team and explains
-  that the app will keep its files but not what it kept in the keychain. Continue installs anyway; Cancel stops with
-  "Installation cancelled". To keep the data, install with the Apple ID used before.
+  that the app will keep its files but not what it kept in the keychain. Continue installs anyway; Cancel goes back
+  to the app, with nothing installed. To keep the data, install with the Apple ID used before.
 
 sidelight-cli (`sign --apple-id --register-and-install`) and Auto Refresh can't ask, so in that last case they log a
 warning and continue.

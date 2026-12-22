@@ -36,9 +36,17 @@ pub fn watch(device: Device) -> iced::Task<Message> {
     iced::Task::run(messages, |message| message)
 }
 
-/// The line for a phone that doesn't trust this computer yet.
-pub fn view<'a>(look: Look, phone: &str, seen: Seen) -> Element<'a, Message> {
+/// The line for a phone that doesn't trust this computer yet; none for a device with no Trust to tap.
+pub fn view<'a>(look: Look, device: &Device, seen: Seen) -> Option<Element<'a, Message>> {
+    let (tone, words, help) = line(device, seen)?;
+    let rows = vec![(help, false)];
+    Some(panel(look, status(look, tone, words, rows, Shrink)))
+}
+
+fn line(device: &Device, seen: Seen) -> Option<(Tone, String, String)> {
+    let phone = device.shown_name();
     let (tone, words, help) = match seen {
+        _ if !device.asks_trust() => return None,
         Seen::Refused => (
             Tone::Bad,
             t!("trust_refused", phone = phone),
@@ -50,18 +58,40 @@ pub fn view<'a>(look: Look, phone: &str, seen: Seen) -> Element<'a, Message> {
             t!("trust_waiting_help"),
         ),
     };
-    panel(
-        look,
-        status(look, tone, words.into(), vec![(help.into(), false)], Shrink),
-    )
+    Some((tone, words.into(), help.into()))
 }
 
-/// A test build's Trust line on the previews that list a phone: `SIDELIGHT_PREVIEW_TRUST` = `waiting` or `refused`.
-pub fn preview() -> Option<Seen> {
-    option_env!("SIDELIGHT_TEST_SWITCHES")?;
-    match std::env::var("SIDELIGHT_PREVIEW_TRUST").ok()?.as_str() {
+/// A test build's Trust lines on the previews, a device each: `SIDELIGHT_PREVIEW_TRUST` = `waiting` or `refused`, or
+/// several (`waiting,refused,waiting`).
+pub fn preview() -> Vec<Seen> {
+    let asked = option_env!("SIDELIGHT_TEST_SWITCHES")
+        .and_then(|_| std::env::var("SIDELIGHT_PREVIEW_TRUST").ok())
+        .unwrap_or_default();
+    let seen = |word| match word {
         "waiting" => Some(Seen::Waiting),
         "refused" => Some(Seen::Refused),
         _ => None,
+    };
+    asked.split(',').filter_map(seen).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Decided as it's drawn: a device silent when it was plugged in has its line once it says it's a phone.
+    #[test]
+    fn only_a_phone_or_ipad_has_a_trust_line() {
+        rust_i18n::set_locale("en");
+        let mut device = super::super::preview::devices().remove(0);
+        for seen in [Seen::Waiting, Seen::Refused] {
+            device.name = "Den".into();
+            let (_, words, _) = line(&device, seen).unwrap();
+            assert!(words.contains("Den"));
+            device.apple_tv = true;
+            assert!(line(&device, seen).is_none(), "an Apple TV");
+            (device.apple_tv, device.name) = (false, "".into());
+            assert!(line(&device, seen).is_none(), "not known yet");
+        }
     }
 }

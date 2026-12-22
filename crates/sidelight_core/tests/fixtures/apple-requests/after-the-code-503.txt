@@ -1,0 +1,406 @@
+> POST https://gsa.apple.com/grandslam/GsService2
+  Accept: */*
+  Accept-Encoding: gzip
+  Content-Length: (the body's length)
+  Content-Type: text/x-xml-plist
+  Host: gsa.apple.com
+  User-Agent: akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
+  X-Mme-Client-Info: <MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>
+  | <?xml version="1.0" encoding="UTF-8"?>
+  | <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  | <plist version="1.0">
+  | <dict>
+  | 	<key>Header</key>
+  | 	<dict>
+  | 		<key>Version</key>
+  | 		<string>1.0.1</string>
+  | 	</dict>
+  | 	<key>Request</key>
+  | 	<dict>
+  | 		<key>A2k</key>
+  | 		<string>(random)</string>
+  | 		<key>cpd</key>
+  | 		<dict>
+  | 			<key>X-Apple-I-Client-Time</key>
+  | 			<string>2026-01-01T12:00:00Z</string>
+  | 			<key>X-Apple-I-MD</key>
+  | 			<string>TWFkZS11cCBvbmUtdGltZQ==</string>
+  | 			<key>X-Apple-I-MD-LU</key>
+  | 			<string>4D414445555041</string>
+  | 			<key>X-Apple-I-MD-M</key>
+  | 			<string>TWFkZS11cCBtYWNoaW5l</string>
+  | 			<key>X-Apple-I-MD-RINFO</key>
+  | 			<string>17106176</string>
+  | 			<key>X-Apple-I-SRL-NO</key>
+  | 			<string>0</string>
+  | 			<key>X-Apple-I-TimeZone</key>
+  | 			<string>UTC</string>
+  | 			<key>X-Apple-Locale</key>
+  | 			<string>en_US</string>
+  | 			<key>X-Mme-Device-Id</key>
+  | 			<string>00000000-0000-4000-A000-0000000000AA</string>
+  | 			<key>bootstrap</key>
+  | 			<string>true</string>
+  | 			<key>icscrec</key>
+  | 			<string>true</string>
+  | 			<key>loc</key>
+  | 			<string>en_GB</string>
+  | 			<key>pbe</key>
+  | 			<string>false</string>
+  | 			<key>prkgen</key>
+  | 			<string>true</string>
+  | 			<key>svct</key>
+  | 			<string>iCloud</string>
+  | 		</dict>
+  | 		<key>o</key>
+  | 		<string>init</string>
+  | 		<key>ps</key>
+  | 		<array>
+  | 			<string>s2k</string>
+  | 			<string>s2k_fo</string>
+  | 		</array>
+  | 		<key>u</key>
+  | 		<string>name@example.com</string>
+  | 	</dict>
+  | </dict>
+  | </plist>
+< 200 (the exchange's first half, s2k)
+> POST https://gsa.apple.com/grandslam/GsService2
+  Accept: */*
+  Accept-Encoding: gzip
+  Connection: close
+  Content-Length: (the body's length)
+  Content-Type: text/x-xml-plist
+  Host: gsa.apple.com
+  User-Agent: akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
+  X-Mme-Client-Info: <MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>
+  | <?xml version="1.0" encoding="UTF-8"?>
+  | <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  | <plist version="1.0">
+  | <dict>
+  | 	<key>Header</key>
+  | 	<dict>
+  | 		<key>Version</key>
+  | 		<string>1.0.1</string>
+  | 	</dict>
+  | 	<key>Request</key>
+  | 	<dict>
+  | 		<key>M1</key>
+  | 		<string>(random)</string>
+  | 		<key>cpd</key>
+  | 		<dict>
+  | 			<key>X-Apple-I-Client-Time</key>
+  | 			<string>2026-01-01T12:00:00Z</string>
+  | 			<key>X-Apple-I-MD</key>
+  | 			<string>TWFkZS11cCBvbmUtdGltZQ==</string>
+  | 			<key>X-Apple-I-MD-LU</key>
+  | 			<string>4D414445555041</string>
+  | 			<key>X-Apple-I-MD-M</key>
+  | 			<string>TWFkZS11cCBtYWNoaW5l</string>
+  | 			<key>X-Apple-I-MD-RINFO</key>
+  | 			<string>17106176</string>
+  | 			<key>X-Apple-I-SRL-NO</key>
+  | 			<string>0</string>
+  | 			<key>X-Apple-I-TimeZone</key>
+  | 			<string>UTC</string>
+  | 			<key>X-Apple-Locale</key>
+  | 			<string>en_US</string>
+  | 			<key>X-Mme-Device-Id</key>
+  | 			<string>00000000-0000-4000-A000-0000000000AA</string>
+  | 			<key>bootstrap</key>
+  | 			<string>true</string>
+  | 			<key>icscrec</key>
+  | 			<string>true</string>
+  | 			<key>loc</key>
+  | 			<string>en_GB</string>
+  | 			<key>pbe</key>
+  | 			<string>false</string>
+  | 			<key>prkgen</key>
+  | 			<string>true</string>
+  | 			<key>svct</key>
+  | 			<string>iCloud</string>
+  | 		</dict>
+  | 		<key>c</key>
+  | 		<string>made-up-c</string>
+  | 		<key>o</key>
+  | 		<string>complete</string>
+  | 		<key>u</key>
+  | 		<string>name@example.com</string>
+  | 	</dict>
+  | </dict>
+  | </plist>
+< 200 (the proof matched the password)
+> GET https://gsa.apple.com/auth/verify/trusteddevice
+  Accept: text/x-xml-plist
+  Accept-Encoding: gzip
+  Accept-Language: en-us
+  Content-Type: text/x-xml-plist
+  Host: gsa.apple.com
+  Loc: en_US
+  User-Agent: akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
+  X-Apple-App-Info: com.apple.gs.xcode.auth
+  X-Apple-I-Client-Time: 2026-01-01T12:00:00Z
+  X-Apple-I-Md: TWFkZS11cCBvbmUtdGltZQ==
+  X-Apple-I-Md-Lu: 4D414445555041
+  X-Apple-I-Md-M: TWFkZS11cCBtYWNoaW5l
+  X-Apple-I-Md-Rinfo: 17106176
+  X-Apple-I-Srl-No: 0
+  X-Apple-I-Timezone: UTC
+  X-Apple-Identity-Token: MDAwMDAwLTAwLW1hZGUtdXAtZHNpZDptYWRlLXVwLWlkbXMtdG9rZW4=
+  X-Apple-Locale: en_US
+  X-Mme-Client-Info: <MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>
+  X-Mme-Device-Id: 00000000-0000-4000-A000-0000000000AA
+  X-Xcode-Version: 11.2 (11B41)
+< 200
+> GET https://gsa.apple.com/auth
+  Accept: application/json
+  Accept: application/json
+  Accept-Encoding: gzip
+  Accept-Language: en-us
+  Content-Type: application/json
+  Host: gsa.apple.com
+  Loc: en_US
+  User-Agent: akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
+  X-Apple-App-Info: com.apple.gs.xcode.auth
+  X-Apple-I-Client-Time: 2026-01-01T12:00:00Z
+  X-Apple-I-Md: TWFkZS11cCBvbmUtdGltZQ==
+  X-Apple-I-Md-Lu: 4D414445555041
+  X-Apple-I-Md-M: TWFkZS11cCBtYWNoaW5l
+  X-Apple-I-Md-Rinfo: 17106176
+  X-Apple-I-Srl-No: 0
+  X-Apple-I-Timezone: UTC
+  X-Apple-Identity-Token: MDAwMDAwLTAwLW1hZGUtdXAtZHNpZDptYWRlLXVwLWlkbXMtdG9rZW4=
+  X-Apple-Locale: en_US
+  X-Mme-Client-Info: <MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>
+  X-Mme-Device-Id: 00000000-0000-4000-A000-0000000000AA
+  X-Xcode-Version: 11.2 (11B41)
+< 201
+> GET https://gsa.apple.com/grandslam/GsService2/validate
+  Accept: text/x-xml-plist
+  Accept-Encoding: gzip
+  Accept-Language: en-us
+  Content-Type: text/x-xml-plist
+  Host: gsa.apple.com
+  Loc: en_US
+  Security-Code: 111111
+  User-Agent: akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
+  X-Apple-App-Info: com.apple.gs.xcode.auth
+  X-Apple-I-Client-Time: 2026-01-01T12:00:00Z
+  X-Apple-I-Md: TWFkZS11cCBvbmUtdGltZQ==
+  X-Apple-I-Md-Lu: 4D414445555041
+  X-Apple-I-Md-M: TWFkZS11cCBtYWNoaW5l
+  X-Apple-I-Md-Rinfo: 17106176
+  X-Apple-I-Srl-No: 0
+  X-Apple-I-Timezone: UTC
+  X-Apple-Identity-Token: MDAwMDAwLTAwLW1hZGUtdXAtZHNpZDptYWRlLXVwLWlkbXMtdG9rZW4=
+  X-Apple-Locale: en_US
+  X-Mme-Client-Info: <MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>
+  X-Mme-Device-Id: 00000000-0000-4000-A000-0000000000AA
+  X-Xcode-Version: 11.2 (11B41)
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+  Accept: */*
+  Accept-Encoding: gzip
+  Content-Length: (the body's length)
+  Content-Type: text/x-xml-plist
+  Host: gsa.apple.com
+  User-Agent: akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
+  X-Mme-Client-Info: <MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>
+  | <?xml version="1.0" encoding="UTF-8"?>
+  | <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  | <plist version="1.0">
+  | <dict>
+  | 	<key>Header</key>
+  | 	<dict>
+  | 		<key>Version</key>
+  | 		<string>1.0.1</string>
+  | 	</dict>
+  | 	<key>Request</key>
+  | 	<dict>
+  | 		<key>A2k</key>
+  | 		<string>(random)</string>
+  | 		<key>cpd</key>
+  | 		<dict>
+  | 			<key>X-Apple-I-Client-Time</key>
+  | 			<string>2026-01-01T12:00:00Z</string>
+  | 			<key>X-Apple-I-MD</key>
+  | 			<string>TWFkZS11cCBvbmUtdGltZQ==</string>
+  | 			<key>X-Apple-I-MD-LU</key>
+  | 			<string>4D414445555041</string>
+  | 			<key>X-Apple-I-MD-M</key>
+  | 			<string>TWFkZS11cCBtYWNoaW5l</string>
+  | 			<key>X-Apple-I-MD-RINFO</key>
+  | 			<string>17106176</string>
+  | 			<key>X-Apple-I-SRL-NO</key>
+  | 			<string>0</string>
+  | 			<key>X-Apple-I-TimeZone</key>
+  | 			<string>UTC</string>
+  | 			<key>X-Apple-Locale</key>
+  | 			<string>en_US</string>
+  | 			<key>X-Mme-Device-Id</key>
+  | 			<string>00000000-0000-4000-A000-0000000000AA</string>
+  | 			<key>bootstrap</key>
+  | 			<string>true</string>
+  | 			<key>icscrec</key>
+  | 			<string>true</string>
+  | 			<key>loc</key>
+  | 			<string>en_GB</string>
+  | 			<key>pbe</key>
+  | 			<string>false</string>
+  | 			<key>prkgen</key>
+  | 			<string>true</string>
+  | 			<key>svct</key>
+  | 			<string>iCloud</string>
+  | 		</dict>
+  | 		<key>o</key>
+  | 		<string>init</string>
+  | 		<key>ps</key>
+  | 		<array>
+  | 			<string>s2k</string>
+  | 			<string>s2k_fo</string>
+  | 		</array>
+  | 		<key>u</key>
+  | 		<string>name@example.com</string>
+  | 	</dict>
+  | </dict>
+  | </plist>
+< 503
+> POST https://gsa.apple.com/grandslam/GsService2
+  Accept: */*
+  Accept-Encoding: gzip
+  Content-Length: (the body's length)
+  Content-Type: text/x-xml-plist
+  Host: gsa.apple.com
+  User-Agent: akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
+  X-Mme-Client-Info: <MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>
+  | <?xml version="1.0" encoding="UTF-8"?>
+  | <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  | <plist version="1.0">
+  | <dict>
+  | 	<key>Header</key>
+  | 	<dict>
+  | 		<key>Version</key>
+  | 		<string>1.0.1</string>
+  | 	</dict>
+  | 	<key>Request</key>
+  | 	<dict>
+  | 		<key>A2k</key>
+  | 		<string>(random)</string>
+  | 		<key>cpd</key>
+  | 		<dict>
+  | 			<key>X-Apple-I-Client-Time</key>
+  | 			<string>2026-01-01T12:00:00Z</string>
+  | 			<key>X-Apple-I-MD</key>
+  | 			<string>TWFkZS11cCBvbmUtdGltZQ==</string>
+  | 			<key>X-Apple-I-MD-LU</key>
+  | 			<string>4D414445555041</string>
+  | 			<key>X-Apple-I-MD-M</key>
+  | 			<string>TWFkZS11cCBtYWNoaW5l</string>
+  | 			<key>X-Apple-I-MD-RINFO</key>
+  | 			<string>17106176</string>
+  | 			<key>X-Apple-I-SRL-NO</key>
+  | 			<string>0</string>
+  | 			<key>X-Apple-I-TimeZone</key>
+  | 			<string>UTC</string>
+  | 			<key>X-Apple-Locale</key>
+  | 			<string>en_US</string>
+  | 			<key>X-Mme-Device-Id</key>
+  | 			<string>00000000-0000-4000-A000-0000000000AA</string>
+  | 			<key>bootstrap</key>
+  | 			<string>true</string>
+  | 			<key>icscrec</key>
+  | 			<string>true</string>
+  | 			<key>loc</key>
+  | 			<string>en_GB</string>
+  | 			<key>pbe</key>
+  | 			<string>false</string>
+  | 			<key>prkgen</key>
+  | 			<string>true</string>
+  | 			<key>svct</key>
+  | 			<string>iCloud</string>
+  | 		</dict>
+  | 		<key>o</key>
+  | 		<string>init</string>
+  | 		<key>ps</key>
+  | 		<array>
+  | 			<string>s2k</string>
+  | 			<string>s2k_fo</string>
+  | 		</array>
+  | 		<key>u</key>
+  | 		<string>name@example.com</string>
+  | 	</dict>
+  | </dict>
+  | </plist>
+< 503
+> POST https://gsa.apple.com/grandslam/GsService2
+  Accept: */*
+  Accept-Encoding: gzip
+  Content-Length: (the body's length)
+  Content-Type: text/x-xml-plist
+  Host: gsa.apple.com
+  User-Agent: akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
+  X-Mme-Client-Info: <MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>
+  | <?xml version="1.0" encoding="UTF-8"?>
+  | <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  | <plist version="1.0">
+  | <dict>
+  | 	<key>Header</key>
+  | 	<dict>
+  | 		<key>Version</key>
+  | 		<string>1.0.1</string>
+  | 	</dict>
+  | 	<key>Request</key>
+  | 	<dict>
+  | 		<key>A2k</key>
+  | 		<string>(random)</string>
+  | 		<key>cpd</key>
+  | 		<dict>
+  | 			<key>X-Apple-I-Client-Time</key>
+  | 			<string>2026-01-01T12:00:00Z</string>
+  | 			<key>X-Apple-I-MD</key>
+  | 			<string>TWFkZS11cCBvbmUtdGltZQ==</string>
+  | 			<key>X-Apple-I-MD-LU</key>
+  | 			<string>4D414445555041</string>
+  | 			<key>X-Apple-I-MD-M</key>
+  | 			<string>TWFkZS11cCBtYWNoaW5l</string>
+  | 			<key>X-Apple-I-MD-RINFO</key>
+  | 			<string>17106176</string>
+  | 			<key>X-Apple-I-SRL-NO</key>
+  | 			<string>0</string>
+  | 			<key>X-Apple-I-TimeZone</key>
+  | 			<string>UTC</string>
+  | 			<key>X-Apple-Locale</key>
+  | 			<string>en_US</string>
+  | 			<key>X-Mme-Device-Id</key>
+  | 			<string>00000000-0000-4000-A000-0000000000AA</string>
+  | 			<key>bootstrap</key>
+  | 			<string>true</string>
+  | 			<key>icscrec</key>
+  | 			<string>true</string>
+  | 			<key>loc</key>
+  | 			<string>en_GB</string>
+  | 			<key>pbe</key>
+  | 			<string>false</string>
+  | 			<key>prkgen</key>
+  | 			<string>true</string>
+  | 			<key>svct</key>
+  | 			<string>iCloud</string>
+  | 		</dict>
+  | 		<key>o</key>
+  | 		<string>init</string>
+  | 		<key>ps</key>
+  | 		<array>
+  | 			<string>s2k</string>
+  | 			<string>s2k_fo</string>
+  | 		</array>
+  | 		<key>u</key>
+  | 		<string>name@example.com</string>
+  | 	</dict>
+  | </dict>
+  | </plist>
+< 503
+Apple accepted the code, then refused the sign-in (HTTP 503). Try again in a few minutes.
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"code needed","server":"127.0.0.1:9","step":"password step"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"refused, HTTP 503","server":"127.0.0.1:9","step":"password step"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"refused, HTTP 503","server":"127.0.0.1:9","step":"password step"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"refused, HTTP 503","server":"127.0.0.1:9","step":"password step"}

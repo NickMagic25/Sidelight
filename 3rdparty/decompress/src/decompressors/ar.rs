@@ -76,7 +76,7 @@ impl Decompressor for Ar {
         &self,
         archive: &Path,
         to: &Path,
-        _opts: &ExtractOpts,
+        opts: &ExtractOpts,
     ) -> Result<Decompression, DecompressError> {
         let mut out = build_archive(archive)?;
         let mut files = vec![];
@@ -124,6 +124,9 @@ impl Decompressor for Ar {
             #[cfg(unix)]
             let mode = entry.header().mode();
 
+            if !(opts.room)(entry.header().size()) {
+                return Err(io::Error::from(io::ErrorKind::StorageFull).into());
+            }
             let mut outfile = fs::File::create(&outpath)?;
             io::copy(&mut BufReader::new(entry), &mut outfile)?;
             files.push(outpath.to_string_lossy().to_string());

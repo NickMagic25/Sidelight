@@ -53,6 +53,8 @@ fn refused(why: &str) -> UpdateError {
 /// the copy beside it goes, as one left on a full disk would keep it full.
 pub fn put_in_place(download: &Path, appimage: &Path) -> Result<(), UpdateError> {
     let incoming = beside(appimage, NEW);
+    let size = fs::metadata(download).map_or(0, |m| m.len());
+    super::fits(appimage.parent().unwrap_or(Path::new("/")), size)?;
     let done = write_out(download, &incoming).and_then(|()| fs::rename(&incoming, appimage));
     done.map_err(|e| {
         fs::remove_file(&incoming).ok();

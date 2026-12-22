@@ -3,11 +3,11 @@
 //! as it changes and as the window closes. A place off every screen opens in the middle (on Linux, where the desktop
 //! puts it). Under Wayland the desktop always chooses, so only the size is kept.
 
-use iced::{Task, window};
+use iced::{Point, Size, Task, window};
 
 /// Opens the main window where it was left.
 pub(crate) fn open() -> (window::Id, Task<window::Id>) {
-    // A new window starts at the smallest zoom; its size then sets it.
+    // A new window starts at the usual zoom; its size then sets it.
     crate::appearance::set_zoom(crate::appearance::SCALE);
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut settings = crate::defaults::main_window();
@@ -17,6 +17,59 @@ pub(crate) fn open() -> (window::Id, Task<window::Id>) {
     }
     let (id, opened) = window::open(settings);
     (id, opened.then(place_and_show))
+}
+
+/// The size of the window's screen, once it is on one, and of the window, in the screen's points. iced answers in the
+/// page's, at the zoom drawn at that moment, which may have changed before the answer is here: asked again until not.
+pub(crate) fn sizes(id: window::Id) -> Task<(Option<Size>, Size)> {
+    let zoom = move || window::run(id, |_| crate::appearance::zoom());
+    zoom().then(move |before| {
+        window::monitor_size(id).then(move |screen| {
+            window::size(id).then(move |size| {
+                zoom().then(move |now| match now == before {
+                    true => Task::done((screen.map(|screen| screen * now), size * now)),
+                    false => sizes(id),
+                })
+            })
+        })
+    })
+}
+
+/// Brings a window made bigger where it stood back inside its screen. The Mac does it itself.
+pub(crate) fn onto_screen(id: window::Id) -> Task<()> {
+    #[cfg(windows)]
+    return window::run(id, windows_place::onto_screen);
+    #[cfg(not(windows))]
+    {
+        let _ = id;
+        Task::none()
+    }
+}
+
+/// The room round a window on its own screen, the menu bar, Dock, taskbar and panels left out, in the screen's points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Room {
+    /// Its frame's corner, as `window::move_to` takes it.
+    pub corner: Point,
+    pub above: f32,
+    pub below: f32,
+}
+
+impl Room {
+    /// From tops and feet at `scale` pixels per point.
+    fn new(corner: Point, frame: [f32; 2], work: [f32; 2], scale: f32) -> Self {
+        Self {
+            corner: Point::new(corner.x / scale, corner.y / scale),
+            above: (frame[0] - work[0]) / scale,
+            below: (work[1] - frame[1]) / scale,
+        }
+    }
+}
+
+/// Nothing under Wayland, which tells no window's place.
+pub(crate) fn room(id: window::Id) -> Task<Option<Room>> {
+    window::scale_factor(id)
+        .then(move |scale| window::run(id, move |window| room_at(window, scale)))
 }
 
 fn place_and_show(id: window::Id) -> Task<window::Id> {
@@ -41,28 +94,52 @@ fn kept() -> bool {
             .any(|(name, _)| name.to_string_lossy().starts_with("SIDELIGHT_PREVIEW"))
 }
 
+/// The Mac's own window, alive as long as `window`.
 #[cfg(target_os = "macos")]
-fn restore(window: &dyn window::Window) {
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSScreen, NSView};
-    use objc2_foundation::{NSIntersectsRect, NSRectFromString, NSString, NSUserDefaults};
+fn ns_window(
+    window: &dyn window::Window,
+) -> Option<(
+    objc2::rc::Retained<objc2_app_kit::NSWindow>,
+    objc2::MainThreadMarker,
+)> {
     use window::raw_window_handle::RawWindowHandle;
-
-    let Ok(handle) = window.window_handle() else {
-        return;
-    };
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return;
+    let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
+        return None;
     };
     // SAFETY: the window's own view, alive as long as `window`, on the main thread where windows run.
-    let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-    let Some(window) = view.window() else {
+    let view = unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+    Some((view.window()?, objc2::MainThreadMarker::from(view)))
+}
+
+#[cfg(target_os = "macos")]
+fn room_at(window: &dyn window::Window, _: f32) -> Option<Room> {
+    let (window, main) = ns_window(window)?;
+    // The Mac counts up from the foot of the first screen
+    let first = objc2_app_kit::NSScreen::screens(main)
+        .firstObject()?
+        .frame();
+    let down = |y: f64| (first.size.height - y) as f32;
+    let edges = |rect: objc2_foundation::NSRect| {
+        [down(rect.origin.y + rect.size.height), down(rect.origin.y)]
+    };
+    let frame = window.frame();
+    let work = window.screen()?.visibleFrame();
+    let corner = Point::new(frame.origin.x as f32, edges(frame)[0]);
+    Some(Room::new(corner, edges(frame), edges(work), 1.0))
+}
+
+#[cfg(target_os = "macos")]
+fn restore(window: &dyn window::Window) {
+    use objc2_app_kit::NSScreen;
+    use objc2_foundation::{NSIntersectsRect, NSRectFromString, NSString, NSUserDefaults};
+
+    let Some((window, main)) = ns_window(window) else {
         return;
     };
     let kept = NSUserDefaults::standardUserDefaults()
         .stringForKey(&NSString::from_str("NSWindow Frame Sidelight"))
         .map(|kept| NSRectFromString(&kept));
-    let screens = NSScreen::screens(MainThreadMarker::from(view));
+    let screens = NSScreen::screens(main);
     // Puts the window where it was kept, then keeps it as it changes.
     if !window.setFrameAutosaveName(&NSString::from_str("Sidelight")) {
         log::warn!("The window's size and place can't be kept");
@@ -80,14 +157,16 @@ fn restore(window: &dyn window::Window) {
 #[cfg(windows)]
 pub(crate) use windows_place::keep;
 #[cfg(windows)]
-use windows_place::restore;
+use windows_place::{restore, room_at};
 
 /// The window's place is kept as it changes, on the Mac.
 #[cfg(target_os = "macos")]
 pub(crate) fn keep() {}
 
 #[cfg(target_os = "linux")]
-pub(crate) use linux_place::{changed, keep, settled};
+use linux_place::room_at;
+#[cfg(target_os = "linux")]
+pub(crate) use linux_place::{changed, keep, note, settled};
 
 /// In iced's points: the window's size inside its frame, and under X11 its frame's corner.
 #[cfg(target_os = "linux")]
@@ -103,6 +182,11 @@ mod linux_place {
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Gravity, PropMode};
     use x11rb::rust_connection::RustConnection;
     use x11rb::wrapper::ConnectionExt as _;
+
+    use crate::appearance::{SCALE, fit_in, kept_least, screen_fit};
+
+    /// Room for a window's frame, in pixels, past its inside: the frame itself isn't there yet to be measured.
+    const FRAME: f32 = 10.0;
 
     /// How long the window stays put before its place is saved: a drag or resize is a stream of changes.
     const SETTLE: Duration = Duration::from_secs(1);
@@ -123,14 +207,19 @@ mod linux_place {
         let Some(place) = stored() else {
             return;
         };
-        let least = settings.min_size.unwrap_or(settings.size);
-        // The place is kept in the screen's points; a window's size is asked in the page's.
         let size = Size::new(
             (place.right - place.left) as f32,
             (place.bottom - place.top) as f32,
-        ) * (1.0 / crate::appearance::drawn());
-        settings.size = Size::new(size.width.max(least.width), size.height.max(least.height));
+        );
+        // Kept in the screen's points; asked in the page's, at the zoom a window opens with.
+        settings.size = at_least(size) * (1.0 / SCALE);
         settings.maximized = place.maximised;
+    }
+
+    /// A size kept opens at the smallest or more, and 1.3.0's own opening size at today's.
+    fn at_least(size: Size) -> Size {
+        let least = kept_least(size, screen_fit());
+        Size::new(size.width.max(least.width), size.height.max(least.height))
     }
 
     /// Under X11, puts the hidden window back where it was left, if still on a screen, and maximises it if it was.
@@ -146,7 +235,7 @@ mod linux_place {
                 // In points, which the window library turns back into the same pixels. Moved first, so the place
                 // read as the new size arrives is already the new one.
                 let inside = inside * (1.0 / scale);
-                let size = inside.size() * (1.0 / crate::appearance::drawn());
+                let size = inside.size() * (1.0 / crate::appearance::zoom());
                 window::move_to(id, inside.position()).chain(window::resize(id, size))
             })
         })
@@ -161,9 +250,13 @@ mod linux_place {
             maximise(connection, id);
         }
         let inside = inside_kept(kept, scale)?;
-        if !on_a_screen(&screens(connection, root)?, inside) {
-            return None;
-        }
+        let screen = screen_of(&screens(connection, root)?, inside)?;
+        let fit = fit_in(screen.size() * (1.0 / scale));
+        let work = work_area(connection, root)
+            .and_then(|work| work.intersection(&screen))
+            .unwrap_or(screen);
+        let least = kept_least(inside.size() * (1.0 / scale), fit);
+        let inside = raised(inside, least * scale, work);
         let mut hints = WmSizeHints::get_normal_hints(connection, id)
             .ok()
             .and_then(|cookie| cookie.reply().ok())
@@ -225,9 +318,42 @@ mod linux_place {
         }
     }
 
-    /// Whether a place is at least partly on one of the screens, all in pixels.
-    fn on_a_screen(screens: &[Rectangle], place: Rectangle) -> bool {
-        screens.iter().any(|screen| screen.intersects(&place))
+    /// The screen with the most of a place on it, if any has, all in pixels.
+    fn screen_of(screens: &[Rectangle], place: Rectangle) -> Option<Rectangle> {
+        let on = |screen: &Rectangle| screen.intersection(&place).map_or(0.0, |part| part.area());
+        screens
+            .iter()
+            .copied()
+            .filter(|screen| on(screen) > 0.0)
+            .max_by(|a, b| on(a).total_cmp(&on(b)))
+    }
+
+    /// A place raised to the smallest size. Where that takes it past the end of `work`, it moves back as far as it has
+    /// to; one that needn't grow stays where it was left, even partly off the screen.
+    fn raised(place: Rectangle, least: Size, work: Rectangle) -> Rectangle {
+        let along = |at: f32, was: f32, least: f32, start: f32, length: f32| {
+            let end = start + length;
+            let last = (at + was).clamp(end - FRAME, end);
+            if was < least && at + least > last {
+                ((last - least).max(start), least)
+            } else {
+                (at, was.max(least))
+            }
+        };
+        let (x, width) = along(place.x, place.width, least.width, work.x, work.width);
+        let (y, height) = along(place.y, place.height, least.height, work.y, work.height);
+        Rectangle::new(Point::new(x, y), Size::new(width, height))
+    }
+
+    /// Under X11, all the screens less the desktop's panels, in pixels.
+    fn work_area(connection: &RustConnection, root: u32) -> Option<Rectangle> {
+        let name = b"_NET_WORKAREA";
+        let atom = connection.intern_atom(true, name).ok()?.reply().ok()?.atom;
+        let kind = AtomEnum::CARDINAL;
+        let area = connection.get_property(false, root, atom, kind, 0, 4);
+        let area: Vec<u32> = area.ok()?.reply().ok()?.value32()?.collect();
+        let [x, y, width, height] = <[u32; 4]>::try_from(area).ok()?.map(|side| side as f32);
+        Some(Rectangle::new(Point::new(x, y), Size::new(width, height)))
     }
 
     /// Under X11 (`None` under Wayland): the window's number, and Sidelight's own link to the display.
@@ -282,21 +408,51 @@ mod linux_place {
         ))
     }
 
+    pub(super) fn room_at(window: &dyn window::Window, scale: f32) -> Option<super::Room> {
+        let inside = inside(window)?;
+        let (id, connection, root) = x11(window)?;
+        let screen = screen_of(&screens(connection, root)?, inside)?;
+        let work = work_area(connection, root)
+            .and_then(|work| work.intersection(&screen))
+            .unwrap_or(screen);
+        let [left, _, top, foot] = frame(connection, id).unwrap_or_default();
+        let corner = Point::new(inside.x - left, inside.y - top);
+        Some(super::Room::new(
+            corner,
+            [corner.y, inside.y + inside.height + foot],
+            [work.y, work.y + work.height],
+            scale,
+        ))
+    }
+
+    /// The desktop's frame round a window: left, right, top and foot, in pixels.
+    fn frame(connection: &RustConnection, id: u32) -> Option<[f32; 4]> {
+        let name = b"_NET_FRAME_EXTENTS";
+        let atom = connection.intern_atom(true, name).ok()?.reply().ok()?.atom;
+        let sides = connection.get_property(false, id, atom, AtomEnum::CARDINAL, 0, 4);
+        let sides: Vec<u32> = sides.ok()?.reply().ok()?.value32()?.collect();
+        Some(<[u32; 4]>::try_from(sides).ok()?.map(|side| side as f32))
+    }
+
     /// Notes the main window's size, place and maximising once it has moved or changed size, for `settled` to save a
     /// moment later if they have stayed put.
     pub(crate) fn changed(id: window::Id) -> Task<()> {
+        note(id).then(|()| {
+            Task::future(async {
+                async_io::Timer::after(SETTLE).await;
+            })
+        })
+    }
+
+    /// Notes them as they are now: also as the window is closed, which may be before a resize is told as settled.
+    pub(crate) fn note(id: window::Id) -> Task<()> {
         if !super::kept() {
             return Task::none();
         }
         window::is_maximized(id).then(move |maximised| {
-            window::size(id).then(move |size| {
+            super::sizes(id).then(move |(_, size)| {
                 window::run(id, inside).then(move |pixels| {
-                    window::scale_factor(id).then(move |scale| {
-                        seen(size, pixels, scale, maximised);
-                        Task::future(async {
-                            async_io::Timer::after(SETTLE).await;
-                        })
-                    })
+                    window::scale_factor(id).map(move |scale| seen(size, pixels, scale, maximised))
                 })
             })
         })
@@ -335,8 +491,8 @@ mod linux_place {
             WindowPlace {
                 left,
                 top,
-                right: left + (size.width * crate::appearance::drawn()).round() as i32,
-                bottom: top + (size.height * crate::appearance::drawn()).round() as i32,
+                right: left + size.width.round() as i32,
+                bottom: top + size.height.round() as i32,
                 maximised: false,
                 pixels: before.and_then(|before| before.pixels),
             }
@@ -376,12 +532,13 @@ mod linux_place {
         let Some(place) = place else {
             return;
         };
-        let mut store = match AccountStore::load_sync(&Some(crate::remote::store_path())) {
-            Ok(store) if store.window_place() == Some(place) => return,
-            Ok(store) => store,
-            Err(e) => return log::warn!("The window's place wasn't saved: {e}"),
-        };
-        if let Err(e) = store.set_window_place_sync(place) {
+        let saved = AccountStore::change(&crate::remote::store_path(), |store| {
+            match store.window_place() == Some(place) {
+                true => Ok(()),
+                false => store.set_window_place_sync(place),
+            }
+        });
+        if let Err(e) = saved {
             log::warn!("The window's place wasn't saved: {e}");
         }
     }
@@ -389,6 +546,7 @@ mod linux_place {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::appearance::{LEAST, smallest};
 
         #[test]
         fn a_kept_place_counts_if_any_part_is_on_a_screen() {
@@ -397,11 +555,49 @@ mod linux_place {
                 Rectangle::new(Point::new(1920.0, 0.0), Size::new(1280.0, 1024.0)),
             ];
             let place = |x: f32| Rectangle::new(Point::new(x, 100.0), Size::new(700.0, 600.0));
-            assert!(on_a_screen(&screens, place(2000.0)));
-            // Partly on a screen is on it, as on the Mac and Windows.
-            assert!(on_a_screen(&screens, place(-650.0)));
+            assert_eq!(screen_of(&screens, place(2000.0)), Some(screens[1]));
+            // Partly on a screen is on it, as on the Mac and Windows; across two, on the one with more of it.
+            assert_eq!(screen_of(&screens, place(-650.0)), Some(screens[0]));
+            assert_eq!(screen_of(&screens, place(1800.0)), Some(screens[1]));
             // Off every screen: one since unplugged.
-            assert!(!on_a_screen(&screens, place(3300.0)));
+            assert_eq!(screen_of(&screens, place(3300.0)), None);
+        }
+
+        #[test]
+        fn a_smaller_kept_window_grows_on_the_screen() {
+            let rect =
+                |x, y, width, height| Rectangle::new(Point::new(x, y), Size::new(width, height));
+            // 1200 high with a panel 40 high at the bottom.
+            let work = rect(0.0, 0.0, 1920.0, 1160.0);
+            // 1.3.0's in the bottom right corner, inside a frame 5 wide: the frame stays in the corner.
+            let corner = rect(1340.0, 655.0, 575.0, 500.0);
+            assert_eq!(
+                raised(corner, LEAST, work),
+                rect(1215.0, 555.0, 700.0, 600.0)
+            );
+            // Not at the edge, but too near to grow there.
+            let near = rect(1300.0, 600.0, 575.0, 500.0);
+            assert_eq!(raised(near, LEAST, work), rect(1210.0, 550.0, 700.0, 600.0));
+            // Room to grow, or nothing to grow: left where it is, even off the edge.
+            let free = rect(100.0, 100.0, 575.0, 500.0);
+            assert_eq!(raised(free, LEAST, work), rect(100.0, 100.0, 700.0, 600.0));
+            let off = rect(1700.0, 900.0, 857.0, 716.0);
+            assert_eq!(raised(off, LEAST, work), off);
+        }
+
+        #[test]
+        fn a_kept_size_opens_the_same_and_never_under_the_smallest() {
+            for (width, height) in [(857.0, 716.0), (1046.0, 875.0), (2138.0, 1786.0)] {
+                let kept = Size::new(width, height);
+                let shown = at_least(kept) * (1.0 / SCALE) * SCALE;
+                assert_eq!(Size::new(shown.width.round(), shown.height.round()), kept);
+            }
+            assert_eq!(
+                at_least(Size::new(400.0, 900.0)),
+                Size::new(smallest().width, 900.0)
+            );
+            // 1.3.0's own opening size, which nobody chose.
+            assert_eq!(at_least(Size::new(575.0, 500.0)), LEAST);
         }
 
         #[test]
@@ -448,7 +644,7 @@ mod windows_place {
     };
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindowPlacement, GetWindowRect, SIZE_MINIMIZED, SW_HIDE,
+        GetClientRect, GetWindowPlacement, GetWindowRect, IsZoomed, SIZE_MINIMIZED, SW_HIDE,
         SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
         SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT, WM_ENDSESSION, WM_ENTERSIZEMOVE,
         WM_EXITSIZEMOVE, WM_NCDESTROY, WM_SIZE, WPF_RESTORETOMAXIMIZED,
@@ -527,9 +723,38 @@ mod windows_place {
         }
     }
 
-    /// Puts the hidden window's frame in the middle of its screen, the taskbar left out (iced centres the window's
-    /// inside on the whole screen).
-    fn centre(hwnd: HWND) {
+    pub(super) fn onto_screen(window: &dyn window::Window) {
+        let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) else {
+            return;
+        };
+        let hwnd = handle.hwnd.get() as HWND;
+        if unsafe { IsZoomed(hwnd) } != 0 {
+            return;
+        }
+        if let Some((work, outer, inner_width)) = measure(hwnd) {
+            let (x, y) = within(work, outer, inner_width);
+            if (x, y) != (outer.left, outer.top) {
+                move_to(hwnd, x, y);
+                save(hwnd);
+            }
+        }
+    }
+
+    pub(super) fn room_at(window: &dyn window::Window, scale: f32) -> Option<super::Room> {
+        let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
+            return None;
+        };
+        let (work, outer, _) = measure(handle.hwnd.get() as HWND)?;
+        Some(super::Room::new(
+            iced::Point::new(outer.left as f32, outer.top as f32),
+            [outer.top as f32, outer.bottom as f32],
+            [work.top as f32, work.bottom as f32],
+            scale,
+        ))
+    }
+
+    /// The window's screen less the taskbar, the window's rectangle and its inside's width.
+    fn measure(hwnd: HWND) -> Option<(RECT, RECT, i32)> {
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             rcMonitor: NO_RECT,
@@ -537,16 +762,39 @@ mod windows_place {
             dwFlags: 0,
         };
         let (mut outer, mut inner) = (NO_RECT, NO_RECT);
-        unsafe {
+        let measured = unsafe {
             let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
-            if GetMonitorInfoW(monitor, &mut info) != 0
+            GetMonitorInfoW(monitor, &mut info) != 0
                 && GetWindowRect(hwnd, &mut outer) != 0
                 && GetClientRect(hwnd, &mut inner) != 0
-            {
-                let (x, y) = middle(info.rcWork, outer, inner.right);
-                let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
-                SetWindowPos(hwnd, std::ptr::null_mut(), x, y, 0, 0, flags);
-            }
+        };
+        measured.then_some((info.rcWork, outer, inner.right))
+    }
+
+    fn move_to(hwnd: HWND, x: i32, y: i32) {
+        let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), x, y, 0, 0, flags) };
+    }
+
+    /// Where the window's corner goes to have its whole visible frame on `work`, moved no further than it has to be.
+    fn within(work: RECT, outer: RECT, inner_width: i32) -> (i32, i32) {
+        let (width, height) = (outer.right - outer.left, outer.bottom - outer.top);
+        let edge = ((width - inner_width) / 2 - 1).max(0);
+        (
+            outer
+                .left
+                .min(work.right - width + edge)
+                .max(work.left - edge),
+            outer.top.min(work.bottom - height + edge).max(work.top),
+        )
+    }
+
+    /// Puts the hidden window's frame in the middle of its screen, the taskbar left out (iced centres the window's
+    /// inside on the whole screen).
+    fn centre(hwnd: HWND) {
+        if let Some((work, outer, inner_width)) = measure(hwnd) {
+            let (x, y) = middle(work, outer, inner_width);
+            move_to(hwnd, x, y);
         }
     }
 
@@ -555,9 +803,10 @@ mod windows_place {
     fn middle(work: RECT, outer: RECT, inner_width: i32) -> (i32, i32) {
         let (width, height) = (outer.right - outer.left, outer.bottom - outer.top);
         let edge = ((width - inner_width) / 2 - 1).max(0);
+        // Never past the top left, so the title bar stays on screen even when the window is bigger than it.
         (
-            (work.left + work.right - width) / 2,
-            (work.top + work.bottom - (height - edge)) / 2,
+            ((work.left + work.right - width) / 2).max(work.left - edge),
+            ((work.top + work.bottom - (height - edge)) / 2).max(work.top),
         )
     }
 
@@ -611,7 +860,10 @@ mod windows_place {
                     && placement.flags & WPF_RESTORETOMAXIMIZED != 0,
             pixels: None,
         };
-        if let Some(Err(e)) = store().map(|mut store| store.set_window_place_sync(place)) {
+        let saved = AccountStore::change(&crate::remote::store_path(), |store| {
+            store.set_window_place_sync(place)
+        });
+        if let Err(e) = saved {
             log::warn!("The window's place wasn't saved: {e}");
         }
     }
@@ -637,6 +889,33 @@ mod windows_place {
                 middle(rect(0, 0, 2560, 1392), rect(0, 0, 591, 539), 575).1,
                 430
             );
+            // A window taller than the screen keeps its title bar on it.
+            assert_eq!(
+                middle(rect(0, 0, 1093, 574), rect(0, 0, 716, 639), 700).1,
+                0
+            );
+            // Grown where it stood in the bottom right corner: back inside, its unseen edge past the sides.
+            let work = rect(0, 0, 2560, 1392);
+            let grown = rect(1976, 853, 2692, 1492);
+            assert_eq!(within(work, grown, 700), (2560 - 716 + 7, 1392 - 639 + 7));
+            // Already inside: left where it is.
+            let inside = rect(100, 100, 816, 739);
+            assert_eq!(within(work, inside, 700), (100, 100));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A second screen, 900 high, its foot level with a first one 1440 high, at 150%.
+    #[test]
+    fn room_is_on_the_windows_own_screen() {
+        let corner = Point::new(3000.0, 700.0);
+        let room = Room::new(corner, [700.0, 1100.0], [540.0, 1368.0], 1.5);
+        assert_eq!(room.corner, Point::new(2000.0, 700.0 / 1.5));
+        assert_eq!((room.above * 1.5).round(), 160.0);
+        assert_eq!((room.below * 1.5).round(), 268.0);
     }
 }

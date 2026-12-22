@@ -236,6 +236,11 @@ impl Shown {
         }
     }
 
+    /// GTK's menu is open; the desktop's own takes new lines while it is.
+    pub(crate) fn menu_open(&self) -> bool {
+        matches!(self, Shown::X11 { menu, .. } if menu.borrow().is_mapped())
+    }
+
     pub(crate) fn set_menu(&mut self, menu: &Menu) {
         match self {
             Shown::Bus => ask(Ask::Lines(lines(&menu.items()))),

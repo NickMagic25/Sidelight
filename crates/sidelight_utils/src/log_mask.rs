@@ -1,7 +1,9 @@
 //! Takes personal details out of log lines: emails, the home folder, signing-certificate names and phone names.
 
+use std::fs::File;
 use std::io::Write;
-use std::sync::{LazyLock, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, RwLock};
 
 use regex::Regex;
 
@@ -21,6 +23,21 @@ static HOME: LazyLock<Option<String>> = LazyLock::new(|| {
         .ok()
         .filter(|home| home.len() > 1)
 });
+/// A Windows home folder in another form, such as its short name (`JOBLOG~1`).
+static WINDOWS_HOME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b[a-z]:(?:\\+|/)Users(?:\\+|/)[^\\/:*?"<>|\r\n]+"#).unwrap()
+});
+/// An iPhone's, iPad's or Apple TV's own number.
+static UDID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:[0-9a-f]{8}-[0-9a-f]{16}|[0-9a-f]{40})\b").unwrap());
+/// What follows a web address's "?": a private source's may hold a key.
+static QUERY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(https?://[^\s?"']+\?)[^\s"']+"#).unwrap());
+/// The log kept in a file too, for someone to send.
+static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+/// At this size the file becomes `<name>.old`, in place of the last one.
+const KEPT_MOST: u64 = 1_000_000;
+
 /// Longest first, so a name inside a longer one doesn't leave part of the longer one showing.
 static HIDDEN: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
@@ -31,20 +48,59 @@ pub fn init_logging(default: &str) {
         .format(|buf, record| {
             let time = buf.timestamp();
             let line = mask(&record.args().to_string());
-            writeln!(
-                buf,
-                "[{time} {:<5} {}] {line}",
-                record.level(),
-                record.target()
-            )
+            let line = format!("[{time} {:<5} {}] {line}", record.level(), record.target());
+            if let Some(kept) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                kept.write(&line);
+            }
+            writeln!(buf, "{line}")
         })
         .init();
+}
+
+/// Keeps the log in the file at `path` as well, added to from one start to the next.
+pub fn keep_in(path: &Path) {
+    *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Kept::open(path);
+}
+
+struct Kept {
+    path: PathBuf,
+    file: File,
+    size: u64,
+}
+
+impl Kept {
+    /// The file at `path`, added to; one already full makes way first.
+    fn open(path: &Path) -> Option<Self> {
+        let size = || std::fs::metadata(path).map_or(0, |m| m.len());
+        if size() > KEPT_MOST && std::fs::rename(path, path.with_extension("log.old")).is_err() {
+            let _ = std::fs::remove_file(path);
+        }
+        let file = File::options().create(true).append(true).open(path);
+        Some(Self {
+            path: path.into(),
+            size: size(),
+            file: file.ok()?,
+        })
+    }
+
+    fn write(&mut self, line: &str) {
+        if writeln!(self.file, "{line}").is_ok() {
+            self.size += line.len() as u64 + 1;
+        }
+        if self.size > KEPT_MOST
+            && let Some(fresh) = Self::open(&self.path)
+        {
+            *self = fresh;
+        }
+    }
 }
 
 /// The computer's name often holds a person's name ("Jo's MacBook"); macOS keeps that form apart from the host name.
 fn hide_computer_name() {
     let host = gethostname::gethostname().to_string_lossy().into_owned();
-    hide(host.split('.').next().unwrap_or_default());
+    host_forms(host.split('.').next().unwrap_or_default())
+        .iter()
+        .for_each(|name| hide(name));
     #[cfg(target_os = "macos")]
     if let Ok(out) = std::process::Command::new("/usr/sbin/scutil")
         .args(["--get", "ComputerName"])
@@ -52,6 +108,14 @@ fn hide_computer_name() {
     {
         hide(&String::from_utf8_lossy(&out.stdout));
     }
+}
+
+/// The computer's name, in small letters as networks give it, and in Windows' other form: capitals, whole or cut to
+/// 15 letters.
+fn host_forms(host: &str) -> [String; 4] {
+    let capitals = host.to_uppercase();
+    let cut = capitals.chars().take(15).collect();
+    [host.into(), host.to_lowercase(), cut, capitals]
 }
 
 /// Adds a phone's name to those shown as `<device>`.
@@ -73,12 +137,14 @@ pub fn mask(line: &str) -> String {
 
 fn mask_with(line: &str, home: Option<&str>) -> String {
     let mut out = line.to_string();
-    for name in HIDDEN.read().unwrap_or_else(|e| e.into_inner()).iter() {
-        out = out.replace(name.as_str(), "<device>");
-    }
     if let Some(home) = home {
-        out = out.replace(home, "~");
+        // `{:?}` doubles Windows' backslashes.
+        let printed = format!("{home:?}");
+        out = out
+            .replace(printed.trim_matches('"'), "~")
+            .replace(home, "~");
     }
+    out = WINDOWS_HOME.replace_all(&out, "~").into_owned();
     out = CERTIFICATE.replace_all(&out, "$1: <name>$2").into_owned();
     out = TAILNET
         .replace_all(&out, |found: &regex::Captures| {
@@ -89,7 +155,36 @@ fn mask_with(line: &str, home: Option<&str>) -> String {
             }
         })
         .into_owned();
-    EMAIL.replace_all(&out, "<email>").into_owned()
+    out = QUERY.replace_all(&out, "$1<hidden>").into_owned();
+    out = UDID.replace_all(&out, "<device number>").into_owned();
+    out = EMAIL.replace_all(&out, "<email>").into_owned();
+    // Last: a computer called "Mac" would spoil the patterns above.
+    for name in HIDDEN.read().unwrap_or_else(|e| e.into_inner()).iter() {
+        out = without_name(&out, name);
+    }
+    out
+}
+
+/// `line` with `name` as `<device>`, but not where it is part of a longer word ("Mac" in "Machine").
+fn without_name(line: &str, name: &str) -> String {
+    let joined = |a: Option<char>, b: Option<char>| {
+        [a, b]
+            .iter()
+            .all(|c| c.is_some_and(|c| c.is_ascii_alphanumeric()))
+    };
+    let mut out = String::with_capacity(line.len());
+    let mut from = 0;
+    for (at, found) in line.match_indices(name) {
+        let end = at + found.len();
+        let inside = joined(line[..at].chars().next_back(), name.chars().next())
+            || joined(name.chars().next_back(), line[end..].chars().next());
+        if !inside {
+            out.push_str(&line[from..at]);
+            out.push_str("<device>");
+            from = end;
+        }
+    }
+    out + &line[from..]
 }
 
 #[cfg(test)]
@@ -110,6 +205,46 @@ mod tests {
     }
 
     #[test]
+    fn mask_hides_device_numbers() {
+        let old = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            mask(&format!("Refresh Now: 00008150-001A2B3C4D5E6F70 and {old}")),
+            "Refresh Now: <device number> and <device number>"
+        );
+        let checksum = "ab".repeat(32);
+        assert_eq!(mask(&checksum), checksum);
+    }
+
+    /// A private source's address may carry a key.
+    #[test]
+    fn mask_hides_what_follows_a_web_address() {
+        assert_eq!(
+            mask("Couldn't read https://example.com/apps.json?token=abc&u=1#x: offline"),
+            "Couldn't read https://example.com/apps.json?<hidden> offline"
+        );
+        let plain = "Couldn't read https://example.com/apps.json: offline";
+        assert_eq!(mask(plain), plain);
+    }
+
+    /// The kept log turns over as it's written, not only at the next start.
+    #[test]
+    fn the_kept_log_stays_small() {
+        let dir = std::env::temp_dir().join(format!("sidelight-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sidelight.log");
+        let mut kept = Kept::open(&path).unwrap();
+        let line = "x".repeat(99_999);
+        for _ in 0..25 {
+            kept.write(&line);
+        }
+        let size = |name: &str| std::fs::metadata(dir.join(name)).unwrap().len();
+        assert!(size("sidelight.log") <= KEPT_MOST + 100_000);
+        assert!(size("sidelight.log.old") <= KEPT_MOST + 100_000);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn mask_hides_email() {
         assert_eq!(
             mask("Restoring session for name@example.com (team 1)"),
@@ -127,6 +262,18 @@ mod tests {
         assert_eq!(
             mask_with("at /Users/jo/Library/x", Some("/Users/jo")),
             "at ~/Library/x"
+        );
+        for home in [r"C:\Users\Jo", r"D:\Homes\Jo"] {
+            let path = Path::new(home).join("x");
+            let line = mask_with(&format!("Refreshed {path:?}"), Some(home));
+            assert!(!line.contains("Jo"), "{line}");
+        }
+        assert_eq!(
+            mask_with(
+                r#"at C:\Users\JOBLOG~1\AppData, "c:\\users\\joblog~1\\x""#,
+                Some(r"C:\Users\Jo Bloggs")
+            ),
+            r#"at ~\AppData, "~\\x""#
         );
     }
 
@@ -164,6 +311,35 @@ mod tests {
             mask("Installing to device: Jo\u{2019}s Test Phone"),
             "Installing to device: <device>"
         );
+    }
+
+    /// A computer called "Mac": the certificate's name still goes, and words with "Mac" in them stay whole.
+    #[test]
+    fn a_short_computer_name_spoils_nothing() {
+        hide("Mac");
+        assert_eq!(
+            mask("Mac Development: Jo Bloggs (AB12CD34EF) made on Mac, not Mac's"),
+            "<device> Development: <name> (AB12CD34EF) made on <device>, not <device>'s"
+        );
+        let plain = "Machine: iMac, MacBookPro17,1";
+        assert_eq!(mask(plain), plain);
+        assert_eq!(mask("Mac\u{306b}"), "<device>\u{306b}");
+        assert_eq!(mask("mac@example.com, Mac@example.com"), "<email>, <email>");
+    }
+
+    #[test]
+    fn mask_hides_the_computer_name_in_capitals_and_small_letters() {
+        host_forms("Fern-Bloggs-Workbench")
+            .iter()
+            .for_each(|name| hide(name));
+        for name in [
+            "Fern-Bloggs-Workbench",
+            "FERN-BLOGGS-WORKBENCH",
+            "FERN-BLOGGS-WOR",
+            "fern-bloggs-workbench",
+        ] {
+            assert_eq!(mask(&format!("at {name}.")), "at <device>.");
+        }
     }
 
     #[test]

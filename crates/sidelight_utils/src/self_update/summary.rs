@@ -30,7 +30,7 @@ impl Summary {
                 language = Some(summary.0.entry(code.to_lowercase()).or_default());
             } else if let (Some(point), Some(points)) = (line.strip_prefix("- "), &mut language) {
                 // One space between words, as the box wraps and cuts them.
-                let point = point.split_whitespace().collect::<Vec<_>>().join(" ");
+                let point = point.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
                 let point: String = point.chars().take(LONGEST_POINT).collect();
                 if !point.is_empty() {
                     points.push(point);
@@ -70,6 +70,15 @@ mod tests {
 
     const NOTES: &str = "## Sidelight 1.1.0\n\nAll the details.\n\n<!-- update-summary\nen:\n- Install from your phone\n\
         - Your own certificate\n\nde:\n- Vom Telefon installieren\n-->\n";
+
+    #[test]
+    fn a_no_break_space_stays_one() {
+        let notes = "<!-- update-summary\nfr:\n-  Nouveau\u{a0}:   «\u{a0}Installer\u{a0}» \n-->";
+        assert_eq!(
+            points(&Summary::read(notes), "fr"),
+            ["Nouveau\u{a0}: «\u{a0}Installer\u{a0}»"]
+        );
+    }
 
     #[test]
     fn reads_each_languages_points() {
@@ -151,7 +160,7 @@ mod tests {
 
     #[test]
     fn spaces_in_a_point_are_single() {
-        let notes = "<!-- update-summary\nen:\n- Sign  apps\twith\u{a0}your\rown certificate\n-->";
+        let notes = "<!-- update-summary\nen:\n- Sign  apps\twith  your\rown certificate\n-->";
         assert_eq!(
             points(&Summary::read(notes), "en"),
             ["Sign apps with your own certificate"]

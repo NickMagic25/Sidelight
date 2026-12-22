@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use sidelight_store::{AppUpdates, AppVersion, FollowedApp, Waiting};
-use sidelight_utils::github_releases::{Asset, GhRelease, Verdict, judge};
+use sidelight_utils::github_releases::{Asset, GhRelease, Verdict, judge, names_apple_tv};
+use sidelight_utils::self_update::UpdateError;
 use sidelight_utils::{Package, PlistInfoTrait};
 
 use super::check::Refused;
@@ -15,17 +16,25 @@ pub(crate) async fn fetch(
     asset: &Asset,
 ) -> Result<Option<Waiting>, Refused> {
     let into = super::downloads_folder();
-    fetch_into(app, release, asset, &into, &super::list_path(), super::room).await
+    fetch_into(
+        app,
+        release,
+        asset,
+        &into,
+        &super::list_path(),
+        super::no_room,
+    )
+    .await
 }
 
-/// `fetch`, with its folders and the room reader given.
+/// `fetch`, with its folders and the room check given.
 pub(crate) async fn fetch_into(
     app: &FollowedApp,
     release: &GhRelease,
     asset: &Asset,
     into: &Path,
     list: &Path,
-    room: impl Fn() -> Option<u64>,
+    no_room: impl Fn(u64) -> Option<u64>,
 ) -> Result<Option<Waiting>, Refused> {
     let ending = asset
         .name
@@ -34,16 +43,17 @@ pub(crate) async fn fetch_into(
         .unwrap_or("ipa")
         .to_lowercase();
     let kept = super::kept_as(into, &asset.file, &ending);
-    let needed = asset.file.size.saturating_mul(2);
-    if !kept.exists() && room().is_some_and(|free| free < needed) {
+    if !kept.exists() && no_room(asset.file.size).is_some() {
         return Err(Refused::Room);
     }
     let file = super::fetch(&asset.file, &ending, into, |_| true)
         .await
-        .map_err(Refused::Download)?;
+        .map_err(not_fetched)?;
     let checked = check(&file, app);
     match &checked {
-        Ok(Some(version)) => log::info!("{} {} downloaded and checked", app.name, version.short),
+        Ok(Some((version, _))) => {
+            log::info!("{} {} downloaded and checked", app.name, version.short)
+        }
         Ok(None) => log::info!(
             "{}'s {} is no newer than the copy there: left",
             app.name,
@@ -51,7 +61,7 @@ pub(crate) async fn fetch_into(
         ),
         Err(why) => log::warn!("{}'s {} refused: {why:?}", app.name, release.tag),
     }
-    let Ok(Some(version)) = checked else {
+    let Ok(Some((version, min_os))) = checked else {
         super::let_go_in(list, &file);
         return checked.map(|_| None);
     };
@@ -63,19 +73,47 @@ pub(crate) async fn fetch_into(
         version,
         in_use_since: None,
         in_use_last: None,
+        min_os,
     }))
 }
 
+/// Why a file that didn't download is refused: no room is waited for, as before the download.
+fn not_fetched(e: UpdateError) -> Refused {
+    match e {
+        UpdateError::NoRoom(_) => Refused::Room,
+        other => Refused::Download(super::said(other)),
+    }
+}
+
+/// Why a download that didn't open is refused.
+fn unopened(e: sidelight_utils::Error) -> Refused {
+    use std::io::ErrorKind::{InvalidData, InvalidInput, UnexpectedEof};
+    match e {
+        // Damaged inside, or this computer's trouble (a folder it can't write), which is tried again.
+        sidelight_utils::Error::Io(e) => match e.kind() {
+            UnexpectedEof | InvalidData | InvalidInput => Refused::NotAnApp,
+            _ => Refused::Download(e.to_string()),
+        },
+        sidelight_utils::Error::NoRoom(_) => Refused::Room,
+        _ => Refused::NotAnApp,
+    }
+}
+
 /// Opens `file` as an app: the followed one, for its kind of device; its version if it's to be installed.
-fn check(file: &PathBuf, app: &FollowedApp) -> Result<Option<AppVersion>, Refused> {
+fn check(
+    file: &PathBuf,
+    app: &FollowedApp,
+) -> Result<Option<(AppVersion, Option<String>)>, Refused> {
     let package = Package::new(file.clone()).map_err(|e| {
         log::warn!("A checked download doesn't open as an app: {e}");
-        Refused::NotAnApp
+        unopened(e)
     })?;
     if package.get_bundle_identifier().as_deref() != Some(app.original_id.as_str()) {
         return Err(Refused::OtherApp);
     }
-    if package.for_apple_tv() != app.apple_tv {
+    // An Apple TV's app may be saved as another device's (1.3.0): the file it came from still says what it is.
+    let tv = package.for_apple_tv();
+    if tv != app.apple_tv && !(tv && names_apple_tv(&app.shape)) {
         return Err(Refused::OtherDevice);
     }
     let version = AppVersion {
@@ -83,17 +121,17 @@ fn check(file: &PathBuf, app: &FollowedApp) -> Result<Option<AppVersion>, Refuse
         build: package.info_string("CFBundleVersion").unwrap_or_default(),
     };
     Ok(match judge(&app.installed, &version, app.use_tests) {
-        Verdict::Install => Some(version),
+        Verdict::Install => Some((version, package.info_string("MinimumOSVersion"))),
         Verdict::Leave => None,
     })
 }
 
-/// At start: every download no followed app waits for (cut off, or left when Sidelight stopped) is removed.
+/// At start: every download no followed app waits for (cut off, or left when Sidelight stopped) is removed; none while
+/// what's followed isn't known.
 pub(crate) fn clear_leftovers(into: &Path, list: &Path) {
-    let Ok(entries) = std::fs::read_dir(into) else {
+    let (Ok(entries), Some(saved)) = (std::fs::read_dir(into), AppUpdates::known(list)) else {
         return;
     };
-    let saved = AppUpdates::load(list);
     let waited: Vec<&Path> = saved
         .apps
         .iter()
@@ -192,14 +230,18 @@ mod tests {
             .block_on(f)
     }
 
-    fn fetched(c: &Case, app: &FollowedApp, room: Option<u64>) -> Result<Option<Waiting>, Refused> {
+    fn fetched(
+        c: &Case,
+        app: &FollowedApp,
+        no_room: Option<u64>,
+    ) -> Result<Option<Waiting>, Refused> {
         run(fetch_into(
             app,
             &c.release,
             &c.asset,
             &c.into,
             &c.list,
-            || room,
+            |_| no_room,
         ))
     }
 
@@ -240,6 +282,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&c.dir);
     }
 
+    /// Issue #73's entry, word for word: an Apple TV's app saved as another device's by 1.3.0.
+    #[test]
+    fn an_apple_tv_app_saved_as_another_device_s_is_still_updated() {
+        let mut app = tiny("1.5.4");
+        app.original_id = "com.example.stream.tv".into();
+        app.shape = "streamtvos.ipa".into();
+        let file = app_file(&app.original_id, "1.5.7", "1007", true);
+        let c = case("issue-73", file, vec![app.clone()]);
+        let waiting = fetched(&c, &app, None).unwrap().unwrap();
+        assert_eq!(waiting.version.short, "1.5.7");
+        let _ = std::fs::remove_dir_all(&c.dir);
+    }
+
     /// A whole, checked download that doesn't open as an app is a refusal, not a failed download to fetch again.
     #[test]
     fn a_checked_file_that_isnt_an_app_is_refused() {
@@ -252,6 +307,26 @@ mod tests {
         assert_eq!(fetched(&c, &app, None), Err(Refused::NotAnApp));
         assert_eq!(std::fs::read_dir(&c.into).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&c.dir);
+    }
+
+    /// Damaged inside though its checksum is right: refused, never downloaded again and again.
+    #[test]
+    fn a_damaged_app_is_refused() {
+        let app = tiny("1.0");
+        let whole = app_file("com.example.tiny", "1.1", "1", false);
+        let name = b"Payload/Tiny.app/Info.plist";
+        let at = whole.windows(name.len()).position(|w| w == name).unwrap() + name.len();
+        for damaged in [at..at + 1, at + 20..at + 40] {
+            let mut bytes = whole.clone();
+            bytes[damaged.clone()].iter_mut().for_each(|b| *b ^= 0xff);
+            let c = case("damaged", bytes, vec![app.clone()]);
+            assert_eq!(
+                fetched(&c, &app, None),
+                Err(Refused::NotAnApp),
+                "{damaged:?}"
+            );
+            let _ = std::fs::remove_dir_all(&c.dir);
+        }
     }
 
     #[test]
@@ -335,8 +410,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// What's followed isn't known then, so a waiting update's download may be any of them.
+    #[test]
+    fn no_download_goes_while_the_list_cant_be_read() {
+        let dir = scratch("list-unread");
+        let (into, list) = (dir.join("downloads"), dir.join("app_updates.json"));
+        std::fs::create_dir_all(&into).unwrap();
+        let (waited, cut_off) = (into.join("cd.ipa"), into.join("ab.part"));
+        let mut app = followed("a", "U1");
+        app.waiting = Some(Waiting {
+            file: waited.clone(),
+            ..Default::default()
+        });
+        AppUpdates::change(&list, |l| l.apps = vec![app]).unwrap();
+        let whole = std::fs::read_to_string(&list).unwrap();
+        let clear = |now: &str| {
+            for file in [&waited, &cut_off] {
+                std::fs::write(file, b"app").unwrap();
+            }
+            crate::app_updates::let_go_in(&list, &waited);
+            assert!(waited.exists(), "{now}: let go");
+            clear_leftovers(&into, &list);
+            assert!(waited.exists(), "{now}: cleared at the start");
+        };
+        let saving = sidelight_core::caught_halfway(&list, &whole);
+        clear("half saved");
+        saving.join().unwrap();
+        assert!(!cut_off.exists(), "the list was read once whole");
+        std::fs::remove_file(&list).unwrap();
+        std::fs::create_dir(&list).unwrap(); // there, and not to be read
+        clear("unreadable");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_disk_that_fills_while_opening_waits_for_room() {
+        let refused = unopened(sidelight_utils::Error::NoRoom(1));
+        assert!(matches!(refused, Refused::Room), "{refused:?}");
+    }
+
     #[test]
     fn no_room_waits() {
+        assert_eq!(not_fetched(UpdateError::NoRoom(1)), Refused::Room);
         let app = tiny("1.0");
         let c = case(
             "room",

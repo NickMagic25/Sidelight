@@ -235,6 +235,9 @@ async fn download_to(
     progress: &mut impl FnMut(u64),
 ) -> Result<(), SetupError> {
     let expected = installer.size;
+    if let Some(folder) = to.parent() {
+        crate::ensure_room(&[(folder, expected)]).map_err(|e| SetupError::Saving(e.to_string()))?;
+    }
     let mut response = client
         .get(&installer.url)
         .send()
@@ -606,6 +609,16 @@ mod tests {
         let nowhere = scratch.0.join("no such folder").join(FILE_NAME);
         let url = serve_once(answer("200 OK", Some(1_000), &body(1_000))).await;
         let got = download(&client(), &Installer { url, size: 1_000 }, &nowhere, |_| {}).await;
+        assert!(matches!(got, Err(SetupError::Saving(_))), "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn an_installer_that_doesnt_fit_isnt_asked_for() {
+        let scratch = Scratch::new();
+        let _disk = crate::stage::room::Room::only(999);
+        let url = "http://127.0.0.1:1/x".into(); // nobody answers there
+        let installer = Installer { url, size: 1_000 };
+        let got = download(&client(), &installer, &scratch.file(), |_| {}).await;
         assert!(matches!(got, Err(SetupError::Saving(_))), "{got:?}");
     }
 

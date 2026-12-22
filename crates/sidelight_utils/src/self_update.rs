@@ -176,7 +176,7 @@ impl Download {
     }
 }
 
-/// The most an unsized download may be.
+/// The most an unsized download may be when the room here can't be read.
 const LARGEST_UNSIZED: u64 = 20_000_000_000;
 
 #[derive(Debug, thiserror::Error)]
@@ -191,6 +191,9 @@ pub enum UpdateError {
     WrongChecksum,
     #[error("the download couldn't be saved: {0}")]
     Saving(String),
+    /// No room for it on this computer: the bytes it needs free.
+    #[error("no room for the download: {0} bytes are needed")]
+    NoRoom(u64),
     #[error("stopped")]
     Cancelled,
     #[error("the new copy failed a check: {0}")]
@@ -328,8 +331,15 @@ async fn download_to(
     // Unsized: no more than half the room left, so an endless answer can't fill the disk.
     let room = to.parent().and_then(crate::free_space_at);
     let most = match expected {
-        0 => room.map_or(LARGEST_UNSIZED, |r| (r / 2).min(LARGEST_UNSIZED)),
+        0 => room.map_or(LARGEST_UNSIZED, |r| r / 2),
         _ => expected,
+    };
+    if room.is_some_and(|free| free < most) {
+        return Err(UpdateError::NoRoom(expected));
+    }
+    let too_long = |got: u64| match expected == 0 && room.is_some() {
+        true => UpdateError::NoRoom(got.saturating_mul(2)),
+        false => wrong(got),
     };
     let mut response = client
         .get(&file.url)
@@ -340,16 +350,19 @@ async fn download_to(
     if let Some(got) = response.content_length()
         && (got > most || expected > 0 && got != expected)
     {
-        return Err(wrong(got));
+        return Err(too_long(got));
     }
-    let saving = |error: std::io::Error| UpdateError::Saving(error.to_string());
+    let saving = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::StorageFull => UpdateError::NoRoom(most),
+        _ => UpdateError::Saving(error.to_string()),
+    };
     let mut saved = fs::File::create_new(to).map_err(saving)?;
     let mut sum = Sha256::new();
     let mut done = 0;
     while let Some(chunk) = response.chunk().await.map_err(failed)? {
         done += chunk.len() as u64;
         if done > most {
-            return Err(wrong(done));
+            return Err(too_long(done));
         }
         std::io::Write::write_all(&mut saved, &chunk).map_err(saving)?;
         sum.update(&chunk);
@@ -461,6 +474,11 @@ pub fn update(
     }
 }
 
+/// Refuses unless `folder`'s disk has `bytes` free, before the new copy is unpacked or put there.
+fn fits(folder: &Path, bytes: u64) -> Result<(), UpdateError> {
+    crate::ensure_room(&[(folder, bytes)]).map_err(|_| UpdateError::NoRoom(bytes))
+}
+
 /// The portable zip's files (`Sidelight-windows-<arch>-portable/<file>`, no folders in it) put in `to`.
 #[cfg(any(windows, test))]
 fn unzip_portable(zip: &Path, to: &Path) -> Result<(), UpdateError> {
@@ -468,6 +486,7 @@ fn unzip_portable(zip: &Path, to: &Path) -> Result<(), UpdateError> {
     let mut archive = zip::ZipArchive::new(fs::File::open(zip).map_err(|e| bad(e.to_string()))?)
         .map_err(|e| bad(e.to_string()))?;
     fs::create_dir_all(to).map_err(|e| UpdateError::Saving(e.to_string()))?;
+    fits(to, crate::package::unpacked_bytes(&mut archive))?;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| bad(e.to_string()))?;
         let name = entry.name().to_string();
@@ -525,6 +544,7 @@ pub const OLD: &str = "old";
 #[cfg(any(windows, test))]
 fn put_portable_in_place(new: &Path, place: &Path) -> Result<(), UpdateError> {
     let replacing = |e: std::io::Error| UpdateError::Replacing(e.to_string());
+    fits(place, crate::folder_bytes(new))?;
     let mut names: Vec<_> = fs::read_dir(new)
         .map_err(replacing)?
         .flatten()

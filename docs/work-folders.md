@@ -11,7 +11,8 @@ a crash or a quit leaves behind, Impactor's leftover folders included, when it s
 
 Nothing changes in the window; the disk space is freed. The work folders sit in the temp folder that
 `std::env::temp_dir()` returns: `$TMPDIR` on macOS (a folder under `/var/folders/`), `%TEMP%` on Windows, `$TMPDIR` or
-`/tmp` on Linux.
+`/tmp` on Linux. Many Linux systems keep `/tmp` in memory (tmpfs), too small for a big app; there they go in `/var/tmp`,
+the system's folder for big temporary files (`work_dir` in `stage.rs`).
 
 With `RUST_LOG=info`, Sidelight logs `Removing a work folder left behind: <path>` for each folder the sweep removes. A
 removal that fails is logged as a warning, `Couldn't remove the work folder <path>: <error>`.
@@ -23,7 +24,7 @@ removal that fails is logged as a warning, `Couldn't remove the work folder <pat
 | `plume_stage_<id>` | `Package::new`, for the chosen app file | `stage.ipa`, `Payload/`, sometimes `resigned.ipa` |
 | `plume_tweak_<id>` | `Tweak::new` | the unpacked tweak |
 | `plume_ellekit_<id>` | `Tweak::install_ellekit` | `ellekit.deb` |
-| `plume_mac_stage_<id>` | `install_app_mac`, for an iOS app installed on an Apple silicon Mac | the wrapped app, until it moves to `/Applications/iOS` |
+| `plume_mac_stage_<id>` | `install_app_mac`, for an iOS app installed on an Apple silicon Mac | the wrapped app, until it moves to `/Applications/iOS`, in place of the copy with its bundle ID or under a name no other app has |
 | `plume_device_service_<id>` | Set up of Apple's device service on Windows (`device_service_setup::set_up`) | the downloaded installer and Windows Installer's log |
 
 Impactor used the same names for the first four kinds, so the sweep below also finds the folders it left behind.
@@ -43,6 +44,26 @@ remove the folder from under it; the folder is deleted when the install ends.
 No code removes a work folder explicitly. `sidelight-cli device --install` keeps its package until the install ends, as
 dropping it straight after unpacking would remove the app before it was sent.
 
+### Room on the disk
+
+A copy, download or unpacking starts only once all of it is known to fit: `ensure_room` (`stage.rs`) refuses it with
+`Error::NoRoom` and the bytes it needs. The size is always the file's full length, never the room it takes where it is,
+as a sparse file can be 2 TB long and take almost none.
+
+`room_to_copy` says what a copy takes: nothing where a Mac disk (APFS) shares the file's blocks, its whole length
+anywhere else, a copy within one Windows disk included. `copy_file` and `copy_dir_recursively` check for themselves. A
+download is checked by `self_update::download`; one with no size given may take half the room left. A tweak's `.deb` gives
+its files' sizes one at a time, so each is checked as it is reached.
+
+A file from the internet needs its size on the disk it's downloaded to, and again where it's opened, twice when that is
+one disk (`room_to_download`). A download has no fixed limit.
+
+A write that runs out of room all the same, as something else filled the disk, removes what it had written. So does a
+copy under way when Sidelight quits, whether it opens an app, saves one to a file or keeps one for Auto Refresh:
+`stop_copies` (`saving.rs`) stops it and waits for that. On a Mac or Linux it also runs as the program ends, which is how
+macOS quits an app from the Dock. A crash, a program killed (Ctrl-C in `sidelight-cli` too) or a drive pulled out can
+still leave a hidden `.sidelight-<ID>.part` beside the file being saved, safe to delete.
+
 ### The lock
 
 Each live folder holds a lock on its `.in-use` file (`File::lock`: `flock` on macOS and Linux, `LockFileEx` on
@@ -57,7 +78,8 @@ than a day after it last changed.
 ### The sweep
 
 `remove_left_stages` runs in the Sidelight app on a thread of its own, at start-up and every hour after
-(`apps/sidelight/src/main.rs`). It looks at each entry in the temp folder whose name starts with `plume_`:
+(`apps/sidelight/src/main.rs`). It looks at each entry in the temp folder, and in `/var/tmp` where that is used instead,
+whose name starts with `plume_`:
 
 - A plain file or a link named like a work folder (a symbolic link, or a junction on Windows) is skipped and never
   followed.
@@ -84,6 +106,8 @@ several users share `/tmp`; the macOS and Windows temp folders belong to each us
 
 In `apps/sidelight/src/screen/mod.rs`:
 
+- A chosen file is copied into its work folder away from the window (`GeneralScreen::open` in `general.rs`). Cancel,
+  another file dropped, or going back to the start screen stops the copy, and its folder is removed.
 - Closing the window to the menu bar or the system tray goes back to the start screen unless an install is running or
   waiting for a sign-in (`let_go_of_package`). The same happens when an install or a sign-in ends while the window is
   closed, and when an app file finishes loading after the window was closed. While Sidelight waits in the menu bar, it

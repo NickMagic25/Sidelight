@@ -3,10 +3,10 @@
 //! `SIDELIGHT_PREVIEW_MODE` = `dark` or `light`, `SIDELIGHT_PREVIEW_LONG` = 1 for 40-character names,
 //! `_THREE` = 1 for screen 13's 3-app limit, `_PHONES` = how many trusted phones screen 19 has, `_TRUST` the Trust
 //! line. Also `_WIFI` (Settings' Wi-Fi row), `_MENU` (screen 14's open menu), `_SAID` (18 and 19's longest messages, or
-//! `locked`), `_BLOCKED` (13 failed by Apple's block), `_LOST` (13's cable pulled), `_TV` (an Apple TV listed) and
+//! 18's `locked`, `after-code`, `service`, `not-finished`, `not-saved`), `_RESET` (15 to 17: Reset pressed), `_BLOCKED` (13 failed by Apple's block), `_LOST` (13's cable pulled), `_TV` (an Apple TV listed) and
 //! `_PAIRING` (its pairing box); `_SIGNED_OUT=later` and `_AGAIN` (18) for an ended sign-in.
 //! `_CERT`: your own certificate, made up: `empty`, `box`, `one` on 14; `menu`, `chosen`, `missing` on 7 (with `_TV`),
-//! and the other refusals there: `notv`, `otherapps`, `revoked`.
+//! and the other refusals there: `notv`, `revoked`; `oneapp`: a one-app profile. `_SAID=unreachable` or `anisette` on 18 and 19: no connection.
 use iced::Task;
 use iced::theme::Mode;
 use idevice::usbmuxd::{Connection, UsbmuxdDevice};
@@ -30,6 +30,18 @@ pub fn wait_before_shot(ms: u64) -> Task<Message> {
     )
 }
 
+/// `SIDELIGHT_PREVIEW_SCREEN=<height>`: the sign-in window as on a Wayland screen that high.
+pub fn placed(
+    room: Option<crate::window_place::Room>,
+    screen: Option<f32>,
+) -> super::windows::login_window::Message {
+    let short = option_env!("SIDELIGHT_TEST_SWITCHES")
+        .and_then(|_| std::env::var("SIDELIGHT_PREVIEW_SCREEN").ok()?.parse().ok())
+        .map(|height: f32| height / crate::appearance::SCALE);
+    let room = room.filter(|_| short.is_none());
+    super::windows::login_window::Message::Placed(room, short.or(screen))
+}
+
 pub fn mode() -> Option<Mode> {
     option_env!("SIDELIGHT_TEST_SWITCHES")?;
     match std::env::var("SIDELIGHT_PREVIEW_MODE").ok()?.as_str() {
@@ -40,7 +52,7 @@ pub fn mode() -> Option<Mode> {
 }
 
 /// Waits `ms` off the window's thread.
-pub fn wait(ms: u64) -> Task<Message> {
+pub fn wait<T: Send + 'static>(ms: u64) -> Task<T> {
     Task::future(async move {
         let (tx, rx) = futures::channel::oneshot::channel::<()>();
         std::thread::spawn(move || {
@@ -90,21 +102,14 @@ pub const THREE_APPS: &str = "This device has reached the maximum number of inst
     profile: {(\n    \"com.example.one\",\n    \"com.example.two\",\n    \"com.example.three\"\n)}";
 
 fn device(name: &str, udid: &str, id: u32, connection: Connection, tablet: bool) -> Device {
-    Device {
-        name: name.into(),
+    let mut device = Device::saved(name, udid, false, false);
+    (device.device_id, device.tablet) = (id, tablet);
+    device.usbmuxd_device = Some(UsbmuxdDevice {
+        connection_type: connection,
         udid: udid.into(),
         device_id: id,
-        usbmuxd_device: Some(UsbmuxdDevice {
-            connection_type: connection,
-            udid: udid.into(),
-            device_id: id,
-        }),
-        tunnel: None,
-        is_mac: false,
-        tablet,
-        apple_tv: false,
-        wifi_pairing: None,
-    }
+    });
+    device
 }
 
 /// The previews' fake iPhone 17 (on the cable) and iPad Air (on Wi-Fi).
@@ -174,8 +179,19 @@ impl Sidelight {
         if std::env::var("SIDELIGHT_PREVIEW_SIGNED_OUT").as_deref() == Ok("later") {
             self.put_off.insert("name@example.com".into());
         }
-        if let (Some(seen), Some(phone)) = (super::trust::preview(), self.devices.first()) {
-            self.untrusted.insert(phone.device_id, seen);
+        for (at, seen) in super::trust::preview().into_iter().enumerate() {
+            if at >= self.devices.len() {
+                let id = at as u32 + 1;
+                let more = device(
+                    "iPad mini",
+                    &format!("more-{id}"),
+                    id,
+                    Connection::Usb,
+                    true,
+                );
+                self.devices.push(more);
+            }
+            self.untrusted.insert(self.devices[at].device_id, seen);
         }
         if let (Some(state), Some(phone)) = (super::wifi::preview(), self.devices.first()) {
             self.wifi.insert(phone.udid.clone(), state);
@@ -199,6 +215,7 @@ impl Sidelight {
             screen.icon = icon.clone();
             screen.device = device.clone();
             screen.apple_id_signed = true;
+            screen.to_file = std::env::var_os("SIDELIGHT_PREVIEW_EXPORT").is_some();
             Screen::Progress(screen)
         };
         match board {
@@ -272,29 +289,45 @@ impl Sidelight {
                     )),
                     7 => open,
                     8 => open.chain(more),
-                    // `SIDELIGHT_PREVIEW_OTHER`: the longer question, an app from another Apple ID.
+                    // `SIDELIGHT_PREVIEW_OTHER`: a longer question: `earlier` or `replace`, for a copy already there; else
+                    // an app from another Apple ID.
                     10 => open.chain(Task::done(Message::Asked({
-                        let (request, _) = if std::env::var_os("SIDELIGHT_PREVIEW_OTHER").is_some()
-                        {
-                            let message = t!(
-                                "other_id_message",
-                                device = "iPhone 17",
-                                team = "ABCDE12345"
-                            );
-                            crate::certificate_reset::ConfirmationRequest::new(
-                                &t!("other_id_title"),
-                                &message,
-                            )
-                        } else {
-                            crate::certificate_reset::ConfirmationRequest::new(
-                                &t!("cert_reset_title"),
-                                &crate::certificate_reset::message(
-                                    std::time::SystemTime::now()
-                                        + std::time::Duration::from_secs(200 * 86_400),
+                        let (app, other, device) = ("Pixel Arcade", "Pixel Garden", "iPhone 17");
+                        let (title, message) =
+                            match std::env::var("SIDELIGHT_PREVIEW_OTHER").as_deref() {
+                                Ok("earlier") => (
+                                    t!("earlier_copy_title", other = other),
+                                    t!(
+                                        "earlier_copy_message",
+                                        other = other,
+                                        device = device,
+                                        app = app
+                                    ),
                                 ),
-                            )
-                        };
-                        request
+                                Ok("replace") => (
+                                    t!("replace_app_title", other = other),
+                                    t!(
+                                        "replace_app_message",
+                                        other = other,
+                                        device = device,
+                                        app = app,
+                                        id = "com.example.app"
+                                    ),
+                                ),
+                                Ok(_) => (
+                                    t!("other_id_title"),
+                                    t!("other_id_message", device = device, team = "ABCDE12345"),
+                                ),
+                                Err(_) => {
+                                    let ends = std::time::Duration::from_secs(200 * 86_400);
+                                    let ends = std::time::SystemTime::now() + ends;
+                                    (
+                                        t!("cert_reset_title"),
+                                        crate::certificate_reset::message(ends).into(),
+                                    )
+                                }
+                            };
+                        crate::certificate_reset::ConfirmationRequest::new(&title, &message).0
                     }))),
                     _ => open
                         .chain(more)
@@ -336,7 +369,7 @@ impl Sidelight {
                 Task::done(Message::Progress(progress::Message::Failed(
                     if std::env::var_os("SIDELIGHT_PREVIEW_THREE").is_some() {
                         THREE_APPS
-                    } else if super::trust::preview().is_some() {
+                    } else if !super::trust::preview().is_empty() {
                         NOT_TRUSTED
                     } else if std::env::var_os("SIDELIGHT_PREVIEW_BLOCKED").is_some() {
                         BLOCKED
@@ -391,7 +424,13 @@ impl Sidelight {
                                 .ok()
                                 .and_then(|y| y.parse().ok())
                                 .unwrap_or([134.0, 198.5, 10_000.0][board as usize - 15]);
+                            // Troubleshooting's Reset pressed (the preview's own data folder).
+                            let reset = match std::env::var_os("SIDELIGHT_PREVIEW_RESET") {
+                                Some(_) => settings(settings::Message::ResetAnisetteData),
+                                None => Task::none(),
+                            };
                             (if board == 17 { apps } else { Task::none() })
+                                .chain(reset)
                                 .chain(wait(500))
                                 .chain(iced::widget::operation::scroll_to(
                                     settings::SCROLL,
@@ -458,15 +497,33 @@ impl Sidelight {
                 let fill = if again {
                     Task::none()
                 } else if board == 18 {
-                    let refused = match std::env::var("SIDELIGHT_PREVIEW_SAID").as_deref() {
-                        Ok("locked") => sidelight_core::Error::AuthSrpWithMessage(
+                    use super::plain_error::{self, after_sign_in_error, not_saved, sign_in_error};
+                    use sidelight_core::{Error, auth::Said};
+                    let words = match std::env::var("SIDELIGHT_PREVIEW_SAID").as_deref() {
+                        Ok("locked") => sign_in_error(&Error::AuthSrpWithMessage(
                             sidelight_core::ACCOUNT_LOCKED,
                             "This Apple Account has been locked for security reasons.".into(),
-                        ),
-                        _ => sidelight_core::Error::SignInRefused("HTTP 503".into()),
+                        )),
+                        Ok("after-code") => {
+                            sign_in_error(&Error::RefusedAfterCode("HTTP 503".into()))
+                        }
+                        Ok("service") => sign_in_error(&Error::GeneralHttpError {
+                            url: String::new(),
+                            status: 503,
+                        }),
+                        Ok("unreachable") => plain_error::said(&Said::Unreachable),
+                        Ok("anisette") => plain_error::said(&Said::NoAnisette),
+                        Ok("not-finished") => after_sign_in_error(&Error::AuthSrpWithMessage(
+                            -22410,
+                            "This action could not be completed. Try again.".into(),
+                        )),
+                        Ok("not-saved") => {
+                            not_saved(&Error::Io(std::io::ErrorKind::PermissionDenied.into()))
+                        }
+                        _ => sign_in_error(&Error::SignInRefused("HTTP 503".into())),
                     };
                     let failed = match said {
-                        true => login(Login::Failed(super::plain_error::sign_in_error(&refused))),
+                        true => login(Login::Failed(words)),
                         false => Task::none(),
                     };
                     login(Login::Email("name@example.com".into()))
@@ -483,7 +540,13 @@ impl Sidelight {
                         sms: false,
                         phones,
                         error: said.then(|| {
-                            super::plain_error::said(&sidelight_core::auth::Said::KeepsAsking)
+                            use sidelight_core::auth::Said;
+                            let which = std::env::var("SIDELIGHT_PREVIEW_SAID");
+                            super::plain_error::said(match which.as_deref() {
+                                Ok("unreachable") => &Said::Unreachable,
+                                Ok("anisette") => &Said::NoAnisette,
+                                _ => &Said::KeepsAsking,
+                            })
                         }),
                     })
                     // Typing clears the message, so the preview with one shows the code empty.
@@ -507,8 +570,8 @@ fn certificate_preview() -> Option<String> {
 }
 
 /// The mock-ups' made-up certificate: Example Studio's, until the mock-ups' date, with an iPhone and iPad profile for 4
-/// devices and an Apple TV one for the Living Room TV (another TV with `missing`; none with `notv`; both for another
-/// app with `otherapps`; revoked by Apple with `revoked`).
+/// devices and an Apple TV one for the Living Room TV (another TV with `missing`; none with `notv`; both for one
+/// app with `oneapp`; revoked by Apple with `revoked`).
 fn made_up_certificate(shown: &str) -> sidelight_utils::own_certificate::OwnCertificate {
     use plist::Value;
     use sidelight_core::{CertKind, CertSummary, MobileProvision};
@@ -518,7 +581,7 @@ fn made_up_certificate(shown: &str) -> sidelight_utils::own_certificate::OwnCert
         _ => "00008110-000A1B2C3D4E5F60",
     };
     let app = match shown {
-        "otherapps" => "ABCDE12345.com.example.otherapp",
+        "oneapp" => "ABCDE12345.com.example.studio",
         _ => "ABCDE12345.*",
     };
     let profile = |name: &str, platform: &str, devices: &[&str]| {
@@ -601,13 +664,14 @@ impl Sidelight {
             && let Some(store) = &mut self.store
         {
             let chosen = crate::sign_with::Chosen::Certificate("preview".into());
-            crate::sign_with::remember(store, Some(&tv), &chosen);
+            let on = self.selected_device.as_ref().filter(|_| shown == "oneapp");
+            let _ = crate::sign_with::remember(store, Some(on.unwrap_or(&tv)), &chosen);
         }
     }
 }
 
-/// `SIDELIGHT_PREVIEW_ADDONS`: the preview app's made-up add-ons: `few` (3 and a Watch app), `many` (7 and a Watch app), `long` (3, with long
-/// names), `same` (3 with one name), `one`; none when not set.
+/// `SIDELIGHT_PREVIEW_ADDONS`: the preview app's made-up add-ons: `few` (3, a Watch app and an App Clip), `many` (7 and a
+/// Watch app), `long` (3, with long names), `same` (3 with one name), `one`; none when not set.
 fn made_up_addons() -> Vec<sidelight_utils::addons::Addon> {
     let list: &[(&str, &str, &str)] = match std::env::var("SIDELIGHT_PREVIEW_ADDONS").as_deref() {
         Ok("few") => &[
@@ -618,6 +682,11 @@ fn made_up_addons() -> Vec<sidelight_utils::addons::Addon> {
                 "Watch/Pixel Arcade.app",
                 "Pixel Arcade",
                 sidelight_utils::addons::WATCH,
+            ),
+            (
+                "AppClips/Pixel Try.app",
+                "Pixel Try",
+                sidelight_utils::addons::APP_CLIP,
             ),
         ],
         Ok("many") => &[
@@ -665,7 +734,7 @@ fn made_up_addons() -> Vec<sidelight_utils::addons::Addon> {
     };
     list.iter()
         .map(|(folder, name, point)| sidelight_utils::addons::Addon {
-            folder: match folder.starts_with("Watch/") {
+            folder: match folder.ends_with(".app") {
                 true => (*folder).into(),
                 false => format!("{folder}.appex"),
             },

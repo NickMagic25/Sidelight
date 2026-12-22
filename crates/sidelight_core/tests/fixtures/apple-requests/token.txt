@@ -73,3 +73,4 @@
   | </plist>
 < 200 (the checksum matched; the token sealed)
 = the developer services' ID "000000-00-made-up-dsid", token "made-up-xcode-token"
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"ok","server":"127.0.0.1:9","step":"app token"}

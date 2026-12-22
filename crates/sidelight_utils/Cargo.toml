@@ -36,6 +36,9 @@ pem = "3.0" # keeping your own certificate and key as files
 [target.'cfg(unix)'.dependencies]
 libc = "0.2" # the free space on the temp folder's disk
 
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation-sys = "0.8" # the free space macOS would make room for
+
 # Phones on the same Wi-Fi, on Windows and Linux, whose device services don't list them: found by asking the network
 # on each of this computer's addresses (if-addrs), reached straight at their address by a connection that notices when
 # one has gone (socket2, tokio's net), and on Windows watched by pinging them and through the computer's record of

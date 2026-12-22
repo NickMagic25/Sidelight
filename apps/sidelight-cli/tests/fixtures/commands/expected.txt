@@ -12,6 +12,7 @@ err|   account   Manage Apple Developer account authentication
 err|   device    Device management commands
 err|   apple-tv  Pair with an Apple TV over the network, list and forget paired ones
 err|   check     Health checks of Apple's sign-in and developer services (docs/apple-changes.md)
+err|   licences  The licences of Sidelight and of everything built into it
 err| 
 err| Options:
 err|   -h, --help     Print help
@@ -29,6 +30,7 @@ out|   account   Manage Apple Developer account authentication
 out|   device    Device management commands
 out|   apple-tv  Pair with an Apple TV over the network, list and forget paired ones
 out|   check     Health checks of Apple's sign-in and developer services (docs/apple-changes.md)
+out|   licences  The licences of Sidelight and of everything built into it
 out| 
 out| Options:
 out|   -h, --help     Print help
@@ -59,7 +61,7 @@ err|       --custom-identifier <BUNDLE_ID>  Custom bundle identifier to set
 err|       --custom-name <NAME>             Custom bundle name to set
 err|       --custom-version <VERSION>       Custom bundle version to set
 err|   -t, --tweaks <TWEAKS>...             Perform ad-hoc signing (no certificate required)
-err|       --remove-addon <NAME>            Leave an add-on (an extension in the app's PlugIns, such as Widget or Widget.appex) out of the install
+err|       --remove-addon <NAME>            Leave an add-on out of the install: an extension in the app's PlugIns, such as Widget or Widget.appex, or an App Clip, such as AppClips/Name.app
 err|       --remove-all-addons              Leave every add-on out of the install (saves an App ID each on a free Apple ID)
 err|       --remove-watch-app               Leave the app's Apple Watch app out of the install
 err|       --register-and-install           Register device and install after signing
@@ -85,7 +87,7 @@ out|       --custom-identifier <BUNDLE_ID>  Custom bundle identifier to set
 out|       --custom-name <NAME>             Custom bundle name to set
 out|       --custom-version <VERSION>       Custom bundle version to set
 out|   -t, --tweaks <TWEAKS>...             Perform ad-hoc signing (no certificate required)
-out|       --remove-addon <NAME>            Leave an add-on (an extension in the app's PlugIns, such as Widget or Widget.appex) out of the install
+out|       --remove-addon <NAME>            Leave an add-on out of the install: an extension in the app's PlugIns, such as Widget or Widget.appex, or an App Clip, such as AppClips/Name.app
 out|       --remove-all-addons              Leave every add-on out of the install (saves an App ID each on a free Apple ID)
 out|       --remove-watch-app               Leave the app's Apple Watch app out of the install
 out|       --register-and-install           Register device and install after signing
@@ -367,6 +369,14 @@ err|
 err| Usage: sidelight-cli account register-device --udid <UDID> --name <NAME>
 err| 
 err| For more information, try '--help'.
+$ sidelight-cli licences --help
+exit 0
+out| The licences of Sidelight and of everything built into it
+out| 
+out| Usage: sidelight-cli licences
+out| 
+out| Options:
+out|   -h, --help  Print help
 ## refused
 $ sidelight-cli sign -p UpdateTest.ipa
 exit 1

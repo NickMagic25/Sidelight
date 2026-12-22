@@ -1,9 +1,10 @@
 //! One saved Apple account: what a sign-in leaves to reach Apple's developer services without the password.
 
 use serde::{Deserialize, Serialize};
-use sidelight_core::Error;
 use sidelight_core::auth::Account;
 use sidelight_core::developer::DeveloperSession;
+use sidelight_core::routes::Route;
+use sidelight_core::{Error, asked_again};
 
 /// Fields are written in this order.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,18 +56,22 @@ impl GsaAccount {
     }
 }
 
-/// A fresh sign-in made a saved account, with its first team (if any); the sign-in's route is kept for next time.
-pub async fn account_from_session(email: String, account: Account) -> Result<GsaAccount, Error> {
+/// A fresh sign-in made an account to save (`AccountStore::save_sign_in`), with its first team (if any), and the route
+/// it went through.
+pub async fn account_from_session(
+    email: String,
+    account: Account,
+) -> Result<(GsaAccount, Route), Error> {
     let first_name = account.get_name().0;
     let session = DeveloperSession::using_account(account).await?;
-    let teams = session.qh_list_teams().await?.teams;
-    session.keep_route().await;
-    let team_id = teams.first().map(|team| team.team_id.clone());
-    Ok(GsaAccount::new(
+    let teams = asked_again(async || session.qh_list_teams().await).await?;
+    let team_id = teams.teams.first().map(|team| team.team_id.clone());
+    let account = GsaAccount::new(
         email,
         first_name,
         session.adsid().clone(),
         session.xcode_gs_token().clone(),
         team_id.unwrap_or_default(),
-    ))
+    );
+    Ok((account, session.route().await))
 }

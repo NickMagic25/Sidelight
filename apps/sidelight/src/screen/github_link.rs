@@ -128,13 +128,15 @@ pub struct LinkBox {
 }
 
 const WIDTH: f32 = 400.0;
+/// The width of a downloading or opening file's row, and the part its size takes: the name is cut to the rest.
+pub(super) const ROW_W: f32 = WIDTH - 36.0;
+const SIZE_W: f32 = 140.0;
+/// The row's bar, and the space over it.
+const BAR_H: f32 = 6.0;
+const BAR_GAP: f32 = 8.0;
+pub(super) const ROW_H: f32 = appearance::TEXT * appearance::LINE + BAR_GAP + BAR_H;
 
-pub(super) fn mb(bytes: u64) -> String {
-    match bytes {
-        b if b >= 1_000_000_000 => format!("{:.1} GB", b as f64 / 1e9),
-        b => format!("{} MB", (b as f64 / 1e6).round().max(1.0) as u64),
-    }
-}
+pub(super) use sidelight_utils::size_text as mb;
 
 /// A time today as the computer's clock shows it.
 pub(crate) fn clock(at: SystemTime) -> String {
@@ -172,21 +174,23 @@ pub(super) fn download_row<'a, M: 'a>(
     };
     column![
         row![
-            lined(words(name, appearance::TEXT, look.text)).font(INTER_MEDIUM),
+            lined(words(
+                appearance::fit(&name, ROW_W - SIZE_W, appearance::TEXT, INTER_MEDIUM),
+                appearance::TEXT,
+                look.text
+            ))
+            .font(INTER_MEDIUM),
             words(so_far, appearance::TEXT_HELP, look.dim),
         ]
         .align_y(Center),
-        parts::progress(look, part, Fill, 6.0),
+        parts::progress(look, part, Fill, BAR_H),
     ]
-    .spacing(8)
+    .spacing(BAR_GAP)
 }
 
-/// Why a download of `size` can't start: no room on this computer for it and for unpacking it.
-pub(super) fn no_room(size: u64, free_space: impl Fn() -> Option<u64>) -> Option<String> {
-    let needed = size.saturating_mul(2);
-    free_space()
-        .is_some_and(|free| free < needed)
-        .then(|| t!("github_refused_no_room", size = mb(needed)).into())
+/// Why a download can't start: `needed`, the room it takes on this computer.
+pub(super) fn no_room(needed: u64) -> String {
+    t!("github_refused_no_room", size = mb(needed)).into()
 }
 
 /// What the box says when a page can't be read.
@@ -291,8 +295,8 @@ impl LinkBox {
         Some((app, choice))
     }
 
-    /// The box's next step; `free_space` is the room on this computer, asked only before a download.
-    pub fn update(&mut self, message: Message, free_space: impl Fn() -> Option<u64>) -> Action {
+    /// The box's next step; `needs` is `app_updates::no_room`, asked only before a download.
+    pub fn update(&mut self, message: Message, needs: impl Fn(u64) -> Option<u64>) -> Action {
         match message {
             Message::Typed(typed) => {
                 self.typed = typed;
@@ -333,15 +337,15 @@ impl LinkBox {
                         return Action::Nothing;
                     };
                     self.icons_going.store(false, Ordering::Relaxed);
-                    return self.start(file, free_space);
+                    return self.start(file, needs);
                 }
-                None => return self.download(free_space),
+                None => return self.download(needs),
             },
             Message::Next => {}
             Message::Read(Ok(read)) => {
                 self.page = read.moved_to.or(self.page.take());
                 self.releases = read.list;
-                return self.read(free_space);
+                return self.read(needs);
             }
             Message::Read(Err(why)) => {
                 self.stage = Stage::Enter;
@@ -404,9 +408,8 @@ impl LinkBox {
                 }
             }
             Message::Opened(Err(why)) => {
-                log::warn!("A download from GitHub didn't open as an app: {why}");
                 self.stage = Stage::Pick;
-                self.refusal = Some(t!("github_refused_not_an_app").into());
+                self.refusal = Some(why);
             }
             Message::Cancel => {
                 self.going.store(false, Ordering::Relaxed);
@@ -418,7 +421,7 @@ impl LinkBox {
     }
 
     /// The releases are in: refused, the files shown, or (one file and nothing to choose) the download started.
-    fn read(&mut self, free_space: impl Fn() -> Option<u64>) -> Action {
+    fn read(&mut self, needs: impl Fn(u64) -> Option<u64>) -> Action {
         self.stage = Stage::Enter;
         let Some(offered) = offer(&self.releases, false) else {
             self.refusal = Some(t!("github_refused_no_app").into());
@@ -434,21 +437,21 @@ impl LinkBox {
         self.chosen = first_choice(self.files(), self.apple_tv);
         self.stage = Stage::Pick;
         match nothing_to_choose {
-            true => self.download(free_space),
+            true => self.download(needs),
             false => Action::Nothing,
         }
     }
 
     /// Starts the chosen file's download, if this computer has room for it and for unpacking it.
-    fn download(&mut self, free_space: impl Fn() -> Option<u64>) -> Action {
+    fn download(&mut self, needs: impl Fn(u64) -> Option<u64>) -> Action {
         let Some(asset) = self.files().get(self.chosen).cloned() else {
             return Action::Nothing;
         };
-        self.start(asset, free_space)
+        self.start(asset, needs)
     }
 
-    fn start(&mut self, asset: Asset, free_space: impl Fn() -> Option<u64>) -> Action {
-        self.refusal = no_room(asset.file.size, free_space);
+    fn start(&mut self, asset: Asset, needs: impl Fn(u64) -> Option<u64>) -> Action {
+        self.refusal = needs(asset.file.size).map(no_room);
         if self.refusal.is_some() {
             return Action::Nothing;
         }
@@ -974,6 +977,40 @@ pub(crate) fn is_paste(
 mod tests {
     use super::*;
 
+    /// Never four figures before the unit, a whole number of terabytes said plainly.
+    #[test]
+    fn a_size_is_said_in_its_own_unit() {
+        let said = |bytes| {
+            let phone = crate::phone_install::files::FileRefusal::NoSpace(bytes).words();
+            assert_eq!(phone, t!("phone_file_no_space", size = mb(bytes)));
+            mb(bytes)
+        };
+        assert_eq!(said(2_000_000_000_000), "2 TB");
+        assert_eq!(said(1_540_000_000_000), "1.5 TB");
+        assert_eq!(said(999_960_000_000), "1 TB");
+        assert_eq!(said(999_900_000_000), "999.9 GB");
+        assert_eq!(said(5_000_000_000), "5.0 GB");
+        assert_eq!(said(999_600_000), "1.0 GB");
+        assert_eq!(
+            (said(800_000_000), said(1)),
+            ("800 MB".into(), "1 MB".into())
+        );
+    }
+
+    #[test]
+    fn a_size_has_room_beside_any_name() {
+        for locale in rust_i18n::available_locales!() {
+            let size = t!(
+                "github_box_of",
+                locale = locale,
+                done = "999 MB",
+                total = "999.9 GB"
+            );
+            let wide = appearance::text_width(&size, appearance::TEXT_HELP, appearance::INTER);
+            assert!(wide <= SIZE_W - 8.0, "{locale}: {size} is {wide}");
+        }
+    }
+
     /// Cmd+V (Ctrl+V) is the V key whatever the keyboard's layout: a Russian one types "м" there.
     #[test]
     fn paste_is_the_v_key_on_any_layout() {
@@ -1041,7 +1078,7 @@ mod tests {
         ])
     }
 
-    const PLENTY: fn() -> Option<u64> = || Some(u64::MAX);
+    const PLENTY: fn(u64) -> Option<u64> = |_| None;
 
     /// A box with page `o/n` read.
     fn opened(apple_tv: bool, answer: Message) -> (LinkBox, Action) {
@@ -1303,7 +1340,7 @@ mod tests {
             vec![asset("A.ipa", 30_000_000, true)],
         )]);
         assert!(matches!(
-            b.update(answer, || Some(50_000_000)),
+            b.update(answer, |size| Some(2 * size)),
             Action::Nothing
         ));
         assert_eq!(b.stage, Stage::Pick);
@@ -1343,9 +1380,9 @@ mod tests {
         );
         assert_eq!(setup.sha256, [0xab; 32]);
         assert!(!setup.use_tests);
-        b.update(Message::Opened(Err("not an app".into())), PLENTY);
+        b.update(Message::Opened(Err("no room".into())), PLENTY);
         assert_eq!(b.stage, Stage::Pick);
-        assert!(b.refusal.is_some());
+        assert_eq!(b.refusal.as_deref(), Some("no room"));
     }
 
     #[test]

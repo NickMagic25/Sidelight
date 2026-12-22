@@ -8,15 +8,35 @@
 /// Shows a notification from Sidelight: `summary` as its title, `body` under it. On Linux a thread of its own sends
 /// it, so a slow or stuck desktop D-Bus never holds up the caller (the window's thread among them).
 pub fn show(summary: &str, body: &str) {
+    log::info!("Notice: {body}");
+    #[cfg(test)]
+    SHOWN.with_borrow_mut(|shown| shown.push(body.into()));
+    if cfg!(test) {
+        return;
+    }
     #[cfg(target_os = "linux")]
     linux::queue(summary, body, None);
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = notify_rust::Notification::new()
+        let sent = notify_rust::Notification::new()
             .summary(summary)
             .body(body)
             .show();
+        if let Err(e) = sent {
+            log::warn!("Couldn't show the notice: {e}");
+        }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test's own thread has shown, in place of notices on the computer running it.
+    static SHOWN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn shown() -> Vec<String> {
+    SHOWN.take()
 }
 
 /// The same, for a program about to quit: returns once the notice has gone out (at most a few seconds).

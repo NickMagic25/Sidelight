@@ -47,22 +47,38 @@ agent that goes with it (`Route` and `Identity` in `crates/sidelight_core/src/ro
 3. The password step's first request (SRP init) goes to Apple. If Apple answers with any HTTP error status, or with
    something that isn't its usual plist (in practice a web page), `password_step` returns `Error::SignInRefused`, and
    `login_with_anisette` starts the step again through the next candidate whose server answers.
-4. When no candidate is left, the user sees: "Apple refused the sign-in at its first step (HTTP 503), through every
-   anisette server and Mac identity tried. Try again later, or update Sidelight."
+4. The step's second request (SRP complete) carries the proof that the password is right. A server error (5xx) or a web
+   page there means Apple's server failed before judging it, so the step is asked again through the same route after 1
+   second, then 3 more, then once through the next candidate, and that is all: before any code, Apple is sent at most
+   four proofs it doesn't judge. Between those tries, a first request that meets a 5xx or a web page counts as one of
+   them. A wrong password, a locked account or another HTTP status in answer to the second request, such as 429, ends
+   the sign-in at once; Cancel ends it before the next try.
+5. When no candidate is left after a refused first request, the user sees: "Apple refused the sign-in at its first step
+   (HTTP 503), through every anisette server and Mac identity tried. Try again later, or update Sidelight."
 
-Apart from a failing anisette server, only a refusal of that first request moves the sign-in to the next route. A
-refusal there means Apple turned the computer away before looking at the account, the one clear sign that another
-route may help. Apple's answers about the
-account (a wrong password, a locked account) are not refusals. The steps after it (codes, the app token, the developer
-service) stay on the route that signed in, because the saved sign-in belongs to the machine identity it was made
-under.
+Apart from a failing anisette server, only those two moves take the sign-in to another route. A refused first request
+means Apple turned the computer away before looking at the account, the clearest sign that another route may help. A
+503 at the second can pass by itself, and staying put keeps the machine identity Apple knows; but in December 2026 one
+user of another tool met a 503 at every sign-in until they changed anisette server, hence the one move. Apple's answers
+about the account (a wrong password, a locked account) are not refusals. The steps after it (codes, the app token, the
+developer service) stay on the route that signed in, because the saved sign-in belongs to the machine identity it was
+made under.
+
+So when the anisette server fails during a developer-service call (a 502, or an answer without `X-Apple-I-MD-M`), it is
+asked up to three times within about ten seconds (`server_json` in `remote_anisette_v3.rs`); then the call fails, with
+nothing sent to Apple and the machine identity kept, and the next call asks again. Auto Refresh tries the app again
+later.
 
 ### Keeping the route that worked
 
-`DeveloperSession::keep_route` makes the sign-in's route the active one, and only after the new account's app token and
-team list have loaded (`account_from_session` in `crates/sidelight_store/src/gsa_account.rs`, `accounts_add_from_session`
-in `store.rs`). A fallback that gets through the first step but fails later never replaces a working route. From then
-on, refreshes and every developer-service call use the active route (`AnisetteData::new`).
+`Routes::keep` makes the sign-in's route the active one, and only once the new account is saved (`save_sign_in` in
+`crates/sidelight_store/src/store.rs`), after its app token and team list have loaded (`account_from_session` in
+`account.rs`). A sign-in that fails later, can't be saved or is closed never replaces a working route. From then on,
+refreshes and every developer-service call use the active route (`AnisetteData::new`).
+
+One limit stays: there is one active route for every saved Apple ID. When a sign-in with a second Apple ID only gets
+through on a fallback route, the first one's refreshes move to that route's machine identity too, and Apple may end its
+saved sign-in; Sidelight then asks for it again.
 
 ### One machine identity per route
 
@@ -138,21 +154,26 @@ Every sign-in step and developer-service call adds one JSON line to `results.log
 ```
 {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"code needed","server":"mac-ani.jkcoxson.com","step":"password step","t":1796000000}
 {"outcome":"ok","step":"sign-in","t":1796000056}
+{"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"ok","server":"mac-ani.jkcoxson.com","step":"app token","t":1796000057}
 {"outcome":"ok","step":"listTeams","t":1796000058}
+{"outcome":"ok","step":"save account","t":1796000058}
 {"outcome":"ok","step":"ios/listDevices","t":1796000060}
 ```
 
 - `t`: the time, in seconds since 1970.
 - `step`: `anisette` (a route's server failing during a sign-in, or while its data is fetched again for the developer
   service), `anisette reset` (a sign-in giving its route a new
-  identity, with the reason as its outcome: `apple -22410`, `apple -45061` or `asked again after 2 codes`),
-  `password step`, `sign-in` (the whole sign-in's outcome), or a developer-service endpoint's name (`listTeams`,
-  `ios/downloadTeamProvisioningProfile`, `bundleIds`).
-- `server` and `mac`: the route, on `anisette`, `anisette reset` and `password step` lines. `mac` is the identity
-  presented to Apple, not the user's computer.
+  identity, with the reason as its outcome: `apple -22410`, `apple -45061` or `asked again after 2 codes`; or the
+  Settings button: `in Settings`, then why if part of it failed), `password step`, `sign-in` (the sign-in's outcome at Apple), then what makes it an
+  account: `app token` (one line for each try), `listTeams` and `save account`, then `keep route` when it came through a
+  new route (if that couldn't be saved, refreshes still use the old one); or a developer-service endpoint's name
+  (`ios/downloadTeamProvisioningProfile`, `bundleIds`).
+- `server` and `mac`: the route, on `anisette`, `anisette reset` (not the button's), `password step`, `app token` and
+  `keep route` lines. `mac` is the identity presented to Apple, not the user's computer.
 - `outcome`: `ok`, `signed in`, `code needed`, `apple <code>` (Apple's error code), `apple <code> (http <status>)`
   (developer service), `http <status>`, `refused, HTTP 503`, `code refused`, `sign-in expired`, `stopped in Sidelight`
-  (cancelled by the user), `anisette server failed`, `no connection`, or `error`.
+  (cancelled by the user), `anisette server failed`, `no connection`, `not readable` (an answer, or the settings file, that isn't what it
+  should be), `file error, <kind>`, or `error`.
 - `by`: present only when the environment variable `SIDELIGHT_RESULTS_BY` is set, so lines added by a maintainer's
   checks (for example `SIDELIGHT_RESULTS_BY=check sidelight-cli account devices`) can be told apart from the app's own.
 
@@ -271,7 +292,7 @@ Nothing else is contacted: there is no usage counting or crash reporting.
 
 ## Limits and known issues
 
-- Only a refusal of the first sign-in request makes Sidelight try the next route. A change in the code step (such as
+- Only the password step makes Sidelight try the next route ("Moving on"). A change in the code step (such as
   October 2026's 403 on `/auth*`), the app token or the developer service still needs a new version.
 - The built-in list has one identity. When Apple refuses that identity itself, every route is refused alike, and a new
   identity is needed in `sign-in-routes.json` or a new version. The list mainly covers servers that fail.
@@ -301,14 +322,13 @@ Nothing else is contacted: there is no usage counting or crash reporting.
 
 ## Code map
 
-- `crates/sidelight_core/src/routes.rs`: `Route`, `Identity`, `Routes` (`load`, `active`, `candidates`, `remember`),
-  `apply`, `reset`, tests.
+- `crates/sidelight_core/src/routes.rs`: `Route`, `Identity`, `Routes` (`load`, `active`, `candidates`, `remember`,
+  `keep`, called by `save_sign_in` in `crates/sidelight_store/src/store.rs`), `apply`, `reset`, tests.
 - `crates/sidelight_core/src/results.rs`: `record`, `outcome`, `endpoint`.
 - `crates/sidelight_core/src/auth/anisette_data.rs`: `with_route`, `first_answering`, `current`.
 - `crates/sidelight_core/src/auth/account/login.rs`: moving on after `Error::SignInRefused`, the result-log lines for the
   password step and the whole sign-in.
-- `crates/sidelight_core/src/developer/session.rs`: `keep_route`, a result-log line for every developer-service call.
-- `crates/sidelight_store/src/gsa_account.rs`, `crates/sidelight_store/src/store.rs`: where a new sign-in keeps its route.
+- `crates/sidelight_core/src/developer/session.rs`: a result-log line for every developer-service call.
 - `3rdparty/omnisette/src/lib.rs`, `3rdparty/omnisette/src/remote_anisette_v3.rs`: the server and identity a route
   sets (`set_anisette_url_v3`, `set_client_identity`).
 - `apps/sidelight/src/screen/settings.rs`: Reset Anisette Data.

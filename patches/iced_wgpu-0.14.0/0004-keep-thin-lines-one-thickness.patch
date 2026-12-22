@@ -1,0 +1,42 @@
+Subject: [PATCH] Keep a thin line one thickness
+
+A quad's two edges are each snapped to their own nearest pixel, so a line
+a little over a pixel thick came out one pixel thick in some places and
+two in others: in Settings about one divider in six was twice as heavy as
+its neighbours, and which one changed with the window's size. A quad of
+half a pixel to two and a half now has its size rounded instead, and
+starts at its first edge's pixel as before. Larger quads are drawn the
+same.
+
+Not fixed upstream as of iced_wgpu 0.14.0; drop this once a release
+carries a fix.
+
+---
+diff --git a/src/shader/quad/gradient.wgsl b/src/shader/quad/gradient.wgsl
+index 7c7a6e4..8c7bf52 100644
+--- a/src/shader/quad/gradient.wgsl
++++ b/src/shader/quad/gradient.wgsl
+@@ -40,6 +40,9 @@ fn gradient_vs_main(input: GradientVertexInput) -> GradientVertexOutput {
+     if bool(input.snap) {
+         pos_snap = round(pos + vec2(0.001, 0.001)) - pos;
+         scale_snap = round(pos + scale + vec2(0.001, 0.001)) - pos - pos_snap - scale;
++        // A line of a pixel or two keeps one thickness wherever it falls: its size is rounded, not its two edges.
++        let thin = (scale > vec2(0.5, 0.5)) & (scale < vec2(2.5, 2.5));
++        scale_snap = select(scale_snap, round(scale) - scale, thin);
+     }
+ 
+     var min_border_radius = min(input.position_and_scale.z, input.position_and_scale.w) * 0.5;
+diff --git a/src/shader/quad/solid.wgsl b/src/shader/quad/solid.wgsl
+index 2a07e3f..0f64633 100644
+--- a/src/shader/quad/solid.wgsl
++++ b/src/shader/quad/solid.wgsl
+@@ -38,6 +38,9 @@ fn solid_vs_main(input: SolidVertexInput) -> SolidVertexOutput {
+     if bool(input.snap) {
+         pos_snap = round(pos + vec2(0.001, 0.001)) - pos;
+         scale_snap = round(pos + scale + vec2(0.001, 0.001)) - pos - pos_snap - scale;
++        // A line of a pixel or two keeps one thickness wherever it falls: its size is rounded, not its two edges.
++        let thin = (scale > vec2(0.5, 0.5)) & (scale < vec2(2.5, 2.5));
++        scale_snap = select(scale_snap, round(scale) - scale, thin);
+     }
+ 
+     let border_radius = min(input.border_radius, vec4(min(input.scale.x, input.scale.y) / 2.0));

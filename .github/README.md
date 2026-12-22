@@ -293,7 +293,8 @@ anywhere, so there's nothing else to install.
 On your Apple TV, go to Settings, then Remotes and Devices, then Remote App and Devices. In Sidelight, pick **Add an
 Apple TV…** from the device menu and type in the code it shows. From then on it's in the device menu just like a
 phone. Drop a tvOS app on the window to install it, and Auto Refresh keeps it renewed, even while it's asleep. Your
-Apple TV and your computer need to be on the same Wi-Fi.
+Apple TV and your computer need to be on the same Wi-Fi to install apps. With Refresh from anywhere and the Tailscale
+app on the TV, its apps get renewed even when they're not.
 
 <a href="../docs/apple-tv.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
@@ -557,6 +558,6 @@ started.
 ## Licence
 
 GNU General Public License 3.0, see [LICENSE](../LICENSE). Versions up to 1.0.2 came out under the MIT licence, and
-stay that way. Libraries in `3rdparty/` keep their own licences, in their folders. The Tailscale
-helper's Go modules are listed with their licences in `tools/sidelight-tailnet/THIRD_PARTY_LICENSES.txt`, which comes
-with every download.
+stay that way. Libraries in `3rdparty/` keep their own licences, in their folders. Everything built
+into the downloads is listed with its licences in [`THIRD_PARTY_LICENSES.txt`](../THIRD_PARTY_LICENSES.txt), which comes
+with every download, and `sidelight-cli licences` prints it.

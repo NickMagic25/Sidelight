@@ -1,6 +1,7 @@
 //! The install page's work: the app signed (with the Apple ID's certificate, ad hoc, or not at all), then installed
 //! on the device or saved as a file, and kept for Auto Refresh when that was asked for. Also the Apple ID's teams and
 //! its certificate as a .p12, for Settings.
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::Sender;
@@ -15,11 +16,13 @@ use sidelight_utils::own_certificate::{
 };
 use sidelight_utils::wifi::KeptAwake;
 use sidelight_utils::{
-    Bundle, Device, Package, PlistInfoTrait, Signer, SignerInstallMode, SignerMode, SignerOptions,
+    Bundle, Device, InstalledCopy, Package, PlistInfoTrait, Signer, SignerInstallMode, SignerMode,
+    SignerOptions, installs,
 };
 
 use crate::defaults::get_data_path;
 use crate::picker::{self, Choose};
+use crate::screen::plain_error::package_error;
 
 /// Signed in to Apple's developer services as `account`; Apple ending its sign-in marks the Apple ID.
 pub(crate) async fn signed_in(account: &GsaAccount) -> Result<DeveloperSession, String> {
@@ -99,6 +102,7 @@ pub(crate) enum SignWith {
 pub(crate) struct Installed {
     pub bundle_id: Option<String>,
     pub team: Option<String>,
+    pub apple_tv: bool,
     /// The device's iOS as the app went on, so an app followed from a source is judged against the iOS it has now.
     pub os_version: Option<String>,
 }
@@ -116,11 +120,36 @@ pub(crate) async fn run_installation(
         let _ = steps.send((t!(key).to_string(), done));
     };
     step("progress_preparing", 10);
+    // Room for all this install writes, before anything is asked of Apple or the device.
+    let kept = match list_step(options, matches!(sign_with, Some(SignWith::Certificate(_)))) {
+        ListStep::Keep => {
+            let work = sidelight_utils::work_dir();
+            sidelight_utils::room_to_copy(&work, &get_data_path(), package.unpacked_bytes())
+        }
+        _ => 0,
+    };
+    let saving = options.install_mode == SignerInstallMode::Export;
+    sidelight_utils::ensure_room(&[
+        (&sidelight_utils::work_dir(), package.bytes_to_write(saving)),
+        (&get_data_path(), kept),
+    ])
+    .map_err(|e| package_error(&e))?;
 
     // An Apple TV is reached now, so its tunnel is opened in this install's own runtime, where it lasts.
     let reached = match device {
         Some(device) if options.install_mode == SignerInstallMode::Install => {
-            Some(reach_apple_tv(device).await?)
+            let reached = reach_apple_tv(device).await;
+            Some(reached.map_err(|e| {
+                match device.silent() {
+                    true => t!(
+                        "device_view_unreadable",
+                        device = device.shown_name(),
+                        error = e
+                    )
+                    .to_string(),
+                    false => e,
+                }
+            })?)
         }
         _ => device.cloned(),
     };
@@ -140,7 +169,7 @@ pub(crate) async fn run_installation(
     let (app, options) = match options.mode {
         SignerMode::Pem if let Some(cert) = certificate => {
             let (app, options, left, runs_out) =
-                sign_with_certificate(package, device, options, cert, steps).await?;
+                sign_with_certificate(package, device, options, cert, &mut waking, steps).await?;
             (notes, until) = (left, Some(runs_out));
             team = cert.summary.team.clone();
             (app, options)
@@ -159,7 +188,7 @@ pub(crate) async fn run_installation(
             signer
                 .modify_bundle(&app, &None)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| package_error(&e))?;
             sign_showing(&signer, &app, steps).await?;
             (app, signer.options)
         }
@@ -174,15 +203,30 @@ pub(crate) async fn run_installation(
             let device = device.ok_or_else(|| t!("error_no_device").to_string())?;
             waking.ready().await?;
             if !install(&app, device, &options, steps).await? {
-                notes.push(t!("progress_no_pairing", device = device.name).to_string());
+                notes.push(t!("progress_no_pairing", device = device.shown_name()).to_string());
             }
         }
         SignerInstallMode::Export => {
-            let packing = climbing(steps, t!("progress_exporting").to_string(), 90);
+            let packing = climbing(steps, t!("progress_exporting").to_string(), 90..=94);
             let file = package
                 .get_archive_showing(&app.bundle_dir(), packing)
-                .map_err(|e| e.to_string())?;
-            save_as(&file, t!("dialog_save_package"), "package.ipa").await?;
+                .map_err(|e| package_error(&e))?;
+            let copying = climbing(steps, t!("progress_exporting").to_string(), 95..=99);
+            let title = t!("dialog_save_package");
+            if !save_as(&file, title, "package.ipa", copying).await? {
+                return Err(t!("error_install_cancelled").to_string());
+            }
+        }
+    }
+
+    let original_id = package.get_bundle_identifier();
+    if let (Some(device), Some(id)) = (
+        device.filter(|_| options.install_mode == SignerInstallMode::Install),
+        &original_id,
+    ) {
+        let (data, app) = (get_data_path(), app.bundle_dir());
+        if let Err(e) = sidelight_utils::installs::remember(&data, &device.udid, id, app) {
+            log::warn!("Which app was installed wasn't kept: {e}");
         }
     }
 
@@ -201,7 +245,7 @@ pub(crate) async fn run_installation(
             crate::reminders::set_certificate_reminder(
                 &cert.folder,
                 name,
-                &device.name,
+                device.shown_name(),
                 until.into(),
             )
             .await;
@@ -209,7 +253,6 @@ pub(crate) async fn run_installation(
         #[cfg(not(target_os = "macos"))]
         let _ = (cert, until);
     }
-    let original_id = package.get_bundle_identifier();
     if let Some(id) = original_id
         .as_deref()
         .filter(|_| options.mode != SignerMode::None)
@@ -225,7 +268,8 @@ pub(crate) async fn run_installation(
     match list_step(&options, certificate.is_some()) {
         ListStep::Keep => {
             step("progress_saving", 95);
-            keep_for_auto_refresh(&app, original_id, device, account, store).await?;
+            let data = get_data_path();
+            keep_for_auto_refresh(&data, &app, original_id, device, account, store).await;
         }
         ListStep::Leave => {
             if let (Some(id), Some(device), Some(store)) =
@@ -247,6 +291,7 @@ pub(crate) async fn run_installation(
     Ok(Installed {
         bundle_id: app.get_bundle_identifier(),
         team,
+        apple_tv: device.is_some_and(|d| d.apple_tv),
         os_version,
     })
 }
@@ -259,14 +304,46 @@ fn finished(steps: &Sender<(String, i32)>, notes: &[String]) {
     let _ = steps.send((t!("progress_finished").to_string(), 100));
 }
 
+/// Asks before `app` goes over `copy`, on `device`: updating it when it may be an `earlier` one, else replacing another
+/// app. No ends the install. App Updates has already checked whose copy it is.
+fn may_go_over(copy: &InstalledCopy, app: &str, device: &str, earlier: bool) -> bool {
+    if crate::certificate_reset::is_unattended() {
+        return true;
+    }
+    let other = copy.known_as();
+    let (title, message) = match earlier {
+        true => (
+            t!("earlier_copy_title", other = other),
+            t!(
+                "earlier_copy_message",
+                other = other,
+                device = device,
+                app = app
+            ),
+        ),
+        false => (
+            t!("replace_app_title", other = other),
+            t!(
+                "replace_app_message",
+                other = other,
+                device = device,
+                app = app,
+                id = copy.id
+            ),
+        ),
+    };
+    crate::certificate_reset::ask(&title, &message)
+}
+
 /// Signs with your own certificate: Apple asked whether it's revoked (an answer within 5 s, else it goes ahead), the
-/// profile chosen for the device, add-ons without one left out. Gives the finished page's notes, and when the app
-/// stops opening.
+/// profile chosen for the device and for the copy of the app it may have. Gives the finished page's notes, and when the
+/// app stops opening.
 async fn sign_with_certificate(
     package: &Package,
     device: Option<&Device>,
     options: &SignerOptions,
     cert: &OwnCertificate,
+    waking: &mut Waking,
     steps: &Sender<(String, i32)>,
 ) -> Result<(Bundle, SignerOptions, Vec<String>, std::time::SystemTime), String> {
     let step = |key: &str, done: i32| {
@@ -289,15 +366,33 @@ async fn sign_with_certificate(
     let app = unpacked(package, steps)?;
     let own_id = app.get_bundle_identifier().unwrap_or_default();
     let export = options.install_mode == SignerInstallMode::Export;
+    let custom_id = options.custom_identifier.as_deref();
+    let to = device.filter(|_| !export);
+    let installed = match to {
+        Some(device) => {
+            waking.ready().await?;
+            let copies =
+                own_certificate::installed(&cert, &app, options, device, &get_data_path()).await;
+            copies.map_err(|e| e.to_string())?
+        }
+        None => Vec::new(),
+    };
     let target = Target {
         device: device.map(|d| (d.udid.as_str(), DeviceKind::of(d))),
         apple_tv_app: app.platform() == sidelight_core::developer::Platform::Tvos,
         own_id: &own_id,
-        custom_id: options.custom_identifier.as_deref(),
+        custom_id,
         export,
+        installed: &installed,
     };
-    let device_name = device.map(|d| d.name.clone()).unwrap_or_default();
-    let choice = own_certificate::choose(&cert, &target, std::time::SystemTime::now())
+    let device_name = device
+        .map(|d| d.shown_name().to_string())
+        .unwrap_or_default();
+    let name = options.custom_name.clone().or_else(|| package.get_name());
+    let name = name.unwrap_or_default();
+    let now = std::time::SystemTime::now();
+    let ask = |copy: &InstalledCopy, earlier: bool| may_go_over(copy, &name, &device_name, earlier);
+    let choice = own_certificate::settle(&cert, &target, now, ask)
         .map_err(|refusal| refusal_words(&refusal, &device_name).0)?;
 
     step("progress_signing", 50);
@@ -308,16 +403,17 @@ async fn sign_with_certificate(
     signer
         .modify_bundle(&app, &cert.summary.team)
         .await
-        .map_err(|e| e.to_string())?;
-    let left = signer
+        .map_err(|e| package_error(&e))?;
+    signer
         .use_own_profiles(&app, &choice)
         .map_err(|e| e.to_string())?;
+    if let (Some(device), Some(team)) = (to, &cert.summary.team) {
+        let kept = signer.keep_installed_keychain(&app, device, team).await;
+        kept.map_err(|e| e.to_string())?;
+    }
     sign_showing(&signer, &app, steps).await?;
 
     let mut notes = Vec::new();
-    if !left.is_empty() {
-        notes.push(t!("certificate_left_out", names = left.join(", ")).to_string());
-    }
     // In-house apps open only once the person trusts their developer (iPhone and iPad; the Apple TV's path differs).
     let phone = device.filter(|d| DeviceKind::of(d) == DeviceKind::PhoneOrTablet && !export);
     if let Some(phone) = phone.filter(|_| choice.profile.all_devices()) {
@@ -325,7 +421,7 @@ async fn sign_with_certificate(
         notes.push(
             t!(
                 "certificate_trust",
-                device = phone.name,
+                device = phone.shown_name(),
                 developer = developer
             )
             .to_string(),
@@ -373,10 +469,8 @@ pub(crate) fn refusal_words(refusal: &Refusal, device: &str) -> (String, String)
             t!("sign_with_not_listed", device = device),
             t!("sign_with_not_listed_help"),
         ),
-        Refusal::OtherApps(app) => (
-            t!("sign_with_other_apps"),
-            t!("sign_with_other_apps_help", app = app),
-        ),
+        Refusal::SignedOtherwise => (t!("progress_signed_otherwise"), "".into()),
+        Refusal::Cancelled => (t!("error_install_cancelled"), "".into()),
     };
     (line.to_string(), help.to_string())
 }
@@ -386,16 +480,18 @@ pub(crate) fn refusal_words(refusal: &Refusal, device: &str) -> (String, String)
 /// Refresh switched off that replaced it, as its kept copy is now the old version ("versions differ"). An app
 /// installed beside it as a second copy has another ID and leaves it listed.
 async fn leave_auto_refresh(store: &mut AccountStore, device: &Device, bundle_id: &str) {
-    // As saved now, so a switch turned in Settings during the install stays as it was set.
-    if let Ok(saved) = AccountStore::load_sync(&store.path()) {
-        *store = saved;
-    }
     let ours = |a: &RefreshApp| a.bundle_id.as_deref() == Some(bundle_id);
-    let Some(gone) = crate::refresh::take_off(store, &device.udid, ours).pop() else {
+    // As saved now, so a switch turned in Settings during the install stays as it was set.
+    let gone = store.change_saved(|saved| crate::refresh::take_off(saved, &device.udid, ours));
+    let gone = match gone {
+        Ok(mut gone) => gone.pop(),
+        Err(e) => return crate::screen::not_saved(&e),
+    };
+    let Some(gone) = gone else {
         return;
     };
     #[cfg(target_os = "macos")]
-    crate::reminders::remove_reminders(&device.name, std::slice::from_ref(&gone)).await;
+    crate::reminders::remove_reminders(device.shown_name(), std::slice::from_ref(&gone)).await;
     if gone.path.starts_with(get_data_path().join("refresh_store")) {
         tokio::fs::remove_dir_all(&gone.path).await.ok();
     }
@@ -406,8 +502,11 @@ pub(crate) async fn reach_apple_tv(device: &Device) -> Result<Device, String> {
     sidelight_utils::apple_tv::ready(&get_data_path(), device)
         .await
         .map_err(|e| {
-            log::warn!("{} not reached: {e}", device.name);
-            t!("error_apple_tv_away", tv = device.name).to_string()
+            log::warn!("{} not reached: {e}", device.shown_name());
+            match device.silent() {
+                true => t!("device_view_no_answer").to_string(),
+                false => t!("error_apple_tv_away", tv = device.shown_name()).to_string(),
+            }
         })
 }
 
@@ -442,7 +541,7 @@ async fn sign_with_apple_id(
     step(t!("progress_device").to_string(), 30);
     if let Some(device) = device {
         session
-            .qh_ensure_device(team, &device.name, &device.udid, device.platform())
+            .qh_ensure_device(team, device.shown_name(), &device.udid, device.platform())
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -453,17 +552,34 @@ async fn sign_with_apple_id(
     step(t!("progress_signing").to_string(), 50);
     if let Some(device) = device {
         waking.ready().await?;
-        signer.follow_installed(&app, device, team).await;
+        let followed = signer.follow_installed(&app, device, team).await;
+        needed(followed, options)?;
+        if options.install_mode == SignerInstallMode::Install {
+            let other = installs::another(&get_data_path(), device, &app, options).await;
+            let name = options.custom_name.clone().or_else(|| app.get_name());
+            if let Some(copy) = other.map_err(|e| e.to_string())?
+                && !may_go_over(&copy, &name.unwrap_or_default(), device.shown_name(), false)
+            {
+                return Err(t!("error_install_cancelled").to_string());
+            }
+        }
     }
     signer
         .modify_bundle(&app, &Some(team.clone()))
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| package_error(&e))?;
     // Installed before from another Apple ID: its keychain group is kept, if the person agrees (asks the device).
     if let Some(device) = device
-        && let Some(other) = signer.keep_installed_keychain(&app, device, team).await
+        && let Some(other) = needed(
+            signer.keep_installed_keychain(&app, device, team).await,
+            options,
+        )?
     {
-        let question = t!("other_id_message", device = device.name, team = other);
+        let question = t!(
+            "other_id_message",
+            device = device.shown_name(),
+            team = other
+        );
         if !crate::certificate_reset::ask(&t!("other_id_title"), &question) {
             return Err(t!("error_install_cancelled").to_string());
         }
@@ -476,20 +592,39 @@ async fn sign_with_apple_id(
     Ok((app, signer.options, team.clone()))
 }
 
-/// Unpacks `package`, Unpacking's bar climbing from 40 to 49 as it goes: a big app takes a while.
-fn unpacked(package: &Package, steps: &Sender<(String, i32)>) -> Result<Bundle, String> {
-    let unpacking = climbing(steps, t!("progress_extracting").to_string(), 40);
-    package
-        .get_package_bundle_showing(unpacking)
-        .map_err(|e| e.to_string())
+/// The device's `answer`, which an install can't go on without; an app saved as a file can.
+fn needed<T: Default>(
+    answer: Result<T, sidelight_utils::Error>,
+    options: &SignerOptions,
+) -> Result<T, String> {
+    match answer {
+        Err(e) if options.install_mode == SignerInstallMode::Export => {
+            log::warn!("Saved without knowing the device's copy: {e}");
+            Ok(T::default())
+        }
+        answer => answer.map_err(|e| e.to_string()),
+    }
 }
 
-/// A step's report of its share done (0 to 1): the bar climbs from `from` to `from + 9` under `words`,
-/// sent only as its number changes.
-fn climbing(steps: &Sender<(String, i32)>, words: String, from: i32) -> impl FnMut(f32) {
+/// Unpacks `package`, Unpacking's bar climbing from 40 to 49 as it goes: a big app takes a while.
+fn unpacked(package: &Package, steps: &Sender<(String, i32)>) -> Result<Bundle, String> {
+    let unpacking = climbing(steps, t!("progress_extracting").to_string(), 40..=49);
+    package
+        .get_package_bundle_showing(unpacking)
+        .map_err(|e| package_error(&e))
+}
+
+/// A step's report of its share done (0 to 1): the bar climbs through `bar` under `words`, sent only as its number
+/// changes.
+fn climbing(
+    steps: &Sender<(String, i32)>,
+    words: String,
+    bar: RangeInclusive<i32>,
+) -> impl FnMut(f32) + use<> {
     let (steps, mut at) = (steps.clone(), -1);
     move |share| {
-        let now = from + (share.clamp(0.0, 1.0) * 9.0) as i32;
+        let across = (bar.end() - bar.start()) as f32;
+        let now = bar.start() + (share.clamp(0.0, 1.0) * across) as i32;
         if now != at {
             at = now;
             let _ = steps.send((words.clone(), now));
@@ -612,33 +747,33 @@ fn renewing_id<'a>(store: &AccountStore, own: &'a str, installed_with: &'a str) 
 }
 
 /// Keeps a copy of the signed app in the data folder's `refresh_store`, and the app on the device's list for Auto
-/// Refresh. A copy kept for an earlier install of the same app goes.
+/// Refresh. A copy kept for an earlier install of the same app goes. The app is on the device by now, so a failure here
+/// is said and the install stays finished.
 async fn keep_for_auto_refresh(
+    data: &Path,
     app: &Bundle,
     original_id: Option<String>,
     device: Option<&Device>,
     account: Option<&GsaAccount>,
     store: Option<&mut AccountStore>,
-) -> Result<(), String> {
-    let kept_apps = get_data_path().join("refresh_store");
-    tokio::fs::create_dir_all(&kept_apps)
-        .await
-        .map_err(|e| e.to_string())?;
-    let copy = kept_apps.join(unique_name(&app.bundle_dir()));
-    sidelight_utils::copy_dir_recursively(&app.bundle_dir(), &copy)
-        .await
-        .map_err(|e| e.to_string())?;
-
+) {
     let (Some(device), Some(account), Some(store)) = (device, account, store) else {
-        return Ok(());
+        return;
     };
-    // As saved now, so a switch turned in Settings during the install stays as it was set.
-    if let Ok(saved) = AccountStore::load_sync(&store.path()) {
-        *store = saved;
+    let scheduled_refresh = match crate::refresh::refresh_time(&app.bundle_dir()) {
+        Ok(at) => at,
+        Err(e) => return log::warn!("Not kept for Auto Refresh: {e}"),
+    };
+    let kept_apps = data.join("refresh_store");
+    let copy = kept_apps.join(unique_name(&app.bundle_dir()));
+    let copied = match tokio::fs::create_dir_all(&kept_apps).await {
+        Ok(()) => sidelight_utils::copy_dir_recursively(&app.bundle_dir(), &copy).await,
+        Err(e) => Err(e.into()),
+    };
+    if let Err(e) = copied {
+        let error = package_error(&e);
+        return crate::remote::notice(&t!("notice_not_saved", error = error));
     }
-    let Ok(scheduled_refresh) = crate::refresh::refresh_time(&copy) else {
-        return Ok(());
-    };
     let kept = RefreshApp {
         name: app.get_name(),
         bundle_id: app.get_bundle_identifier(),
@@ -647,40 +782,45 @@ async fn keep_for_auto_refresh(
         resign_owed: false,
         original_bundle_id: original_id,
     };
-    let mut phone = store
-        .get_refresh_device(&device.udid)
-        .cloned()
-        .unwrap_or_else(|| RefreshDevice {
+    // As saved now, so a switch turned in Settings during the install stays as it was set.
+    let earlier = store.change_saved(|saved| {
+        let listed = saved.get_refresh_device(&device.udid).cloned();
+        let mut phone = listed.unwrap_or_else(|| RefreshDevice {
             udid: device.udid.clone(),
             name: device.name.clone(),
             account: account.email().clone(),
             apps: Vec::new(),
             is_mac: device.is_mac,
             remote: Default::default(),
-            apple_tv: device.apple_tv,
+            apple_tv: false,
+            tablet: false,
         });
-    phone.account = renewing_id(store, &phone.account, account.email()).to_string();
-    let earlier = match phone
-        .apps
-        .iter_mut()
-        .find(|a| a.bundle_id == kept.bundle_id)
-    {
-        Some(same) => Some(std::mem::replace(same, kept).path),
-        None => {
-            phone.apps.push(kept);
-            None
+        crate::remote::note_kind(&mut phone, device);
+        phone.account = renewing_id(saved, &phone.account, account.email()).to_string();
+        let same = |a: &&mut RefreshApp| a.bundle_id == kept.bundle_id;
+        let earlier = match phone.apps.iter_mut().find(same) {
+            Some(same) => Some(std::mem::replace(same, kept).path),
+            None => {
+                phone.apps.push(kept);
+                None
+            }
+        };
+        saved.add_or_update_refresh_device_sync(phone)?;
+        Ok(earlier)
+    });
+    let earlier = match earlier {
+        Ok(earlier) => earlier,
+        Err(e) => {
+            let _ = tokio::fs::remove_dir_all(&copy).await;
+            return crate::screen::not_saved(&e);
         }
     };
-    store
-        .add_or_update_refresh_device_sync(phone)
-        .map_err(|e| e.to_string())?;
     crate::remote::setup::pair_in_background(device.clone());
-    crate::startup::switch_on_for_auto_refresh(&get_data_path());
+    crate::startup::switch_on_for_auto_refresh(data);
 
     if let Some(earlier) = earlier.filter(|old| *old != copy && old.starts_with(&kept_apps)) {
         tokio::fs::remove_dir_all(earlier).await.ok();
     }
-    Ok(())
 }
 
 /// The app folder's name with a new UUID before its extension: `Game-<uuid>.app`.
@@ -693,8 +833,13 @@ fn unique_name(app: &Path) -> String {
     }
 }
 
-/// Asks where to save `file` (offering its own name, else `fallback`) and copies it there; nothing if cancelled.
-async fn save_as(file: &Path, title: impl Into<String>, fallback: &str) -> Result<(), String> {
+/// Asks where to save `file` (offering its own name, else `fallback`) and copies it there; false if cancelled.
+async fn save_as(
+    file: &Path,
+    title: impl Into<String>,
+    fallback: &str,
+    saved: impl FnMut(f32) + Send + 'static,
+) -> Result<bool, String> {
     let name = file
         .file_name()
         .and_then(|n| n.to_str())
@@ -709,12 +854,26 @@ async fn save_as(file: &Path, title: impl Into<String>, fallback: &str) -> Resul
             .await
             .map(|file| file.path().to_path_buf()),
     };
-    if let Some(chosen) = chosen {
-        tokio::fs::copy(file, chosen)
-            .await
-            .map_err(|e| e.to_string())?;
+    let Some(chosen) = chosen else {
+        return Ok(false);
+    };
+    save_to(file.to_path_buf(), chosen, saved).await
+}
+
+async fn save_to(
+    file: PathBuf,
+    chosen: PathBuf,
+    mut saved: impl FnMut(f32) + Send + 'static,
+) -> Result<bool, String> {
+    let _saving = crate::busy::sending(); // Sidelight's own update waits for it
+    let size = std::fs::metadata(&file).map_or(1, |m| m.len().max(1)) as f32;
+    let saved = tokio::task::spawn_blocking(move || {
+        sidelight_utils::save_file(&file, &chosen, |bytes| saved(bytes as f32 / size))
+    });
+    match saved.await.map_err(|e| e.to_string())? {
+        Err(sidelight_utils::Error::Io(e)) => Err(t!("save_failed", error = e).into()),
+        saved => saved.map(|()| true).map_err(|e| package_error(&e)),
     }
-    Ok(())
 }
 
 /// Settings' Export P12: the Apple ID's certificate and key as `<team>_certificate.p12` in the data folder, then
@@ -732,14 +891,24 @@ pub(crate) async fn export_certificate(account: GsaAccount) -> Result<(), String
         true,
         &mut asked,
     )
-    .await
-    .map_err(|e| e.to_string())?;
+    .await;
+    let identity = match identity {
+        Err(_) if asked.cancelled => return Ok(()),
+        identity => identity.map_err(|e| e.to_string())?,
+    };
     let p12 = identity.p12_data.ok_or("Missing p12 data")?;
     let file: PathBuf = get_data_path().join(format!("{team}_certificate.p12"));
     tokio::fs::write(&file, p12)
         .await
         .map_err(|e| e.to_string())?;
-    save_as(&file, t!("dialog_save_certificate"), "certificate.p12").await
+    save_as(
+        &file,
+        t!("dialog_save_certificate"),
+        "certificate.p12",
+        |_| (),
+    )
+    .await?;
+    Ok(())
 }
 
 /// The Apple ID's teams, for Settings' team menu.
@@ -762,6 +931,33 @@ pub(crate) async fn fetch_teams(
 mod tests {
     use super::*;
 
+    /// Sidelight's own update and the installer wait for a file being saved: here one that gives nothing until
+    /// something is written to it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_quit_that_waits_counts_a_save() {
+        let _turn = crate::busy::installs_in_turn();
+        let slow = std::env::temp_dir().join(format!("{}.ipa", uuid::Uuid::new_v4()));
+        let made = std::process::Command::new("mkfifo").arg(&slow).status();
+        assert!(made.unwrap().success());
+        let saving = tokio::spawn(save_to(slow.clone(), slow.with_extension("saved"), |_| ()));
+        let wait = std::time::Duration::from_millis(20);
+        let mut counted = false;
+        for _ in 0..100 {
+            tokio::time::sleep(wait).await;
+            counted |= crate::busy::sends() == 1;
+            if counted {
+                break;
+            }
+        }
+        drop(std::fs::OpenOptions::new().write(true).open(&slow)); // lets the reading end
+        let _ = saving.await.unwrap();
+        let _ = std::fs::remove_file(slow.with_extension("saved"));
+        let _ = std::fs::remove_file(slow);
+        assert!(counted, "a quit wouldn't wait");
+        assert_eq!(crate::busy::sends(), 0);
+    }
+
     #[test]
     fn the_notes_go_before_the_last_step() {
         let (steps, said) = std::sync::mpsc::channel();
@@ -775,6 +971,18 @@ mod tests {
         );
         assert_eq!(said[2].1, 100);
         assert_eq!(said.len(), 3);
+    }
+
+    #[test]
+    fn a_step_climbs_through_its_part_of_the_bar() {
+        let (steps, said) = std::sync::mpsc::channel();
+        let mut saving = climbing(&steps, "Saving".into(), 95..=99);
+        for part in [0.0, 0.3, 0.31, 0.6, 1.0, 1.2] {
+            saving(part);
+        }
+        drop((steps, saving));
+        let said: Vec<i32> = said.into_iter().map(|(_, percent)| percent).collect();
+        assert_eq!(said, [95, 96, 97, 99]);
     }
 
     #[test]
@@ -869,19 +1077,10 @@ mod tests {
                 is_mac: false,
                 remote: Default::default(),
                 apple_tv: false,
+                tablet: false,
             })
             .unwrap();
-        let device = Device {
-            name: "Test iPad".into(),
-            udid: "U".into(),
-            device_id: 1,
-            usbmuxd_device: None,
-            tunnel: None,
-            is_mac: false,
-            tablet: true,
-            apple_tv: false,
-            wifi_pairing: None,
-        };
+        let device = Device::saved("Test iPad", "U", false, false);
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let leave = |store: &mut AccountStore, signed: &str| {
             runtime.block_on(leave_auto_refresh(store, &device, signed));
@@ -893,6 +1092,53 @@ mod tests {
         assert_eq!(listed(&store), Some(1));
         leave(&mut store, "com.other.TEAM1234AB"); // its last app: the record goes
         assert_eq!(listed(&store), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The app is on the device by then: the page must not call the install failed, nor a copy nothing refreshes stay.
+    #[test]
+    fn settings_that_cant_be_saved_leave_the_install_finished() {
+        rust_i18n::set_locale("en");
+        let dir = std::env::temp_dir().join(format!("keep-{}", uuid::Uuid::new_v4().simple()));
+        let app = dir.join("Tiny.app");
+        std::fs::create_dir_all(&app).unwrap();
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleIdentifier".into(), "com.example.tiny".into());
+        plist::Value::Dictionary(info)
+            .to_file_xml(app.join("Info.plist"))
+            .unwrap();
+        let profile = sidelight_core::test_profile(&[]);
+        std::fs::write(app.join("embedded.mobileprovision"), profile).unwrap();
+        let app = Bundle::new(app).unwrap();
+        let file = dir.join("accounts.json");
+        let mut store = AccountStore::load_sync(&Some(file.clone())).unwrap();
+        let account = GsaAccount::new(
+            "name@example.com".into(),
+            "Test".into(),
+            "made-up-id".into(),
+            "made-up-token".into(),
+            String::new(),
+        );
+        let device = Device::saved("Test iPad", "U", false, false);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut keep = || {
+            let (device, account) = (Some(&device), Some(&account));
+            let keeping =
+                keep_for_auto_refresh(&dir, &app, None, device, account, Some(&mut store));
+            runtime.block_on(keeping);
+            crate::notices::shown()
+        };
+        let _ = crate::notices::shown();
+        let start = "Sidelight couldn't save its settings: ";
+        std::fs::write(&file, "torn").unwrap();
+        assert_eq!(keep(), [format!("{start}the settings file is damaged")]);
+        let copies = std::fs::read_dir(dir.join("refresh_store")).unwrap();
+        assert_eq!(copies.count(), 0, "its copy was left");
+        // Nor when the copy itself can't be made
+        std::fs::remove_dir(dir.join("refresh_store")).unwrap();
+        std::fs::write(dir.join("refresh_store"), "in the way").unwrap();
+        let said = keep();
+        assert!(said.len() == 1 && said[0].starts_with(start), "{said:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -912,12 +1158,13 @@ mod tests {
         for (udid, apps) in devices {
             let device = RefreshDevice {
                 udid: udid.to_string(),
-                name: format!("Phone {udid}"),
+                name: format!("Phone {udid}").into(),
                 account: "someone@example.com".into(),
                 apps: apps.iter().map(|id| kept(id)).collect(),
                 is_mac: false,
                 remote: Default::default(),
                 apple_tv: false,
+                tablet: false,
             };
             store.add_or_update_refresh_device_sync(device).unwrap();
         }
@@ -925,7 +1172,9 @@ mod tests {
     }
 
     fn off_auto_refresh(store: &mut AccountStore, udid: &str, id: &str) -> Option<RefreshApp> {
-        crate::refresh::take_off(store, udid, |a| a.bundle_id.as_deref() == Some(id)).pop()
+        crate::refresh::take_off(store, udid, |a| a.bundle_id.as_deref() == Some(id))
+            .unwrap()
+            .pop()
     }
 
     #[test]

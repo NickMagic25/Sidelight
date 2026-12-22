@@ -8,7 +8,8 @@ The release workflow (`.github/workflows/release.yml`) is the reference for ever
 (workflow_dispatch) to build everything without publishing a release.
 
 ## What you need
-- **Rust**, stable, through [rustup](https://rustup.rs/).
+- **Rust**, through [rustup](https://rustup.rs/), which fetches the version named in `rust-toolchain.toml`. After
+  changing that version, run `python3 tools/licences.py` ("Licence notices" below).
 - **Go**, the version named in `tools/sidelight-tailnet/go.mod` or later (`go version`). `build.sh` uses `$GO` if set,
   otherwise `go` on the `PATH`.
 - **CMake** and a C/C++ compiler.
@@ -60,7 +61,7 @@ This builds:
 - `dist/Sidelight-<suffix>-portable.exe` with `dist/sidelight-tailnet.exe`. Keep these two in the same folder, or
   refresh from anywhere can't start.
 
-The release workflow publishes each portable as a zip holding `Sidelight.exe`, `sidelight-tailnet.exe` and the helper's
+The release workflow publishes each portable as a zip holding `Sidelight.exe`, `sidelight-tailnet.exe` and
 `THIRD_PARTY_LICENSES.txt`, and attaches the licences file to every release.
 
 ## Linux
@@ -83,8 +84,11 @@ The output goes to `tools/sidelight-tailnet/build/`. The build leaves out the pa
 uses: log upload, network flow logs, device posture, the port list, self-update, SSH, Taildrop, the web client, Drive,
 packet capture, TPM and the peer API. The tag list is in `build.sh`. The helper is about 20 MB.
 
-After changing `go.mod`, build the helper once and run `tools/sidelight-tailnet/notices.py`. It rewrites
-`THIRD_PARTY_LICENSES.txt`, the licences of every Go module the helper is built from, which belong with every release.
+## Licence notices
+After adding or updating a Rust library or a Go module, run `python3 tools/licences.py`. It rewrites
+`THIRD_PARTY_LICENSES.txt`, the licences of everything built into the downloads, and stops if a library has no licence
+text: add that to `tools/licences/`. It needs Go, and Rust's own files for Mac, Windows and Linux
+(`rustup target add`). The release workflow doesn't publish while the file is out of date.
 
 ## Tests
 ```sh
@@ -99,7 +103,8 @@ machine that has what it needs.
 
 Builds made with the environment variable `SIDELIGHT_TEST_SWITCHES` set at compile time accept extra test switches at
 run time (for example `SIDELIGHT_TEST_COMMANDS`, `SIDELIGHT_TAILNET_HELPER`, `SIDELIGHT_TEST_REFUSE_PROFILE`). Release
-builds ignore them completely. The tests need such a build: `sidelight_core`'s `apple_requests` sends Apple's traffic to
+builds ignore them completely. Such a build sees no real iPhone, iPad or Apple TV unless the run sets
+`SIDELIGHT_TEST_DEVICES=1` (a stand-in device service named in `USBMUXD_SOCKET_ADDRESS` works without it). The tests need such a build: `sidelight_core`'s `apple_requests` sends Apple's traffic to
 a local mock server (`SIDELIGHT_TEST_APPLE`), and refuses to run in a build without the switches.
 
 ## Writing the update summary

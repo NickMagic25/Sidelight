@@ -230,9 +230,17 @@ fn lock_held(name: &str) -> bool {
     sockets.lines().any(|socket| socket.ends_with(&held))
 }
 
+/// The pairings to look for on Wi-Fi: none for a test build that keeps to itself.
+fn lockdown_folder() -> PathBuf {
+    if crate::no_real_devices() {
+        return PathBuf::new();
+    }
+    apples_folder()
+}
+
 /// Where Apple's device service keeps its pairings: a file for each phone, named by its UDID.
 #[cfg(windows)]
-fn lockdown_folder() -> PathBuf {
+fn apples_folder() -> PathBuf {
     let shared =
         std::env::var_os("ProgramData").map_or(PathBuf::from(r"C:\ProgramData"), PathBuf::from);
     shared.join("Apple").join("Lockdown")
@@ -240,7 +248,7 @@ fn lockdown_folder() -> PathBuf {
 
 /// Linux's device service's pairings, readable by all.
 #[cfg(target_os = "linux")]
-fn lockdown_folder() -> PathBuf {
+fn apples_folder() -> PathBuf {
     PathBuf::from("/var/lib/lockdown")
 }
 

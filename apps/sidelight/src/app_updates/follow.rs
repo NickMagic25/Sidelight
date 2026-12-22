@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use sidelight_core::DeviceName;
 use sidelight_store::{AppUpdates, AppVersion, FollowedApp, Signer};
 use sidelight_utils::github_releases::{Verdict, judge};
 use sidelight_utils::{Package, PlistInfoTrait, SignerOptions};
@@ -23,8 +24,9 @@ pub(crate) enum Following {
 /// The app on one device as an install left it: what every case below needs.
 pub(crate) struct Install<'a> {
     pub udid: &'a str,
-    pub device_name: &'a str,
+    pub device_name: DeviceName,
     pub apple_tv: bool,
+    pub tablet: bool,
     pub name: String,
     pub original_id: String,
     pub version: AppVersion,
@@ -46,8 +48,9 @@ impl<'a> Install<'a> {
     ) -> Self {
         Self {
             udid: &device.udid,
-            device_name: &device.name,
-            apple_tv: device.apple_tv,
+            device_name: device.name.clone(),
+            apple_tv: installed.apple_tv,
+            tablet: device.tablet,
             name: options
                 .custom_name
                 .clone()
@@ -74,8 +77,19 @@ pub(crate) fn apply(
     list: &Path,
     root: &Path,
 ) -> Result<(), String> {
-    let (mut failed, mut released) = (None, None);
+    let (mut failed, mut released, mut stopped) = (None, Vec::new(), Vec::new());
     AppUpdates::change(list, |saved| {
+        // Any other app that had this one's ID on the device is no longer there.
+        let replaced = |a: &mut FollowedApp| {
+            a.udid == install.udid
+                && a.installed_id == install.installed_id
+                && a.original_id != install.original_id
+                && !a.installed_id.is_empty()
+        };
+        for gone in saved.apps.extract_if(.., replaced) {
+            stopped.push(root.join(gone.id));
+            released.extend(gone.waiting.map(|w| w.file));
+        }
         let at = saved
             .apps
             .iter()
@@ -84,13 +98,13 @@ pub(crate) fn apply(
             Following::Stop => {
                 if let Some(at) = at {
                     let gone = saved.apps.remove(at);
-                    let _ = std::fs::remove_dir_all(root.join(gone.id));
-                    released = gone.waiting.map(|w| w.file);
+                    stopped.push(root.join(gone.id));
+                    released.extend(gone.waiting.map(|w| w.file));
                 }
             }
             Following::Keep => {
                 if let Some(app) = at.map(|at| &mut saved.apps[at]) {
-                    released = noted(app, install);
+                    released.extend(noted(app, install));
                 }
             }
             Following::Start(setup) => {
@@ -109,8 +123,8 @@ pub(crate) fn apply(
                 let mut app = at.map(|at| saved.apps.remove(at)).unwrap_or_default();
                 (app.id, app.options) = (id, options);
                 app.udid = install.udid.into();
-                app.device_name = install.device_name.into();
-                app.apple_tv = install.apple_tv;
+                app.device_name = install.device_name.clone();
+                (app.apple_tv, app.tablet) = (install.apple_tv, install.tablet);
                 app.name = install.name.clone();
                 (app.page, app.source, app.source_name, app.source_website) = match setup.from {
                     Origin::Page(page) => {
@@ -127,15 +141,19 @@ pub(crate) fn apply(
                 app.last_sha256 = crate::app_updates::hex(&setup.sha256);
                 app.last_tag = setup.tag;
                 app.last_date = setup.date;
-                released = app.waiting.take().map(|w| w.file);
-                app.noticed = None;
+                released.extend(app.waiting.take().map(|w| w.file));
+                (app.noticed, app.refused) = (None, None);
+                app.last_version = Some(install.version.clone());
                 noted(&mut app, install);
                 saved.apps.push(app);
             }
         }
     })
-    .map_err(|e| e.to_string())?;
-    if let Some(file) = released {
+    .map_err(|e| crate::screen::settings_trouble(&e))?;
+    for folder in stopped {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+    for file in released {
         super::let_go_in(list, &file);
     }
     failed.map_or(Ok(()), Err)
@@ -145,10 +163,13 @@ pub(crate) fn apply(
 /// its download returned to be let go.
 fn noted(app: &mut FollowedApp, install: &Install) -> Option<PathBuf> {
     app.installed = install.version.clone();
+    app.typed_version = install.options.custom_version.clone();
     app.installed_id = install.installed_id.clone();
     app.team = install.team.clone();
     app.signer = install.signer.clone();
     app.other_team = false;
+    // Looked at again soon: an older copy put on by hand has an update waiting for it.
+    app.checked_at = None;
     if let Some(os) = &install.os_version {
         app.os_version = os.clone();
     }
@@ -171,7 +192,7 @@ fn kept_options(options: &SignerOptions, folder: &Path) -> Result<serde_json::Va
         if let Some(parent) = copy.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        std::fs::copy(file, &copy).map_err(|e| format!("{}: {e}", file.display()))?;
+        sidelight_utils::copy_file(file, &copy).map_err(|e| format!("{}: {e}", file.display()))?;
         Ok(copy)
     };
     let named = |file: &Path, or: &str| {
@@ -227,8 +248,9 @@ pub(crate) mod tests {
     pub(crate) fn install(options: &SignerOptions) -> Install<'_> {
         Install {
             udid: "U1",
-            device_name: "Phone",
+            device_name: "Phone".into(),
             apple_tv: false,
+            tablet: false,
             name: "Tiny".into(),
             original_id: "com.example.tiny".into(),
             version: AppVersion {
@@ -241,6 +263,40 @@ pub(crate) mod tests {
             options,
             os_version: None,
         }
+    }
+
+    /// What the device said as the app went on, not when it was listed (one asleep may not have answered then).
+    #[test]
+    fn the_device_s_kind_is_the_install_s() {
+        let dir = scratch("kind");
+        let file = dir.join("Tiny.ipa");
+        let plist = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>com.example.tiny</string></dict></plist>"#;
+        let zip = crate::phone_install::files::tests::zip_of(&[(
+            "Payload/Tiny.app/Info.plist",
+            plist.as_bytes(),
+        )]);
+        std::fs::write(&file, zip).unwrap();
+        let device = sidelight_utils::Device::saved("", "TV", false, false);
+        let done = crate::install::Installed {
+            bundle_id: None,
+            team: None,
+            apple_tv: true,
+            os_version: None,
+        };
+        let options = SignerOptions::default();
+        let package = Package::new(file).unwrap();
+        let install = Install::new(&device, &package, &options, &done, Signer::default());
+        assert!(install.apple_tv);
+        // One that gave no name is shown as what it is.
+        let mut ipad = sidelight_utils::Device::saved("", "IPAD", false, false);
+        ipad.tablet = true;
+        let done = crate::install::Installed::default();
+        let install = Install::new(&ipad, &package, &options, &done, Signer::default());
+        let list = dir.join("app_updates.json");
+        apply(Following::Start(setup()), &install, &list, &dir).unwrap();
+        assert_eq!(AppUpdates::load(&list).apps[0].shown_device(), "iPad");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -268,12 +324,43 @@ pub(crate) mod tests {
             b"deb"
         );
         assert_eq!(saved.custom_version, None);
+        assert_eq!(app.typed_version.as_deref(), Some("9.9"));
         assert_eq!((app.page.as_str(), app.shape.as_str()), ("o/n", "tiny.ipa"));
         assert_eq!(
             (app.last_tag.as_str(), app.installed.build.as_str()),
             ("1.2", "7")
         );
         assert_eq!(app.last_sha256, "ab".repeat(32));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two apps given one ID (typed, or a one-app profile's) can't both be on the device: the first's updates would
+    /// replace the second.
+    #[test]
+    fn an_app_replaced_by_another_is_no_longer_followed() {
+        let (dir, options) = (scratch("replaced"), SignerOptions::default());
+        let (list, root) = (dir.join("app_updates.json"), dir.join("app_updates"));
+        let followed = || {
+            let apps = AppUpdates::load(&list).apps;
+            apps.into_iter().map(|a| a.original_id).collect::<Vec<_>>()
+        };
+        let other = |original_id: &str, installed_id: &str| Install {
+            original_id: original_id.into(),
+            installed_id: installed_id.into(),
+            ..install(&options)
+        };
+        let start = |install: &Install| {
+            apply(Following::Start(setup()), install, &list, &root).unwrap();
+        };
+        start(&other("com.a", "com.seller.app"));
+        start(&other("com.b", "com.seller.app"));
+        assert_eq!(followed(), ["com.b"]);
+        start(&other("com.c", "com.c.TEAM"));
+        assert_eq!(followed(), ["com.b", "com.c"]);
+        // One that isn't followed replaces it too.
+        let replacing = other("com.d", "com.seller.app");
+        apply(Following::Stop, &replacing, &list, &root).unwrap();
+        assert_eq!(followed(), ["com.c"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -371,6 +458,12 @@ pub(crate) mod tests {
             })
         })
         .unwrap();
+        // A stop that can't be saved keeps the files: the app still updates.
+        let in_the_way = dir.join(format!("app_updates.{}.new", std::process::id()));
+        std::fs::create_dir(&in_the_way).unwrap();
+        assert!(apply(Following::Stop, &install(&options), &list, &root).is_err());
+        assert!(root.join(&id).exists() && file.exists());
+        std::fs::remove_dir(in_the_way).unwrap();
         apply(Following::Stop, &install(&options), &list, &root).unwrap();
         assert!(AppUpdates::load(&list).apps.is_empty());
         assert!(!root.join(id).exists());

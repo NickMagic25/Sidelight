@@ -29,7 +29,10 @@ latest profile that fits the app runs out (a profile for its own App ID counts b
 in red once that date has passed, and turns amber with under 2 days left. If add-ons were left out when Sidelight
 installed the app, a line says how many ([Add-ons](add-ons.md)).
 
-Apps on [Auto Refresh](auto-refresh.md) come first, in their own group. Each has a "…" menu:
+Above them, **App Updates** lists the device's apps that update from GitHub or a source, if it has any: where each one's
+updates stand, and a **Check Now** button. [App Updates](app-updates.md#what-it-says) explains each line.
+
+Apps on [Auto Refresh](auto-refresh.md) come next, in their own group. Each has a "…" menu:
 
 - **Refresh** renews the app now, as the menu bar's Refresh Now does. When it ends, the page reads the device again, so
   the days left are up to date.

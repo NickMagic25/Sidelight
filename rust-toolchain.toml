@@ -1,0 +1,6 @@
+# The one place Sidelight's Rust version is written: every computer and the release workflow follow it. After changing
+# it, run tools/licences.py: the licence file holds that version's own credits.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

@@ -1,0 +1,98 @@
+Subject: [PATCH] Keep what automatic hinting learns about a font
+
+A hinting instance is made for each size of a font. For the automatic
+hinter nothing in it depends on the size, yet each one worked out every
+glyph's style and the font's measurements again. With text that changes
+size in every frame, as while a window is dragged bigger, that took half
+the time spent drawing. The last few are now kept on each thread and
+shared by all sizes. The letters drawn are the same.
+
+Not in skrifa 0.40.0; drop this copy once a release keeps them itself.
+
+---
+--- a/src/outline/autohint/instance.rs
++++ b/src/outline/autohint/instance.rs
+@@ -49,6 +49,68 @@
+     }
+ }
+ 
++/// The instances last made on this thread, their metrics shared by every size drawn from them.
++#[cfg(feature = "std")]
++mod kept {
++    use super::*;
++    use alloc::vec::Vec;
++    use core::cell::RefCell;
++
++    const MOST: usize = 16;
++
++    /// Where a font is in memory, how long it is, its place in a collection and its checksum, so
++    /// another font loaded where one was dropped isn't taken for it.
++    type Font = (usize, usize, Option<u32>, Option<u32>);
++
++    struct Kept {
++        font: Font,
++        coords: Vec<F2Dot14>,
++        target: Target,
++        instance: Instance,
++    }
++
++    std::thread_local! {
++        static KEPT: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
++    }
++
++    pub(super) fn instance(
++        font: &FontRef,
++        coords: &[F2Dot14],
++        target: Target,
++        make: impl FnOnce() -> Instance,
++    ) -> Instance {
++        let data = font.data();
++        let id = (
++            data.as_bytes().as_ptr() as usize,
++            data.len(),
++            font.ttc_index(),
++            font.head().ok().map(|head| head.checksum_adjustment()),
++        );
++        KEPT.with_borrow_mut(|kept| {
++            let found = kept
++                .iter()
++                .position(|k| k.font == id && k.target == target && k.coords == coords);
++            let last = match found {
++                Some(place) => kept.remove(place),
++                None => {
++                    if kept.len() == MOST {
++                        kept.remove(0);
++                    }
++                    Kept {
++                        font: id,
++                        coords: coords.into(),
++                        target,
++                        instance: make(),
++                    }
++                }
++            };
++            let instance = last.instance.clone();
++            kept.push(last);
++            instance
++        })
++    }
++}
++
+ #[derive(Clone)]
+ pub(crate) struct Instance {
+     styles: GlyphStyles,
+@@ -67,6 +129,14 @@
+         styles: Option<GlyphStyles>,
+         lazy_metrics: bool,
+     ) -> Self {
++        // Nothing here depends on the size, but callers make an instance for each one.
++        #[cfg(feature = "std")]
++        if lazy_metrics && styles.is_none() {
++            return kept::instance(font, coords, target, || {
++                let styles = Some(GlyphStyles::new(outlines));
++                Self::new(font, outlines, coords, target, styles, true)
++            });
++        }
+         let styles = styles.unwrap_or_else(|| GlyphStyles::new(outlines));
+         #[cfg(feature = "std")]
+         let metrics = if lazy_metrics {

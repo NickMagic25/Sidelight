@@ -28,7 +28,7 @@ where
         };
         match runtime {
             Ok(runtime) => {
-                let _ = answer.send(runtime.block_on(work()));
+                let _ = answer.send(runtime.block_on(async { work().await }));
             }
             Err(e) => log::error!("A background job couldn't start: {e}"),
         }
@@ -50,4 +50,18 @@ where
     let answered = run(threads, work);
     iced::Task::future(async move { answered.await.ok() })
         .and_then(move |answer| iced::Task::done(done(answer)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A timer can only be made inside a runtime, so the work must be started in one, not just waited for.
+    #[test]
+    fn work_may_be_a_bare_timer() {
+        let waited = run(Threads::One, || {
+            tokio::time::sleep(std::time::Duration::ZERO)
+        });
+        assert_eq!(futures::executor::block_on(waited), Ok(()));
+    }
 }

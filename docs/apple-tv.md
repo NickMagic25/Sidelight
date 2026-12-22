@@ -1,8 +1,9 @@
 # Apple TV
 
-Sidelight installs apps on an Apple TV over Wi-Fi. An Apple TV has no port for a cable, and Apple's device service
-on the computer never lists one as a device it can reach, so Sidelight pairs with the TV itself, the way Xcode does,
-and installs through that pairing. Auto Refresh renews the apps it installs there too.
+Sidelight installs apps on an Apple TV over Wi-Fi. Most Apple TVs have no port for a cable and aren't listed by
+Apple's device service on the computer, so Sidelight pairs with the TV itself, the way Xcode does, and installs through
+that pairing. One the device service does list is in the device menu already, and needs no code. Auto Refresh renews
+the apps it installs there too.
 
 ## Using it
 
@@ -59,9 +60,15 @@ the TV and the computer on the same Wi-Fi.
   a profile is made: `DTDK_Platform: tvos` and `subPlatform: tvOS` (`Platform::Tvos`; seen first in SideStore's
   AltSign). Apple then lists the device with `device_class: tvOS`, and the profiles it gives are Apple TV profiles.
   Which one a signing asks for follows the app's own Info.plist (`DTPlatformName`: `appletvos`).
-- **Not listed twice.** While the TV shows its pairing page, Apple's device service on the computer also lists it,
-  under a made-up number built from its network address. Nothing can be installed through that entry, so Sidelight
-  leaves it out of the device menu (`device_watch::waiting_to_pair`).
+- **One Apple's device service lists** is reached as an iPhone is, with no code and no tunnel of its own. What a device
+  is always comes from the device (`DeviceClass` or `ProductType`: `Said` in `sidelight_utils/src/device.rs`), whichever
+  way it was found, never from the way it was found. One asleep as it's listed is asked again every 15 seconds
+  (`once_it_answers`), and a device showing a pairing code is offered only if it's an Apple TV. Up to 1.3.0 a TV the
+  device service lists was taken for an iPhone, so its apps' updates were refused as another kind of device's; apps
+  saved so are put right when the TV is next in reach (`remote::known_apple_tv`).
+- **Not listed twice.** A TV in reach both ways is shown once. While a TV shows its pairing page, the device service also
+  lists it under a made-up number built from its network address; nothing can be installed through that entry, so
+  Sidelight leaves it out of the device menu (`device_watch::left_out`).
 
 ## Limits and known issues
 
@@ -72,7 +79,7 @@ the TV and the computer on the same Wi-Fi.
 - **Several Apple TVs.** They're tried one after another, and Check now gives up after 30 seconds, so one that doesn't
   answer can use up the time. Auto Refresh has no such limit, and once a TV is found its address is tried first.
 - **Pairing files.** Install Pairing and the app list in Settings' Pairing files use Apple's device service, which
-  can't reach a TV, so they aren't shown for one.
+  can't reach most TVs, and no TV app takes a pairing file, so they aren't shown for one.
 - **A refused code.** If the TV refuses the code (mistyped, or typed after the TV has moved on), Sidelight says it
   couldn't pair and offers Try again, which asks the TV for a new code.
 - **Two computers' names.** Each pairing adds an entry on the TV; pairing again (after Forget, or from a fresh

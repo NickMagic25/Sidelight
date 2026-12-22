@@ -52,11 +52,12 @@ pub(crate) fn keep_auto_start_current() {
     }
 }
 
-/// Apps renew only while Sidelight runs, so the first app kept for Auto Refresh switches Launch
-/// on Startup on, once: switched off afterwards, it stays off. Settings then says why it's on.
+/// On, once, at the first app kept for Auto Refresh or followed for updates.
 pub(crate) fn switch_on_for_auto_refresh(data: &Path) {
     let mark = data.join(AUTO_REFRESH_MARK);
-    if let Err(e) = switch_on_once(&mark, auto_start_enabled, || set_auto_start_enabled(true)) {
+    // An entry there but not enabled was switched off in Windows' Task Manager: left so.
+    let there = || entry_target().is_some() || auto_start_enabled();
+    if let Err(e) = switch_on_once(&mark, there, || set_auto_start_enabled(true)) {
         log::warn!("Couldn't switch on Launch on Startup for Auto Refresh: {e}");
     }
 }
@@ -65,13 +66,13 @@ const AUTO_REFRESH_MARK: &str = "startup-switched-on-for-auto-refresh";
 
 fn switch_on_once(
     mark: &Path,
-    enabled: impl FnOnce() -> bool,
+    there: impl FnOnce() -> bool,
     enable: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     if mark.exists() {
         return Ok(());
     }
-    if !enabled() {
+    if !there() {
         enable()?;
     }
     std::fs::write(mark, b"").map_err(|e| e.to_string())

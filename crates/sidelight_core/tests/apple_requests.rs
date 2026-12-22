@@ -39,11 +39,15 @@ const SERVER_SECRET: [u8; 32] = [0x44; 32];
 const MAC: &str =
     "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
 const USER_AGENT: &str = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0";
+const CLIENT_TIME: &str = "2026-01-01T12:00:00Z";
 const PHONES: &str = r#"{"trustedPhoneNumbers":[{"numberWithDialCode":"+44 ••••• ••••01","lastTwoDigits":"01","pushMode":"sms","id":3},{"numberWithDialCode":"+44 ••••• ••••02","lastTwoDigits":"02","pushMode":"sms","id":4}],"recoveryUrl":"https://iforgot.apple.com/phone/add"}"#;
 const OPEN: &str = r#"{"trustedPhoneNumbers":[{"numberWithDialCode":"+44 ••••• ••••01","lastTwoDigits":"01","pushMode":"sms","id":3}],"securityCode":{"length":6,"tooManyCodesSent":false,"tooManyCodesValidated":false,"securityCodeLocked":false,"securityCodeCooldown":false},"mode":"sms","type":"verification","trustedPhoneNumber":{"lastTwoDigits":"01","pushMode":"sms","id":3}}"#;
 const WRONG_CODE: &str = r#"{"serviceErrors":[{"code":"-21669","title":"Incorrect verification code.","message":"Please try again."}]}"#;
 
 // ---- The mock server ----
+
+/// In place of a status: no answer at all.
+const DROPPED: u16 = 0;
 
 /// What the mock does with the next request; requests must come in this order.
 enum Step {
@@ -55,6 +59,8 @@ enum Step {
     Token,
     /// This answer (status, content type, body) to the request named (`GET /auth`, `POST /grandslam/GsService2 init`)
     Answer(&'static str, u16, &'static str, Vec<u8>),
+    /// The connection closed without an answer
+    Drop(&'static str),
 }
 
 impl Step {
@@ -63,7 +69,7 @@ impl Step {
             Step::Init => "POST /grandslam/GsService2 init",
             Step::Complete(_) => "POST /grandslam/GsService2 complete",
             Step::Token => "POST /grandslam/GsService2 apptokens",
-            Step::Answer(key, ..) => key,
+            Step::Answer(key, ..) | Step::Drop(key) => key,
         }
     }
 }
@@ -92,6 +98,8 @@ struct Script {
 
 struct Apple {
     now: Mutex<Option<Script>>,
+    /// Where it listens: also the address of the second route's anisette server (`another_server`)
+    address: String,
 }
 
 fn apple() -> &'static Apple {
@@ -123,6 +131,7 @@ fn apple() -> &'static Apple {
         });
         Apple {
             now: Mutex::new(None),
+            address: address.to_string(),
         }
     })
 }
@@ -171,6 +180,9 @@ fn serve(config: Arc<rustls::ServerConfig>, tcp: TcpStream) {
             .iter()
             .any(|(n, v)| n.eq_ignore_ascii_case("connection") && v == "close");
         let (status, kind, body) = answer(&request);
+        if status == DROPPED {
+            return;
+        }
         // A server that closes says so, as Apple's does: else the client may reuse the connection while it closes
         let ending = if close { "Connection: close\r\n" } else { "" };
         let length = format!("Content-Length: {}\r\n", body.len());
@@ -255,6 +267,7 @@ fn answer(request: &Request) -> (u16, &'static str, Vec<u8>) {
             (200, "text/x-xml-plist", body, label)
         }
         Step::Answer(_, status, kind, body) => (status, kind, body, String::new()),
+        Step::Drop(_) => (DROPPED, "", Vec::new(), "(the connection dropped)".into()),
     };
     script
         .log
@@ -276,8 +289,11 @@ fn described(request: &Request) -> String {
     let mut headers = request.headers.clone();
     headers.sort_by_key(|(n, _)| n.to_ascii_lowercase());
     for (name, value) in headers {
-        let value = match name.eq_ignore_ascii_case("content-length") {
-            true if value == request.body.len().to_string() => "(the body's length)".to_string(),
+        let value = match name.to_ascii_lowercase().as_str() {
+            "content-length" if value == request.body.len().to_string() => {
+                "(the body's length)".to_string()
+            }
+            "x-apple-i-client-time" => client_time(value),
             _ => value,
         };
         out.push(format!("  {name}: {value}"));
@@ -320,6 +336,9 @@ fn named(value: Value) -> Value {
             }
             ("cpd", Value::Dictionary(mut cpd)) => {
                 cpd.sort_keys();
+                if let Some(Value::String(time)) = cpd.get_mut("X-Apple-I-Client-Time") {
+                    *time = client_time(std::mem::take(time));
+                }
                 Value::Dictionary(cpd)
             }
             (_, value) => named(value),
@@ -327,6 +346,12 @@ fn named(value: Value) -> Value {
         out.insert(key, value);
     }
     Value::Dictionary(out)
+}
+
+/// The time set by the test, or the moment an anisette server gave new data.
+fn client_time(time: String) -> String {
+    let given = time != CLIENT_TIME && time.len() == CLIENT_TIME.len() && time.ends_with('Z');
+    if given { "(now)".into() } else { time }
 }
 
 fn is_uuid(id: &str) -> bool {
@@ -615,7 +640,8 @@ where
     );
     log.extend(results(&dir));
     let _ = std::fs::remove_dir_all(&dir);
-    check(name, &(log.join("\n") + "\n"));
+    let log = log.join("\n") + "\n";
+    check(name, &log.replace(&apple.address, "another-server"));
 }
 
 /// The result log's lines, without their times.
@@ -683,7 +709,7 @@ fn route() -> Route {
 
 fn base_headers(client_info: Option<&str>) -> HashMap<String, String> {
     let mut headers: HashMap<String, String> = [
-        ("X-Apple-I-Client-Time", "2026-01-01T12:00:00Z"),
+        ("X-Apple-I-Client-Time", CLIENT_TIME),
         ("X-Apple-I-SRL-NO", "0"),
         ("X-Apple-I-TimeZone", "UTC"),
         ("X-Apple-Locale", "en_US"),
@@ -884,6 +910,130 @@ fn first_step_answers() {
     });
 }
 
+const INIT: &str = "POST /grandslam/GsService2 init";
+const COMPLETE: &str = "POST /grandslam/GsService2 complete";
+
+/// The password step failing at its second half, `times` over: Apple's web page in place of its judgement.
+fn unjudged(times: usize) -> Vec<Step> {
+    let once = || [Step::Init, unavailable(COMPLETE)];
+    (0..times).flat_map(|_| once()).collect()
+}
+
+/// iloader issue 1581: a 503 at the second half. One that passes costs seconds; the route stays the same.
+#[test]
+fn second_step_after_a_passing_fault() {
+    let passing = steps([
+        unjudged(1),
+        vec![Step::Init, web_page(COMPLETE, 200)],
+        password(code_status(&[])).into(),
+    ]);
+    scenario("second-step-passes", HELD, passing, |dir| async move {
+        let started = std::time::Instant::now();
+        sign_in(dir, vec![]).await;
+        assert!(started.elapsed() >= Duration::from_secs(4), "no burst");
+    });
+    // The first half failing in between counts as a try too, not as a refusal by every route
+    let mixed = steps([unjudged(1), vec![unavailable(INIT)], unjudged(1)]);
+    scenario("second-step-and-first", HELD, mixed, |dir| {
+        sign_in(dir, vec![])
+    });
+    // Too many requests: not asked again through this route
+    let limited = steps([unjudged(1), vec![web_page(INIT, 429)]]);
+    scenario("second-step-then-429", HELD, limited, |dir| {
+        sign_in(dir, vec![])
+    });
+    // Once Apple judges the password, its answer is final
+    let held = Held {
+        password: "another made-up password",
+        ..HELD
+    };
+    let wrong = steps([unjudged(1), password(code_status(&[])).into()]);
+    scenario("second-step-503-then-wrong", held, wrong, |dir| {
+        sign_in(dir, vec![])
+    });
+    let limited = vec![Step::Init, web_page(COMPLETE, 429)];
+    scenario("second-step-429", HELD, limited, |dir| sign_in(dir, vec![]));
+}
+
+/// The window closed while Sidelight waits to try again: Apple isn't sent the password again.
+#[test]
+fn cancelled_between_tries() {
+    scenario(
+        "cancelled-between-tries",
+        HELD,
+        unjudged(1),
+        |dir| async move {
+            let open = Mutex::new(true);
+            let details = || match std::mem::take(&mut *open.lock().unwrap()) {
+                true => Ok((EMAIL.into(), PASSWORD.into())),
+                false => Err("Cancelled".into()),
+            };
+            let never = |_| Err("never asked".into());
+            let result = Account::login_with_anisette(details, never, anisette(&dir)).await;
+            note(signed_in(&result));
+        },
+    );
+}
+
+/// A second and a third route in the test's folder, both to the mock, the second's computer already set up.
+#[cfg(not(windows))]
+fn another_server(dir: &Path) {
+    let server = format!("https://{}", apple().address);
+    let mut routes = Routes::load(dir);
+    routes
+        .servers
+        .extend([server.clone(), server.clone() + "/"]);
+    let file = dir.join("sign-in-routes.json");
+    std::fs::write(file, serde_json::to_vec(&routes).unwrap()).unwrap();
+    let second = Route { server, ..route() };
+    let config = AnisetteConfiguration::new().set_configuration_path(dir.to_path_buf());
+    let state = sidelight_core::routes::apply(&config, &second);
+    let state = state.configuration_path();
+    std::fs::create_dir_all(state).unwrap();
+    let set_up = dict([
+        ("keychain_identifier", Value::Data(vec![7; 16])),
+        ("adi_pb", Value::Data(vec![1, 2, 3])),
+    ]);
+    plist::to_file_xml(state.join("state.plist"), &set_up).unwrap();
+}
+
+/// The anisette server's two answers, the machine's part of the data under the name `machine`.
+#[cfg(not(windows))]
+fn anisette_answers(machine: &str) -> [Step; 2] {
+    let info = serde_json::json!({ "client_info": MAC, "user_agent": USER_AGENT });
+    let headers = serde_json::json!({ "result": "Headers", machine: "YW5vdGhlcg==", "X-Apple-I-MD": "b25jZQ==",
+        "X-Apple-I-MD-RINFO": "17106176" });
+    [
+        json_answer("GET /v3/client_info", 200, &info.to_string()),
+        json_answer("POST /v3/get_headers", 200, &headers.to_string()),
+    ]
+}
+
+/// A 503 that stays: one other route is tried, then the sign-in ends, Apple having been sent the password's proof four
+/// times at most. (Not on Windows: a folder there can't be named after a server with a port.)
+#[cfg(not(windows))]
+#[test]
+fn second_step_moves_on_once() {
+    let cured = steps([
+        unjudged(3),
+        anisette_answers("X-Apple-I-MD-M").into(),
+        password(code_status(&[])).into(),
+    ]);
+    scenario("second-step-503-next-route", HELD, cured, |dir| {
+        another_server(&dir);
+        sign_in(dir, vec![])
+    });
+    let lasting = steps([
+        unjudged(3),
+        anisette_answers("X-Apple-I-MD-M").into(),
+        unjudged(1),
+    ]);
+    scenario("second-step-503", HELD, lasting, |dir| {
+        another_server(&dir);
+        sign_in(dir, vec![])
+    });
+}
+
 #[test]
 fn cancelled() {
     scenario(
@@ -1033,6 +1183,83 @@ fn steps_no_phones() -> Vec<Step> {
             json_answer("GET /auth", 201, r#"{"trustedPhoneNumbers":[]}"#),
         ],
     ])
+}
+
+/// The connection drops at the push, then at a text, then at the code: each is said, and the sign-in goes on.
+#[test]
+fn connection_dropped_at_the_code() {
+    let steps = steps([
+        password(device_code()).into(),
+        vec![
+            Step::Drop("GET /auth/verify/trusteddevice"),
+            json_answer("GET /auth", 201, PHONES),
+            Step::Drop("PUT /auth/verify/phone"),
+            json_answer("PUT /auth/verify/phone", 200, OPEN),
+            Step::Drop("POST /auth/verify/phone/securitycode"),
+            json_answer("POST /auth/verify/phone/securitycode", 200, "{}"),
+        ],
+        password(code_status(&[])).into(),
+    ]);
+    let answers = vec![text_to(3), text_to(3), code("123456"), code("123456")];
+    scenario("connection-dropped-at-the-code", HELD, steps, |dir| {
+        sign_in(dir, answers)
+    });
+}
+
+/// No number known and no text sent: a code box would have nothing to go on with, so the sign-in ends.
+#[test]
+fn connection_dropped_before_the_text() {
+    let steps = steps([
+        password(code_status(&[("au", "secondaryAuth".into())])).into(),
+        vec![
+            Step::Drop("GET /auth"),
+            Step::Drop("PUT /auth/verify/phone"),
+        ],
+    ]);
+    scenario("connection-dropped-before-the-text", HELD, steps, |dir| {
+        sign_in(dir, vec![])
+    });
+}
+
+/// The anisette data ages past its minute on the code screen, and its server can't be reached: the code is asked again.
+#[test]
+fn anisette_server_unreachable_at_the_code() {
+    let steps = steps([
+        password(device_code()).into(),
+        vec![
+            json_answer("GET /auth/verify/trusteddevice", 200, ""),
+            json_answer("GET /auth", 201, PHONES),
+        ],
+    ]);
+    scenario(
+        "anisette-unreachable-at-the-code",
+        HELD,
+        steps,
+        |dir| async move {
+            let mut aged = anisette(&dir);
+            aged.generated_at -= Duration::from_secs(56);
+            let asked = Mutex::new(0);
+            let result = Account::login_with_anisette(
+                || Ok((EMAIL.into(), PASSWORD.into())),
+                |request| {
+                    let mut asked = asked.lock().unwrap();
+                    *asked += 1;
+                    note(format!(
+                        "asked for a code: {:?}",
+                        request.error.map(|why| why.to_string())
+                    ));
+                    if *asked > 1 {
+                        return Err("Cancelled".into());
+                    }
+                    std::thread::sleep(Duration::from_secs(6));
+                    code("123456")
+                },
+                aged,
+            )
+            .await;
+            note(signed_in(&result));
+        },
+    );
 }
 
 #[test]
@@ -1189,6 +1416,159 @@ fn token_step() {
             "without its key: {}",
             error(&account.get_app_token(XCODE).await.unwrap_err())
         ));
+    });
+}
+
+/// Apple's web page for "not now", at one step.
+fn unavailable(key: &'static str) -> Step {
+    web_page(key, 503)
+}
+
+fn web_page(key: &'static str, status: u16) -> Step {
+    let page = b"<html>Unavailable</html>".to_vec();
+    Step::Answer(key, status, "text/html", page)
+}
+
+/// Issue 87: Apple accepts the sign-in, then the token step fails. A passing fault mustn't lose the sign-in and its
+/// code, and every end of the step is in the result log.
+#[test]
+fn token_step_after_a_passing_fault() {
+    let steps = vec![
+        unavailable("POST /grandslam/GsService2 apptokens"),
+        Step::Token,
+    ];
+    scenario("token-after-503", HELD, steps, |dir| async move {
+        assert!(developer(&dir).await.is_some(), "one 503 lost the sign-in");
+        assert!(results(&dir).iter().any(|line| line.contains("app token")));
+    });
+    let steps = (0..3).map(|_| unavailable("POST /grandslam/GsService2 apptokens"));
+    scenario("token-503", HELD, steps.collect(), |dir| async move {
+        assert!(developer(&dir).await.is_none());
+        let log = results(&dir).join("\n");
+        assert!(
+            log.contains("app token") && log.contains("http 503"),
+            "{log}"
+        );
+    });
+}
+
+/// Issue 87's first line, "code needed" then "refused, HTTP 503": the step after an accepted code, where no other
+/// server is tried, so the words mustn't say so.
+#[test]
+fn refused_after_an_accepted_code() {
+    let first = || {
+        steps([
+            password(device_code()).into(),
+            vec![
+                json_answer("GET /auth/verify/trusteddevice", 200, ""),
+                json_answer("GET /auth", 201, PHONES),
+                validated(0, ""),
+            ],
+        ])
+    };
+    let passing = steps([
+        first(),
+        vec![unavailable(INIT)],
+        password(code_status(&[])).into(),
+    ]);
+    scenario("after-the-code-503-once", HELD, passing, |dir| {
+        sign_in(dir, vec![code("111111")])
+    });
+    let refused = |name, answers: Vec<Step>, why: &'static str| {
+        scenario(name, HELD, steps([first(), answers]), |dir| async move {
+            let result = Account::login_with_anisette(
+                || Ok((EMAIL.into(), PASSWORD.into())),
+                |_| code("111111"),
+                anisette(&dir),
+            )
+            .await;
+            let words = result.err().unwrap().to_string();
+            assert!(!words.contains("every Anisette server"), "{words}");
+            assert!(words.contains(why), "{words}");
+            note(words);
+        });
+    };
+    let thrice = |step: &dyn Fn() -> Vec<Step>| (0..3).flat_map(|_| step()).collect();
+    refused(
+        "after-the-code-503",
+        thrice(&|| vec![unavailable(INIT)]),
+        "(HTTP 503)",
+    );
+    // Apple's own decision: asking again would only make it worse
+    refused(
+        "after-the-code-429",
+        vec![web_page(INIT, 429)],
+        "(HTTP 429)",
+    );
+    refused(
+        "after-the-code-web-page",
+        thrice(&|| vec![Step::Init, web_page(COMPLETE, 200)]),
+        "(not readable)",
+    );
+}
+
+/// The saved sign-in belongs to its route's machine identity, so an anisette server that keeps failing ends the call,
+/// after three tries and with nothing sent to Apple; the identity is kept, and the next call goes through.
+#[cfg(not(windows))]
+#[test]
+fn developer_call_while_the_anisette_server_fails() {
+    let bad = || web_page("POST /v3/get_headers", 502);
+    let [info, headers] = anisette_answers("X-Apple-I-MD-M");
+    let [info_again, incomplete] = anisette_answers("X-Left-Out");
+    let steps = vec![
+        Step::Token,
+        info,
+        bad(),
+        bad(),
+        bad(),
+        info_again,
+        incomplete,
+        headers,
+        fixture(
+            "POST /services/QH65B2/listTeams.action",
+            "qh-listTeams.plist",
+        ),
+    ];
+    scenario("developer-anisette-502", HELD, steps, |dir| async move {
+        another_server(&dir);
+        let account = signed_account(&dir);
+        let shared = account.anisette.clone();
+        let session = DeveloperSession::using_account(account).await.unwrap();
+        {
+            let mut old = shared.lock().await;
+            old.route.server = format!("https://{}", apple().address);
+            old.generated_at -= Duration::from_secs(120);
+        }
+        let failed = session.qh_list_teams().await.err().unwrap();
+        note(format!("= {failed}"));
+        note(ok(session.qh_list_teams().await, |teams| {
+            format!("{} teams", teams.teams.len())
+        }));
+    });
+}
+
+/// A reply Apple calls a success but without the teams isn't "ok" in the result log.
+#[test]
+fn teams_that_do_not_read() {
+    let reply = dict([
+        ("creationTimestamp", "2026-01-01T12:00:00Z".into()),
+        ("resultCode", 0.into()),
+        ("userLocale", "en_US".into()),
+        ("protocolVersion", "QH65B2".into()),
+        ("responseId", "made-up".into()),
+    ]);
+    let mut body = Vec::new();
+    plist::to_writer_xml(&mut body, &reply).unwrap();
+    let list = "POST /services/QH65B2/listTeams.action";
+    let steps = vec![
+        Step::Token,
+        Step::Answer(list, 200, "text/x-xml-plist", body),
+    ];
+    scenario("teams-not-readable", HELD, steps, |dir| async move {
+        let session = developer(&dir).await.unwrap();
+        assert!(session.qh_list_teams().await.is_err());
+        let log = results(&dir);
+        assert!(log.last().unwrap().contains("not readable"), "{log:?}");
     });
 }
 
@@ -1498,7 +1878,7 @@ fn route_kept_after_sign_in() {
             let compact = serde_json::to_vec(&routes).unwrap();
             std::fs::write(&file, &compact).unwrap();
             if let Some(s) = developer(&dir).await {
-                s.keep_route().await;
+                Routes::keep(&dir, &s.route().await);
                 note(format!(
                     "the same route: file unchanged {}",
                     std::fs::read(&file).unwrap() == compact
@@ -1515,7 +1895,7 @@ fn route_kept_after_sign_in() {
             };
             std::fs::write(&file, serde_json::to_vec_pretty(&routes).unwrap()).unwrap();
             if let Some(s) = developer(&dir).await {
-                s.keep_route().await;
+                Routes::keep(&dir, &s.route().await);
                 note(format!(
                     "another route was active: now {:?}",
                     Routes::load(&dir).active.map(|r| r.server)

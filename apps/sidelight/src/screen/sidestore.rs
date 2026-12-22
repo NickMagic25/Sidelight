@@ -191,7 +191,7 @@ impl SideStoreBox {
         })
     }
 
-    pub fn update(&mut self, message: Message, free_space: impl Fn() -> Option<u64>) -> Action {
+    pub fn update(&mut self, message: Message, needs: impl Fn(u64) -> Option<u64>) -> Action {
         match message {
             Message::Read(read, found, udid)
                 if self.stage == Stage::Reading && udid == self.udid =>
@@ -211,7 +211,7 @@ impl SideStoreBox {
                 let Some(file) = self.release.as_ref().and_then(|r| r.apps.first()) else {
                     return Action::Nothing;
                 };
-                self.refusal = super::github_link::no_room(file.file.size, free_space);
+                self.refusal = needs(file.file.size).map(super::github_link::no_room);
                 if self.refusal.is_some() {
                     return Action::Nothing;
                 }
@@ -264,9 +264,8 @@ impl SideStoreBox {
                 };
             }
             Message::Opened(Err(why)) => {
-                log::warn!("SideStore's download didn't open as an app: {why}");
                 self.stage = Stage::Ready;
-                self.refusal = Some(t!("github_refused_not_an_app").into());
+                self.refusal = Some(why);
             }
             Message::Sent(Ok(())) => self.stage = Stage::Sent,
             Message::Sent(Err(why)) => {
@@ -552,7 +551,7 @@ mod tests {
             list,
             moved_to: None,
         };
-        b.update(Message::Read(Ok(read), found, "UDID".into()), || None);
+        b.update(Message::Read(Ok(read), found, "UDID".into()), |_| None);
     }
 
     #[test]
@@ -577,7 +576,7 @@ mod tests {
         assert!(b.release.is_none());
         assert!(b.refusal.is_some());
         assert!(matches!(
-            b.update(Message::Install, || None),
+            b.update(Message::Install, |_| None),
             Action::Nothing
         ));
     }
@@ -605,30 +604,30 @@ mod tests {
         let mut b = SideStoreBox::new("iPhone".into(), false, "UDID".into());
         read(&mut b, vec![release("0.7.0-alpha", false)], None);
         assert!(matches!(
-            b.update(Message::SendPairing, || None),
+            b.update(Message::SendPairing, |_| None),
             Action::Nothing
         ));
         let mut b = SideStoreBox::new("iPhone".into(), false, "UDID".into());
         read(&mut b, vec![release("0.7.0-alpha", false)], Some("0.6.3"));
-        match b.update(Message::SendPairing, || None) {
+        match b.update(Message::SendPairing, |_| None) {
             Action::SendPairing(id) => assert_eq!(id, "com.SideStore.SideStore.ABCDE12345"),
             other => panic!("{other:?}"),
         }
-        b.update(Message::Sent(Ok(())), || None);
+        b.update(Message::Sent(Ok(())), |_| None);
         assert_eq!(b.stage, Stage::Sent);
     }
 
     #[test]
-    fn install_needs_room_for_twice_the_file() {
+    fn install_needs_room() {
         let mut b = SideStoreBox::new("iPhone".into(), false, "UDID".into());
         read(&mut b, vec![release("0.7.0-alpha", false)], None);
         assert!(matches!(
-            b.update(Message::Install, || Some(50_000_000)),
+            b.update(Message::Install, |size| Some(2 * size)),
             Action::Nothing
         ));
         assert!(b.refusal.is_some());
         assert!(matches!(
-            b.update(Message::Install, || Some(60_000_000)),
+            b.update(Message::Install, |_| None),
             Action::Download { .. }
         ));
     }
@@ -672,11 +671,11 @@ mod tests {
                 found,
                 "UDID".into(),
             ),
-            || None,
+            |_| None,
         );
         assert!(b.release.is_none());
         assert!(matches!(
-            b.update(Message::SendPairing, || None),
+            b.update(Message::SendPairing, |_| None),
             Action::SendPairing(_)
         ));
     }
@@ -691,16 +690,16 @@ mod tests {
         };
         b.update(
             Message::Read(Ok(other), Found::default(), "OTHER".into()),
-            || None,
+            |_| None,
         );
         assert_eq!(b.stage, Stage::Reading);
         read(&mut b, vec![release("0.7.0-alpha", false)], None);
-        b.update(Message::Install, || None);
+        b.update(Message::Install, |_| None);
         // A second reading while it downloads doesn't put the box back to the start.
         read(&mut b, vec![release("0.7.0-alpha", false)], None);
         assert!(matches!(b.stage, Stage::Downloading { .. }));
         assert!(matches!(
-            b.update(Message::Sent(Ok(())), || None),
+            b.update(Message::Sent(Ok(())), |_| None),
             Action::Nothing
         ));
         assert!(matches!(b.stage, Stage::Downloading { .. }));

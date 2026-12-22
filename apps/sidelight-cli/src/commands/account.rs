@@ -1,15 +1,18 @@
 //! `sidelight-cli account`: signing in and out, the saved accounts, and what the developer account holds.
 
 use std::io::{self, Write};
+use std::path::Path;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use clap::{Args, Subcommand};
 use dialoguer::Select;
-use sidelight_core::auth::{Account, TwoFactorAction, TwoFactorMethod, TwoFactorRequest};
+use sidelight_core::Saved;
+use sidelight_core::auth::{Account, Said, TwoFactorAction, TwoFactorMethod, TwoFactorRequest};
 use sidelight_core::developer::qh::{certs::Cert, devices::Device};
 use sidelight_core::developer::{DeveloperSession, Platform};
+use sidelight_store::{AccountStore, account_from_session};
 
-use super::{anisette, pick_team, saved_accounts, signed_in};
+use super::{accounts_file, anisette, pick_team, saved_accounts, signed_in};
 
 #[derive(Args)]
 #[command(arg_required_else_help = true)]
@@ -191,7 +194,25 @@ fn read_line() -> io::Result<Option<String>> {
     Ok((read > 0).then(|| line.trim().to_string()))
 }
 
+/// Settings the sign-in couldn't be saved to are found before anything is asked: a damaged file is kept aside.
+fn make_room(file: &Path) -> Result<()> {
+    let found = AccountStore::load_or_set_aside(file);
+    let failed = || format!("Couldn't read the settings file ({})", file.display());
+    if let Saved::Damaged(kept) = found.with_context(failed)? {
+        let kept = kept.with_context(|| {
+            let file = file.display();
+            format!("The settings file ({file}) is damaged and couldn't be kept aside")
+        })?;
+        log::warn!(
+            "The settings file was damaged. It's kept as {}, and this sign-in starts a new one.",
+            kept.display()
+        );
+    }
+    Ok(())
+}
+
 async fn login(args: LoginArgs) -> Result<()> {
+    make_room(&accounts_file())?;
     let anisette = anisette();
     let email = match args.username {
         Some(email) => email,
@@ -216,11 +237,10 @@ async fn login(args: LoginArgs) -> Result<()> {
         anisette,
         None,
     )
-    .await?;
-    saved_accounts()
-        .await?
-        .accounts_add_from_session(email, account)
-        .await?;
+    .await
+    .map_err(|e| anyhow!("{}", Said::of(&e)))?;
+    let (account, route) = account_from_session(email, account).await?;
+    AccountStore::save_sign_in(&accounts_file(), account, &route)?;
     log::info!("Successfully logged in and account saved.");
     Ok(())
 }
@@ -263,12 +283,14 @@ fn ask_code(request: TwoFactorRequest) -> Result<TwoFactorAction, String> {
 }
 
 async fn logout() -> Result<()> {
-    let mut accounts = saved_accounts().await?;
+    let accounts = saved_accounts().await?;
     let current = accounts
         .selected_account()
         .ok_or_else(|| anyhow!("No account currently logged in"));
-    let email = current?.email().clone();
-    accounts.accounts_remove(&email).await?;
+    let email = current?.email();
+    AccountStore::change(&accounts_file(), |accounts| {
+        accounts.accounts_remove_sync(email)
+    })?;
     log::info!("Successfully logged out and removed account.");
     Ok(())
 }
@@ -293,13 +315,15 @@ async fn list() -> Result<()> {
 }
 
 async fn switch(email: &str) -> Result<()> {
-    let mut accounts = saved_accounts().await?;
+    let accounts = saved_accounts().await?;
     if accounts.get_account(email).is_none() {
         return Err(anyhow!(
             "Account '{email}' not found. Use 'account list' to see available accounts."
         ));
     }
-    accounts.account_select(email).await?;
+    AccountStore::change(&accounts_file(), |accounts| {
+        accounts.account_select_sync(email)
+    })?;
     log::info!("Switched to account: {email}");
     Ok(())
 }
@@ -313,6 +337,29 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/../../crates/sidelight_core/tests/fixtures/apple/"
     );
+
+    /// It used to ask for the password and code, then fail at saving, every time.
+    #[test]
+    fn a_damaged_settings_file_makes_room_for_a_sign_in() {
+        let dir = std::env::temp_dir().join(format!("sidelight-cli-room-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("accounts.json");
+        make_room(&file).unwrap(); // none yet
+        std::fs::write(&file, "torn").unwrap();
+        assert!(AccountStore::load_sync(&Some(file.clone())).is_err());
+        make_room(&file).unwrap();
+        let kept = std::fs::read_to_string(dir.join("accounts.unreadable.json"));
+        assert_eq!(kept.unwrap(), "torn");
+        AccountStore::change(&file, |s| s.set_remote_refresh_sync(true)).unwrap();
+        make_room(&file).unwrap(); // a good one stays
+        let store = AccountStore::load_sync(&Some(file.clone())).unwrap();
+        assert!(store.remote_refresh());
+        // One that can't be read stops it before anything is asked
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(make_room(&file).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn certificates_by_type_with_or_without_one() {

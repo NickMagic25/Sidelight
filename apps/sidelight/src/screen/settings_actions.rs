@@ -1,10 +1,11 @@
 //! What Settings asks of the rest of the app: the saved settings changed, Apple asked for an Apple ID's teams
 //! or certificate, Refresh from anywhere's helper asked; the rest the page does itself (settings.rs).
 use iced::Task;
+use rust_i18n::t;
 use sidelight_store::AccountStore;
 
 use super::settings::{self, Message as Asked, email_at};
-use super::{Message, Screen, Sidelight, preview, remote, saved_settings, utilities};
+use super::{Message, Screen, Sidelight, change_settings, preview, remote, utilities};
 use crate::background::{Threads, run};
 
 impl Sidelight {
@@ -26,18 +27,14 @@ impl Sidelight {
             }
             Asked::Certificates(message) => Task::done(Message::Certificates(message)),
             Asked::SelectAccount(place) => {
-                if let Some(store) = super::as_saved(&mut self.store)
-                    && let Some(email) = email_at(store, place)
-                {
-                    let _ = store.account_select_sync(&email);
+                if let Some(email) = self.store.as_ref().and_then(|s| email_at(s, place)) {
+                    change_settings(&mut self.store, |s| s.account_select_sync(&email));
                 }
                 page(screen.fetch_teams(self.store.as_ref()))
             }
             Asked::RemoveAccount(place) => {
-                if let Some(store) = super::as_saved(&mut self.store)
-                    && let Some(email) = email_at(store, place)
-                {
-                    let _ = store.accounts_remove_sync(&email);
+                if let Some(email) = self.store.as_ref().and_then(|s| email_at(s, place)) {
+                    change_settings(&mut self.store, |s| s.accounts_remove_sync(&email));
                 }
                 Task::none()
             }
@@ -47,7 +44,10 @@ impl Sidelight {
                 let account = email.and_then(|e| store?.accounts().get(&e).cloned());
                 if let Some(account) = account {
                     let _ = run(Threads::One, move || async move {
-                        let _ = crate::install::export_certificate(account).await;
+                        if let Err(e) = crate::install::export_certificate(account).await {
+                            let why = super::plain_error::notice_error(&e);
+                            crate::remote::notice(&t!("notice_export_failed", error = why));
+                        }
                     });
                 }
                 Task::none()
@@ -61,7 +61,7 @@ impl Sidelight {
                 Task::none()
             }
             Asked::ForgetTv => {
-                let Some(tv) = screen.device.device.clone().filter(|d| d.apple_tv) else {
+                let Some(tv) = screen.device.device.clone().filter(|d| d.paired_tv()) else {
                     return Task::none();
                 };
                 let bin = |path: &std::path::Path| {
@@ -69,7 +69,8 @@ impl Sidelight {
                 };
                 let dir = crate::defaults::get_data_path();
                 if let Err(e) = sidelight_utils::apple_tv::forget(&dir, &tv.udid, bin) {
-                    log::error!("{} not forgotten: {e}", tv.name);
+                    let text = t!("notice_not_removed", name = tv.shown_name(), error = e);
+                    crate::remote::notice(&text);
                     return Task::none();
                 }
                 crate::remote::forget_state(&tv.udid);
@@ -100,39 +101,28 @@ impl Sidelight {
                 )
             }
             Asked::SelectTeam(ref email, ref team) => {
-                if let Some(store) = super::as_saved(&mut self.store) {
-                    match store.update_account_team_sync(email, team.clone()) {
-                        Ok(()) => self.store = Some(saved_settings()),
-                        Err(e) => log::error!("Team not saved: {e:?}"),
-                    }
+                let chosen = |s: &mut AccountStore| s.update_account_team_sync(email, team.clone());
+                match change_settings(&mut self.store, chosen) {
+                    true => page(screen.update(message)),
+                    false => Task::none(),
                 }
-                page(screen.update(message))
             }
             Asked::SelectLocale(chosen) => {
-                crate::language::use_words(chosen.as_deref());
-                if let Some(store) = super::as_saved(&mut self.store)
-                    && let Err(e) = store.set_locale_sync(chosen.clone())
-                {
-                    log::error!("Language not saved: {e}");
+                if change_settings(&mut self.store, |s| s.set_locale_sync(chosen.clone())) {
+                    crate::language::use_words(chosen.as_deref());
+                    self.locale = chosen;
                 }
-                self.locale = chosen;
                 Task::none()
             }
             Asked::ToggleRemote(on) => {
-                match Self::change_settings(|s| s.set_remote_refresh_sync(on)) {
-                    Ok(store) => {
-                        // The reminder tick-box takes effect with the switch (macOS asks
-                        // once, here, where someone is at the computer).
-                        #[cfg(target_os = "macos")]
-                        if on && store.remind_on_phone() {
-                            remind_every_app(&store, true);
-                        }
-                        self.store = Some(store)
-                    }
-                    Err(e) => {
-                        log::error!("Couldn't save the refresh-from-anywhere switch: {e}");
-                        return Task::none();
-                    }
+                if !change_settings(&mut self.store, |s| s.set_remote_refresh_sync(on)) {
+                    return Task::none();
+                }
+                // The reminder tick-box takes effect with the switch (macOS asks once, here, where someone is at the
+                // computer).
+                #[cfg(target_os = "macos")]
+                if let Some(store) = self.store.as_ref().filter(|s| on && s.remind_on_phone()) {
+                    remind_every_app(store, true);
                 }
                 screen.remote = remote::RemoteSection::default();
                 remote::on_thread(
@@ -163,6 +153,7 @@ impl Sidelight {
                 || async {
                     if let Err(e) = crate::remote::sign_in_again().await {
                         log::warn!("Refresh from anywhere: {e}");
+                        crate::remote::notice(&t!("remote_sign_in_failed", error = e));
                     }
                 },
                 |_| Message::Settings(Asked::PollRemote),
@@ -191,7 +182,7 @@ impl Sidelight {
             }
             Asked::TypedName(udid, typed) => {
                 let typed = remote::typed_value(&typed);
-                let saved = Self::change_settings(|s| {
+                let saved = change_settings(&mut self.store, |s| {
                     let mut link = s
                         .get_refresh_device(&udid)
                         .map(|d| d.remote.clone())
@@ -199,52 +190,34 @@ impl Sidelight {
                     link.typed_name = typed;
                     s.set_remote_link_sync(&udid, link)
                 });
-                match saved {
-                    Ok(store) => self.store = Some(store),
-                    Err(e) => {
-                        log::error!("Couldn't save the phone's Tailscale name: {e}");
-                        return Task::none();
-                    }
+                if !saved {
+                    return Task::none();
                 }
                 screen.remote.name_saved(&udid);
                 Task::done(Message::Settings(Asked::CheckNow))
             }
             Asked::Device(utilities::Message::ToggleRPPairing(on)) => {
-                match Self::change_settings(|s| s.set_newer_pairing_files_sync(on)) {
-                    Ok(store) => self.store = Some(store),
-                    Err(e) => {
-                        log::error!("Couldn't save the pairing-file switch: {e}");
-                        return Task::none();
-                    }
+                match change_settings(&mut self.store, |s| s.set_newer_pairing_files_sync(on)) {
+                    true => page(screen.update(message)),
+                    false => Task::none(),
                 }
-                page(screen.update(message))
             }
             Asked::ToggleIcon(on) => {
-                match Self::change_settings(|s| s.set_show_icon_sync(on)) {
-                    Ok(store) => self.store = Some(store),
-                    Err(e) => log::error!("Couldn't save the menu bar or tray switch: {e}"),
-                }
+                change_settings(&mut self.store, |s| s.set_show_icon_sync(on));
                 Task::done(Message::UpdateTray)
             }
             Asked::Quit => Task::done(Message::Quit),
             Asked::ToggleUpdates(on) => {
-                match Self::change_settings(|s| s.set_check_updates_sync(on)) {
-                    Ok(store) => self.store = Some(store),
-                    Err(e) => log::error!("Couldn't save the update switch: {e}"),
-                }
+                let saved = change_settings(&mut self.store, |s| s.set_check_updates_sync(on));
                 // Switched on: a look straight away.
-                match on {
+                match on && saved {
                     true => crate::self_update::check(),
                     false => Task::none(),
                 }
             }
             Asked::TogglePhoneInstall(on) => {
-                match Self::change_settings(|s| s.set_phone_install_sync(on)) {
-                    Ok(store) => self.store = Some(store),
-                    Err(e) => {
-                        log::error!("Couldn't save the install-from-your-phone switch: {e}");
-                        return Task::none();
-                    }
+                if !change_settings(&mut self.store, |s| s.set_phone_install_sync(on)) {
+                    return Task::none();
                 }
                 // Telling the helper takes up to 10 s: off the window's thread.
                 remote::on_thread(
@@ -253,14 +226,13 @@ impl Sidelight {
                 )
             }
             Asked::ToggleRemindOnPhone(on) => {
-                match Self::change_settings(|s| s.set_remind_on_phone_sync(on)) {
-                    Ok(store) => {
-                        #[cfg(target_os = "macos")]
-                        remind_every_app(&store, on);
-                        self.store = Some(store);
-                    }
-                    Err(e) => log::error!("Couldn't save the reminder tick-box: {e}"),
+                let saved = change_settings(&mut self.store, |s| s.set_remind_on_phone_sync(on));
+                #[cfg(target_os = "macos")]
+                if let Some(store) = self.store.as_ref().filter(|_| saved) {
+                    remind_every_app(store, on);
                 }
+                #[cfg(not(target_os = "macos"))]
+                let _ = saved;
                 Task::none()
             }
             message => page(screen.update(message)),
@@ -281,12 +253,17 @@ fn remind_every_app(store: &AccountStore, on: bool) {
     let _ = run(Threads::One, move || async move {
         for phone in phones {
             if !on {
-                crate::reminders::remove_reminders(&phone.name, &phone.apps).await;
+                crate::reminders::remove_reminders(phone.shown_name(), &phone.apps).await;
                 continue;
             }
             for app in &phone.apps {
-                let set =
-                    crate::reminders::set_reminder(app, &phone.name, phone.apple_tv, true, true);
+                let set = crate::reminders::set_reminder(
+                    app,
+                    phone.shown_name(),
+                    phone.apple_tv,
+                    true,
+                    true,
+                );
                 if let Err(e) = set.await {
                     log::warn!("Reminder not set: {e}");
                 }

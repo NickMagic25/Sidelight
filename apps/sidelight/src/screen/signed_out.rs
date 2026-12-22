@@ -1,8 +1,10 @@
 //! The box telling that Apple has ended an Apple ID's sign-in (`AccountStore::sign_in_ended`), with Sign in again.
 //! It follows the saved settings: shown while the window is open, Later puts it off until the window opens again, and
 //! it goes once that Apple ID signs in again or is removed.
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use futures::channel::mpsc::UnboundedSender;
 use iced::Alignment::Center;
 use iced::Length::Fill;
 use iced::widget::{column, container, row, text};
@@ -25,8 +27,18 @@ pub(crate) fn window_open() -> bool {
 /// An Apple ID marked away from the window: the saved settings read again at the window's next step.
 static MARKED: AtomicBool = AtomicBool::new(false);
 
+/// Gives the window that step at once: with nothing happening, its next could be half a minute away.
+static WAKE: OnceLock<UnboundedSender<Message>> = OnceLock::new();
+
+pub(crate) fn wake_by(send: UnboundedSender<Message>) {
+    let _ = WAKE.set(send);
+}
+
 pub(crate) fn marked() {
     MARKED.store(true, Ordering::Relaxed);
+    if let Some(wake) = WAKE.get() {
+        let _ = wake.unbounded_send(Message::SignInMarked);
+    }
 }
 
 impl Sidelight {

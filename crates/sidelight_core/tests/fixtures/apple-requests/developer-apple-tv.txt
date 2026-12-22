@@ -188,6 +188,7 @@
   | </plist>
 < 200
 = profile iOS_Team_Provisioning_Profile_.mobileprovision
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"ok","server":"127.0.0.1:9","step":"app token"}
 results.log: {"outcome":"ok","step":"ios/listDevices"}
 results.log: {"outcome":"ok","step":"ios/addDevice"}
 results.log: {"outcome":"ok","step":"ios/downloadTeamProvisioningProfile"}

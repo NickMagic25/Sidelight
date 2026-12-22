@@ -278,7 +278,7 @@ In testing, 1,100 lines of log held no login link, and a set-up from scratch lef
 - idevice reports every pair-verify refusal the same way, so a refusal that would have passed on a second try is treated as a forgotten pairing and costs one plug-in by cable. The same goes for a refusal from another phone of the same model that is the only one on the account while this phone is off Tailscale.
 - The " · away" mark isn't cleared when the phone comes home with nothing due.
 - idevice logs "Body length is 24676, but received bytes is 16374" on every tunnel: the service list's reply arrives in more than one piece. All 84 services are read, so it is harmless.
-- `accounts.json` is read and written by Settings, the checker and the pairing threads without a lock, and not atomically.
+- Sidelight makes its changes to `accounts.json` one at a time (`AccountStore::change`) and replaces the file whole, but `sidelight-cli` is another program: a change of its own at the very same moment can still undo one of Sidelight's.
 - Not tested: a free Apple ID's profile through the tunnel (the tests used a paid developer team), a service that has moved off 49152 (it stayed there across a restart of the iPad), and another VPN on the phone.
 
 ## How it was tested
@@ -303,7 +303,7 @@ Two tests use the real thing and are marked `#[ignore]`:
 - `helper_process_restarts_and_stops` (`remote/mod.rs`) runs the real helper: it is started by the switch, killed with `kill -9` and started again once 20 s have passed, gone when the switch is turned off, and started twice in a row in place of a helper killed a moment before. It needs a test build and a scratch data folder, and takes about 21 s:
 
   ```
-  SIDELIGHT_TEST_SWITCHES=1 SIDELIGHT_TAILNET_HELPER=<built helper> XDG_CONFIG_HOME=<scratch folder> \
+  SIDELIGHT_TEST_SWITCHES=1 SIDELIGHT_TAILNET_HELPER=<built helper> XDG_CONFIG_HOME=<scratch folder> SIDELIGHT_TEST_DEVICES=1 \
     cargo test -p sidelight helper_process -- --ignored --test-threads=1
   ```
 

@@ -348,7 +348,13 @@ fn read_version(v: &Value, test: bool) -> Option<SourceVersion> {
     }
     if iphone.is_none() && apple_tv.is_none() {
         let file = download(&v["downloadURL"]);
-        match text(&v["platform"]).is_some_and(|p| p.eq_ignore_ascii_case("tvos")) {
+        // A source that names no platform: the file's own name may ("Tiny-tvOS.ipa").
+        let named_tv = || {
+            let path = file.as_deref().and_then(|f| f.split(['?', '#']).next());
+            let name = path.and_then(|p| p.rsplit('/').next());
+            name.is_some_and(crate::github_releases::names_apple_tv)
+        };
+        match text(&v["platform"]).map_or_else(named_tv, |p| p.eq_ignore_ascii_case("tvos")) {
             true => apple_tv = file,
             false => iphone = file,
         }
@@ -447,6 +453,22 @@ mod tests {
 
     fn sha(n: u8) -> String {
         hex::encode([n; 32])
+    }
+
+    /// A source for Apple TVs that never names the platform (issue #73's page has one): the file's name says it.
+    #[test]
+    fn an_apple_tv_file_is_known_by_its_name() {
+        let source = read(json!({ "name": "TV", "apps": [
+            { "name": "Tiny", "bundleIdentifier": "com.example.tiny.tv", "versions": [
+                { "version": "1.5", "downloadURL": "https://example.com/tv/Tiny-Apple-TV.ipa?raw=1" } ] },
+            { "name": "MyTV", "bundleIdentifier": "com.example.mytv", "versions": [
+                { "version": "2.0", "downloadURL": "https://example.com/tvos/MyTVGuide.ipa" } ] } ] }));
+        assert!(source.apps[0].newest(None, true, false).is_ok());
+        assert_eq!(
+            source.apps[0].newest(None, false, false).err(),
+            Some(Unfit::OtherDevice)
+        );
+        assert!(source.apps[1].newest(None, false, false).is_ok());
     }
 
     #[test]

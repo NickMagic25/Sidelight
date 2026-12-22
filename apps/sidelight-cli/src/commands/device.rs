@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use anyhow::{Result, anyhow};
 use clap::Args;
 use dialoguer::Select;
-use idevice::usbmuxd::UsbmuxdAddr;
 use sidelight_utils::{Device, Package, apple_tv, get_device_for_id};
 
 #[derive(Args)]
@@ -66,7 +65,10 @@ pub async fn execute(args: DeviceArgs) -> Result<()> {
     let device = pick_device(args.udid).await?;
     if let Some(path) = args.install {
         let (_package, app) = unpacked(path)?;
-        log::info!("Installing app at {app:?} to device {}", device.name);
+        log::info!(
+            "Installing app at {app:?} to device {}",
+            device.shown_name()
+        );
         device
             .install_app(&app, |progress| async move { log::info!("{progress}") })
             .await?;
@@ -74,7 +76,7 @@ pub async fn execute(args: DeviceArgs) -> Result<()> {
     if let (true, Some(record)) = (args.pairing, args.pairing_path) {
         log::info!(
             "Installing pairing record from {record:?} to device {}",
-            device.name
+            device.shown_name()
         );
         let app = match args.pairing_app_identifier {
             Some(app) => app,
@@ -104,7 +106,7 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
     let tvs = apple_tv::paired(&dir);
     if let Some(number) = number {
         if let Some(tv) = tvs.iter().find(|tv| tv.udid == number) {
-            log::info!("Reaching {} over the network...", tv.name);
+            log::info!("Reaching {} over the network...", tv.shown_name());
             return Ok(apple_tv::reach(&dir, tv).await?);
         }
         let found = get_device_for_id(&number).await;
@@ -114,7 +116,7 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
         {
             return Ok(phone);
         }
-        return Ok(found?);
+        return Ok(apple_tv::ready(&dir, &found?).await?);
     }
     let here = match tvs.is_empty() {
         true => Vec::new(),
@@ -124,7 +126,7 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
         .into_iter()
         .filter(|tv| here.contains(&tv.udid))
         .collect();
-    let usbmuxd = UsbmuxdAddr::from_env_var().unwrap_or_default();
+    let usbmuxd = sidelight_utils::usbmuxd();
     let mut connected = match usbmuxd.connect(0).await {
         Ok(mut usbmuxd) => usbmuxd.get_devices().await?,
         // Linux's usbmuxd runs only while a phone is plugged in.
@@ -140,14 +142,12 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
             "No devices connected. Please connect a device or give its number with --udid"
         ));
     }
+    devices.retain(|d| !tvs.iter().any(|tv| tv.udid == d.udid));
     devices.extend(tvs.iter().map(apple_tv::PairedTv::device));
     let names: Vec<_> = devices.iter().map(Device::to_string).collect();
     let select = Select::new().with_prompt("Select a device to register and install to");
     let picked = select.items(&names).default(0).interact()?;
-    match tvs.iter().find(|tv| tv.udid == devices[picked].udid) {
-        Some(tv) => Ok(apple_tv::reach(&dir, tv).await?),
-        None => Ok(devices[picked].clone()),
-    }
+    Ok(apple_tv::ready(&dir, &devices[picked]).await?)
 }
 
 /// An app the user installed on `device`, picked by its bundle ID.

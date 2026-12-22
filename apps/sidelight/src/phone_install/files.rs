@@ -38,7 +38,7 @@ impl FileRefusal {
             FileRefusal::NoSpace(bytes) => {
                 t!(
                     "phone_file_no_space",
-                    size = format!("{:.1} GB", *bytes as f64 / 1e9)
+                    size = sidelight_utils::size_text(*bytes)
                 )
             }
             FileRefusal::CantSave => t!("phone_file_cant_save"),
@@ -55,15 +55,29 @@ pub fn kind(name: &str) -> Option<&'static str> {
 
 /// Opens the upload `file`, in its own work folder `stage`, as an app.
 pub fn open(stage: Stage, file: PathBuf, name: &str) -> Result<Package, FileRefusal> {
+    open_with(stage, file, name, &sidelight_utils::free_space)
+}
+
+/// `open`, with the room reader given.
+fn open_with(
+    stage: Stage,
+    file: PathBuf,
+    name: &str,
+    free: &dyn Fn() -> Option<u64>,
+) -> Result<Package, FileRefusal> {
     match kind(name) {
-        Some("zip") => open_zip(stage, file),
-        Some(_) => app(stage, file),
+        Some("zip") => open_zip(stage, file, free),
+        Some(_) => app(stage, file, free),
         None => Err(FileRefusal::NotAnApp),
     }
 }
 
 /// An app package: refused if an entry climbs out of its folder or it unpacks to more than the cap.
-fn app(stage: Stage, file: PathBuf) -> Result<Package, FileRefusal> {
+fn app(
+    stage: Stage,
+    file: PathBuf,
+    free: &dyn Fn() -> Option<u64>,
+) -> Result<Package, FileRefusal> {
     let mut zip = archive(&file)?;
     let mut unpacked = 0u64;
     for i in 0..zip.len() {
@@ -76,19 +90,23 @@ fn app(stage: Stage, file: PathBuf) -> Result<Package, FileRefusal> {
     }
     // Beside the upload already here: the app unpacked, and Auto Refresh's copy of it once signed.
     let needed = unpacked.saturating_mul(2);
-    if sidelight_utils::free_space().is_some_and(|free| free < needed) {
+    if free().is_some_and(|free| free < needed) {
         return Err(FileRefusal::NoSpace(needed));
     }
     drop(zip);
     Package::from_stage(stage, file).map_err(|_| FileRefusal::NotAnApp)
 }
 
-fn open_zip(stage: Stage, file: PathBuf) -> Result<Package, FileRefusal> {
+fn open_zip(
+    stage: Stage,
+    file: PathBuf,
+    free: &dyn Fn() -> Option<u64>,
+) -> Result<Package, FileRefusal> {
     let mut zip = archive(&file)?;
     let names: Vec<String> = zip.file_names().map(str::to_string).collect();
     if app_info_plist(&names).is_some() {
         drop(zip);
-        return app(stage, file);
+        return app(stage, file, free);
     }
     let apps: Vec<usize> = (0..zip.len())
         .filter(|&i| {
@@ -110,15 +128,26 @@ fn open_zip(stage: Stage, file: PathBuf) -> Result<Package, FileRefusal> {
     {
         let entry = zip.by_index(one).map_err(|_| FileRefusal::NotAnApp)?;
         entry.enclosed_name().ok_or(FileRefusal::NotAnApp)?;
-        let mut out = fs::File::create(&inner).map_err(|_| FileRefusal::NotAnApp)?;
-        let copied = io::copy(&mut entry.take(CAP + 1), &mut out);
-        if copied.map_err(|_| FileRefusal::NotAnApp)? > CAP {
+        let size = entry.size();
+        if size > CAP {
             return Err(FileRefusal::TooBig);
+        }
+        if free().is_some_and(|free| free < size) {
+            return Err(FileRefusal::NoSpace(size));
+        }
+        let mut out = fs::File::create(&inner).map_err(|_| FileRefusal::NotAnApp)?;
+        // No further than the .zip says, so a faked one can't fill the disk.
+        let copied = io::copy(&mut entry.take(size + 1), &mut out).map_err(|e| match e.kind() {
+            io::ErrorKind::StorageFull => FileRefusal::NoSpace(size),
+            _ => FileRefusal::NotAnApp,
+        })?;
+        if copied > size {
+            return Err(FileRefusal::NotAnApp);
         }
     }
     drop(zip);
     let _ = fs::remove_file(&file); // only the app inside is kept
-    app(stage, inner)
+    app(stage, inner, free)
 }
 
 fn archive(file: &Path) -> Result<ZipArchive<fs::File>, FileRefusal> {
@@ -229,6 +258,23 @@ pub(crate) mod tests {
             FileRefusal::TooBig
         );
         assert_eq!(opened("x.zip", &holding).unwrap_err(), FileRefusal::TooBig); // the app inside unpacks past it
+    }
+
+    /// The app inside a .zip is measured before it's taken out, as the .zip stays until it is.
+    #[test]
+    fn an_app_that_doesnt_fit_isnt_taken_out_of_its_zip() {
+        let ipa = tiny_ipa();
+        let stage = Stage::new("phone").unwrap();
+        let file = stage.path().join("upload.zip");
+        fs::write(&file, zip_of(&[("Tiny.ipa", &ipa)])).unwrap();
+        let (needed, inner) = (ipa.len() as u64, stage.path().join("inner.ipa"));
+        let asked_with_it_out = std::cell::Cell::new(false);
+        let refused = open_with(stage, file, "Tiny.zip", &|| {
+            asked_with_it_out.set(asked_with_it_out.get() || inner.exists());
+            Some(needed - 1)
+        });
+        assert_eq!(refused.unwrap_err(), FileRefusal::NoSpace(needed));
+        assert!(!asked_with_it_out.get());
     }
 
     #[test]

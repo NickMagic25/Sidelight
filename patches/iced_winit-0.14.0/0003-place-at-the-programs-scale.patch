@@ -1,0 +1,63 @@
+Subject: [PATCH] Place windows and the typing box at the program's scale
+
+A new window's size is multiplied by the program's scale factor, but the
+middle of the screen was worked out from the size before that, so at any
+scale other than 1 a centred window opened off centre by half the
+difference.
+
+The place told to the system for its typing box (Chinese, Japanese and
+Korean) was in the program's own points, taken as the screen's: the box
+stood away from the text field, further off the further the field was
+from the window's corner. It is now told in pixels, and again when only
+the scale has changed.
+
+Not in iced_winit 0.14.0; drop this copy once a release has them all.
+
+---
+--- a/src/conversion.rs
++++ b/src/conversion.rs
+@@ -55,9 +55,11 @@
+         .with_window_level(window_level(settings.level))
+         .with_visible(settings.visible);
+ 
+-    if let Some(position) =
+-        position(primary_monitor.as_ref(), settings.size, settings.position)
+-    {
++    if let Some(position) = position(
++        primary_monitor.as_ref(),
++        settings.size * scale_factor,
++        settings.position,
++    ) {
+         attributes = attributes.with_position(position);
+     }
+ 
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -19,7 +19,7 @@
+ use crate::program::{self, Program};
+ use crate::runtime::window::raw_window_handle;
+ 
+-use winit::dpi::{LogicalPosition, LogicalSize};
++use winit::dpi::{PhysicalPosition, PhysicalSize};
+ use winit::monitor::MonitorHandle;
+ 
+ use std::collections::BTreeMap;
+@@ -310,14 +310,16 @@
+         cursor: Rectangle,
+         purpose: input_method::Purpose,
+     ) {
++        let cursor = cursor * self.state.scale_factor();
++
+         if self.ime_state.is_none() {
+             self.raw.set_ime_allowed(true);
+         }
+ 
+         if self.ime_state != Some((cursor, purpose)) {
+             self.raw.set_ime_cursor_area(
+-                LogicalPosition::new(cursor.x, cursor.y),
+-                LogicalSize::new(cursor.width, cursor.height),
++                PhysicalPosition::new(cursor.x, cursor.y),
++                PhysicalSize::new(cursor.width, cursor.height),
+             );
+             self.raw.set_ime_purpose(conversion::ime_purpose(purpose));
+ 

@@ -6,7 +6,7 @@ use anyhow::{Result, anyhow};
 use clap::{Parser, Subcommand};
 use dialoguer::Select;
 use sidelight_core::{AnisetteConfiguration, developer::DeveloperSession};
-use sidelight_store::AccountStore;
+use sidelight_store::{AccountStore, damaged};
 
 pub mod account;
 pub mod apple_tv;
@@ -41,6 +41,9 @@ enum Command {
     AppleTv(apple_tv::AppleTvArgs),
     /// Health checks of Apple's sign-in and developer services (docs/apple-changes.md)
     Check(check::CheckArgs),
+    /// The licences of Sidelight and of everything built into it
+    #[command(alias = "licenses")]
+    Licences,
 }
 
 pub async fn run(cli: Cli) -> Result<()> {
@@ -53,8 +56,20 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Device(args) => device::execute(args).await,
         Command::AppleTv(args) => apple_tv::execute(args).await,
         Command::Check(args) => check::execute(args).await,
+        Command::Licences => licences(),
     };
     ran.map_err(|e| plain(e, apple_id_signed))
+}
+
+/// The notices packed in by build.rs.
+fn licences() -> Result<()> {
+    let packed: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/licences.gz"));
+    let mut notices = flate2::read::GzDecoder::new(packed);
+    match std::io::copy(&mut notices, &mut std::io::stdout().lock()) {
+        // Not a failure: `| head` stops reading early.
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 /// Apple's block on an Apple ID's signing, and its lock on an Apple ID, said plainly above Apple's own words.
@@ -73,6 +88,10 @@ fn plain(e: anyhow::Error, apple_id_signed: bool) -> anyhow::Error {
     } else {
         e
     }
+}
+
+pub fn accounts_file() -> PathBuf {
+    data_folder().join("accounts.json")
 }
 
 /// Sidelight's data folder, made if it isn't there: `%APPDATA%` on Windows, else `$XDG_CONFIG_HOME` or `~/.config`.
@@ -102,7 +121,16 @@ pub fn anisette() -> AnisetteConfiguration {
 }
 
 pub async fn saved_accounts() -> Result<AccountStore> {
-    Ok(AccountStore::load(&Some(data_folder().join("accounts.json"))).await?)
+    let file = accounts_file();
+    AccountStore::load(&Some(file.clone()))
+        .await
+        .map_err(|e| match damaged(&e) {
+            true => anyhow!(
+                "The settings file ({}) is damaged. 'sidelight-cli account login' keeps it aside and starts a new one.",
+                file.display()
+            ),
+            false => e.into(),
+        })
 }
 
 /// The developer services of the account in use, through its saved token (no password asked).
@@ -117,9 +145,9 @@ pub async fn signed_in() -> Result<DeveloperSession> {
     // Marked as the app marks it (read again: Auto Refresh may have written meanwhile), so the app asks too.
     let ended = matches!(&session, Err(e) if sidelight_core::sign_in_ended(&e.to_string()));
     if ended || session.is_ok() {
-        let _ = saved_accounts()
-            .await?
-            .set_sign_in_ended_sync(&email, ended);
+        let _ = AccountStore::change(&accounts_file(), |accounts| {
+            accounts.set_sign_in_ended_sync(&email, ended)
+        });
     }
     match session {
         Err(e) if ended => Err(anyhow::Error::new(e).context(format!(

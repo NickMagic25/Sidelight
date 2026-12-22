@@ -425,6 +425,29 @@ pub(crate) fn standby<'a, M: 'a>(live: bool, content: impl Into<Element<'a, M>>)
     })
 }
 
+/// A `parts::page_list` of a column, as tall as the parts that fit whole with `clear` left over; the rest scroll.
+pub(crate) fn whole_parts<'a, M: 'a>(
+    clear: f32,
+    list: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    Element::new(Shift {
+        whole: Some(clear),
+        ..Shift::new(list)
+    })
+}
+
+/// The foot of the last part of a laid-out list that is whole in `room`, `clear` left over: the first one's at least.
+fn whole_height(list: &layout::Node, room: f32, clear: f32) -> f32 {
+    let column = &list.children()[0].children()[0];
+    let mut feet = column.children().iter().map(|part| {
+        let part = part.bounds();
+        part.y + part.height
+    });
+    let first = feet.next().unwrap_or(0.0);
+    let more = feet.take_while(|foot| *foot <= room - clear);
+    more.last().unwrap_or(first).min(room)
+}
+
 /// A 3 px ring round `content` while `on`, outside it so nothing moves.
 pub(crate) fn ringed<'a, M: 'a>(
     on: bool,
@@ -510,6 +533,8 @@ struct Shift<'a, M> {
     pasting: bool,
     /// Laid out mirrored (`reading_order`).
     mirror: bool,
+    /// Cut to whole parts (`whole_parts`).
+    whole: Option<f32>,
     content: Element<'a, M>,
 }
 
@@ -522,6 +547,7 @@ impl<'a, M> Shift<'a, M> {
             live: true,
             pasting: false,
             mirror: false,
+            whole: None,
             content: content.into(),
         }
     }
@@ -550,10 +576,13 @@ impl<M> Widget<M, Theme, Renderer> for Shift<'_, M> {
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        let node = self
-            .content
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits);
+        let content = self.content.as_widget_mut();
+        let mut node = content.layout(&mut tree.children[0], renderer, limits);
+        if let Some(clear) = self.whole {
+            let height = whole_height(&node, limits.max().height, clear);
+            let limits = limits.max_height(height);
+            node = content.layout(&mut tree.children[0], renderer, &limits);
+        }
         match self.mirror {
             true => flip(&node),
             false => node,
@@ -818,6 +847,31 @@ mod tests {
         fn focusable(&mut self, _: Option<&widget::Id>, _: Rectangle, _: &mut dyn Focusable) {
             self.fields += 1;
         }
+    }
+
+    /// Whatever their heights: in one language a line's help takes one row, in another two.
+    #[test]
+    fn a_list_ends_with_a_whole_part() {
+        use layout::Node;
+        let list = |heights: &[f32]| {
+            let mut y = 0.0;
+            let part = |height: &f32| {
+                let part = Node::new(Size::new(300.0, *height)).move_to(Point::new(0.0, y));
+                y += height + 12.0;
+                part
+            };
+            let parts = heights.iter().map(part).collect();
+            let column = Node::with_children(Size::new(300.0, 0.0), parts);
+            Node::with_children(
+                Size::ZERO,
+                vec![Node::with_children(Size::ZERO, vec![column])],
+            )
+        };
+        assert_eq!(whole_height(&list(&[56.0; 4]), 160.0, 24.0), 124.0);
+        assert_eq!(whole_height(&list(&[72.0; 4]), 160.0, 24.0), 72.0);
+        assert_eq!(whole_height(&list(&[72.0, 40.0, 56.0]), 160.0, 24.0), 124.0);
+        assert_eq!(whole_height(&list(&[88.0, 56.0]), 90.0, 24.0), 88.0);
+        assert_eq!(whole_height(&list(&[120.0]), 90.0, 24.0), 90.0);
     }
 
     /// Parts swap ends, theirs too; the node stays put, and mirroring twice undoes it.

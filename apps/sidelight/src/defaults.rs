@@ -48,13 +48,13 @@ pub(crate) fn app_settings() -> iced::Settings {
     }
 }
 
-/// The main window: `appearance::LEAST` at least (asked in the page's bigger points), hidden until placed. Closing it leaves Sidelight in the tray; on the
+/// The main window: `appearance::LEAST` to start with (asked in the page's bigger points), hidden until placed. Closing it leaves Sidelight in the tray; on the
 /// Mac the page also runs under the see-through title bar.
 pub(crate) fn main_window() -> window::Settings {
     let least = appearance::LEAST * (1.0 / appearance::SCALE);
     window::Settings {
         size: preview_size().map_or(least, |size| size * (1.0 / appearance::SCALE)),
-        min_size: Some(least),
+        min_size: Some(appearance::smallest()), // the one size iced doesn't multiply by the zoom
         position: window::Position::Centered,
         exit_on_close_request: false,
         resizable: true,

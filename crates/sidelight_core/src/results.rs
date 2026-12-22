@@ -66,11 +66,15 @@ pub fn outcome(e: &Error) -> String {
             format!("apple {result_code} (http {})", http_code.unwrap_or(0))
         }
         Error::GeneralHttpError { status, .. } => format!("http {status}"),
-        Error::SignInRefused(why) => format!("refused, {why}"),
+        Error::SignInRefused(why) | Error::RefusedAfterCode(why) => format!("refused, {why}"),
         Error::SignInExpired => "sign-in expired".into(),
         Error::TwoFactor(_) => "code refused".into(),
         Error::Anisette(_) => "anisette server failed".into(),
         Error::Reqwest(_) => "no connection".into(),
+        Error::Parse | Error::Plist(_) | Error::SerdeJson(_) | Error::AesGcm(_) => {
+            "not readable".into()
+        }
+        Error::Io(e) => format!("file error, {}", e.kind()),
         _ => "error".into(),
     }
 }

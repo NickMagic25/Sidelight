@@ -18,10 +18,8 @@ impl DeveloperSession {
         body: serde_json::Value,
         method: Method,
     ) -> Result<T, Error> {
-        let reply = self
-            .v1_send_request(&format!("{SERVICES}/v1/{path}"), body, method)
-            .await?;
-        Ok(serde_json::from_value(reply)?)
+        self.v1_send_request(&format!("{SERVICES}/v1/{path}"), body, method)
+            .await
     }
 }
 

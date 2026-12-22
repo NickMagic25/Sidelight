@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use rust_i18n::t;
 use sidelight_store::{AccountStore, AppUpdates, AppVersion, FollowedApp, Signer};
 use sidelight_utils::github_releases::{Verdict, judge};
-use sidelight_utils::{Device, Package, SignerOptions};
+use sidelight_utils::{Device, InstalledCopy, Package, SignerOptions, installs};
 
 use super::Why;
 use super::check::Done;
@@ -29,6 +29,8 @@ pub(crate) enum Found<H> {
     Far(Device, bool, H),
     /// Reached through Tailscale, but the update is too big to send that way.
     TooBig,
+    /// An Apple TV that no longer takes its pairing.
+    Unpaired,
     Gone,
 }
 
@@ -109,10 +111,19 @@ pub(crate) trait Reach {
     fn hold(&self, udid: &str) -> Option<Self::Guard>;
     async fn device(&self, app: &FollowedApp, size: u64) -> Found<Self::Hold>;
     /// The device ready to be asked anything: an Apple TV is reached over the network first.
-    async fn ready(&self, device: Device) -> Result<Device, String>;
+    async fn ready(&self, device: Device) -> Result<Device, Why>;
     /// Whether the app is in use on the device; `None` where that isn't asked (an Apple TV, this Mac).
     async fn in_use(&self, device: &Device, id: &str) -> Result<Option<bool>, String>;
-    async fn installed(&self, device: &Device, id: &str) -> Option<AppVersion>;
+    /// The copy on the device; `Ok(None)` when it isn't there, or another app has taken its ID.
+    async fn installed(
+        &self,
+        device: &Device,
+        app: &FollowedApp,
+    ) -> Result<Option<AppVersion>, String>;
+    /// The device's system version, when it gives it.
+    async fn system(&self, device: &Device) -> Option<String>;
+    /// The install begins: the menu says so.
+    fn installing(&self, _: &FollowedApp, _: &str) {}
     fn now(&self, app: &FollowedApp, device: &Device) -> Now;
     async fn put_on(
         &self,
@@ -139,6 +150,16 @@ pub(crate) async fn install_waiting_with<R: Reach>(
         return Ok(Done::NotYet(Why::OtherTeam));
     }
     let version = waiting.version.short.clone();
+    let held_for = |why: Why| {
+        if reach.once(format!("{}:{why:?}:{version}", app.id)) {
+            let version = version.clone();
+            reach.notice(&crate::tray::update_line(
+                app,
+                &super::Line::Waiting { version, why },
+            ));
+        }
+        Ok(Done::NotYet(why))
+    };
     let size = std::fs::metadata(&waiting.file).map_or(0, |m| m.len());
     let (device, far, _hold) = match reach.device(app, size).await {
         Found::Near(device) => (device, None, None),
@@ -147,24 +168,28 @@ pub(crate) async fn install_waiting_with<R: Reach>(
             if reach.once(format!("{}:too-big:{version}", app.id)) {
                 reach.notice(&crate::remote::reach::full_install_notice(
                     &app.name,
-                    &app.device_name,
+                    app.shown_device(),
                     app.apple_tv,
                 ));
             }
             return Ok(Done::NotYet(Why::Reach));
         }
+        Found::Unpaired => return held_for(Why::Pair),
         Found::Gone => return Ok(Done::NotYet(Why::Reach)),
     };
-    let Ok(device) = reach.ready(device).await else {
-        return Ok(Done::NotYet(Why::Reach));
+    let device = match reach.ready(device).await {
+        Ok(device) => device,
+        Err(Why::Pair) => return held_for(Why::Pair),
+        Err(why) => return Ok(Done::NotYet(why)),
     };
-    let Some(on_device) = reach.installed(&device, &app.installed_id).await else {
-        log::info!(
-            "{} isn't on {} any more: its update waits",
-            app.name,
-            app.device_name
-        );
-        return Ok(Done::NotYet(Why::Reach));
+    let on_device = match reach.installed(&device, app).await {
+        Ok(Some(on_device)) => on_device,
+        // Taken off by hand, perhaps for good: the line says so, with no notice.
+        Ok(None) => return Ok(Done::NotYet(Why::Gone)),
+        Err(e) => {
+            log::warn!("{}'s apps not read: {e}", app.shown_device());
+            return Ok(Done::NotYet(Why::Reach));
+        }
     };
     // Read again: Stop Updating or an install by hand may have come while an earlier update was installing.
     let fresh = AppUpdates::load(list)
@@ -177,14 +202,14 @@ pub(crate) async fn install_waiting_with<R: Reach>(
         return Ok(Done::NotYet(Why::Reach));
     };
     let newest = match judge(&fresh.installed, &on_device, false) {
-        Verdict::Install => on_device,
-        Verdict::Leave => fresh.installed,
+        Verdict::Install if fresh.typed_version.as_ref() != Some(&on_device.short) => on_device,
+        _ => fresh.installed,
     };
     if judge(&newest, &waiting.version, app.use_tests) == Verdict::Leave {
         log::info!(
             "{} {version} is no newer than the copy on {}: dropped",
             app.name,
-            app.device_name
+            app.shown_device()
         );
         let id = app.id.clone();
         let _ = AppUpdates::change(list, |l| {
@@ -203,7 +228,7 @@ pub(crate) async fn install_waiting_with<R: Reach>(
                 "notice_update_other_team",
                 app = app.name,
                 version = version,
-                device = app.device_name
+                device = app.shown_device()
             ));
             let id = app.id.clone();
             let _ = AppUpdates::change(list, |l| {
@@ -219,7 +244,7 @@ pub(crate) async fn install_waiting_with<R: Reach>(
                 reach.notice(&t!(
                     "notice_update_sign_in",
                     app = app.name,
-                    device = app.device_name
+                    device = app.shown_device()
                 ));
             }
             return Ok(Done::NotYet(Why::SignIn));
@@ -233,19 +258,29 @@ pub(crate) async fn install_waiting_with<R: Reach>(
             return Ok(Done::NotYet(Why::SignIn));
         }
     }
+    if let Some(needs) = needs_newer(app)
+        && let Some(system) = reach.system(&device).await
+        && older(&system, needs)
+    {
+        return held_for(Why::System);
+    }
     // Last: reading the log takes seconds.
     if !now_marked && let Some(why) = still_in_use(reach, app, &device, list).await {
         return Ok(Done::NotYet(why));
     }
     let Some(_held) = reach.hold(&app.udid) else {
-        return Ok(Done::NotYet(Why::Reach));
+        return Ok(Done::NotYet(Why::Turn));
     };
-    reach.notice(&t!(
-        "notice_update_updating",
-        app = app.name,
-        device = app.device_name,
-        version = version
-    ));
+    // Once: a try that fails again the same way has no notice of its own to follow this one.
+    if reach.once(format!("{}:updating:{version}", app.id)) {
+        reach.notice(&t!(
+            "notice_update_updating",
+            app = app.name,
+            device = app.shown_device(),
+            version = version
+        ));
+    }
+    reach.installing(app, &version);
     let put = match reach.put_on(app, &device, far).await {
         Ok(put) => put,
         Err(Stopped::Question) => {
@@ -253,7 +288,7 @@ pub(crate) async fn install_waiting_with<R: Reach>(
                 reach.notice(&t!(
                     "notice_update_by_hand",
                     app = app.name,
-                    device = app.device_name
+                    device = app.shown_device()
                 ));
             }
             return Ok(Done::NotYet(Why::ByHand));
@@ -263,7 +298,7 @@ pub(crate) async fn install_waiting_with<R: Reach>(
     reach.notice(&t!(
         "notice_update_done",
         app = app.name,
-        device = app.device_name,
+        device = app.shown_device(),
         version = version
     ));
     for note in &put.notes {
@@ -277,6 +312,7 @@ pub(crate) async fn install_waiting_with<R: Reach>(
     let saved = AppUpdates::change(list, |l| {
         if let Some(a) = l.apps.iter_mut().find(|a| a.id == id) {
             a.installed = version;
+            a.typed_version = None;
             a.waiting = None;
             if let Some(bundle_id) = put.bundle_id {
                 a.installed_id = bundle_id;
@@ -296,6 +332,55 @@ pub(crate) async fn install_waiting_with<R: Reach>(
     Ok(Done::Updated)
 }
 
+/// The system the waiting update asks for, unless its install lowers that or the device had it already.
+fn needs_newer(app: &FollowedApp) -> Option<&str> {
+    let needs = app.waiting.as_ref()?.min_os.as_deref()?;
+    let had = !app.os_version.is_empty() && !older(&app.os_version, needs);
+    (!lowers_system(app) && !had).then_some(needs)
+}
+
+/// The app was put on with the oldest system it allows lowered, as its updates are.
+pub(super) fn lowers_system(app: &FollowedApp) -> bool {
+    app.options["features"]["support_minimum_os_version"].as_bool() == Some(true)
+}
+
+fn older(system: &str, than: &str) -> bool {
+    let version = |v: &str| AppVersion {
+        short: v.into(),
+        build: String::new(),
+    };
+    judge(&version(system), &version(than), false) == Verdict::Install
+}
+
+/// Looks at how an install goes, and the looks in a row with no step from it before it's given up as stuck: a big app
+/// takes hours, but says how far it is. It would hold up every other app's updates.
+const STEP_LOOK: Duration = Duration::from_secs(30);
+const STILL_LOOKS: u32 = 30;
+
+/// `work`'s answer, or that it's stuck; the steps it sent are kept in `said`.
+async fn unless_stuck<T>(
+    work: impl Future<Output = Result<T, String>>,
+    steps: &std::sync::mpsc::Receiver<(String, i32)>,
+    said: &mut Vec<(String, i32)>,
+    look: Duration,
+) -> Result<T, String> {
+    let mut work = std::pin::pin!(work);
+    let mut still = 0;
+    while still < STILL_LOOKS {
+        if let Ok(done) = tokio::time::timeout(look, &mut work).await {
+            said.extend(steps.try_iter());
+            return done;
+        }
+        let before = said.len();
+        said.extend(steps.try_iter());
+        still = if said.len() > before { 0 } else { still + 1 };
+    }
+    Err(t!("reason_install_stuck").into())
+}
+
+/// The longest a device may take to answer a question.
+const ANSWER: Duration = Duration::from_secs(60);
+
 /// Why the update waits, if it does: the app is in use (or the device doesn't say), and not yet for a whole day.
 async fn still_in_use<R: Reach>(
     reach: &R,
@@ -310,7 +395,7 @@ async fn still_in_use<R: Reach>(
             log::warn!(
                 "Couldn't read whether {} is in use on {}: {e}",
                 app.name,
-                app.device_name
+                app.shown_device()
             );
             Why::InUseUnknown
         }
@@ -337,7 +422,7 @@ async fn still_in_use<R: Reach>(
     log::info!(
         "{} has been in use on {} for a day: updated anyway",
         app.name,
-        app.device_name
+        app.shown_device()
     );
     None
 }
@@ -361,8 +446,13 @@ pub(crate) struct Devices {
     told: Mutex<HashSet<String>>,
 }
 
-fn saved_store() -> AccountStore {
-    AccountStore::load_sync(&Some(crate::remote::store_path())).unwrap_or_default()
+impl Devices {
+    /// The system `app`'s device has now, when it's near: never looked for through Tailscale just for this.
+    pub async fn system_near(&self, app: &FollowedApp) -> Option<String> {
+        let connected = crate::screen::connected_devices()?;
+        let device = connected.lock().ok()?.get(&app.udid).cloned()?;
+        self.system(&self.ready(device).await.ok()?).await
+    }
 }
 
 impl Reach for Devices {
@@ -379,12 +469,16 @@ impl Reach for Devices {
         if let Some(device) = near {
             return Found::Near(device);
         }
-        let store = saved_store();
+        let store = crate::screen::saved_settings();
+        let gone = || match crate::remote::setup::refused(&app.udid) {
+            true => Found::Unpaired,
+            false => Found::Gone,
+        };
         let Some(phone) = crate::phone_install::phones::away(&store)
             .into_iter()
             .find(|p| p.udid == app.udid)
         else {
-            return Found::Gone;
+            return gone();
         };
         {
             let mut tried = self.far_tried.lock().unwrap();
@@ -411,29 +505,64 @@ impl Reach for Devices {
             Err(e) => {
                 log::info!(
                     "{} not reached for {}'s update: {e}",
-                    app.device_name,
+                    app.shown_device(),
                     app.name
                 );
-                Found::Gone
+                gone()
             }
         }
     }
 
     async fn in_use(&self, device: &Device, id: &str) -> Result<Option<bool>, String> {
-        device.app_in_use(id).await.map_err(|e| e.to_string())
+        let read = tokio::time::timeout(ANSWER, device.app_in_use(id));
+        let read = read.await.map_err(|e| e.to_string())?;
+        read.map_err(|e| e.to_string())
     }
 
-    async fn ready(&self, device: Device) -> Result<Device, String> {
-        crate::install::reach_apple_tv(&device).await
+    async fn ready(&self, device: Device) -> Result<Device, Why> {
+        sidelight_utils::apple_tv::ready(&crate::defaults::get_data_path(), &device)
+            .await
+            .map_err(|e| {
+                log::warn!("{} not reached: {e}", device.shown_name());
+                let paired = sidelight_utils::apple_tv::paired(&crate::defaults::get_data_path());
+                match e {
+                    sidelight_utils::Error::PairingRefused => Why::Pair,
+                    _ if device.silent() => Why::Reach,
+                    _ if !paired.iter().any(|tv| tv.udid == device.udid) => Why::Pair,
+                    _ => Why::Reach,
+                }
+            })
     }
 
-    async fn installed(&self, device: &Device, id: &str) -> Option<AppVersion> {
-        let (short, build) = device.installed_short_and_build(id).await.ok()??;
-        Some(AppVersion { short, build })
+    async fn installed(
+        &self,
+        device: &Device,
+        app: &FollowedApp,
+    ) -> Result<Option<AppVersion>, String> {
+        let read = device.installed_copies(vec![app.installed_id.clone()]);
+        let read = tokio::time::timeout(ANSWER, read);
+        let found = read.await.map_err(|e| e.to_string())?;
+        let found = found.map_err(|e| e.to_string())?.pop();
+        let kept = installs::on_device(&crate::defaults::get_data_path(), &app.udid);
+        let ours = found.filter(|copy| !replaced(app, copy, &kept));
+        Ok(ours.map(|copy| {
+            let (short, build) = copy.version;
+            AppVersion { short, build }
+        }))
+    }
+
+    async fn system(&self, device: &Device) -> Option<String> {
+        let read = tokio::time::timeout(ANSWER, device.os_version());
+        read.await.ok()?.ok()
+    }
+
+    fn installing(&self, app: &FollowedApp, version: &str) {
+        let version = version.into();
+        super::show_line(&app.id, super::Line::Installing { version });
     }
 
     fn now(&self, app: &FollowedApp, device: &Device) -> Now {
-        let store = saved_store();
+        let store = crate::screen::saved_settings();
         let certificates =
             sidelight_utils::own_certificate::load_all(&crate::defaults::get_data_path());
         if let Some(SignWith::Certificate(cert)) =
@@ -462,8 +591,9 @@ impl Reach for Devices {
             .waiting
             .as_ref()
             .ok_or_else(|| failed("nothing waits".into()))?;
-        let package = Package::new(waiting.file.clone()).map_err(|e| failed(e.to_string()))?;
-        let mut store = saved_store();
+        let package = Package::new(waiting.file.clone())
+            .map_err(|e| failed(crate::screen::plain_error::package_error(&e)))?;
+        let mut store = crate::screen::saved_settings();
         let certificates =
             sidelight_utils::own_certificate::load_all(&crate::defaults::get_data_path());
         let sign_with = match crate::sign_with::sign_with(&store, &certificates, Some(device)) {
@@ -480,7 +610,8 @@ impl Reach for Devices {
                 .iter()
                 .any(|a| a.bundle_id.as_deref() == Some(app.installed_id.as_str()))
         });
-        let (steps, said) = std::sync::mpsc::channel();
+        let (steps, step_by_step) = std::sync::mpsc::channel();
+        let mut said = Vec::new();
         let install = crate::install::run_installation(
             &package,
             Some(device),
@@ -489,6 +620,7 @@ impl Reach for Devices {
             Some(&mut store),
             &steps,
         );
+        let install = unless_stuck(install, &step_by_step, &mut said, STEP_LOOK);
         let limited = async {
             match far {
                 Some(_) => tokio::time::timeout(crate::refresh::REMOTE_RESIGN_LIMIT, install)
@@ -511,7 +643,7 @@ impl Reach for Devices {
                 team: done.team,
                 os_version: done.os_version,
                 notes: said
-                    .try_iter()
+                    .into_iter()
                     .filter(|(_, at)| *at == crate::screen::progress::NOTE)
                     .map(|(note, _)| note)
                     .collect(),
@@ -528,6 +660,26 @@ impl Reach for Devices {
     fn once(&self, key: String) -> bool {
         self.told.lock().unwrap().insert(key)
     }
+}
+
+/// Whether `copy`, under `app`'s ID on its device, is another app: by what's kept of it, else by the name `app` was
+/// installed with, else by its waiting update's (one that can't be read is left for the install to say why).
+fn replaced(app: &FollowedApp, copy: &InstalledCopy, kept: &[installs::Kept]) -> bool {
+    if let Some(kept) = installs::kept_of(kept, copy) {
+        return !installs::same_id(&kept.original_id, &app.original_id);
+    }
+    if [&copy.name, &copy.shown].contains(&&app.name) {
+        return false;
+    }
+    let update = app
+        .waiting
+        .as_ref()
+        .map(|w| sidelight_utils::app_info(&w.file));
+    let Some(Ok(update)) = update else {
+        return false;
+    };
+    let name = app.options.get("custom_name").and_then(|n| n.as_str());
+    installs::same(&[], copy, &update, name) != installs::Same::Yes
 }
 
 /// The choices saved at the first install, as they were, except the add-ons left out: the latest choice counts.
@@ -550,11 +702,12 @@ mod tests {
     struct Fake {
         found: RefCell<Option<Found<()>>>,
         in_use: Result<Option<bool>, String>,
-        installed: Option<AppVersion>,
+        installed: Result<Option<AppVersion>, String>,
         now: Now,
         put: Result<Put, Stopped>,
         puts: Cell<u32>,
-        ready: Result<(), String>,
+        ready: Result<(), Why>,
+        system: Option<String>,
         /// The names of the devices each step was given.
         seen: RefCell<Vec<String>>,
         notices: RefCell<Vec<String>>,
@@ -563,17 +716,7 @@ mod tests {
     }
 
     fn device() -> Device {
-        Device {
-            name: "iPhone".into(),
-            udid: "U1".into(),
-            device_id: 1,
-            usbmuxd_device: None,
-            tunnel: None,
-            is_mac: false,
-            tablet: false,
-            apple_tv: false,
-            wifi_pairing: None,
-        }
+        Device::saved("iPhone", "U1", false, false)
     }
 
     impl Default for Fake {
@@ -581,10 +724,10 @@ mod tests {
             Self {
                 found: RefCell::new(Some(Found::Near(device()))),
                 in_use: Ok(Some(false)),
-                installed: Some(AppVersion {
+                installed: Ok(Some(AppVersion {
                     short: "1.0".into(),
                     build: "1".into(),
-                }),
+                })),
                 now: Now::AppleId {
                     signed_in: true,
                     blocked: false,
@@ -598,6 +741,7 @@ mod tests {
                 }),
                 puts: Cell::new(0),
                 ready: Ok(()),
+                system: Some("26.2".into()),
                 seen: RefCell::default(),
                 notices: RefCell::default(),
                 told: RefCell::default(),
@@ -615,21 +759,28 @@ mod tests {
         async fn device(&self, _: &FollowedApp, _: u64) -> Found<()> {
             self.found.borrow_mut().take().unwrap_or(Found::Gone)
         }
-        async fn ready(&self, mut device: Device) -> Result<Device, String> {
-            self.ready.clone()?;
+        async fn ready(&self, mut device: Device) -> Result<Device, Why> {
+            self.ready?;
             device.name = "ready".into();
             Ok(device)
         }
         async fn in_use(&self, device: &Device, _: &str) -> Result<Option<bool>, String> {
-            self.seen.borrow_mut().push(device.name.clone());
+            self.seen.borrow_mut().push(device.shown_name().to_string());
             self.in_use.clone()
         }
-        async fn installed(&self, device: &Device, _: &str) -> Option<AppVersion> {
-            self.seen.borrow_mut().push(device.name.clone());
+        async fn installed(
+            &self,
+            device: &Device,
+            _: &FollowedApp,
+        ) -> Result<Option<AppVersion>, String> {
+            self.seen.borrow_mut().push(device.shown_name().to_string());
             self.installed.clone()
         }
+        async fn system(&self, _: &Device) -> Option<String> {
+            self.system.clone()
+        }
         fn now(&self, _: &FollowedApp, device: &Device) -> Now {
-            self.seen.borrow_mut().push(device.name.clone());
+            self.seen.borrow_mut().push(device.shown_name().to_string());
             self.now.clone()
         }
         async fn put_on(
@@ -638,7 +789,7 @@ mod tests {
             device: &Device,
             _: Option<bool>,
         ) -> Result<Put, Stopped> {
-            self.seen.borrow_mut().push(device.name.clone());
+            self.seen.borrow_mut().push(device.shown_name().to_string());
             self.puts.set(self.puts.get() + 1);
             self.put.clone()
         }
@@ -670,6 +821,7 @@ mod tests {
             },
             in_use_since: None,
             in_use_last: None,
+            min_os: None,
         });
         let list = dir.join("app_updates.json");
         let saved = app.clone();
@@ -699,11 +851,94 @@ mod tests {
         assert!(seen.iter().all(|name| name == "ready"), "{seen:?}");
     }
 
+    /// Each says what's in the way, in a notice once, rather than "next time it's in reach" for ever.
+    #[test]
+    fn what_is_in_the_way_is_said() {
+        let away = |found: Result<Option<AppVersion>, String>| Fake {
+            installed: found,
+            ..Default::default()
+        };
+        let unpaired = Fake {
+            ready: Err(Why::Pair),
+            ..Default::default()
+        };
+        let old_system = Fake {
+            system: Some("17.0".into()),
+            ..Default::default()
+        };
+        let cases = [
+            (unpaired, Why::Pair, 1),
+            (away(Ok(None)), Why::Gone, 0),
+            (away(Err("no answer".into())), Why::Reach, 0),
+            (old_system, Why::System, 1),
+        ];
+        for (fake, why, notices) in cases {
+            let (mut app, list, _) = waiting("in-the-way");
+            app.waiting.as_mut().unwrap().min_os = Some("18.1".into());
+            for _ in 0..2 {
+                *fake.found.borrow_mut() = Some(Found::Near(device()));
+                assert_eq!(go(&fake, &app, true, &list), Ok(Done::NotYet(why)));
+            }
+            assert_eq!(fake.notices.borrow().len(), notices, "{why:?}");
+            assert_eq!(fake.puts.get(), 0);
+        }
+        // An Apple TV away that refused its pairing: coming back in reach won't help.
+        let (app, list, _) = waiting("in-the-way");
+        let fake = Fake::default();
+        for _ in 0..2 {
+            *fake.found.borrow_mut() = Some(Found::Unpaired);
+            let done = go(&fake, &app, false, &list);
+            assert_eq!(done, Ok(Done::NotYet(Why::Pair)));
+        }
+        assert_eq!(fake.notices.borrow().len(), 1);
+    }
+
+    /// The system isn't in the way when the device has it, or the install's choices lower what the app asks for.
+    #[test]
+    fn the_system_is_asked_only_when_it_matters() {
+        let (mut app, ..) = waiting("system");
+        assert_eq!(needs_newer(&app), None);
+        app.waiting.as_mut().unwrap().min_os = Some("18.1".into());
+        assert_eq!(needs_newer(&app), Some("18.1"));
+        app.os_version = "26.2".into();
+        assert_eq!(needs_newer(&app), None);
+        app.os_version = "17.0".into();
+        app.options = serde_json::to_value(SignerOptions {
+            features: sidelight_utils::SignerFeatures {
+                support_minimum_os_version: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(needs_newer(&app), None);
+    }
+
+    /// An install with no step for long enough is given up, so other apps' updates go on; a slow one isn't.
+    #[test]
+    fn a_stuck_install_is_given_up() {
+        let look = Duration::from_millis(2);
+        let (_steps, taken) = std::sync::mpsc::channel();
+        let stuck = std::future::pending::<Result<(), String>>();
+        assert!(run(unless_stuck(stuck, &taken, &mut Vec::new(), look)).is_err());
+        let (steps, taken) = std::sync::mpsc::channel();
+        let slow = async {
+            for i in 0..(STILL_LOOKS as i32 * 2) {
+                let _ = steps.send((String::new(), i));
+                tokio::time::sleep(look).await;
+            }
+            Ok(())
+        };
+        let mut said = Vec::new();
+        assert_eq!(run(unless_stuck(slow, &taken, &mut said, look)), Ok(()));
+        assert_eq!(said.len(), STILL_LOOKS as usize * 2);
+    }
+
     #[test]
     fn a_device_not_reached_waits() {
         let (app, list, _) = waiting("not-reached");
         let fake = Fake {
-            ready: Err("Living Room isn't answering".into()),
+            ready: Err(Why::Reach),
             ..Fake::default()
         };
         assert_eq!(go(&fake, &app, true, &list), Ok(Done::NotYet(Why::Reach)));
@@ -846,14 +1081,49 @@ mod tests {
         assert_eq!(go(&fake, &app, true, &list), Ok(Done::NotYet(Why::Reach)));
     }
 
+    /// Each try after the first is quiet: a failure that repeats is said once a day, so "Updating" isn't said alone.
+    #[test]
+    fn updating_is_said_once_for_each_version() {
+        let (app, list, _) = waiting("said-once");
+        let fake = Fake {
+            put: Err(Stopped::Failed("the device said no".into())),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            *fake.found.borrow_mut() = Some(Found::Near(device()));
+            assert!(go(&fake, &app, false, &list).is_err());
+        }
+        assert_eq!((fake.puts.get(), fake.notices.borrow().len()), (3, 1));
+    }
+
+    /// A version typed at the install isn't the app's own: its updates still come.
+    #[test]
+    fn a_typed_version_doesn_t_stop_updates() {
+        let on = |typed: Option<&str>| {
+            let (mut app, list, _) = waiting("typed");
+            app.typed_version = typed.map(Into::into);
+            AppUpdates::change(&list, |l| l.apps = vec![app.clone()]).unwrap();
+            let fake = Fake {
+                installed: Ok(Some(AppVersion {
+                    short: "9.9".into(),
+                    build: "1".into(),
+                })),
+                ..Default::default()
+            };
+            go(&fake, &app, false, &list)
+        };
+        assert_eq!(on(Some("9.9")), Ok(Done::Updated));
+        assert_eq!(on(None), Ok(Done::AlreadyThere), "put on some other way");
+    }
+
     #[test]
     fn removed_app_waits_quietly() {
         let (app, list, _) = waiting("removed");
         let fake = Fake {
-            installed: None,
+            installed: Ok(None),
             ..Default::default()
         };
-        assert_eq!(go(&fake, &app, false, &list), Ok(Done::NotYet(Why::Reach)));
+        assert_eq!(go(&fake, &app, false, &list), Ok(Done::NotYet(Why::Gone)));
         assert!(fake.notices.borrow().is_empty());
         assert_eq!(fake.puts.get(), 0);
     }
@@ -952,7 +1222,7 @@ mod tests {
             held: true,
             ..Default::default()
         };
-        assert_eq!(go(&fake, &app, false, &list), Ok(Done::NotYet(Why::Reach)));
+        assert_eq!(go(&fake, &app, false, &list), Ok(Done::NotYet(Why::Turn)));
         assert_eq!(fake.puts.get(), 0);
         let _refresh = crate::busy::hold("t43-held", crate::busy::Holder::RefreshNow).unwrap();
         // The refresh itself refuses it: another test's install held here would be found first.
@@ -994,10 +1264,10 @@ mod tests {
     fn an_update_no_newer_than_the_device_s_copy_is_dropped() {
         let (app, list, file) = waiting("no-newer");
         let fake = Fake {
-            installed: Some(AppVersion {
+            installed: Ok(Some(AppVersion {
                 short: "1.2".into(),
                 build: "1".into(),
-            }),
+            })),
             ..Fake::default()
         };
         assert_eq!(go(&fake, &app, true, &list), Ok(Done::AlreadyThere));
@@ -1085,6 +1355,51 @@ mod tests {
         );
         assert!(file.exists(), "kept for the next try");
         assert!(AppUpdates::load(&list).apps[0].waiting.is_some());
+    }
+
+    #[test]
+    fn an_update_never_replaces_another_app_under_its_id() {
+        let (mut app, _, file) = waiting("shared-id");
+        let plist = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>Runner</string>
+            <key>CFBundleName</key><string>Tiny</string></dict></plist>"#;
+        let zip = crate::phone_install::files::tests::zip_of(&[(
+            "Payload/Tiny.app/Info.plist",
+            plist.as_bytes(),
+        )]);
+        std::fs::write(&file, zip).unwrap();
+        let there = |id: &str, program: &str, name: &str| InstalledCopy {
+            id: id.into(),
+            signed_as: "T1.com.seller.app".into(),
+            executable: program.into(),
+            name: name.into(),
+            ..Default::default()
+        };
+        let seller = |name| there("com.seller.app", "Runner", name);
+        app.name = "Before".into();
+        app.installed_id = "com.seller.app".into();
+        assert!(!replaced(&app, &seller("Tiny"), &[]));
+        assert!(replaced(&app, &seller("Other"), &[]));
+        assert!(replaced(&app, &seller("Mine"), &[]));
+        // The update changes its program and its name: the copy still has those it was installed with.
+        let renamed = there("com.seller.app", "Old", "Before");
+        assert!(!replaced(&app, &renamed, &[]));
+        app.options = serde_json::json!({ "custom_name": "Mine" });
+        assert!(!replaced(&app, &seller("Mine"), &[]));
+
+        // What was put there last says it best, under the app's own ID too, and whatever the names.
+        let own = there(&app.original_id, "Runner", "Tiny");
+        let kept = |original: &str| installs::Kept {
+            original_id: original.into(),
+            copy: own.clone(),
+        };
+        assert!(replaced(&app, &own, &[kept("com.example.other")]));
+        assert!(!replaced(&app, &own, &[kept(&app.original_id)]));
+
+        // An update whose file can't be read says why as it installs, rather than wait for ever.
+        std::fs::write(&file, b"not a zip").unwrap();
+        assert!(!replaced(&app, &seller("Other"), &[]));
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
     #[test]

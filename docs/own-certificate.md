@@ -46,12 +46,28 @@ With a certificate, the page shows **Works until** and the date the app will sto
 There's nothing to renew: apps signed with your own certificate aren't kept for Auto Refresh.
 
 Sidelight picks the profile for you: one that hasn't run out, is made for that kind of device, and lists that device
-(or allows every device). If more than one fits, the one made for this exact app wins.
+(or allows every device). If more than one fits, the one made for this exact app wins. If the app is already on the
+device, Sidelight uses a profile that can update it, so what it saved stays.
 
 - **A profile for any app:** the app gets its own ID with the certificate's team on the end, the same as with an
   Apple ID, so an app you installed with your Apple ID stays the same app, saves included.
-- **A profile for one app:** the app gets exactly that app's ID. More options shows it, greyed out.
-- **Add-ons** (extensions, widgets, App Clips) that no profile covers are left out, and the finished page says which.
+- **A profile for one app:** it signs any number of apps. Each keeps its own ID, as above, so they sit side by side.
+  Notifications and a few other features work only in an app that has the profile's own ID: **Use the Profile's ID**
+  in More options gives it to this app. Only one app at a time can have it: giving it to another replaces the first,
+  and Sidelight asks before it does.
+- **A profile for a group of apps** (its ID ends in `.*`): each app gets its own ID with the profile's start in front.
+- **Your own ID:** More options shows the ID the app will get. Type any other, whatever the profile. If another app on
+  the device has it, Sidelight asks before replacing that one.
+- **Add-ons** (extensions, widgets, App Clips) are signed too, each with the profile made for it, or the app's when
+  there's none. Some kinds, such as a VPN, work only with a profile made for them.
+
+Apps signed with one profile for one app can also reach a keychain group they share, where an app keeps things such as
+sign-ins. Each app has a group of its own that comes first, but one that clears everything it can reach, as a few do when
+first opened, could clear what another kept in the shared one.
+
+Apps installed with Sidelight 1.3.0 or earlier and a profile for one app all had that profile's ID, so only the last one
+is still on the device. Installing that same app again updates it and keeps what it saved, on This Mac too, and the
+others go beside it. If Sidelight can't be sure it's the same app (its name has changed, say), it asks first.
 
 ### When it can't install
 
@@ -62,9 +78,14 @@ If the certificate can't sign for the device you've picked, the page says why an
 | (device) isn't on this certificate's profiles | Press **Copy ID** and give the ID to whoever made the profile. Once they've added the device, add the new profile in Settings. |
 | This certificate has no Apple TV profile | An Apple TV needs a profile made for tvOS. Add one in Settings. |
 | This certificate has no iPhone and iPad profile | Add a profile made for iOS in Settings. |
-| This certificate's profiles are for other apps | Add a profile for any app, or for this app, in Settings. |
 | This certificate ran out / Its profiles ran out | Apps signed with it won't open. Add a new one in Settings. |
 | Apple has revoked this certificate | Apps signed with it won't open. You'll need a new certificate. |
+
+One more can come up during the install: **This app is already on the device, signed a different way**. A device only
+updates an app that was signed for the same App ID, so a copy installed with an Apple ID can't be updated with a profile
+for one app, nor the other way round. Change the **Identifier** in More options to install the new copy beside it, or
+delete the old one first (what it saved goes with it). It never comes up on This Mac, where the new copy takes the old
+one's place and its saves.
 
 ### This Mac and Apple TV
 
@@ -108,5 +129,5 @@ sidelight-cli sign -p App.ipa --p12 Certificate.p12 \
 
 It asks for the password in the terminal with the typing hidden, and refuses to run without a terminal: the password
 is never taken as an argument or from the environment. It picks the profile and does the same checks as the app, with
-the same words. Without `--register-and-install` it saves the signed app with `-o` instead. `--pem` works exactly as
-before.
+the same words, and asks the same questions before going over another app. Without
+`--register-and-install` it saves the signed app with `-o` instead. `--pem` works exactly as before.

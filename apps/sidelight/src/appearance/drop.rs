@@ -9,9 +9,11 @@ use tiny_skia as sk;
 
 use super::{Look, RADIUS_DROP};
 
-/// The background, filling its place; `scale` is the screen's pixels per point.
-pub(crate) fn drop_back<'a, M: 'a>(look: Look, lit: bool, scale: f32) -> Element<'a, M> {
+/// The background, filling its place; `screen` is the screen's pixels per point.
+pub(crate) fn drop_back<'a, M: 'a>(look: Look, lit: bool, screen: f32) -> Element<'a, M> {
     responsive(move |size| {
+        // Asked each time it is laid out: a resize changes the zoom without a new view.
+        let scale = screen * super::zoom();
         image(handle(look, lit, size.width, size.height, scale))
             .width(size.width)
             .height(size.height)

@@ -26,10 +26,8 @@ impl DeveloperSession {
             .iter()
             .map(|(name, value)| (name.to_string(), value.clone()))
             .collect::<Dictionary>();
-        let reply = self
-            .qh_send_request(&format!("{SERVICES}/QH65B2/{action}.action"), body)
-            .await?;
-        Ok(plist::from_value(&Value::Dictionary(reply))?)
+        self.qh_send_request(&format!("{SERVICES}/QH65B2/{action}.action"), body)
+            .await
     }
 }
 

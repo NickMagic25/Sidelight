@@ -4,12 +4,13 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::{StreamExt as _, future, stream};
+use iced::advanced::subscription as recipe;
 use iced::{Subscription, window};
-use idevice::usbmuxd::UsbmuxdAddr;
-use sidelight_utils::{Device, DeviceEvent, apple_tv};
+use sidelight_utils::{Device, DeviceEvent, apple_tv, once_it_answers};
 #[cfg(not(target_os = "linux"))]
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
@@ -21,13 +22,88 @@ use crate::screen::{Message, general};
 pub(crate) type Progress = Arc<Mutex<mpsc::Receiver<(String, i32)>>>;
 
 /// Messages from a thread of its own, which `feed` runs.
-fn fed_by(
-    feed: impl FnOnce(UnboundedSender<Message>) + Send + 'static,
-) -> UnboundedReceiver<Message> {
+fn fed_by<T: Send + 'static>(
+    feed: impl FnOnce(UnboundedSender<T>) + Send + 'static,
+) -> UnboundedReceiver<T> {
     let (send, received) = unbounded();
     std::thread::spawn(move || feed(send));
     received
 }
+
+/// How long a window's size stays put before it counts as settled.
+const STILL: Duration = Duration::from_millis(100);
+
+/// A window that changed size: told as it starts, and once more when its size has settled. Told of every size, the
+/// app would draw each one twice, and the second drawing holds up the next size of a drag.
+pub(crate) fn resized() -> Subscription<window::Id> {
+    recipe::from_recipe(Resized)
+}
+
+struct Resized;
+
+impl recipe::Recipe for Resized {
+    type Output = window::Id;
+
+    fn hash(&self, state: &mut recipe::Hasher) {
+        std::hash::Hash::hash(&std::any::TypeId::of::<Self>(), state);
+    }
+
+    fn stream(
+        self: Box<Self>,
+        events: recipe::EventStream,
+    ) -> stream::BoxStream<'static, window::Id> {
+        let (changed, changes) = mpsc::channel();
+        let told = fed_by(move |tell| tell_settled(&changes, &tell));
+        let watched = events.filter_map(move |event| {
+            if let recipe::Event::Interaction {
+                window,
+                event: iced::Event::Window(window::Event::Resized(_)),
+                ..
+            } = event
+            {
+                let _ = changed.send(window);
+            }
+            future::ready(None)
+        });
+        stream::select(told, watched).boxed()
+    }
+}
+
+fn tell_settled(changes: &mpsc::Receiver<window::Id>, tell: &UnboundedSender<window::Id>) {
+    // Each window still changing: when it counts as settled, and whether it changed since it was told of.
+    let mut changing: HashMap<window::Id, (Instant, bool)> = HashMap::new();
+    loop {
+        let change = match changing.values().map(|(settled, _)| *settled).min() {
+            Some(settled) => {
+                changes.recv_timeout(settled.saturating_duration_since(Instant::now()))
+            }
+            None => changes
+                .recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+        };
+        let now = Instant::now();
+        match change {
+            Ok(id) => {
+                let told = changing.contains_key(&id);
+                changing.insert(id, (now + STILL, told));
+                if !told {
+                    let _ = tell.unbounded_send(id);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => changing.retain(|id, (settled, changed)| {
+                let over = *settled <= now;
+                if over && *changed {
+                    let _ = tell.unbounded_send(*id);
+                }
+                !over
+            }),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// How often a listed device that hasn't said what it is gets asked again.
+const ASK_AGAIN: Duration = Duration::from_secs(15);
 
 /// The devices Apple's device service lists (and, on Apple-silicon Macs, the Mac itself), followed again
 /// whenever the service stops, restarts or is replaced.
@@ -40,17 +116,31 @@ pub(crate) fn devices() -> Subscription<Message> {
                 let this_mac = Device::this_mac(rust_i18n::t!("this_mac").into(), udid);
                 let _ = send.unbounded_send(Message::DeviceConnected(this_mac));
             }
-            let service = UsbmuxdAddr::from_env_var().unwrap_or_default();
+            if sidelight_utils::device_service_left_alone() {
+                return; // a test build: no device, and no word that the service is down
+            }
+            let service = sidelight_utils::usbmuxd();
             sidelight_utils::follow_devices(
-                service,
+                service.clone(),
                 Duration::from_secs(2),
                 Duration::from_secs(10),
                 |event| {
-                    let send = send.clone();
+                    let (send, service) = (send.clone(), service.clone());
                     async move {
                         let message = match event {
                             DeviceEvent::Attached(found) => {
-                                Message::DeviceConnected(Device::new(found).await)
+                                let device = Device::new(found.clone()).await;
+                                if device.silent() {
+                                    let send = send.clone();
+                                    tokio::spawn(async move {
+                                        let answer = once_it_answers(service, found, ASK_AGAIN);
+                                        if let Some(device) = answer.await {
+                                            let _ = send
+                                                .unbounded_send(Message::DeviceAnswered(device));
+                                        }
+                                    });
+                                }
+                                Message::DeviceConnected(device)
                             }
                             DeviceEvent::Detached(number) => Message::DeviceDisconnected(number),
                             DeviceEvent::Service(answering) => {
@@ -151,11 +241,13 @@ pub(crate) fn apple_tvs() -> Subscription<Message> {
     })
 }
 
-/// The tray's menu and the clicks that open the window from its icon, looked for every 32 ms; that look also gives
-/// Linux's tray its turn and checks whether Sidelight was opened again on the Mac.
+/// The tray's menu and the clicks that open the window from its icon, looked for every 32 ms. On Linux also whether GTK
+/// waits for its turn, or the icon came or went (Settings says so): told only then, as any message draws the window.
 pub(crate) fn tray() -> Subscription<Message> {
     Subscription::run(|| {
         fed_by(|send| {
+            #[cfg(target_os = "linux")]
+            let mut listed = false;
             loop {
                 if let Ok(chosen) = MenuEvent::receiver().try_recv() {
                     let _ = send.unbounded_send(Message::TrayMenu(chosen.id));
@@ -173,9 +265,24 @@ pub(crate) fn tray() -> Subscription<Message> {
                     }
                 }
                 #[cfg(target_os = "linux")]
-                let _ = send.unbounded_send(Message::GtkTick);
-                #[cfg(target_os = "macos")]
-                let _ = send.unbounded_send(Message::FrontTick);
+                {
+                    let was = std::mem::replace(&mut listed, crate::linux_tray::listed());
+                    if crate::gtk_turn::waits() || listed != was {
+                        let _ = send.unbounded_send(Message::GtkTurn);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(32));
+            }
+        })
+    })
+}
+
+/// Looks at whether Sidelight came to the front, for while no window is open: any message draws the open ones again.
+#[cfg(target_os = "macos")]
+pub(crate) fn front_ticks() -> Subscription<Message> {
+    Subscription::run(|| {
+        fed_by(|send| {
+            while send.unbounded_send(Message::FrontTick).is_ok() {
                 std::thread::sleep(Duration::from_millis(32));
             }
         })
@@ -198,18 +305,19 @@ fn opens_window(event: &TrayIconEvent) -> bool {
         )
 }
 
-/// The tray's menu made again every 30 s, so the time each app has left stays right.
+/// The tray's menu made again every 30 s, so the time each app has left stays right, and as a followed app's line changes.
 /// On Linux it first looks for the desktop's tray, so the icon follows one added or taken away.
 pub(crate) fn tray_times() -> Subscription<Message> {
     Subscription::run(|| {
         fed_by(|send| {
+            let mut seen = 0;
             loop {
                 #[cfg(target_os = "linux")]
                 {
                     crate::linux_tray::look();
                     let _ = send.unbounded_send(Message::UpdateTray);
                 }
-                std::thread::sleep(Duration::from_secs(30));
+                seen = crate::app_updates::wait_for_change(seen, Duration::from_secs(30));
                 #[cfg(not(target_os = "linux"))]
                 let _ = send.unbounded_send(Message::UpdateTray);
             }
@@ -251,6 +359,15 @@ pub(crate) fn phone_installs() -> Subscription<Message> {
                 let _ = send.unbounded_send(Message::PhoneInstall(heard));
             }
         })
+    })
+}
+
+/// Apple IDs marked by the background work (`signed_out.rs`).
+pub(crate) fn marked_sign_ins() -> Subscription<Message> {
+    Subscription::run(|| {
+        let (send, received) = unbounded();
+        crate::screen::wake_by(send);
+        received
     })
 }
 
@@ -453,5 +570,25 @@ mod tests {
         assert_eq!(opened(&left_click()), left);
         assert_eq!(opened(&left_double_click()), 2 * left);
         assert_eq!(opened(&right_click()), 0);
+    }
+}
+
+#[cfg(test)]
+mod settled_tests {
+    use super::*;
+
+    #[test]
+    fn a_drag_is_told_of_at_its_start_and_once_settled() {
+        let (changed, changes) = mpsc::channel();
+        let told = fed_by(move |tell| tell_settled(&changes, &tell));
+        let (dragged, opened) = (window::Id::unique(), window::Id::unique());
+        for _ in 0..20 {
+            changed.send(dragged).unwrap();
+        }
+        changed.send(opened).unwrap();
+        std::thread::sleep(STILL * 4);
+        drop(changed);
+        let told: Vec<_> = futures::executor::block_on(told.collect());
+        assert_eq!(told, [dragged, opened, dragged]);
     }
 }

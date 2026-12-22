@@ -56,8 +56,13 @@ is out than the version you're getting, the box says that too.
 ## Keeping it up to date
 
 Once installed, the app is followed. About a minute after Sidelight starts, and every 6 hours after that, Sidelight
-looks at the app's GitHub page or source. When a newer version is out, it downloads it and installs it over the one on your device, with
-the same choices you made on the install page. Your data stays.
+looks at the app's GitHub page or source. When a newer version is out, it downloads it and installs it over the one on
+your device, with the same choices you made on the install page. Your data stays.
+
+Sidelight has to be running for this, so the first app you follow switches on **Launch on Startup** in Settings, once.
+Switch it off there if you'd rather open Sidelight yourself.
+
+If you install an older copy by hand and leave its **Updates from** row on, Sidelight brings it back up to date.
 
 - **On an iPhone or iPad,** an update installs as soon as the device is in reach, plugged in or not, but never while
   you're using the app, because installing an app closes it. To tell, Sidelight reads the device's activity log for a
@@ -67,7 +72,8 @@ the same choices you made on the install page. Your data stays.
 - **On an Apple TV,** an update installs the next time it's in reach. **On This Mac,** it installs straight away.
 - **Away from home,** with Refresh from anywhere on, updates reach the device through Tailscale too.
 
-Sidelight shows a notice when it updates an app, and when it can't.
+Sidelight shows a notice when it updates an app, and when it can't. The app's line always says where it stands too, in
+the menu and in Settings' **Apps and Profiles**, on the **Apps** tab.
 
 It never asks you anything during an update, and never installs:
 
@@ -77,18 +83,27 @@ It never asks you anything during an update, and never installs:
 - an update signed with a different account than the one that installed the app. Install it again from its link to
   switch.
 
-If an update fails, Sidelight tries again after 30 minutes, then after longer and longer waits, up to 6 hours.
+If an update fails, a notice and the app's line say so, and Sidelight tries again after 30 minutes, then after longer
+and longer waits, up to 6 hours. A page or source that can't be reached is asked again after 10 minutes, and so is a
+download that fails or has no room here, then after longer and longer waits, up to 6 hours, with a notice at the third
+try. Free some space and press Check Now to have it tried at once. An install that stops making progress for 15 minutes
+is given up and tried again later, so it never holds up your other apps.
 
-## The menu
+If an update needs something from you first (signing in again, pairing the Apple TV again, a newer iOS, or the app put
+back on), the app's line says what, and Sidelight looks again every 30 minutes, or straight away once you've signed in
+or paired it.
+
+## The menu and the window
 
 In the menu bar (Mac) or the system tray (Windows and Linux), **App Updates** lists each followed app under its
 device, with a line saying where it stands, for example "LiveContainer: 3.9.0 next time iPhone is in reach". Each app
-has:
+has the choices below. **Apps and Profiles** shows the chosen device's apps with the same lines and a **Check Now**
+button each.
 
 - **Check Now:** asks the page or source straight away, every time, and a notice says what it found: up to date, the
-  new version going on, or why it waits. A waiting update goes on as soon as the device is in reach, even if the app
-  is in use. GitHub allows 60 page reads an hour from each computer; if they're used up, the notice says when it can
-  be asked again.
+  new version going on, or why it waits. A file refused before is tried again. A waiting update goes on as soon as the
+  device is in reach, even if the app is in use. GitHub allows 60 page reads an hour from each computer; if they're used
+  up, the notice says when it can be asked again.
 - **Open GitHub Page**, or **Open Source's Website** for an app from a source: opens it in your browser.
 - **Stop Updating:** the app stays on your device; Sidelight just stops following it.
 
@@ -110,12 +125,25 @@ Turning the **Updates from** row off on the install page also stops following th
 | The menu | waiting, it's in use on (device) | The update is downloaded and goes in once you stop using the app. |
 | The menu | waiting, can't tell if it's in use on (device) | The device didn't let Sidelight read its activity log. The update goes in a day later, or straight away with Check Now. |
 | The menu | next time (device) is in reach | The device isn't connected or on the same Wi-Fi right now. |
+| The menu | checking for updates | Sidelight is looking now, or hasn't looked yet since it started. |
+| The menu | updating to (version) | It's going on the device now. |
+| The menu | not installed, (reason) | The newest version can't be used, and why: it's another app, it's made for another kind of device, it isn't an app Sidelight can open, the release has no file like yours, or GitHub has no checksum for it. The next release is tried by itself; Check Now tries this one again. |
+| The menu | didn't install, trying again at (time) | The install failed. The notice said why. |
+| The menu | didn't download, Sidelight keeps trying | The download was cut off. |
+| The menu | pair (device) with Sidelight again | The Apple TV no longer accepts this computer. Pair it again from the device menu. |
+| The menu | the app isn't on (device) | You took the app off, or another app was installed under its ID. Install it again, or press Stop Updating. |
+| The menu | needs a newer system than (device) has | Update the device's iOS, iPadOS or tvOS first. |
+| The menu | couldn't check | GitHub or the source couldn't be read. A notice comes if the page itself seems to be gone. |
 | The menu | (device) signs with another account | The device now installs with a different Apple ID or certificate. Install the app again from its link. |
 | The menu | sign in again in Settings | The Apple ID that installed it needs signing in again. |
 | The menu | held, its source no longer gives a checksum | See Checksums above. Nothing was downloaded. |
 | A notice | it's another app / it's made for another kind of device | The newest release's file isn't the same app, or isn't for this device. Nothing was installed. |
 | A notice | (device): checked just now | Check Now's answer, with the app's line from the menu. |
-| A notice | it isn't an app Sidelight can open | The file downloaded whole, but it isn't a working app. Nothing was installed, and it isn't downloaded again. |
+| A notice | it isn't an app Sidelight can open | The file downloaded whole, but it isn't a working app. Nothing was installed. Check Now tries it again. |
+
+If something still isn't right, Sidelight's log says what it did: `sidelight.log` in its data folder
+([where that is](troubleshooting.md)). Device names, emails and device numbers are hidden in it, so you can attach it to
+a report.
 
 ## Privacy
 

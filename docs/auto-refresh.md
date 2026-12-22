@@ -121,7 +121,7 @@ Sidelight's data folder is `Sidelight` in `~/.config` on macOS and Linux (or in 
 - `refresh_store/<name>-<uuid>.app`: the kept signed copy of each app. Installing the same app again with Auto Refresh replaces its entry and removes the old copy, only after the new list is saved and only inside `refresh_store`.
 - `updates/<udid>/<bundle id>.txt`: what the last install sent, so the next re-sign sends only what changed.
 
-A finished refresh reads `accounts.json` again and changes only its own app's schedule (`set_refresh_schedule()`), so an install or a Stop Auto Refresh made while it ran is kept.
+A finished refresh reads `accounts.json` again and changes only its own app's schedule (`set_schedule()`), so an install or a Stop Auto Refresh made while it ran is kept.
 
 ## Limits and known issues
 

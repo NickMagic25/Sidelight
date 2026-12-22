@@ -35,11 +35,16 @@ pub fn check(device: Device) -> iced::Task<Message> {
                 match tokio::time::timeout(LIMIT, device.show_on_wifi()).await {
                     Ok(Ok(switched)) => {
                         let how = if switched { " (switched on)" } else { "" };
-                        log::info!("Wi-Fi of {}: on{how}", device.name);
+                        log::info!("Wi-Fi of {}: on{how}", device.shown_name());
                         return Wifi::Ready;
                     }
-                    Ok(Err(e)) => log::warn!("Wi-Fi of {} (try {attempt}): {e}", device.name),
-                    Err(_) => log::warn!("Wi-Fi of {} (try {attempt}): no answer", device.name),
+                    Ok(Err(e)) => {
+                        log::warn!("Wi-Fi of {} (try {attempt}): {e}", device.shown_name())
+                    }
+                    Err(_) => log::warn!(
+                        "Wi-Fi of {} (try {attempt}): no answer",
+                        device.shown_name()
+                    ),
                 }
                 if attempt < TRIES {
                     tokio::time::sleep(PAUSE).await;

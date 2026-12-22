@@ -152,4 +152,68 @@ mod tests {
             );
         }
     }
+
+    /// Each symbol drawn on the graphics card at many zooms, with none of its lines left out: the same light in all as
+    /// a picture asked for in whole pixels, half of them turned round as Back can be.
+    #[test]
+    fn a_symbol_keeps_its_lines_at_any_zoom() {
+        use iced::advanced::{Renderer as _, renderer::Headless as _, svg::Renderer as _};
+        use iced::{Point, Rectangle, Size};
+
+        const ROOM: u32 = 80;
+        let new = iced::Renderer::new(iced::Font::DEFAULT, 16.0.into(), Some("wgpu"));
+        let Some(mut renderer) = futures::executor::block_on(new) else {
+            eprintln!("not checked: no graphics card to draw on");
+            return;
+        };
+        let sizes = [10.0, 12.0, 13.0, 14.0, 15.0, 16.0, 28.0];
+        let shot = Size::new(ROOM * Symbol::ALL.len() as u32, ROOM * sizes.len() as u32);
+        let (mut broken, mut drawn) = (Vec::new(), 0);
+        for step in 0..14 {
+            let zoom = 0.85 + step as f32 * 0.1;
+            let mut light = |whole: bool| {
+                let scale = if whole { 1.0 } else { zoom };
+                renderer.reset(Rectangle::with_size(Size::INFINITE));
+                for (row, size) in sizes.iter().enumerate() {
+                    for (column, symbol) in Symbol::ALL.iter().enumerate() {
+                        let corner = |cell: usize, off: f32| {
+                            let at = (cell as u32 * ROOM + 4) as f32;
+                            if whole { at } else { at / zoom + off }
+                        };
+                        let side = if whole { (size * zoom).ceil() } else { *size };
+                        let place = Rectangle::new(
+                            Point::new(corner(column, column as f32 * 0.13), corner(row, 1.37)),
+                            Size::new(side, side),
+                        );
+                        let turned = !whole && (row + column) % 2 == 1;
+                        let picture = iced::advanced::svg::Svg::new(handle(*symbol, STROKE))
+                            .color(Color::WHITE)
+                            .rotation(if turned { std::f32::consts::PI } else { 0.0 });
+                        renderer.draw_svg(picture, place, place);
+                    }
+                }
+                let pixels = renderer.screenshot(shot, scale, Color::BLACK);
+                let mut light = vec![0u32; Symbol::ALL.len() * sizes.len()];
+                for (at, pixel) in pixels.chunks_exact(4).enumerate() {
+                    let (x, y) = (at as u32 % shot.width, at as u32 / shot.width);
+                    light[(y / ROOM) as usize * Symbol::ALL.len() + (x / ROOM) as usize] +=
+                        pixel[0] as u32;
+                }
+                light
+            };
+            for (at, (is, should)) in light(false).into_iter().zip(light(true)).enumerate() {
+                drawn += 1;
+                if is != should {
+                    let symbol = Symbol::ALL[at % Symbol::ALL.len()];
+                    broken.push((zoom, symbol, sizes[at / Symbol::ALL.len()], is, should));
+                }
+            }
+        }
+        assert!(
+            broken.is_empty(),
+            "{} of {drawn} not whole: {:?}",
+            broken.len(),
+            &broken[..broken.len().min(12)]
+        );
+    }
 }

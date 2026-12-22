@@ -264,9 +264,10 @@ Plist(Error { inner: ErrorImpl { kind: Serde("missing field `creationTimestamp`"
   | {"teamId":"ABCDE12345","urlEncodedQueryParams":"filter[platform]=IOS"}
 < 502
 SerdeJson(Error("expected value", line: 1, column: 1))
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"ok","server":"127.0.0.1:9","step":"app token"}
 results.log: {"outcome":"ok","step":"ios/listAppIds"}
 results.log: {"outcome":"apple 9401 (http 200)","step":"ios/addAppId"}
 results.log: {"outcome":"apple 9401 (http 409)","step":"bundleIds"}
-results.log: {"outcome":"error","step":"ios/listDevices"}
-results.log: {"outcome":"error","step":"listTeams"}
-results.log: {"outcome":"error","step":"capabilities"}
+results.log: {"outcome":"not readable","step":"ios/listDevices"}
+results.log: {"outcome":"not readable","step":"listTeams"}
+results.log: {"outcome":"not readable","step":"capabilities"}

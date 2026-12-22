@@ -40,6 +40,9 @@ fn gradient_vs_main(input: GradientVertexInput) -> GradientVertexOutput {
     if bool(input.snap) {
         pos_snap = round(pos + vec2(0.001, 0.001)) - pos;
         scale_snap = round(pos + scale + vec2(0.001, 0.001)) - pos - pos_snap - scale;
+        // A line of a pixel or two keeps one thickness wherever it falls: its size is rounded, not its two edges.
+        let thin = (scale > vec2(0.5, 0.5)) & (scale < vec2(2.5, 2.5));
+        scale_snap = select(scale_snap, round(scale) - scale, thin);
     }
 
     var min_border_radius = min(input.position_and_scale.z, input.position_and_scale.w) * 0.5;

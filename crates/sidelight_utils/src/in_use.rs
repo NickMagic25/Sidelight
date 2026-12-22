@@ -149,7 +149,7 @@ mod tests {
         let mut device = None;
         for found in usbmuxd.unwrap().get_devices().await.unwrap() {
             let found = Device::new(found).await;
-            if found.name == only || found.udid == only {
+            if found.shown_name() == only || found.udid == only {
                 device = Some(found);
             }
         }

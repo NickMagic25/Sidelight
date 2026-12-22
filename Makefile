@@ -31,6 +31,8 @@ BIN1 ?=
 BIN2 ?=
 
 HELPER := tools/sidelight-tailnet
+# Every package carries it (tools/licences.py writes it).
+LICENCES := THIRD_PARTY_LICENSES.txt
 APP := dist/Sidelight.app
 OUT := $(or $(CARGO_TARGET_DIR),target)/$(PROFILE)
 CARGO_BUILD := cargo build --profile $(if $(filter debug,$(PROFILE)),dev,$(PROFILE))
@@ -80,6 +82,7 @@ ifeq ($(BUNDLE),1)
 	plutil -replace CFBundleVersion -string "$(VERSION)" $(APP)/Contents/Info.plist
 	$(HELPER)/build.sh $(if $(BIN2),mac-universal,mac)
 	cp $(HELPER)/build/sidelight-tailnet $(APP)/Contents/MacOS/
+	cp $(LICENCES) $(APP)/Contents/Resources/
 	codesign --force $(if $(SIGN_IDENTITY),--options runtime --timestamp=none,) --sign "$(or $(SIGN_IDENTITY),-)" \
 		$(APP)/Contents/MacOS/sidelight-tailnet
 	codesign --force $(if $(SIGN_IDENTITY),--options runtime --timestamp=none \
@@ -143,7 +146,7 @@ windows:
 	cp $(HELPER)/build/sidelight-tailnet.exe dist/
 ifeq ($(NSIS),1)
 	mkdir -p dist/nsis
-	cp package/windows/* $(HELPER)/build/sidelight-tailnet.exe dist/nsis/
+	cp package/windows/* $(HELPER)/build/sidelight-tailnet.exe $(LICENCES) dist/nsis/
 	cp $(OUT)/sidelight.exe dist/nsis/Sidelight.exe
 	makensis -DAPPVERSION=$(VERSION) dist/nsis/installer.nsi
 	mv dist/nsis/installer.exe dist/Sidelight-$(SUFFIX)-setup.exe
@@ -157,6 +160,7 @@ ifneq ($(APPDIR_ONLY),1)
 	install -Dm755 $(OUT)/sidelight-cli $(PREFIX)/bin/sidelight-cli
 endif
 	install -Dm755 -t $(PREFIX)/bin $(HELPER)/build/sidelight-tailnet
+	install -Dm644 -t $(PREFIX)/share/doc/sidelight $(LICENCES)
 	install -Dm644 package/linux/$(APP_ID).desktop $(PREFIX)/share/applications/$(APP_ID).desktop
 	install -Dm644 -t $(PREFIX)/share/metainfo package/linux/$(APP_ID).metainfo.xml
 	for size in 16 32 48 64 128 256 512; do \

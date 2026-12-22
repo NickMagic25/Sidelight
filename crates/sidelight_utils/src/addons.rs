@@ -1,4 +1,4 @@
-//! An app's add-ons (its `PlugIns/*.appex` folders and its Watch app): which ones an install leaves out, and the
+//! An app's add-ons (extensions, Watch app, App Clips): which ones an install leaves out, and the
 //! choice kept for the next install of the same app. Each takes one of a free Apple ID's 10 App IDs a week.
 
 use std::{
@@ -8,25 +8,27 @@ use std::{
     sync::Mutex,
 };
 
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sidelight_core::{read_or_set_aside, read_saved, replace_file};
+
 use crate::Error;
 
 /// The kept choices, in the data folder.
 const FILE: &str = "addon_choices.json";
 
-/// One change to the file at a time: two installs finishing together would each write from what they read.
-static WRITING: Mutex<()> = Mutex::new(());
-
 /// The `point` of a Watch app, which has no extension point.
 pub const WATCH: &str = "watch-app";
+/// The same for an App Clip.
+pub const APP_CLIP: &str = "app-clip";
 
 /// One add-on of an app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Addon {
-    /// As a choice names it: `Widget.appex` (in `PlugIns`) or `Watch/Name.app`.
+    /// As a choice names it: `Widget.appex` (in `PlugIns`), `Watch/Name.app` or `AppClips/Name.app`.
     pub folder: String,
     /// What it is called: its display name, else its bundle name, else its folder's.
     pub name: String,
-    /// What it plugs into (`NSExtensionPointIdentifier`), or `WATCH`.
+    /// What it plugs into (`NSExtensionPointIdentifier`), or `WATCH` or `APP_CLIP`.
     pub point: String,
 }
 
@@ -36,36 +38,46 @@ fn plain(name: &str) -> bool {
     matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none()
 }
 
-/// Where a choice is inside the app: a plain `.appex` in `PlugIns`, or `Watch/<plain>.app`; anything else is none.
+/// Where an app keeps its add-ons: the folder, how a choice names one there, its ending, and its `point`.
+const PLACES: [(&str, &str, &str, &str); 3] = [
+    ("PlugIns", "", ".appex", ""),
+    ("Watch", "Watch/", ".app", WATCH),
+    ("AppClips", "AppClips/", ".app", APP_CLIP),
+];
+
+/// An add-on's name in a choice, and its `point`, from its path inside the app.
+pub(crate) fn named(inside: &str) -> Option<(String, &'static str)> {
+    PLACES.iter().find_map(|(dir, prefix, ending, point)| {
+        let name = inside.strip_prefix(dir)?.strip_prefix('/')?;
+        (plain(name) && name.ends_with(ending)).then(|| (format!("{prefix}{name}"), *point))
+    })
+}
+
+/// Where a choice is inside the app.
 fn place(folder: &str) -> Option<PathBuf> {
-    match folder.strip_prefix("Watch/") {
-        Some(app) if plain(app) && app.ends_with(".app") => Some(Path::new("Watch").join(app)),
-        None if plain(folder) && folder.ends_with(".appex") => {
-            Some(Path::new("PlugIns").join(folder))
-        }
-        _ => None,
-    }
+    PLACES.iter().find_map(|(dir, prefix, ending, _)| {
+        let name = folder.strip_prefix(prefix)?;
+        (plain(name) && name.ends_with(ending)).then(|| Path::new(dir).join(name))
+    })
 }
 
 /// The add-ons the app at `app` has, as a choice names them.
 pub fn folders(app: &Path) -> Vec<String> {
-    let mut found = Vec::new();
-    for (dir, prefix) in [("PlugIns", ""), ("Watch", "Watch/")] {
-        found.extend(
-            fs::read_dir(app.join(dir))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|entry| entry.file_name().into_string().ok())
-                .map(|name| format!("{prefix}{name}"))
-                .filter(|folder| place(folder).is_some()),
-        );
-    }
+    let mut found: Vec<_> = PLACES
+        .iter()
+        .flat_map(|(dir, ..)| {
+            let inside = fs::read_dir(app.join(dir)).into_iter().flatten().flatten();
+            inside.filter_map(move |entry| {
+                let name = entry.file_name().into_string().ok()?;
+                Some(named(&format!("{dir}/{name}"))?.0)
+            })
+        })
+        .collect();
     found.sort();
     found
 }
 
-/// Takes the named add-ons out of the app at `app` (and an emptied `PlugIns` or `Watch`), giving how many went.
+/// Takes the named add-ons out of the app at `app` (and a folder of `PLACES` left empty), giving how many went.
 pub fn remove(app: &Path, folders: &[String]) -> Result<usize, Error> {
     let mut taken = 0;
     for inside in folders.iter().filter_map(|folder| place(folder)) {
@@ -81,7 +93,7 @@ pub fn remove(app: &Path, folders: &[String]) -> Result<usize, Error> {
         }
     }
     if taken > 0 {
-        for dir in ["PlugIns", "Watch"].map(|name| app.join(name)) {
+        for dir in PLACES.map(|(name, ..)| app.join(name)) {
             if dir.is_dir() && !dir.is_symlink() && fs::read_dir(&dir)?.next().is_none() {
                 fs::remove_dir(&dir)?;
             }
@@ -91,7 +103,7 @@ pub fn remove(app: &Path, folders: &[String]) -> Result<usize, Error> {
 }
 
 /// What is kept for one app.
-#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Choice {
     /// The add-ons left out, by their folder.
@@ -103,10 +115,7 @@ pub struct Choice {
 type Choices = BTreeMap<String, Choice>;
 
 fn load(data: &Path) -> Choices {
-    fs::read(data.join(FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    kept(data, FILE)
 }
 
 /// The add-ons left out the last time the app with this bundle ID (as it came, before any change) was installed.
@@ -139,13 +148,10 @@ pub fn remember(
         .filter(|f| present.iter().any(|a| &a.folder == *f))
         .cloned()
         .collect();
-    let _held = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let mut all = load(data);
-    if removed.is_empty() {
-        if all.remove(app_id).is_none() {
-            return Ok(());
+    change_kept(data, FILE, |all: &mut Choices| {
+        if removed.is_empty() {
+            return all.remove(app_id).is_some();
         }
-    } else {
         let installed_id = installed_id.map(str::to_owned);
         all.insert(
             app_id.to_owned(),
@@ -154,18 +160,33 @@ pub fn remember(
                 installed_id,
             },
         );
+        true
+    })
+}
+
+/// What `file` in the data folder keeps, or nothing if it can't be read.
+pub(crate) fn kept<T: DeserializeOwned + Default>(data: &Path, file: &str) -> T {
+    let saved = read_saved(&data.join(file));
+    saved.ok().flatten().unwrap_or_default()
+}
+
+/// Lets `edit` change what's kept, one at a time, and saves it if that says so. A file that can't be read just now is
+/// left as it is, and a damaged one kept aside.
+pub(crate) fn change_kept<T: Serialize + DeserializeOwned + Default>(
+    data: &Path,
+    file: &str,
+    edit: impl FnOnce(&mut T) -> bool,
+) -> Result<(), Error> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _held = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let path = data.join(file);
+    let mut all = read_or_set_aside::<T>(&path)?.or_new()?;
+    if !edit(&mut all) {
+        return Ok(());
     }
     fs::create_dir_all(data)?;
-    // A file that can't be read is kept aside, not written over without trace.
-    let file = data.join(FILE);
-    if fs::read(&file).is_ok_and(|bytes| serde_json::from_slice::<Choices>(&bytes).is_err()) {
-        fs::rename(&file, data.join(format!("{FILE}.bad")))?;
-    }
-    let temp = data.join(format!("{FILE}.new"));
     let json = serde_json::to_vec_pretty(&all).map_err(std::io::Error::other)?;
-    fs::write(&temp, json)?;
-    fs::rename(&temp, data.join(FILE))?;
-    Ok(())
+    Ok(replace_file(&path, &json)?)
 }
 
 #[cfg(test)]
@@ -194,7 +215,9 @@ mod tests {
             ("Widget.appex", "PlugIns/Widget.appex"),
             ("A B.appex", "PlugIns/A B.appex"),
             ("Watch/Game Watch.app", "Watch/Game Watch.app"),
+            ("AppClips/Try.app", "AppClips/Try.app"),
         ] {
+            assert_eq!(named(inside).map(|n| n.0).as_deref(), Some(good));
             assert_eq!(place(good), Some(Path::new(inside).to_path_buf()), "{good}");
         }
         for bad in [
@@ -209,6 +232,7 @@ mod tests {
             "Watch/Widget.appex",
             "Watch/../Widget.app",
             "Watch/a/b.app",
+            "AppClips/../Try.app",
             "Watch//x.app",
             "Frameworks/X.app",
         ] {
@@ -358,9 +382,36 @@ mod tests {
         .unwrap();
         assert_eq!(remembered(dir.path(), "com.example.one"), ["A.appex"]);
         assert_eq!(
-            fs::read(dir.path().join(format!("{FILE}.bad"))).unwrap(),
+            fs::read(dir.path().join("addon_choices.unreadable.json")).unwrap(),
             b"{ not json"
         );
+    }
+
+    #[test]
+    fn choices_caught_halfway_are_waited_for() {
+        let dir = crate::Stage::new("addons").unwrap();
+        let whole = r#"{"com.example.one":{"removed":["A.appex"]}}"#;
+        let saving = sidelight_core::caught_halfway(&dir.path().join(FILE), whole);
+        assert_eq!(remembered(dir.path(), "com.example.one"), ["A.appex"]);
+        saving.join().unwrap();
+    }
+
+    /// One that can't be read just now keeps every other app's choices.
+    #[cfg(unix)]
+    #[test]
+    fn choices_that_cant_be_read_are_never_written_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::Stage::new("addons").unwrap();
+        let file = dir.path().join(FILE);
+        let whole = r#"{"com.example.one":{"removed":["A.appex"]}}"#;
+        fs::write(&file, whole).unwrap();
+        let allow = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+        allow(0o200);
+        let (left_out, present) = (["B.appex".into()], [addon("B.appex")]);
+        let saved = remember(dir.path(), "com.example.two", None, &left_out, &present);
+        allow(0o600);
+        assert!(saved.is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), whole);
     }
 
     #[test]

@@ -150,3 +150,6 @@ the same route: file unchanged true
 < 200 (the checksum matched; the token sealed)
 = the developer services' ID "000000-00-made-up-dsid", token "made-up-xcode-token"
 another route was active: now Some("https://127.0.0.1:9")
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"ok","server":"127.0.0.1:9","step":"app token"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"ok","server":"127.0.0.1:9","step":"app token"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"ok","server":"127.0.0.1:9","step":"keep route"}

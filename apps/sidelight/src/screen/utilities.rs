@@ -6,7 +6,7 @@ use iced::{Color, Task};
 use rust_i18n::t;
 use sidelight_utils::{Device, SignerAppReal};
 
-use super::plain_error::plain_error;
+use super::plain_error::device_error;
 use crate::appearance::Look;
 use crate::background::{Threads, run};
 
@@ -64,6 +64,11 @@ where
 }
 
 impl UtilitiesScreen {
+    fn failed(&self, raw: &str) -> String {
+        let tv = self.device.as_ref().is_some_and(|d| d.apple_tv);
+        device_error(raw, tv).body
+    }
+
     pub fn new(device: Option<Device>) -> Self {
         Self {
             device,
@@ -107,10 +112,7 @@ impl UtilitiesScreen {
                 self.loading = false;
                 (self.installed_apps, self.status_message) = match apps {
                     Ok(apps) => (apps, None),
-                    Err(e) => (
-                        Vec::new(),
-                        Some(StatusMessage::new(plain_error(&e).body, true)),
-                    ),
+                    Err(e) => (Vec::new(), Some(StatusMessage::new(self.failed(&e), true))),
                 };
                 Task::none()
             }
@@ -139,7 +141,7 @@ impl UtilitiesScreen {
             Message::InstallPairingResult(_, key, sent) => {
                 let outcome = match sent {
                     Ok(()) => StatusMessage::new(t!("utilities_device_paired_success"), false),
-                    Err(e) => StatusMessage::new(plain_error(&e).body, true),
+                    Err(e) => StatusMessage::new(self.failed(&e), true),
                 };
                 self.sent.insert(key, outcome);
                 Task::none()
@@ -168,17 +170,7 @@ mod tests {
     use super::*;
 
     fn device(udid: &str, is_mac: bool) -> Device {
-        Device {
-            name: "Test".into(),
-            udid: udid.into(),
-            device_id: 1,
-            usbmuxd_device: None,
-            tunnel: None,
-            is_mac,
-            tablet: false,
-            apple_tv: false,
-            wifi_pairing: None,
-        }
+        Device::saved("Test", udid, is_mac, false)
     }
 
     #[test]

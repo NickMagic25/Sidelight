@@ -5,12 +5,13 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sidelight_core::DeviceName;
 
 /// Fields are written in this order.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RefreshDevice {
     pub udid: String,
-    pub name: String,
+    pub name: DeviceName,
     pub account: String, // the account's email
     pub apps: Vec<RefreshApp>,
     pub is_mac: bool,
@@ -20,9 +21,17 @@ pub struct RefreshDevice {
     /// An Apple TV (`sidelight_utils::apple_tv`); left out when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub apple_tv: bool,
+    /// An iPad; left out when false, and not known in lists saved before 1.3.1 until it's next in reach.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tablet: bool,
 }
 
 impl RefreshDevice {
+    /// Its name, or its kind when it gave none.
+    pub fn shown_name(&self) -> &str {
+        self.name.or_kind(self.apple_tv, self.tablet)
+    }
+
     /// Whether refresh from anywhere reaches it through Tailscale: any device but this Mac.
     pub fn through_tailscale(&self) -> bool {
         !self.is_mac
@@ -95,6 +104,17 @@ mod tests {
     }
 
     #[test]
+    fn a_nameless_ipad_is_an_ipad() {
+        let saved = |kind| {
+            let json =
+                format!(r#"{{"udid":"u","name":"","account":"a","apps":[],"is_mac":false{kind}}}"#);
+            serde_json::from_str::<RefreshDevice>(&json).unwrap()
+        };
+        assert_eq!(saved(r#","tablet":true"#).shown_name(), "iPad");
+        assert_eq!(saved("").shown_name(), "iPhone", "as saved before 1.3.1");
+    }
+
+    #[test]
     fn an_update_finds_the_app_it_replaces() {
         let phone = RefreshDevice {
             udid: "u".into(),
@@ -110,6 +130,7 @@ mod tests {
             is_mac: false,
             remote: RemoteLink::default(),
             apple_tv: false,
+            tablet: false,
         };
         let signed = |id: &str| phone.listed(id).and_then(|a| a.bundle_id.clone());
         assert_eq!(

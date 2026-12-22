@@ -101,6 +101,11 @@ pub async fn unattended<F: Future>(work: F) -> (F::Output, bool) {
     (output, met.load(Ordering::Relaxed))
 }
 
+/// Whether this is an automatic update's work.
+pub fn is_unattended() -> bool {
+    NOBODY.try_with(|_| ()).is_ok()
+}
+
 /// A yes or no left unanswered on the page counts as no after this.
 const UNANSWERED: Duration = if cfg!(test) {
     Duration::from_secs(2)
@@ -116,6 +121,8 @@ pub struct OnPage {
     asked: AtomicU64,
     /// A list to pick from was met: it isn't shown on the phone, so the install stopped there.
     pub list_met: AtomicBool,
+    /// The page answered no to a question, which ends the install.
+    pub said_no: AtomicBool,
 }
 
 impl OnPage {
@@ -135,7 +142,10 @@ impl OnPage {
     pub fn answer(&self, number: u64, yes: bool) -> bool {
         let mut waiting = self.waiting.lock().unwrap(); // held while sending: see `ask`
         match waiting.take_if(|(waits, ..)| *waits == number) {
-            Some((.., answer)) => answer.send(yes).is_ok(),
+            Some((.., answer)) => {
+                self.said_no.fetch_or(!yes, Ordering::Relaxed);
+                answer.send(yes).is_ok()
+            }
             None => false,
         }
     }
@@ -263,6 +273,7 @@ mod tests {
         let unanswered = unanswered.recv_timeout(std::time::Duration::from_secs(5));
         assert_eq!(unanswered, Ok(false), "the question didn't go to the page");
         assert!(page.question().is_none() && !page.answer(1, true));
+        assert!(!page.said_no.load(Ordering::Relaxed), "nobody answered");
         let rows = vec![("Mac".to_string(), "Made today".to_string())];
         let picked = rt.block_on(page.around(async { choose("Pick", "Words", rows) }));
         assert_eq!(picked, None);
@@ -283,6 +294,7 @@ mod tests {
             let said = rt.block_on(page.around(async { ask("Keep?", "Words") }));
             assert!(asked.join().unwrap());
             assert_eq!(said, yes);
+            assert_eq!(page.said_no.load(Ordering::Relaxed), !yes);
         }
         assert!(window.try_recv().is_err());
     }

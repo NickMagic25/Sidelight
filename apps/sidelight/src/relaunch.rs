@@ -193,9 +193,10 @@ mod tests {
     /// What the copy answers someone who says `words`.
     fn answer(folder: &Path, words: &[u8]) -> Vec<u8> {
         let mut caller = running_copy(folder).unwrap();
+        // First: macOS refuses it once the copy has hung up
+        caller.set_read_timeout(Some(HEARING * 2)).unwrap();
         caller.write_all(words).unwrap();
         caller.shutdown(Shutdown::Write).unwrap();
-        caller.set_read_timeout(Some(HEARING * 2)).unwrap();
         let mut answer = Vec::new();
         let _ = caller.read_to_end(&mut answer);
         answer

@@ -81,20 +81,25 @@ pub struct AddBox {
 }
 
 impl AddBox {
-    /// Files chosen or dropped, each to its field by its ending; others left out.
+    /// Files chosen or dropped, each to its field by its ending; any other is refused by name.
     pub(super) fn take(&mut self, files: Vec<PathBuf>) {
+        if !files.is_empty() {
+            self.refusal = None;
+        }
+        let field = match self.adding_to {
+            Some(_) => Field::Profiles,
+            None => Field::Certificate,
+        };
         for file in files {
             let ending = file
                 .extension()
                 .map(|e| e.to_string_lossy().to_ascii_lowercase());
             match ending.as_deref() {
                 Some("p12" | "pfx") if self.adding_to.is_none() => self.p12 = Some(file),
-                Some("mobileprovision") if !self.profiles.contains(&file) => {
-                    self.profiles.push(file)
-                }
-                _ => continue,
+                Some("mobileprovision") if self.profiles.contains(&file) => {}
+                Some("mobileprovision") => self.profiles.push(file),
+                _ => self.refusal = Some((field, super::package::cant_use(&file))),
             }
-            self.refusal = None;
         }
     }
 
@@ -518,7 +523,7 @@ impl Sidelight {
         let title = t!("certificate_remove_title", name = cert.summary.name).to_string();
         let until = long_date(cert.summary.not_after);
         let question = t!("certificate_remove_message", date = until).to_string();
-        let folder = cert.folder.clone();
+        let (name, folder) = (cert.summary.name.clone(), cert.folder.clone());
         task(
             Threads::One,
             move || async move {
@@ -528,7 +533,8 @@ impl Sidelight {
                 #[cfg(target_os = "macos")]
                 let reminders = crate::reminders::certificate_reminder_ids(&folder);
                 if let Err(e) = crate::remote::to_bin(&folder) {
-                    return log::error!("Certificate not removed: {e}");
+                    let text = t!("notice_not_removed", name = name, error = e);
+                    return crate::remote::notice(&text);
                 }
                 #[cfg(target_os = "macos")]
                 crate::reminders::remove_certificate_reminders(reminders).await;
@@ -618,6 +624,26 @@ mod tests {
         // Windows names the same kind of file .pfx.
         add.take(vec![PathBuf::from("/y.PFX")]);
         assert_eq!(add.p12, Some(PathBuf::from("/y.PFX")));
+    }
+
+    #[test]
+    fn a_file_of_another_kind_is_refused_by_name() {
+        rust_i18n::set_locale("en");
+        let refused =
+            |field, name: &str| Some((field, format!("Sidelight can't use {name} here.")));
+        let mut add = AddBox::default();
+        add.take(vec!["/z.txt".into()]);
+        assert_eq!(add.refusal, refused(Field::Certificate, "z.txt"));
+        add.take(Vec::new());
+        assert!(add.refusal.is_some(), "the picker cancelled");
+        add.take(vec!["/x.p12".into()]);
+        assert_eq!(add.refusal, None);
+        let mut add = AddBox {
+            adding_to: Some("f".into()),
+            ..Default::default()
+        };
+        add.take(vec!["/x.p12".into()]);
+        assert_eq!(add.refusal, refused(Field::Profiles, "x.p12"));
     }
 
     #[test]

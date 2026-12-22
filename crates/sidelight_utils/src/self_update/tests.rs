@@ -3,6 +3,7 @@ use std::sync::atomic::AtomicBool;
 use serde_json::json;
 
 use super::*;
+use crate::stage::room::Room;
 use crate::test_web::{answer, serve_once};
 
 const SUM: &str = "3d3183effe4a7142f00d4f4a1d0b1a7b2e3c34ab9c0d5e6f7a8b9c0d1e2f5df1";
@@ -346,6 +347,109 @@ async fn the_download_is_kept_only_if_its_size_and_checksum_are_the_releases() {
         "{long:?}"
     );
     assert!(!to.exists());
+}
+
+/// Not even asked for, so nothing is sent to an address where nobody answers. Without a size, half the room may go.
+#[tokio::test]
+async fn a_download_that_doesnt_fit_isnt_begun() {
+    let (scratch, contents) = (Scratch::new(), body(3_000));
+    let to = scratch.0.join("download");
+    let client = web_client(&Source::local("http://127.0.0.1:1")).unwrap();
+    let _disk = Room::only(2_999);
+    let nobody = listed("http://127.0.0.1:1/x".into(), &contents);
+    let refused = download(&client, &nobody, &to, |_| true).await;
+    assert!(
+        matches!(refused, Err(UpdateError::NoRoom(3_000))),
+        "{refused:?}"
+    );
+    for length in [Some(3_000), None] {
+        let url = serve_once(answer("200 OK", length, &contents)).await;
+        let unsized_file = Download {
+            size: 0,
+            sha256: None,
+            ..listed(url, &contents)
+        };
+        let refused = download(&client, &unsized_file, &to, |_| true).await;
+        assert!(
+            matches!(refused, Err(UpdateError::NoRoom(_))),
+            "{refused:?}"
+        );
+    }
+    assert!(!to.exists());
+}
+
+/// Without a size, only the room here is its limit. This answer ends early, so it's cut off, not refused.
+#[tokio::test]
+async fn a_download_with_no_size_may_be_any_that_fits() {
+    let (scratch, contents) = (Scratch::new(), body(3_000));
+    let client = web_client(&Source::local("http://127.0.0.1:1")).unwrap();
+    let _disk = Room::only(100_000_000_000);
+    let url = serve_once(answer("200 OK", Some(45_000_000_000), &contents)).await;
+    let vast = Download {
+        size: 0,
+        sha256: None,
+        ..listed(url, &contents)
+    };
+    let to = scratch.0.join("download");
+    let cut = download(&client, &vast, &to, |_| true).await;
+    assert!(matches!(cut, Err(UpdateError::Download(_))), "{cut:?}");
+    assert!(!to.exists());
+}
+
+#[test]
+fn a_portable_copy_that_doesnt_fit_isnt_begun() {
+    let scratch = Scratch::new();
+    let zip = scratch.0.join("portable.zip");
+    let program = (&*format!("{FOLDER}/Sidelight.exe"), &b"new program"[..]);
+    fs::write(&zip, zip_of(&[program])).unwrap();
+    let (place, new) = portable(&scratch);
+    let _disk = Room::only(10);
+    let out = scratch.0.join("out");
+    let unzipped = unzip_portable(&zip, &out);
+    assert!(
+        matches!(unzipped, Err(UpdateError::NoRoom(11))),
+        "{unzipped:?}"
+    );
+    assert!(!out.join("Sidelight.exe").exists());
+    let before = fs::read_dir(&place).unwrap().count();
+    let put = put_portable_in_place(&new, &place);
+    assert!(matches!(put, Err(UpdateError::NoRoom(_))), "{put:?}");
+    assert_eq!(fs::read_dir(&place).unwrap().count(), before);
+    assert_eq!(read(place.join("Sidelight.exe")), "old program");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_appimage_that_doesnt_fit_isnt_begun() {
+    let scratch = Scratch::new();
+    let (appimage, download) = (scratch.0.join("a.appimage"), scratch.0.join("download"));
+    fs::write(&appimage, "old copy").unwrap();
+    fs::write(&download, "new copy").unwrap();
+    let _disk = Room::only(7);
+    let put = on_linux::put_in_place(&download, &appimage);
+    assert!(matches!(put, Err(UpdateError::NoRoom(8))), "{put:?}");
+    assert_eq!(names_in(&scratch.0), ["a.appimage", "download"]);
+}
+
+/// The app inside the disk image is measured before any of it is copied beside the old one.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "mounts disk images"]
+fn a_mac_app_that_doesnt_fit_isnt_begun() {
+    let scratch = Scratch::new();
+    let (inside, place) = (scratch.0.join("in"), scratch.0.join("place"));
+    let (dmg, app) = (scratch.0.join("x.dmg"), place.join("Sidelight.app"));
+    whole_app(&inside.join("Sidelight.app"), "new");
+    whole_app(&app, "old");
+    let made = std::process::Command::new("hdiutil")
+        .args(["create", "-quiet", "-srcfolder"])
+        .args([&inside, &dmg])
+        .status();
+    assert!(made.unwrap().success());
+    let _disk = Room::only(10);
+    let copied = on_mac::checked_copy(&dmg, &scratch.0, &app, "9.0.0");
+    assert!(matches!(copied, Err(UpdateError::NoRoom(_))), "{copied:?}");
+    assert_eq!(names(&place), ["Sidelight.app"]);
 }
 
 #[tokio::test]

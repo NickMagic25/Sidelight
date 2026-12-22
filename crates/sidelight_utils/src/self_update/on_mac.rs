@@ -40,15 +40,15 @@ pub fn checked_copy(
         .arg(&mount)
         .arg(dmg))
     .map_err(UpdateError::NotSidelight)?;
-    let copied = run(Command::new("/usr/bin/ditto")
-        .arg(mount.join("Sidelight.app"))
-        .arg(&new));
+    let inside = mount.join("Sidelight.app");
+    let place = new.parent().unwrap_or(work);
+    let copied = super::fits(place, crate::folder_bytes(&inside)).and_then(|()| {
+        run(Command::new("/usr/bin/ditto").arg(&inside).arg(&new)).map_err(UpdateError::Saving)
+    });
     let _ = run(Command::new("/usr/bin/hdiutil")
         .args(["detach", "-quiet", "-force"])
         .arg(&mount));
-    let checked = copied
-        .map_err(UpdateError::Saving)
-        .and_then(|()| check(&new, app, version));
+    let checked = copied.and_then(|()| check(&new, app, version));
     if checked.is_err() {
         let _ = fs::remove_dir_all(&new);
     }
@@ -108,6 +108,7 @@ pub(super) fn put_in_place_by(
     let folder = app.parent().ok_or(UpdateError::MoveFirst)?;
     let old = folder.join(format!(".Sidelight-old-{}.app", std::process::id()));
     if new.parent() != Some(folder) {
+        super::fits(folder, crate::folder_bytes(new))?;
         ADMIN_SWAP.store(true, Ordering::SeqCst);
         let swapped = as_admin(new, app, &old, asking);
         ADMIN_SWAP.store(false, Ordering::SeqCst);

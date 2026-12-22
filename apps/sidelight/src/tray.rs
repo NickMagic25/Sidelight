@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rust_i18n::t;
-use sidelight_store::{AccountStore, AppUpdates, FollowedApp, RefreshApp};
+use sidelight_store::{AccountStore, AppUpdates, FollowedApp, RefreshApp, RefusedWhy};
 #[cfg(not(target_os = "linux"))]
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
@@ -119,8 +119,8 @@ impl Tray {
     }
 
     /// The menu brought up to date from the saved apps (one added or forgotten, or the time left changed), in place.
-    /// On Linux made anew (GTK can't change a submenu's words there) and sent only when changed, so a menu open on
-    /// screen isn't swapped under the pointer.
+    /// On Linux made anew (GTK can't change a submenu's words there) and sent only when changed. Swapping GTK's shuts
+    /// it, so one open on screen waits for the next time.
     pub(crate) fn update(&mut self, store: &AccountStore, apps: &AppUpdates, update: bool) {
         #[cfg(not(target_os = "linux"))]
         {
@@ -130,7 +130,7 @@ impl Tray {
         {
             let menu = Menu::new();
             let actions = Lines::default().fill(&menu, store, apps, update);
-            if !same(&menu.items(), &self.menu.items()) {
+            if !self.shown.menu_open() && !same(&menu.items(), &self.menu.items()) {
                 self.shown.set_menu(&menu);
                 (self.menu, self.actions) = (menu, actions);
             }
@@ -191,7 +191,7 @@ impl Lines {
             let mut under = Vec::new();
             for (udid, phone) in phones {
                 // The phone's name, as a heading that can't be chosen.
-                let mut name = phone.name.clone();
+                let mut name = phone.shown_name().to_string();
                 if crate::busy::holder(udid) == Some(crate::busy::Holder::PhoneInstall) {
                     name = format!("{name} · {}", t!("tray_installing_from_phone"));
                 }
@@ -259,7 +259,7 @@ impl Lines {
                 }
                 let heading = making.line(
                     &format!("updates-header-{udid}"),
-                    &on_device[0].device_name,
+                    on_device[0].shown_device(),
                     |id, name| MenuItemKind::MenuItem(MenuItem::with_id(id, name, false, None)),
                 );
                 under.push(heading);
@@ -463,9 +463,41 @@ fn app_line(udid: &str, app: &RefreshApp) -> String {
     format!("{}: {state}{away}", crate::refresh::app_name(app))
 }
 
+/// Why a release isn't used, for the menu and notices.
+pub(crate) fn refused_words(why: RefusedWhy) -> String {
+    match why {
+        RefusedWhy::OtherApp => t!("notice_update_reason_other_app"),
+        RefusedWhy::OtherDevice => t!("notice_update_reason_other_device"),
+        RefusedWhy::NotAnApp => t!("notice_update_reason_not_an_app"),
+        RefusedWhy::NoFile => t!("notice_update_reason_no_file"),
+        RefusedWhy::NoChecksum => t!("notice_update_reason_no_checksum"),
+    }
+    .to_string()
+}
+
 /// "LiveContainer: 3.9.0 next time iPhone is in reach": a followed app's line, with a test build's release and day.
 pub(crate) fn update_line(app: &FollowedApp, line: &Line) -> String {
-    let (name, device) = (&app.name, &app.device_name);
+    let (name, device) = (&app.name, app.shown_device());
+    // A release's tag as its version: "v1.2" is 1.2.
+    let plain = |tag: &str| {
+        let number = tag.strip_prefix(['v', 'V']);
+        let number = number.filter(|n| n.starts_with(|c: char| c.is_ascii_digit()));
+        number.unwrap_or(tag).to_string()
+    };
+    if let Line::Waiting {
+        version,
+        why: Why::Failed(again),
+    } = line
+    {
+        let time = crate::screen::github_link::clock(*again);
+        return t!(
+            "app_update_failed",
+            app = name,
+            version = plain(version),
+            time = time
+        )
+        .to_string();
+    }
     let shown = |version: &str, tag: &str, date: &str| {
         let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok();
         match day
@@ -489,11 +521,12 @@ pub(crate) fn update_line(app: &FollowedApp, line: &Line) -> String {
         }
         Line::Waiting { version, why } => {
             let version = match &app.waiting {
-                Some(w) => shown(version, &w.tag, &w.date),
-                None => version.clone(),
+                Some(w) if w.version.short == *version => shown(version, &w.tag, &w.date),
+                _ => plain(version),
             };
             let key = match why {
                 Why::Reach => "app_update_next_reach",
+                Why::Turn => "app_update_turn",
                 Why::InUse => "app_update_in_use",
                 Why::InUseUnknown => "app_update_in_use_unknown",
                 Why::Room => "app_update_room",
@@ -501,13 +534,41 @@ pub(crate) fn update_line(app: &FollowedApp, line: &Line) -> String {
                 Why::SignIn => "app_update_sign_in",
                 Why::ByHand => "app_update_by_hand",
                 Why::NoChecksum => "app_update_no_checksum",
+                Why::Download => "app_update_download",
+                Why::Failed(_) => "app_update_failed",
+                Why::Pair => "app_update_pair",
+                Why::Gone => "app_update_gone",
+                Why::System => "app_update_system",
             };
             t!(key, app = name, version = version, device = device)
         }
+        Line::Checking => {
+            let version = shown(&app.installed.short, &app.last_tag, &app.last_date);
+            t!("app_update_checking", app = name, version = version)
+        }
+        Line::Installing { version } => {
+            t!("app_update_installing", app = name, version = version)
+        }
+        Line::Refused { version, why } => t!(
+            "app_update_refused",
+            app = name,
+            version = plain(version),
+            reason = refused_words(*why)
+        ),
         Line::CouldntCheck => t!("app_update_couldnt_check", app = name),
         Line::NoApp => t!("app_update_no_app", app = name),
     }
     .to_string()
+}
+
+/// `update_line` without the app's name, for a row that has it already.
+pub(crate) fn update_words(app: &FollowedApp, line: &Line) -> String {
+    let whole = update_line(app, line);
+    let words = whole.strip_prefix(app.name.as_str()).unwrap_or(&whole);
+    let words = words.trim_start_matches([':', '：', ' ', '\u{a0}', '\u{202f}']);
+    let mut letters = words.chars();
+    let first = letters.next().map(|c| c.to_uppercase().to_string());
+    first.unwrap_or_default() + letters.as_str()
 }
 
 #[cfg(all(test, not(target_os = "macos")))]
@@ -547,6 +608,7 @@ fn kept(days: i64) -> AccountStore {
         is_mac: false,
         remote: Default::default(),
         apple_tv: false,
+        tablet: false,
     };
     store.add_or_update_refresh_device_sync(phone).unwrap();
     store
@@ -750,6 +812,22 @@ mod update_tests {
         app
     }
 
+    /// Saved before its device gave a name, or with a blank one: its kind, never a gap.
+    #[test]
+    fn a_nameless_device_leaves_no_gap_in_a_line() {
+        rust_i18n::set_locale("en");
+        let mut app = live_container();
+        app.device_name = "".into();
+        let line = Line::Waiting {
+            version: "3.9.0".into(),
+            why: Why::Reach,
+        };
+        for (apple_tv, kind) in [(false, "iPhone"), (true, "Apple TV")] {
+            app.apple_tv = apple_tv;
+            assert!(update_line(&app, &line).contains(&format!(" {kind} ")));
+        }
+    }
+
     #[test]
     fn menu_lines() {
         let app = live_container();
@@ -763,6 +841,7 @@ mod update_tests {
                 waiting(Why::Reach),
                 "LiveContainer: 3.9.0 next time iPhone is in reach",
             ),
+            (waiting(Why::Turn), "LiveContainer: 3.9.0 waiting its turn"),
             (
                 waiting(Why::InUse),
                 "LiveContainer: 3.9.0 waiting, it's in use on iPhone",
@@ -791,12 +870,65 @@ mod update_tests {
                 waiting(Why::NoChecksum),
                 "LiveContainer: 3.9.0 held, its source no longer gives a checksum",
             ),
+            (
+                waiting(Why::Download),
+                "LiveContainer: 3.9.0 didn't download, Sidelight keeps trying",
+            ),
+            (
+                waiting(Why::Pair),
+                "LiveContainer: 3.9.0 waiting, pair iPhone with Sidelight again",
+            ),
+            (
+                waiting(Why::Gone),
+                "LiveContainer: 3.9.0 waiting, the app isn't on iPhone",
+            ),
+            (
+                waiting(Why::System),
+                "LiveContainer: 3.9.0 needs a newer system than iPhone has",
+            ),
+            (Line::Checking, "LiveContainer: 3.8.0, checking for updates"),
+            (
+                Line::Installing {
+                    version: "3.9.0".into(),
+                },
+                "LiveContainer: updating to 3.9.0",
+            ),
+            (
+                Line::Refused {
+                    version: "v3.9.0".into(),
+                    why: RefusedWhy::OtherDevice,
+                },
+                "LiveContainer: 3.9.0 not installed, it's made for another kind of device",
+            ),
             (Line::CouldntCheck, "LiveContainer: couldn't check"),
             (Line::NoApp, "LiveContainer: no app in its newest releases"),
         ];
         for (line, words) in cases {
             assert_eq!(update_line(&app, &line), words);
         }
+        let short = update_words(&app, &Line::CouldntCheck);
+        assert_eq!(
+            short, "Couldn't check",
+            "beside the app's name in the window"
+        );
+    }
+
+    /// A newer version that can't be used, beside an older one waiting: said by its own name.
+    #[test]
+    fn a_held_version_isn_t_named_after_the_waiting_one() {
+        let mut app = live_container();
+        app.use_tests = true;
+        let waiting = app.waiting.as_mut().unwrap();
+        (waiting.tag, waiting.date) = ("nightly".into(), "2026-12-16".into());
+        let line = Line::Waiting {
+            version: "v4.0".into(),
+            why: Why::Download,
+        };
+        let said = update_line(&app, &line);
+        assert!(
+            said.contains("4.0") && !said.contains("nightly") && !said.contains("v4"),
+            "{said}"
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 ; Sidelight's Windows installer: `makensis -DAPPVERSION=<version> installer.nsi` beside Sidelight.exe,
-; sidelight-tailnet.exe and icon.ico (the Makefile's `windows NSIS=1`). The folder, the shortcuts and the
-; uninstall entry keep their names from version to version, so a new installer updates the copy there.
+; sidelight-tailnet.exe, THIRD_PARTY_LICENSES.txt and icon.ico (the Makefile's `windows NSIS=1`). The folder,
+; the shortcuts and the uninstall entry keep their names from version to version, so a new installer updates the copy
+; there.
 ; Sidelight's own update runs it as `/S /UPDATE /D=<folder>`: it waits for Sidelight to quit, swaps the files
 ; (putting the old ones back if anything fails) and opens Sidelight again. Any other install while Sidelight runs
 ; (by hand, /S, winget) asks it to quit, which it does once nothing it's sending to a device is under way, swaps the
@@ -179,6 +180,8 @@ Section "${NAME}"
         Delete "$INSTDIR\${NAME}.exe.old"
         Delete "$INSTDIR\sidelight-tailnet.exe.old"
     ${EndIf}
+    ; The licences of everything built in (a text file, so it's never one the update has to move aside).
+    File "THIRD_PARTY_LICENSES.txt"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
 
     CreateDirectory "${START_MENU}"
@@ -228,6 +231,7 @@ Section "Uninstall"
     Delete "$INSTDIR\${NAME}.exe"
     Delete "$INSTDIR\sidelight-tailnet.exe"
     Delete "$INSTDIR\Uninstall.exe"
+    Delete "$INSTDIR\THIRD_PARTY_LICENSES.txt"
     Delete "$INSTDIR\${NAME} reopening.lnk"
     RMDir "$INSTDIR"
     DeleteRegKey HKLM "${UNINSTALL_KEY}"

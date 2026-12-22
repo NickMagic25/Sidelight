@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use rust_i18n::t;
 use sidelight_store::{AccountStore, RefreshDevice};
+use sidelight_utils::Device;
 
 use crate::defaults::get_data_path;
 use tailnet::{TailnetHandle, TailnetProcess, TailnetStatus};
@@ -109,6 +110,9 @@ pub fn store_path() -> PathBuf {
 fn start_helper() -> Option<TailnetProcess> {
     if made_up().is_some() {
         return None; // a test build's preview: fake states, no Tailscale node
+    }
+    if sidelight_utils::no_real_devices() {
+        return None; // a test build reaches no phone
     }
     let state = state_dir();
     if let Err(e) = std::fs::create_dir_all(&state) {
@@ -473,7 +477,7 @@ pub async fn check_now() -> Vec<(String, PhoneState)> {
                 Ok(Ok((_phone, link, _direct))) => {
                     let at = link.last_reached.unwrap_or_else(Utc::now);
                     if let Err(e) = reach::save_link(&path, &d.udid, link) {
-                        log::warn!("Couldn't save where {} was reached: {e}", d.name);
+                        log::warn!("Couldn't save where {} was reached: {e}", d.shown_name());
                     }
                     PhoneState::Ready(at)
                 }
@@ -534,7 +538,6 @@ pub async fn notice_keys(store: &AccountStore) {
 
 /// A notice from Sidelight among the system's notifications, and in the log.
 pub(crate) fn notice(text: &str) {
-    log::info!("Notice: {text}");
     crate::notices::show("Sidelight", text);
 }
 
@@ -688,10 +691,84 @@ fn node_name(computer: &str) -> String {
     out.trim_end_matches('-').to_string()
 }
 
+/// The device has said what it is: saved as another kind, it's put right for Auto Refresh (true if it was) and for the
+/// apps that update.
+pub fn known_kind(device: &Device) -> bool {
+    let list = crate::app_updates::list_path();
+    if device.apple_tv {
+        crate::app_updates::known_apple_tv(&list, &device.udid);
+    }
+    if device.tablet {
+        crate::app_updates::known_tablet(&list, &device.udid);
+    }
+    (device.apple_tv || device.tablet) && known_kind_in(&store_path(), device)
+}
+
+fn known_kind_in(store: &Path, device: &Device) -> bool {
+    let put_right = AccountStore::change(store, |saved| {
+        let Some(mut listed) = saved.get_refresh_device(&device.udid).cloned() else {
+            return Ok(false);
+        };
+        let changed = note_kind(&mut listed, device);
+        if changed {
+            saved.add_or_update_refresh_device_sync(listed)?;
+        }
+        Ok(changed)
+    });
+    put_right.unwrap_or_else(|e| {
+        log::warn!("A device's Auto Refresh entry not put right: {e}"); // tried again when it's next listed
+        false
+    })
+}
+
+/// What `device` says it is, on its saved entry: true when that's news. One that hasn't answered says nothing.
+pub(crate) fn note_kind(listed: &mut RefreshDevice, device: &Device) -> bool {
+    let before = (listed.apple_tv, listed.tablet);
+    listed.apple_tv |= device.apple_tv;
+    listed.tablet |= device.tablet;
+    before != (listed.apple_tv, listed.tablet)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::{Duration, TimeZone, Utc};
+
+    /// Its Auto Refresh entry too: as an iPhone it was offered on the phone page and never found on Tailscale.
+    #[test]
+    fn a_device_saved_as_another_kind_is_put_right_for_auto_refresh() {
+        let dir = std::env::temp_dir().join(format!("sidelight-known-tv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("accounts.json");
+        let mut store = AccountStore::load_sync(&Some(file.clone())).unwrap();
+        for udid in ["TV", "IPAD", "IPHONE"] {
+            let device = RefreshDevice {
+                udid: udid.into(),
+                name: "".into(),
+                account: "someone@example.com".into(),
+                apps: Vec::new(),
+                is_mac: false,
+                remote: Default::default(),
+                apple_tv: false,
+                tablet: false,
+            };
+            store.add_or_update_refresh_device_sync(device).unwrap();
+        }
+        let tv = Device::saved("", "TV", false, true);
+        let mut ipad = Device::saved("", "IPAD", false, false);
+        ipad.tablet = true;
+        for device in [&tv, &ipad] {
+            assert!(known_kind_in(&file, device));
+            assert!(!known_kind_in(&file, device), "once");
+        }
+        let unlisted = Device::saved("", "NEVER LISTED", false, true);
+        assert!(!known_kind_in(&file, &unlisted));
+        let saved = AccountStore::load_sync(&Some(file)).unwrap();
+        let shown =
+            ["TV", "IPAD", "IPHONE"].map(|u| saved.get_refresh_device(u).unwrap().shown_name());
+        assert_eq!(shown, ["Apple TV", "iPad", "iPhone"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// Waiting for the helper (a start takes up to 40 s, the hub's lock up to 10 s) never stops the caller's other
     /// work: the phone page's server answers other requests meanwhile.
@@ -771,7 +848,7 @@ mod tests {
 
     /// The real helper, on a test-switch build (the helper path is read from the environment only
     /// there): SIDELIGHT_TEST_SWITCHES=1 SIDELIGHT_TAILNET_HELPER=<built helper>
-    /// XDG_CONFIG_HOME=<scratch folder> `cargo test -p sidelight helper_process -- --ignored --test-threads=1`.
+    /// SIDELIGHT_TEST_DEVICES=1 XDG_CONFIG_HOME=<scratch folder> `cargo test -p sidelight helper_process -- --ignored --test-threads=1`.
     #[test]
     #[ignore]
     fn helper_process_restarts_stops_and_serves_the_page() {

@@ -54,18 +54,16 @@ fn saved_at() -> PathBuf {
 }
 
 fn load() -> Saved {
-    std::fs::read(saved_at())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    let saved = sidelight_core::read_saved(&saved_at());
+    saved.ok().flatten().unwrap_or_default()
 }
 
 fn change(how: impl FnOnce(&mut Saved)) {
     let mut saved = load();
     how(&mut saved);
     let written = serde_json::to_vec(&saved)
-        .map_err(|e| e.to_string())
-        .and_then(|bytes| std::fs::write(saved_at(), bytes).map_err(|e| e.to_string()));
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| sidelight_core::replace_file(&saved_at(), &bytes));
     if let Err(e) = written {
         log::warn!("Couldn't save the update's state: {e}");
     }
@@ -190,6 +188,10 @@ fn update(
 pub(crate) fn words(error: &UpdateError) -> Option<String> {
     let key = match error {
         UpdateError::Cancelled => return None,
+        UpdateError::NoRoom(needed) => {
+            let size = sidelight_utils::size_text(*needed);
+            return Some(t!("github_refused_no_room", size = size).to_string());
+        }
         UpdateError::Download(_) | UpdateError::WrongSize { .. } => "update_failed_download",
         UpdateError::Saving(_) => "update_failed_saving",
         UpdateError::Unreadable(_) | UpdateError::WrongChecksum | UpdateError::NotSidelight(_) => {
@@ -246,6 +248,7 @@ mod tests {
             },
             UpdateError::WrongChecksum,
             UpdateError::Saving(String::new()),
+            UpdateError::NoRoom(1),
             UpdateError::NotSidelight(String::new()),
             UpdateError::NotAllowed,
             UpdateError::Replacing(String::new()),
@@ -256,5 +259,7 @@ mod tests {
             assert!(!said.starts_with("update_"), "{error}: {said}");
         }
         assert_eq!(words(&UpdateError::Cancelled), None);
+        let full = words(&UpdateError::NoRoom(5_000_000_000)).unwrap();
+        assert_eq!(full, t!("github_refused_no_room", size = "5.0 GB"));
     }
 }

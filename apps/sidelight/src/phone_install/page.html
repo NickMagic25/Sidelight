@@ -516,6 +516,7 @@ $("install").addEventListener("click", async () => {
 // ---- Installing, and how it ended ----
 // pressed: this page started the install, so an install gone from the computer means Sidelight started again.
 let relayed = "", seen = "", pressed = false;
+const CANCELLED = 102; // how far an install got (progress.rs) that a no to its question ended: back to its app
 function installing(s) {
   const a = s.app || {}, p = s.phone || {}, ended = !s.running, worked = ended && s.percent === 100;
   show(ended ? "ended" : "installing", say(ended ? (worked ? "progress_finished" : "progress_failed") : "phone_page_installing"));
@@ -587,20 +588,26 @@ async function watch() {
         $("ask-words").textContent = s.question.words;
         $("yes").disabled = $("no").disabled = false;
       }
+      if (!s.running) tell("install ended: " + s.percent);
+      if (!s.running && s.percent === CANCELLED) {
+        pressed = false;
+        sessionStorage.removeItem("pressed");
+        return route(s);
+      }
       installing(s);
-      if (!s.running) { tell("install ended: " + s.percent); return; }
+      if (!s.running) return;
     }
     await new Promise((ok) => setTimeout(ok, 1000));
   }
 }
 
-// Where the page goes: an install running, or one's end not yet seen (`after`: Done was pressed), else the app
-// waiting, else choosing one.
+// Where the page goes: an install running, or one's end not yet seen (`after`: Done was pressed; a cancelled one has
+// none to see), else the app waiting, else choosing one.
 function route(s, after) {
   if (s.running) {
     installing(s);
     watch();
-  } else if (!after && s.id && String(s.id) !== localStorage.getItem("seen")) {
+  } else if (!after && s.id && s.percent !== CANCELLED && String(s.id) !== localStorage.getItem("seen")) {
     installing(s);
   } else if (s.upload) {
     ready(s.upload);

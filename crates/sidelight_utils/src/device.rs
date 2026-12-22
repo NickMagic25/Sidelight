@@ -19,7 +19,7 @@ use idevice::{
     utils::installation,
 };
 use plist::{Dictionary, Value};
-use sidelight_core::{MobileProvision, developer::Platform};
+use sidelight_core::{DeviceName, MobileProvision, developer::Platform};
 use std::{
     collections::HashMap,
     fmt,
@@ -36,9 +36,10 @@ const HOUSE_ARREST_LABEL: &str = "plume_house_arrest";
 pub(crate) const NOT_CONNECTED: &str = "Device is not connected";
 const NOT_ON_USB: &str = "Device is not connected via USB";
 
+#[non_exhaustive] // made only by the ways below
 #[derive(Debug, Clone)]
 pub struct Device {
-    pub name: String,
+    pub name: DeviceName,
     pub udid: String,
     pub device_id: u32,
     /// How Apple's device service (usbmuxd) reaches it, by cable or Wi-Fi; `None` for this Mac itself.
@@ -49,14 +50,28 @@ pub struct Device {
     pub is_mac: bool,
     /// An iPad, by its `DeviceClass`.
     pub tablet: bool,
-    /// An Apple TV, reached only through its RemotePairing tunnel (`apple_tv.rs`).
+    /// An Apple TV, whichever way it's reached (`paired_tv`).
     pub apple_tv: bool,
     /// For a phone Sidelight found on Wi-Fi itself (Windows and Linux): this computer's pairing with it, to reach it
     /// there.
     pub wifi_pairing: Option<KeptPairing>,
 }
 
-pub(crate) fn usbmuxd() -> UsbmuxdAddr {
+/// A test build sees no real device unless `SIDELIGHT_TEST_DEVICES` asks.
+pub fn no_real_devices() -> bool {
+    option_env!("SIDELIGHT_TEST_SWITCHES").is_some()
+        && std::env::var_os("SIDELIGHT_TEST_DEVICES").is_none()
+}
+
+pub fn device_service_left_alone() -> bool {
+    let named = std::env::var_os("USBMUXD_SOCKET_ADDRESS").is_some();
+    no_real_devices() && !(named && UsbmuxdAddr::from_env_var().is_ok()) // a mistyped one names none
+}
+
+pub fn usbmuxd() -> UsbmuxdAddr {
+    if device_service_left_alone() {
+        return UsbmuxdAddr::TcpSocket(([127, 0, 0, 1], 1).into());
+    }
     UsbmuxdAddr::from_env_var().unwrap_or_default()
 }
 
@@ -70,27 +85,63 @@ pub(crate) fn number_from(udid: &str, base: u32) -> u32 {
 
 impl Device {
     pub async fn new(usbmuxd_device: UsbmuxdDevice) -> Self {
-        let way = usbmuxd_device.to_provider(usbmuxd(), CONNECTION_LABEL);
-        let (name, tablet) = name_of(&way, Duration::from_secs(10), None)
-            .await
-            .unwrap_or_default();
+        Self::listed_by(usbmuxd(), usbmuxd_device).await
+    }
+
+    pub(crate) async fn listed_by(service: UsbmuxdAddr, usbmuxd_device: UsbmuxdDevice) -> Self {
+        let way = usbmuxd_device.to_provider(service, CONNECTION_LABEL);
+        let said = name_of(&way, Duration::from_secs(10), None).await;
+        Self::described(said.unwrap_or_default(), usbmuxd_device, None)
+    }
+
+    /// Reached through lockdown, as some Apple TVs are too.
+    pub(crate) fn described(
+        said: Said,
+        at: UsbmuxdDevice,
+        wifi_pairing: Option<KeptPairing>,
+    ) -> Self {
         Self {
-            name,
-            udid: usbmuxd_device.udid.clone(),
-            device_id: usbmuxd_device.device_id,
-            usbmuxd_device: Some(usbmuxd_device),
+            name: said.name.into(),
+            udid: at.udid.clone(),
+            device_id: at.device_id,
+            usbmuxd_device: Some(at),
             tunnel: None,
             is_mac: false,
-            tablet,
-            apple_tv: false,
+            tablet: said.tablet,
+            apple_tv: said.apple_tv,
+            wifi_pairing,
+        }
+    }
+
+    /// Known from what's saved about it, not reached.
+    pub fn saved(name: &str, udid: &str, is_mac: bool, apple_tv: bool) -> Self {
+        Self {
+            name: name.into(),
+            udid: udid.into(),
+            device_id: u32::MAX - 1,
+            usbmuxd_device: None,
+            tunnel: None,
+            is_mac,
+            tablet: false,
+            apple_tv,
             wifi_pairing: None,
         }
+    }
+
+    /// Reached from anywhere; the tunnel's handshake says what it is.
+    pub async fn away(name: DeviceName, udid: &str, tunnel: TunnelLink) -> Self {
+        let mut device = Self::saved("", udid, false, false);
+        device.name = name;
+        device.tunnel = Some(tunnel);
+        let said = Said::new("", device.facts().await.0.as_deref());
+        (device.tablet, device.apple_tv) = (said.tablet, said.apple_tv);
+        device
     }
 
     /// This Mac as a place to install (Apple silicon runs iPhone apps): no device service reaches it.
     pub fn this_mac(name: String, udid: String) -> Self {
         Self {
-            name,
+            name: name.into(),
             udid,
             device_id: u32::MAX,
             usbmuxd_device: None,
@@ -104,7 +155,8 @@ impl Device {
 
     /// An Apple TV, with its tunnel once reached. Its number in lists comes from its UDID, above any the device
     /// service gives.
-    pub fn apple_tv(name: String, udid: String, tunnel: Option<TunnelLink>) -> Self {
+    pub fn apple_tv(name: DeviceName, udid: String, tunnel: Option<TunnelLink>) -> Self {
+        name.given().into_iter().for_each(crate::log_mask::hide);
         Self {
             name,
             device_id: number_from(&udid, 0xF000_0000),
@@ -116,6 +168,27 @@ impl Device {
             apple_tv: true,
             wifi_pairing: None,
         }
+    }
+
+    /// An Apple TV reached by the pairing its code made (`apple_tv.rs`), not one the device service lists.
+    pub fn paired_tv(&self) -> bool {
+        self.apple_tv && self.usbmuxd_device.is_none()
+    }
+
+    /// Its name, or its kind when it gave none.
+    pub fn shown_name(&self) -> &str {
+        self.name.or_kind(self.apple_tv, self.tablet)
+    }
+
+    /// Listed, but it hasn't said its name or what it is yet.
+    pub fn silent(&self) -> bool {
+        self.name.is_empty() && self.usbmuxd_device.is_some() && self.wifi_pairing.is_none()
+    }
+
+    /// It can show the "Trust This Computer?" box: an iPhone or iPad. An Apple TV is paired by its code, and a silent
+    /// device may be one.
+    pub fn asks_trust(&self) -> bool {
+        !self.is_mac && !self.apple_tv && !self.silent()
     }
 
     /// What Apple registers it as.
@@ -193,16 +266,31 @@ impl Device {
             .collect())
     }
 
+    /// What the device says about its copies of `ids`; on this Mac, what their folders say.
+    async fn installed_infos(&self, ids: Vec<String>) -> Result<Vec<Dictionary>, Error> {
+        if self.is_mac {
+            return mac_infos(Path::new(MAC_APPS), &ids);
+        }
+        let mut apps = self.link(INSTALLATION_LABEL)?.installation_proxy().await?;
+        let found = apps.get_apps(Some("User"), Some(ids)).await?;
+        Ok(found
+            .into_values()
+            .filter_map(Value::into_dictionary)
+            .collect())
+    }
+
     /// What the device says about one installed app, if it is there.
     pub(crate) async fn installed_info(
         &self,
         bundle_id: &str,
     ) -> Result<Option<Dictionary>, Error> {
-        let mut apps = self.link(INSTALLATION_LABEL)?.installation_proxy().await?;
-        let mut found = apps
-            .get_apps(Some("User"), Some(vec![bundle_id.to_owned()]))
-            .await?;
-        Ok(found.remove(bundle_id).and_then(Value::into_dictionary))
+        Ok(self.installed_infos(vec![bundle_id.into()]).await?.pop())
+    }
+
+    /// The device's copies of `ids`, this Mac's too. An error when it can't say: never the same as none.
+    pub async fn installed_copies(&self, ids: Vec<String>) -> Result<Vec<InstalledCopy>, Error> {
+        let found = self.installed_infos(ids).await?;
+        Ok(found.iter().filter_map(InstalledCopy::of_info).collect())
     }
 
     /// The build and version of `bundle_id` on the device, or None if it isn't installed.
@@ -214,32 +302,11 @@ impl Device {
             .map(crate::update::version))
     }
 
-    /// The copy of `bundle_id` on the device: its short version and build, if it's there.
-    pub async fn installed_short_and_build(
-        &self,
-        bundle_id: &str,
-    ) -> Result<Option<(String, String)>, Error> {
-        let info = match self.is_mac {
-            true => mac_installed_info(Path::new(MAC_APPS), bundle_id),
-            false => self.installed_info(bundle_id).await?,
-        };
-        Ok(info.map(|info| {
-            let get = |key| info.get(key).and_then(Value::as_string).unwrap_or_default();
-            (
-                get("CFBundleShortVersionString").into(),
-                get("CFBundleVersion").into(),
-            )
-        }))
-    }
-
     /// The team and keychain groups the copy of `bundle_id` on the device was signed with, if there is one.
     pub async fn installed_keychain(
         &self,
         bundle_id: &str,
     ) -> Result<Option<(Option<String>, Vec<String>)>, Error> {
-        if self.link(INSTALLATION_LABEL).is_err() {
-            return Ok(None);
-        }
         let info = self.installed_info(bundle_id).await?;
         let Some(entitlements) = info
             .as_ref()
@@ -404,7 +471,7 @@ impl Device {
             &mut pairing,
         );
         second.connect(async |_| "000000".to_owned(), ()).await?;
-        crate::write_private(&saved, &pairing.to_bytes())?;
+        sidelight_core::replace_file(&saved, &pairing.to_bytes())?;
         Ok(pairing)
     }
 
@@ -442,9 +509,10 @@ impl Device {
         answer.ok()?.as_boolean()
     }
 
-    /// The system's version (`ProductVersion`, such as `26.2`).
+    /// The system's version, such as `26.2`; an Apple TV's once reached.
     pub async fn os_version(&self) -> Result<String, Error> {
-        self.text_value("ProductVersion").await
+        let (_, version) = self.facts().await;
+        version.ok_or_else(|| Error::Other("the device didn't give its system version".into()))
     }
 
     async fn text_value(&self, key: &str) -> Result<String, Error> {
@@ -519,7 +587,7 @@ impl fmt::Display for Device {
             None if self.apple_tv => "Apple TV",
             None => "LOCAL",
         };
-        write!(f, "[{how}] {}", self.name)
+        write!(f, "[{how}] {}", self.shown_name())
     }
 }
 
@@ -588,21 +656,39 @@ fn folders_above(path: &str) -> Vec<String> {
     folders
 }
 
-/// The phone's name and whether it's an iPad; none after `limit`, so one phone can't hold up the list, and none if `is`
-/// is given and the device isn't that one (another answering at its address).
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Said {
+    pub name: String,
+    pub tablet: bool,
+    pub apple_tv: bool,
+}
+
+impl Said {
+    /// `kind` is its `DeviceClass` or `ProductType` ("iPad13,4", "AppleTV14,1").
+    pub fn new(name: &str, kind: Option<&str>) -> Self {
+        let is = |family| kind.is_some_and(|k| k.starts_with(family));
+        Self {
+            name: name.into(),
+            tablet: is("iPad"),
+            apple_tv: is("AppleTV"),
+        }
+    }
+}
+
+/// The device's name and what it is; none after `limit`, so one phone can't hold up the list, and none if `is` is
+/// given and the device isn't that one (another answering at its address).
 pub(crate) async fn name_of(
     provider: &dyn IdeviceProvider,
     limit: Duration,
     is: Option<&str>,
-) -> Option<(String, bool)> {
+) -> Option<Said> {
     let ask = async {
         let mut lockdown = LockdownClient::connect(provider).await?;
         let values = lockdown.get_value(None, None).await?;
         let value = |key| values.as_dictionary()?.get(key)?.as_string();
-        let name = value("DeviceName").unwrap_or_default().to_owned();
         // Over Wi-Fi a phone gives no DeviceClass outside a session, but always a ProductType ("iPad13,4").
         let kind = value("DeviceClass").or(value("ProductType"));
-        let tablet = kind.is_some_and(|k| k.starts_with("iPad"));
+        let said = Said::new(value("DeviceName").unwrap_or_default(), kind);
         // Over Wi-Fi it gives its UDID only in a session (with a pairing it holds). Asked for alone: all its values
         // hold its phone number and IMEI, and the library logs every answer.
         let right = match is {
@@ -615,7 +701,7 @@ pub(crate) async fn name_of(
                 given.as_string() == Some(udid)
             }
         };
-        Ok::<_, Error>(right.then_some((name, tablet)))
+        Ok::<_, Error>(right.then_some(said))
     };
     let found = match tokio::time::timeout(limit, ask).await {
         Ok(Ok(found)) => found?,
@@ -628,7 +714,7 @@ pub(crate) async fn name_of(
             return None;
         }
     };
-    crate::log_mask::hide(&found.0);
+    crate::log_mask::hide(&found.name);
     Some(found)
 }
 
@@ -645,20 +731,103 @@ pub async fn get_device_for_id(device_id: &str) -> Result<Device, Error> {
 /// Where this Mac keeps the iPhone apps installed on it.
 const MAC_APPS: &str = "/Applications/iOS";
 
-/// The Info.plist of the app with `bundle_id` among those installed on this Mac in `root`, if there is one.
-fn mac_installed_info(root: &Path, bundle_id: &str) -> Option<Dictionary> {
-    std::fs::read_dir(root).ok()?.flatten().find_map(|entry| {
-        let info = plist::from_file::<_, Dictionary>(entry.path().join("WrappedBundle/Info.plist"))
-            .ok()?;
-        let id = info.get("CFBundleIdentifier").and_then(Value::as_string);
-        (id == Some(bundle_id)).then_some(info)
-    })
+/// An app on a device.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InstalledCopy {
+    pub id: String,
+    /// The App ID it was signed as, with the team's prefix.
+    pub signed_as: String,
+    pub executable: String,
+    /// Its bundle name, and the name under its icon when that's another.
+    pub name: String,
+    pub shown: String,
+    /// Its short version and build.
+    #[serde(skip)]
+    pub version: (String, String),
+}
+
+impl InstalledCopy {
+    /// From its Info.plist, `Entitlements` among its keys as a device gives them.
+    pub(crate) fn of_info(info: &Dictionary) -> Option<Self> {
+        let text = |info: &Dictionary, key: &str| Some(info.get(key)?.as_string()?.to_owned());
+        let get = |key: &str| text(info, key).unwrap_or_default();
+        let entitlements = info.get("Entitlements").and_then(Value::as_dictionary);
+        Some(Self {
+            id: text(info, "CFBundleIdentifier")?,
+            signed_as: entitlements
+                .and_then(|e| text(e, "application-identifier"))
+                .unwrap_or_default(),
+            executable: get("CFBundleExecutable"),
+            name: get("CFBundleName"),
+            shown: get("CFBundleDisplayName"),
+            version: (get("CFBundleShortVersionString"), get("CFBundleVersion")),
+        })
+    }
+
+    /// The signed app in the folder `app`.
+    pub(crate) fn of_folder(app: &Path) -> Option<Self> {
+        let info = plist::from_file(app.join("Info.plist")).ok()?;
+        Self::of_info(&signed(app, info))
+    }
+
+    /// The name people know it by.
+    pub fn known_as(&self) -> &str {
+        let names = [&self.shown, &self.name, &self.id];
+        names
+            .into_iter()
+            .find(|n| !n.is_empty())
+            .unwrap_or(&self.id)
+    }
+}
+
+/// `info`, the Info.plist of the app in the folder `app`, with the entitlements its program was signed with.
+fn signed(app: &Path, mut info: Dictionary) -> Dictionary {
+    let program = info.get("CFBundleExecutable").and_then(Value::as_string);
+    let program = program.and_then(|name| sidelight_core::MachO::new(app.join(name)).ok());
+    if let Some(entitlements) = program.and_then(|p| p.entitlements().clone()) {
+        info.insert("Entitlements".into(), entitlements.into());
+    }
+    info
+}
+
+fn id_of(info: &Dictionary) -> &str {
+    let id = info.get("CFBundleIdentifier").and_then(Value::as_string);
+    id.unwrap_or_default()
+}
+
+/// This Mac's copies of `ids` in `root`, as a phone tells of its own.
+pub(crate) fn mac_infos(root: &Path, ids: &[String]) -> Result<Vec<Dictionary>, Error> {
+    let theirs = |id: &str| ids.iter().any(|wanted| wanted == id);
+    let found = mac_apps(root)?.filter(|(_, info)| theirs(id_of(info)));
+    Ok(found.map(|(app, info)| signed(&app, info)).collect())
+}
+
+/// The iPhone apps installed on this Mac in `root`: each one's folder in its wrapper, and its Info.plist. An error when
+/// `root` can't be read.
+fn mac_apps(root: &Path) -> Result<impl Iterator<Item = (PathBuf, Dictionary)>, Error> {
+    let wrappers = match std::fs::read_dir(root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None, // no app installed yet
+        wrappers => Some(wrappers?),
+    };
+    Ok(wrappers
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let app = entry.path().join("WrappedBundle");
+            Some((app.clone(), plist::from_file(app.join("Info.plist")).ok()?))
+        }))
 }
 
 /// Installs an iPhone app on this Mac (Apple silicon) in `/Applications/iOS`, wrapped the way macOS runs
 /// them: `<name>/Wrapper/<name>`, with `<name>/WrappedBundle` a link to it.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub async fn install_app_mac(app_path: &PathBuf) -> Result<(), Error> {
+    put_on_mac(Path::new(MAC_APPS), app_path).await
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) async fn put_on_mac(root: &Path, app_path: &Path) -> Result<(), Error> {
     use tokio::fs;
     let stage = crate::stage::Stage::new("mac_stage")?;
     let name = app_path
@@ -674,12 +843,32 @@ pub async fn install_app_mac(app_path: &PathBuf) -> Result<(), Error> {
     )
     .await?;
 
-    let installed = Path::new(MAC_APPS).join(name);
-    fs::create_dir_all(MAC_APPS).await?;
+    fs::create_dir_all(root).await?;
+    let info: Dictionary = plist::from_file(app_path.join("Info.plist"))?;
+    let installed = mac_place(root, name, id_of(&info))?;
     fs::remove_dir_all(&installed).await.ok();
     let failed = |_| Error::BundleFailedToCopy(installed.to_string_lossy().into_owned());
     fs::rename(&wrapped, &installed).await.map_err(failed)?;
     Ok(())
+}
+
+/// Where the app goes in `root`: in place of the copy with its bundle ID; else under its folder's own name, numbered
+/// while another app has that, as many apps' folders are named the same (`Runner.app`).
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn mac_place(root: &Path, name: &std::ffi::OsStr, bundle_id: &str) -> Result<PathBuf, Error> {
+    let theirs = mac_apps(root)?.find(|(_, info)| id_of(info) == bundle_id);
+    if let Some(wrapper) = theirs.as_ref().and_then(|(app, _)| app.parent()) {
+        return Ok(wrapper.to_path_buf());
+    }
+    let stem = Path::new(name)
+        .file_stem()
+        .unwrap_or(name)
+        .to_string_lossy();
+    let numbered = (2..).map(|n| root.join(format!("{stem} {n}.app")));
+    let free = std::iter::once(root.join(name))
+        .chain(numbered)
+        .find(|place| place.symlink_metadata().is_err());
+    Ok(free.unwrap_or_else(|| root.join(name)))
 }
 
 /// Elsewhere, there is nothing to install on.
@@ -690,33 +879,83 @@ pub async fn install_app_mac(_app_path: &PathBuf) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{folders_above, mac_installed_info};
+    use super::{Device, folders_above};
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    use super::{Dictionary, InstalledCopy, Path, PathBuf, mac_apps};
 
-    /// An iPhone app installed on this Mac is found by its bundle ID in `/Applications/iOS`, inside its wrapper.
     #[test]
-    fn an_app_on_this_mac_is_found_by_its_bundle_id() {
-        let root = std::env::temp_dir().join(format!("sidelight-mac-apps-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        for (name, id) in [
-            ("Other.app", "com.example.other"),
-            ("Tiny.app", "com.example.tiny"),
-        ] {
-            let inside = root.join(name).join("WrappedBundle");
-            std::fs::create_dir_all(&inside).unwrap();
-            let plist = format!(
-                r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{id}</string><key>CFBundleShortVersionString</key><string>1.2</string></dict></plist>"#
-            );
-            std::fs::write(inside.join("Info.plist"), plist).unwrap();
-        }
-        let found = mac_installed_info(&root, "com.example.tiny").unwrap();
+    fn a_device_with_no_name_is_shown_as_its_kind() {
+        let mut device = Device::saved(" ", "UDID", false, false);
+        assert_eq!(device.shown_name(), "iPhone");
+        device.tablet = true;
+        assert_eq!(device.shown_name(), "iPad");
+        device.apple_tv = true;
+        assert_eq!(device.shown_name(), "Apple TV");
+        assert_eq!(device.to_string(), "[Apple TV] Apple TV");
+        device.name = "Den".into();
+        assert_eq!(device.shown_name(), "Den");
+        assert!(!device.asks_trust(), "an Apple TV has no Trust to tap");
+        device.apple_tv = false;
+        assert!(device.asks_trust());
+    }
+
+    /// An app's folder `name` in `dir`, with `keys` in its Info.plist.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn app_folder(dir: &Path, name: &str, keys: &[(&str, &str)]) -> PathBuf {
+        let app = dir.join(name);
+        std::fs::create_dir_all(&app).unwrap();
+        let info = Dictionary::from_iter(keys.iter().copied());
+        let info = plist::Value::from(info);
+        info.to_file_xml(app.join("Info.plist")).unwrap();
+        app
+    }
+
+    /// This Mac's apps are told apart by their bundle IDs: two with one folder name go side by side, and the same one
+    /// again takes its own place, whatever its folder is called.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[tokio::test]
+    async fn an_app_on_this_mac_only_ever_replaces_itself() {
+        let dir = crate::Stage::new("mac-apps").unwrap();
+        let (root, from) = (dir.path().join("iOS"), dir.path().join("from"));
+        let put = async |folder: &str, id: &str, version: &str| {
+            let keys = [
+                ("CFBundleIdentifier", id),
+                ("CFBundleShortVersionString", version),
+            ];
+            let app = app_folder(&from, folder, &keys);
+            super::put_on_mac(&root, &app).await.unwrap();
+        };
+        put("Runner.app", "com.example.one", "1").await;
+        put("Runner.app", "com.example.two", "1").await;
+        put("Runner-kept.app", "com.example.one", "2").await;
+        let mut there: Vec<_> = mac_apps(&root)
+            .unwrap()
+            .map(|(app, info)| {
+                let copy = InstalledCopy::of_info(&info).unwrap();
+                let folder = app.parent().unwrap().file_name().unwrap();
+                (
+                    folder.to_string_lossy().into_owned(),
+                    copy.id,
+                    copy.version.0,
+                )
+            })
+            .collect();
+        there.sort();
+        let row = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
         assert_eq!(
-            found
-                .get("CFBundleShortVersionString")
-                .and_then(|v| v.as_string()),
-            Some("1.2")
+            there,
+            [
+                row("Runner 2.app", "com.example.two", "1"),
+                row("Runner.app", "com.example.one", "2"),
+            ]
         );
-        assert!(mac_installed_info(&root, "com.example.gone").is_none());
-        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_cant_be_asked_is_never_one_without_the_app() {
+        let phone = Device::saved("Phone", "U1", false, false);
+        assert!(phone.installed_copies(vec!["com.a".into()]).await.is_err());
+        assert!(phone.installed_keychain("com.a").await.is_err());
     }
 
     #[test]

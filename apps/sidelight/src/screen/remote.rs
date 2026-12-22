@@ -687,7 +687,7 @@ pub fn phone_rows(
                 .map(|at| t!("remote_key_phone_short", day = date(at)).to_string());
             PhoneRow {
                 udid: d.udid.clone(),
-                name: d.name.clone(),
+                name: d.shown_name().to_string(),
                 line: match &state {
                     Some(state) => state.line(now),
                     None => t!("remote_phone_not_checked").to_string(),
@@ -722,7 +722,7 @@ pub fn key_warnings(
         if let Some(at) = peer_for(d, status).and_then(|p| expiring(p.key_expiry, now)) {
             out.push((
                 d.udid.clone(),
-                t!("remote_key_phone", phone = d.name, day = day(at)).to_string(),
+                t!("remote_key_phone", phone = d.shown_name(), day = day(at)).to_string(),
             ));
         }
     }
@@ -883,6 +883,7 @@ mod tests {
             is_mac,
             remote,
             apple_tv: false,
+            tablet: false,
         }
     }
 

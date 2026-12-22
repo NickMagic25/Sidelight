@@ -21,14 +21,16 @@ pub(crate) enum Chosen {
 }
 
 /// Saves what `device` signs with.
-pub(crate) fn remember(store: &mut AccountStore, device: Option<&Device>, chosen: &Chosen) {
+pub(crate) fn remember(
+    store: &mut AccountStore,
+    device: Option<&Device>,
+    chosen: &Chosen,
+) -> Result<(), sidelight_core::Error> {
     let saved = match chosen {
         Chosen::AppleId => APPLE_ID.to_string(),
         Chosen::Certificate(fingerprint) => format!("{CERTIFICATE}{fingerprint}"),
     };
-    if let Err(e) = store.set_sign_with_sync(key(device), Some(&saved)) {
-        log::error!("Sign with not saved: {e}");
-    }
+    store.set_sign_with_sync(key(device), Some(&saved))
 }
 
 /// The key a device's choice is saved under.
@@ -76,6 +78,7 @@ fn fits_device(cert: &OwnCertificate, device: Option<&Device>) -> bool {
         own_id: "",
         custom_id: None,
         export: device.is_none(),
+        installed: &[],
     };
     !matches!(
         own_certificate::choose(cert, &target, SystemTime::now()),
@@ -115,17 +118,7 @@ mod tests {
     const PHONE: &str = "00008030-001A2B3C4D5E802E";
 
     fn phone(udid: &str) -> Device {
-        Device {
-            name: "Phone".into(),
-            udid: udid.into(),
-            device_id: 1,
-            usbmuxd_device: None,
-            tunnel: None,
-            is_mac: false,
-            tablet: false,
-            apple_tv: false,
-            wifi_pairing: None,
-        }
+        Device::saved("Phone", udid, false, false)
     }
 
     /// A certificate kept in a fresh folder, its one profile listing the phone.
@@ -179,7 +172,7 @@ mod tests {
     #[test]
     fn a_listed_phone_set_to_a_certificate_is_seen() {
         let (data, cert) = certificate("listed");
-        let listed = sidelight_store::RefreshDevice {
+        let mut listed = sidelight_store::RefreshDevice {
             udid: PHONE.into(),
             name: "Phone".into(),
             account: "someone@example.com".into(),
@@ -187,18 +180,25 @@ mod tests {
             is_mac: false,
             remote: Default::default(),
             apple_tv: false,
+            tablet: false,
         };
         let certs = std::slice::from_ref(&cert);
-        let seen = |store: &AccountStore| {
-            crate::phone_install::phones::signs_with_certificate(store, certs, &listed)
-        };
+        // With no Apple ID, a certificate that fits: one with an iPhone profile doesn't fit an Apple TV.
+        let nobody = AccountStore::default();
+        let signs = crate::phone_install::phones::signs_with_certificate;
+        assert!(signs(&nobody, certs, &listed));
+        listed.apple_tv = true;
+        assert!(!signs(&nobody, certs, &listed));
+        listed.apple_tv = false;
+        let seen = |store: &AccountStore| signs(store, certs, &listed);
         let mut store = signed_in();
         assert!(!seen(&store)); // the Apple ID, by default
         remember(
             &mut store,
             Some(&phone(PHONE)),
             &Chosen::Certificate(cert.summary.fingerprint.clone()),
-        );
+        )
+        .unwrap();
         assert!(seen(&store));
         assert!(seen(&AccountStore::default())); // no Apple ID: the certificate with a profile for it
         let _ = std::fs::remove_dir_all(data);
@@ -209,10 +209,10 @@ mod tests {
         let (data, cert) = certificate("remembered");
         let mut store = signed_in();
         let chosen = Chosen::Certificate(cert.summary.fingerprint.clone());
-        remember(&mut store, Some(&phone(PHONE)), &chosen);
+        remember(&mut store, Some(&phone(PHONE)), &chosen).unwrap();
         let certs = std::slice::from_ref(&cert);
         assert_eq!(resolve(&store, certs, Some(&phone(PHONE))), chosen);
-        remember(&mut store, Some(&phone(PHONE)), &Chosen::AppleId);
+        remember(&mut store, Some(&phone(PHONE)), &Chosen::AppleId).unwrap();
         assert_eq!(resolve(&store, certs, Some(&phone(PHONE))), Chosen::AppleId);
         let _ = std::fs::remove_dir_all(data);
     }

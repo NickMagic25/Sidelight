@@ -7,6 +7,7 @@ use crate::Error;
 
 const TEAM_ID: &str = "com.apple.developer.team-identifier";
 const KEYCHAIN_GROUPS: &str = "keychain-access-groups";
+const APP_ID: &str = "application-identifier";
 
 /// A provisioning profile: Apple's signed plist that lets apps of an App ID run on the listed devices.
 #[derive(Clone)]
@@ -158,6 +159,32 @@ impl MobileProvision {
         }
     }
 
+    /// Whether an app may be signed as `app_id` (an App ID with its team's prefix).
+    pub fn allows(&self, app_id: &str) -> bool {
+        match self.app_id() {
+            Some(own) => match own.strip_suffix('*') {
+                Some(start) => app_id.len() > start.len() && app_id.starts_with(start),
+                None => own == app_id,
+            },
+            None => false,
+        }
+    }
+
+    /// The App ID an app with the bundle ID `id` is signed as: a one-app profile's own whatever the bundle ID, which iOS
+    /// doesn't compare.
+    pub fn signed_as(&self, id: &str) -> Option<String> {
+        self.app_id().map(|own| filled(own, id))
+    }
+
+    /// Signs as `app_id` in place of what `signed_as` gives.
+    pub fn sign_as(&mut self, app_id: &str) {
+        self.entitlements.insert(APP_ID.into(), app_id.into());
+    }
+
+    fn app_id(&self) -> Option<&str> {
+        self.entitlements.get(APP_ID).and_then(Value::as_string)
+    }
+
     pub fn entitlements_as_bytes(&self) -> Result<Vec<u8>, Error> {
         let mut xml = Vec::new();
         Value::Dictionary(self.entitlements.clone()).to_writer_xml(&mut xml)?;
@@ -166,10 +193,7 @@ impl MobileProvision {
 
     /// The App ID the profile is for, without its team's prefix.
     pub fn bundle_id(&self) -> Option<String> {
-        let app_id = self
-            .entitlements
-            .get("application-identifier")?
-            .as_string()?;
+        let app_id = self.app_id()?;
         Some(without_team(app_id).unwrap_or(app_id).to_owned())
     }
 
@@ -263,9 +287,19 @@ fn without_team(id: &str) -> Option<&str> {
         .then_some(rest)
 }
 
+/// `pattern` with its wildcard filled for the bundle ID `id`: a partial one's start isn't repeated.
+fn filled(pattern: &str, id: &str) -> String {
+    let start = pattern.strip_suffix('*').filter(|s| !s.contains('*'));
+    let Some(start) = start else {
+        return pattern.replace('*', id);
+    };
+    let named = without_team(start).unwrap_or(start);
+    format!("{start}{}", id.strip_prefix(named).unwrap_or(id))
+}
+
 fn fill_wildcards(value: &mut Value, app_id: &str) {
     match value {
-        Value::String(s) => *s = s.replace('*', app_id),
+        Value::String(s) => *s = filled(s, app_id),
         Value::Array(items) => items.iter_mut().for_each(|v| fill_wildcards(v, app_id)),
         Value::Dictionary(dict) => dict.values_mut().for_each(|v| fill_wildcards(v, app_id)),
         _ => {}
@@ -367,6 +401,25 @@ mod tests {
         let exact = load(&[("Entitlements", app_id("ABCDE12345.com.seller.app"))]);
         assert!(exact.fits("com.seller.app"));
         assert!(!exact.fits("com.seller.app.ext"));
+    }
+
+    #[test]
+    fn signed_as_fills_the_wildcard_once() {
+        let profile = |id: &str| load(&[("Entitlements", app_id(id))]);
+        let signed = |of: &str, id: &str| profile(of).signed_as(id).unwrap();
+        assert_eq!(signed("ABCDE12345.*", "a.b"), "ABCDE12345.a.b");
+        assert_eq!(signed("ABCDE12345.a.*", "a.b"), "ABCDE12345.a.b");
+        assert_eq!(signed("ABCDE12345.a.*", "x.b"), "ABCDE12345.a.x.b");
+        assert_eq!(signed("ABCDE12345.a.b", "x.y"), "ABCDE12345.a.b");
+        for (of, app, may) in [
+            ("ABCDE12345.*", "ABCDE12345.a.b", true),
+            ("ABCDE12345.*", "ZZZZZ12345.a.b", false),
+            ("ABCDE12345.a.*", "ABCDE12345.x.b", false),
+            ("ABCDE12345.a.b", "ABCDE12345.a.b", true),
+            ("ABCDE12345.a.b", "ABCDE12345.a.c", false),
+        ] {
+            assert_eq!(profile(of).allows(app), may, "{of} {app}");
+        }
     }
 
     #[test]

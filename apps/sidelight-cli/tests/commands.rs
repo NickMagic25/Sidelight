@@ -165,6 +165,21 @@ fn unzip(ipa: &Path, name: &str, to: &Path) {
 const BINARY: &str = "Payload/UpdateTest.app/UpdateTest";
 
 #[test]
+fn a_damaged_settings_file_is_said_in_plain_words() {
+    let mut damaged = Case::new("damaged-settings");
+    fs::write(damaged.data().join("accounts.json"), "torn").unwrap();
+    damaged
+        .run(&["account", "list"])
+        .run(&["account", "certificates"]);
+    let said = damaged
+        .out
+        .matches("is damaged. 'sidelight-cli account login' keeps it aside");
+    assert_eq!(said.count(), 2, "{}", damaged.out);
+    let kept = fs::read_to_string(damaged.data().join("accounts.json"));
+    assert_eq!(kept.unwrap(), "torn");
+}
+
+#[test]
 fn commands_answer_as_recorded() {
     let signing = fixtures().join("signing");
     let mut all = String::new();
@@ -194,8 +209,17 @@ fn commands_answer_as_recorded() {
     }
     help.run(&["account", "login"])
         .run(&["account", "switch"])
-        .run(&["account", "register-device"]);
+        .run(&["account", "register-device"])
+        .run(&["licences", "--help"]);
     all += &help.out;
+
+    // Too long to record, so checked against the file itself.
+    let printed = Command::new(env!("CARGO_BIN_EXE_sidelight-cli"))
+        .arg("licences")
+        .output()
+        .unwrap();
+    let notices = include_str!("../../../THIRD_PARTY_LICENSES.txt");
+    assert!(printed.status.success() && printed.stdout == notices.as_bytes());
 
     let mut refused = Case::new("refused");
     let ipa = signing.join("UpdateTest.ipa");

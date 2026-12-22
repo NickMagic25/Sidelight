@@ -1,0 +1,192 @@
+Subject: [PATCH] Follow a resize in its own frame
+
+A program whose scale factor follows its window's size could learn the
+size only by asking for it in a task, answered a frame or more later. Its
+page was laid out at the old scale meanwhile, and in a drag the questions
+queued up, so it jumped to its new size late. `inner_size` gives a
+window's size at once, and the scale factor is asked for as the window is
+resized, before that frame is laid out.
+
+On the Mac each size was drawn twice: AppKit draws a window as it resizes
+it, and a redraw was asked for as well. With a page that takes a while to
+draw, the second drawing held up the next size of a drag. The redraw is
+now asked for only if AppKit hasn't drawn the window soon after.
+
+A widget operation (a scroll, a change of focus) changed the page without
+asking for it to be drawn, so it showed only at the next event. It asks
+now.
+
+The Mac tells of no pointer movement while a window's edge is dragged, so
+a growing window lit up whatever reached the pointer's last known place.
+The place is forgotten until it is told of again.
+
+Not in iced_winit 0.14.0; drop this copy once a release has them all.
+
+---
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -57,6 +57,7 @@
+ 
+ use program::Program;
+ use window::WindowManager;
++pub use window::inner_size;
+ 
+ use rustc_hash::FxHashMap;
+ use std::borrow::Cow;
+@@ -790,6 +791,11 @@
+                         if window.surface_version
+                             != window.state.surface_version()
+                         {
++                            #[cfg(target_os = "macos")]
++                            {
++                                window.redraw_at = None;
++                            }
++
+                             let ui = user_interfaces
+                                 .remove(&id)
+                                 .expect("Remove user interface");
+@@ -1063,6 +1069,17 @@
+ 
+                         match window_event {
+                             winit::event::WindowEvent::Resized(_) => {
++                                // AppKit draws a window as it resizes it: asked for as well,
++                                // each size was drawn twice, holding up the next of a drag.
++                                // Asked for only if it isn't drawn within a frame or so.
++                                #[cfg(target_os = "macos")]
++                                {
++                                    let by =
++                                        Instant::now() + core::time::Duration::from_millis(20);
++                                    window.redraw_at =
++                                        Some(window.redraw_at.map_or(by, |at| at.min(by)));
++                                }
++                                #[cfg(not(target_os = "macos"))]
+                                 window.raw.request_redraw();
+                             }
+                             winit::event::WindowEvent::ThemeChanged(theme) => {
+@@ -1767,6 +1784,8 @@
+                 for (id, ui) in interfaces.iter_mut() {
+                     if let Some(window) = window_manager.get_mut(*id) {
+                         ui.operate(&window.renderer, operation.as_mut());
++                        // What it changed (a scroll, the focus) shows only once drawn.
++                        window.raw.request_redraw();
+                     }
+                 }
+ 
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -23,8 +23,35 @@
+ use winit::monitor::MonitorHandle;
+ 
+ use std::collections::BTreeMap;
+-use std::sync::Arc;
++use std::sync::{Arc, Mutex, PoisonError};
+ 
++/// Every window's inner size, in the screen's points.
++static INNER_SIZES: Mutex<BTreeMap<Id, Size>> = Mutex::new(BTreeMap::new());
++
++/// Returns the inner size of a window in the screen's points, whatever its
++/// [`Program`]'s scale factor.
++///
++/// It is the new size already when the scale factor is asked for after a
++/// resize, so a scale factor that follows the window's size is right in the
++/// first frame drawn at it.
++pub fn inner_size(id: Id) -> Option<Size> {
++    INNER_SIZES
++        .lock()
++        .unwrap_or_else(PoisonError::into_inner)
++        .get(&id)
++        .copied()
++}
++
++fn set_inner_size(id: Id, physical: Size<u32>, scale_factor: f64) {
++    let size = winit::dpi::PhysicalSize::new(physical.width, physical.height)
++        .to_logical(scale_factor);
++
++    let _ = INNER_SIZES
++        .lock()
++        .unwrap_or_else(PoisonError::into_inner)
++        .insert(id, Size::new(size.width, size.height));
++}
++
+ pub struct WindowManager<P, C>
+ where
+     P: Program,
+@@ -141,6 +168,10 @@
+     pub fn remove(&mut self, id: Id) -> Option<Window<P, C>> {
+         let window = self.entries.remove(&id)?;
+         let _ = self.aliases.remove(&window.raw.id());
++        let _ = INNER_SIZES
++            .lock()
++            .unwrap_or_else(PoisonError::into_inner)
++            .remove(&id);
+ 
+         Some(window)
+     }
+--- a/src/window/state.rs
++++ b/src/window/state.rs
+@@ -14,6 +14,7 @@
+ where
+     P::Theme: theme::Base,
+ {
++    id: window::Id,
+     title: String,
+     scale_factor: f32,
+     viewport: Viewport,
+@@ -52,6 +53,11 @@
+         window: &Window,
+         system_theme: theme::Mode,
+     ) -> Self {
++        let physical_size = window.inner_size();
++        let physical_size =
++            Size::new(physical_size.width, physical_size.height);
++        super::set_inner_size(window_id, physical_size, window.scale_factor());
++
+         let title = program.title(window_id);
+         let scale_factor = program.scale_factor(window_id);
+         let theme = program.theme(window_id);
+@@ -60,16 +66,13 @@
+         let default_theme = <P::Theme as theme::Base>::default(system_theme);
+         let style = program.style(theme.as_ref().unwrap_or(&default_theme));
+ 
+-        let viewport = {
+-            let physical_size = window.inner_size();
+-
+-            Viewport::with_physical_size(
+-                Size::new(physical_size.width, physical_size.height),
+-                window.scale_factor() as f32 * scale_factor,
+-            )
+-        };
++        let viewport = Viewport::with_physical_size(
++            physical_size,
++            window.scale_factor() as f32 * scale_factor,
++        );
+ 
+         Self {
++            id: window_id,
+             title,
+             scale_factor,
+             viewport,
+@@ -144,6 +147,14 @@
+         match event {
+             WindowEvent::Resized(new_size) => {
+                 let size = Size::new(new_size.width, new_size.height);
++                super::set_inner_size(self.id, size, window.scale_factor());
++                self.scale_factor = program.scale_factor(self.id);
++                // AppKit tells of no movement while an edge is dragged, and the
++                // place last known may now be over something else.
++                #[cfg(target_os = "macos")]
++                {
++                    self.cursor_position = None;
++                }
+ 
+                 self.viewport = Viewport::with_physical_size(
+                     size,
+@@ -156,6 +167,8 @@
+                 ..
+             } => {
+                 let size = self.viewport.physical_size();
++                super::set_inner_size(self.id, size, *new_scale_factor);
++                self.scale_factor = program.scale_factor(self.id);
+ 
+                 self.viewport = Viewport::with_physical_size(
+                     size,

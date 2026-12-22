@@ -800,6 +800,7 @@
   | {"teamId":"ABCDE12345","urlEncodedQueryParams":"limit=1000&filter[identifier]=com.example.missing"}
 < 200
 DeveloperSessionRequestFailed
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"ok","server":"127.0.0.1:9","step":"app token"}
 results.log: {"outcome":"ok","step":"listTeams"}
 results.log: {"outcome":"ok","step":"ios/listAllDevelopmentCerts"}
 results.log: {"outcome":"ok","step":"ios/submitDevelopmentCSR"}

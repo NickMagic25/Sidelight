@@ -27,6 +27,7 @@ log.workspace = true
 thiserror.workspace = true
 # The window, its pictures and its words.
 iced = { version = "0.14", features = ["image-without-codecs", "advanced", "svg"] }
+iced_winit = { version = "0.14", default-features = false } # the window's size before it is drawn (3rdparty)
 wgpu = { version = "27.0", default-features = false, features = ["std"] }
 tiny-skia = "0.11.4"
 rust-i18n = "4.0"

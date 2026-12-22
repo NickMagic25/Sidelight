@@ -24,6 +24,7 @@ pub enum DecompressError {
 
 pub type FilterFn = dyn Fn(&Path) -> bool;
 pub type MapFn = dyn Fn(&Path) -> Cow<'_, Path>;
+pub type RoomFn = dyn Fn(u64) -> bool;
 
 #[derive(Builder)]
 #[builder(pattern = "owned")]
@@ -39,6 +40,10 @@ pub struct ExtractOpts {
 
     #[builder(setter(custom), default = "Box::new(|path| Cow::from(path))")]
     pub map: Box<MapFn>,
+
+    /// Told each file's size before it is written (tar and ar only); false stops there, as a full disk would.
+    #[builder(setter(custom), default = "Box::new(|_| true)")]
+    pub room: Box<RoomFn>,
 }
 
 impl ExtractOptsBuilder {

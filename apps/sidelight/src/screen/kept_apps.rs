@@ -4,10 +4,11 @@ use std::time::{Duration, Instant};
 
 use iced::Task;
 use rust_i18n::t;
+use sidelight_store::{RefreshApp, RefreshDevice};
 use sidelight_utils::Device;
 
 use super::{CONNECTED, Message, Sidelight, device_view, saved_settings};
-use crate::background::{Threads, run, task};
+use crate::background::{Threads, task};
 use crate::refresh::{ConnectedDevices, Refresher, app_name, signing_blocked_notice};
 use crate::tray::Tray;
 
@@ -24,6 +25,14 @@ async fn in_reach(connected: &ConnectedDevices, udid: &str) -> Option<Device> {
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
+}
+
+/// Refresh Now's words for a device that didn't come in reach, and how it can be.
+fn away(phone: &RefreshDevice, kept: &RefreshApp, paired: bool, remote_on: bool) -> String {
+    let name = phone.shown_name();
+    let said = t!("notice_refresh_away", app = app_name(kept), phone = name);
+    let advice = crate::remote::reach::reach_advice(phone, paired, remote_on);
+    format!("{said}{advice}")
 }
 
 fn remove_folder(folder: &Path) {
@@ -75,6 +84,8 @@ impl Sidelight {
                 log::info!("Refresh Now: {:?} on {udid}, once it's in reach", kept.path);
                 let Some(device) = in_reach(&connected, &udid).await else {
                     log::error!("Refresh Now: {udid} wasn't in reach within a minute");
+                    let paired = crate::remote::setup::paired(&udid);
+                    crate::remote::notice(&away(phone, kept, paired, store.remote_refresh()));
                     return;
                 };
                 let refresher = Refresher::for_refresh_now();
@@ -86,7 +97,7 @@ impl Sidelight {
                     && !sidelight_core::sign_in_ended(&e)
                 {
                     log::error!("Refresh Now: {:?} on {udid} failed: {e}", kept.path);
-                    let (name, phone_name) = (app_name(kept), &phone.name);
+                    let (name, phone_name) = (app_name(kept), phone.shown_name());
                     let text = match sidelight_utils::signing_blocked(&e) {
                         true => signing_blocked_notice(&phone.account),
                         false => t!(
@@ -107,19 +118,22 @@ impl Sidelight {
 
     /// No longer refreshes the app at folder `app` on device `udid`: its kept copy and any reminder go.
     pub(super) fn forget(&mut self, udid: &str, app: &str) -> Task<Message> {
-        let Some(store) = super::as_saved(&mut self.store) else {
+        let phone = self.store.as_ref().and_then(|s| s.get_refresh_device(udid));
+        let Some(name) = phone.map(|p| p.shown_name().to_string()) else {
             return Task::done(Message::UpdateTray);
         };
-        let Some(name) = store.get_refresh_device(udid).map(|p| p.name.clone()) else {
-            return Task::done(Message::UpdateTray);
-        };
-        let gone = crate::refresh::take_off(store, udid, |kept| kept.path.to_string_lossy() == app);
+        let mut gone = Vec::new();
+        super::change_settings(&mut self.store, |store| {
+            let ours = |kept: &RefreshApp| kept.path.to_string_lossy() == app;
+            gone = crate::refresh::take_off(store, udid, ours)?;
+            Ok(())
+        });
         for kept in gone {
             let folder = kept.path.clone();
             #[cfg(target_os = "macos")]
             {
                 let name = name.clone();
-                let _ = run(Threads::One, move || async move {
+                let _ = crate::background::run(Threads::One, move || async move {
                     crate::reminders::remove_reminders(&name, &[kept]).await
                 });
             }
@@ -127,16 +141,20 @@ impl Sidelight {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = name;
-        self.store = Some(saved_settings());
         Task::done(Message::UpdateTray)
     }
 
     /// The settings read again, and the tray's list of kept apps with them.
     /// The icon follows Settings' switch for it, and on Linux the desktop's tray (none without one).
-    pub(super) fn update_tray(&mut self) {
+    /// Also Apps and Profiles' updates, its device read again when an app on it has been updated.
+    pub(super) fn update_tray(&mut self) -> Task<Message> {
         let store = saved_settings();
         let update = self.update_found.is_some();
         let apps = sidelight_store::AppUpdates::load(&crate::app_updates::list_path());
+        let changed = match &mut self.screen {
+            super::Screen::Device(page) => page.note_updates(&apps).then(|| page.device.clone()),
+            _ => None,
+        };
         match (&mut self.tray, crate::tray::wanted(&store)) {
             (Some(tray), true) if tray.fits() => tray.update(&store, &apps, update),
             (_, true) => {
@@ -145,6 +163,43 @@ impl Sidelight {
             }
             (_, false) => self.tray = None,
         }
+        #[cfg(target_os = "linux")]
+        crate::gtk_turn::take(); // the icon and menu may be GTK's
         self.store = Some(store);
+        changed.map_or_else(Task::none, |device| self.read_device(device))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_now_says_a_device_is_out_of_reach() {
+        rust_i18n::set_locale("en");
+        let kept = RefreshApp {
+            path: "/kept/Tiny.app".into(),
+            name: Some("Tiny".into()),
+            bundle_id: None,
+            scheduled_refresh: chrono::Utc::now(),
+            resign_owed: false,
+            original_bundle_id: None,
+        };
+        let mut phone = RefreshDevice {
+            udid: "U".into(),
+            name: "Test iPad".into(),
+            account: "a@example.com".into(),
+            apps: vec![],
+            is_mac: false,
+            remote: Default::default(),
+            apple_tv: false,
+            tablet: false,
+        };
+        let said = away(&phone, &kept, true, false);
+        let start = "Couldn't refresh Tiny on Test iPad: it isn't in reach. ";
+        assert!(said.starts_with(&format!("{start}Unlock")), "{said}");
+        phone.apple_tv = true;
+        let said = away(&phone, &kept, true, false);
+        assert!(said.starts_with(&format!("{start}Keep")), "{said}");
     }
 }

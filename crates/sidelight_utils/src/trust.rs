@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use idevice::lockdown::LockdownClient;
-use idevice::usbmuxd::{UsbmuxdAddr, UsbmuxdDevice};
+use idevice::usbmuxd::UsbmuxdDevice;
 use idevice::{IdeviceError, IdeviceService};
 
 use crate::device::INSTALLATION_LABEL;
@@ -52,7 +52,7 @@ impl Device {
     /// Whether the phone trusts this computer (cable only: over Wi-Fi a phone is listed only once paired).
     pub async fn trust(&self) -> Result<Trust, Error> {
         let cable = self.cable()?;
-        let addr = UsbmuxdAddr::from_env_var().unwrap_or_default();
+        let addr = crate::usbmuxd();
         let record = match addr.connect(0).await?.get_pair_record(&self.udid).await {
             Ok(record) => record,
             Err(IdeviceError::UnexpectedResponse(why)) if why.contains("PairRecordData") => {
@@ -73,7 +73,7 @@ impl Device {
     /// the phone refuses ("prohibited").
     pub async fn pair(&self) -> Result<(), Error> {
         let cable = self.cable()?;
-        let addr = UsbmuxdAddr::from_env_var().unwrap_or_default();
+        let addr = crate::usbmuxd();
         let mut usbmuxd = addr.connect(0).await?;
         let mut lockdown =
             LockdownClient::connect(&cable.to_provider(addr, INSTALLATION_LABEL)).await?;
@@ -89,7 +89,7 @@ impl Device {
 
     /// The phone is still on the device service under the same number.
     async fn listed(&self) -> bool {
-        let addr = UsbmuxdAddr::from_env_var().unwrap_or_default();
+        let addr = crate::usbmuxd();
         let Ok(mut usbmuxd) = addr.connect(0).await else {
             return false;
         };
@@ -126,12 +126,12 @@ pub async fn watch(device: &Device, mut report: impl FnMut(Seen)) {
             }
             Ok(seen) => return tell(seen),
             Err(e) => {
-                log::debug!("Trust of {}: {e}", device.name);
+                log::debug!("Trust of {}: {e}", device.shown_name());
                 fails += 1;
                 if fails >= FAILS {
                     log::warn!(
                         "Trust of {}: no answer, looking every 30 seconds",
-                        device.name
+                        device.shown_name()
                     );
                     break;
                 }

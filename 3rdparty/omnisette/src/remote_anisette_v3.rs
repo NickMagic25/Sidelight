@@ -1,8 +1,13 @@
 // Implementing the SideStore Anisette v3 protocol
 
-use std::{collections::HashMap, fs, io::Cursor, path::PathBuf, time::Duration};
+use std::{
+    collections::HashMap,
+    fs,
+    io::Cursor,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use crate::adi_proxy::LOOKUP_CLIENT_INFO;
 use anyhow::anyhow;
 use async_trait::async_trait;
 use base64::Engine;
@@ -11,7 +16,7 @@ use chrono::{DateTime, SubsecRound, Utc};
 use futures_util::{SinkExt, stream::StreamExt};
 use log::debug;
 use plist::{Data, Dictionary};
-use reqwest::{Client, ClientBuilder, RequestBuilder};
+use reqwest::{Client, ClientBuilder, RequestBuilder, Response};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
@@ -23,6 +28,9 @@ use crate::{
     anisette_headers_provider::AnisetteHeadersProvider,
 };
 
+const LOOKUP_CLIENT_INFO: &str =
+    "<MacBookPro13,2> <macOS;13.1;22C65> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
+
 fn plist_to_string<T: serde::Serialize>(value: &T) -> Result<String, plist::Error> {
     plist_to_buf(value).map(|val| String::from_utf8(val).unwrap())
 }
@@ -32,6 +40,18 @@ fn plist_to_buf<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, plist::Error>
     let writer = Cursor::new(&mut buf);
     plist::to_writer_xml(writer, &value)?;
     Ok(buf)
+}
+
+/// Saved whole: half a file reads as none, and the new identity made then can end the sign-ins made under this one.
+/// Where the file can't be replaced (Windows, while another program has it open), it's written over.
+fn save_state(file: &Path, state: &AnisetteState) -> Result<(), AnisetteError> {
+    let bytes = plist_to_buf(state)?;
+    let new = file.with_extension(format!("{}.new", Uuid::new_v4().simple()));
+    let placed = fs::write(&new, &bytes)
+        .and_then(|()| fs::File::options().write(true).open(&new)?.sync_all())
+        .and_then(|()| fs::rename(&new, file).or_else(|_| fs::write(file, &bytes)));
+    let _ = fs::remove_file(&new);
+    Ok(placed?)
 }
 
 fn bin_serialize<S>(x: &[u8], s: S) -> Result<S::Ok, S::Error>
@@ -78,7 +98,9 @@ fn base64_encode(data: &[u8]) -> String {
 }
 
 fn base64_decode(data: &str) -> Result<Vec<u8>, AnisetteError> {
-    Ok(general_purpose::STANDARD.decode(data.trim()).map_err(anyhow::Error::from)?)
+    Ok(general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(anyhow::Error::from)?)
 }
 
 /// The text at `path` in one of Apple's provisioning answers.
@@ -250,9 +272,11 @@ async fn server_json<T: serde::de::DeserializeOwned>(
             log::warn!("Anisette server, {what}: {why}; asking again ({attempt} of {TRIES})");
             tokio::time::sleep(PAUSE * 2u32.pow(attempt - 2)).await;
         }
+        // The last drop is given as it is, a lost connection
+        let again = || attempt < TRIES && began.elapsed() <= RETRY_WITHIN;
         let answer = match request().send().await {
             Ok(answer) => answer,
-            Err(e) if !e.is_timeout() && e.is_request() && !e.is_connect() => {
+            Err(e) if again() && !e.is_timeout() && e.is_request() && !e.is_connect() => {
                 why = format!("dropped the connection ({e})");
                 continue;
             }
@@ -261,7 +285,7 @@ async fn server_json<T: serde::de::DeserializeOwned>(
         let status = answer.status();
         let body = match answer.bytes().await {
             Ok(body) => body,
-            Err(e) if !e.is_timeout() => {
+            Err(e) if again() && !e.is_timeout() => {
                 why = format!("its answer was cut off ({e})");
                 continue;
             }
@@ -421,7 +445,7 @@ impl AnisetteClient {
             )
             .send()
             .await?;
-        let text = resp.text().await?;
+        let text = apple_answer(resp).await?;
 
         let protocol_val = plist::Value::from_reader(Cursor::new(text.as_str()))?;
         let start_provisioning_url = apple_text(&protocol_val, &["urls", "midStartProvisioning"])?;
@@ -492,7 +516,7 @@ impl AnisetteClient {
                             .body(plist_to_string(&body_data)?)
                             .send()
                             .await?;
-                        let text = resp.text().await?;
+                        let text = apple_answer(resp).await?;
 
                         let protocol_val = plist::Value::from_reader(Cursor::new(text.as_str()))?;
                         let spim = apple_text(&protocol_val, &["Response", "spim"])?;
@@ -524,7 +548,7 @@ impl AnisetteClient {
                             .body(plist_to_string(&body_data)?)
                             .send()
                             .await?;
-                        let text = resp.text().await?;
+                        let text = apple_answer(resp).await?;
 
                         let protocol_val = plist::Value::from_reader(Cursor::new(text.as_str()))?;
 
@@ -559,6 +583,26 @@ impl AnisetteClient {
         }
 
         Ok(())
+    }
+}
+
+/// Apple's answer in a set-up. Its error gets the address, which reqwest leaves out once an answer has begun: without
+/// it the anisette server would be blamed.
+async fn apple_answer(resp: Response) -> Result<String, reqwest::Error> {
+    let url = resp.url().clone();
+    resp.text().await.map_err(|e| e.with_url(url))
+}
+
+impl AnisetteError {
+    /// Whether the anisette server couldn't be reached (or Apple: a set-up asks it too, the address in the error),
+    /// rather than answering badly.
+    pub fn unreachable(&self) -> bool {
+        use tokio_tungstenite::tungstenite::Error::{Io, Tls};
+        match self {
+            AnisetteError::ReqwestError(_) | AnisetteError::WsError(Io(_) | Tls(_)) => true,
+            AnisetteError::Anyhow(e) => e.to_string() == NOT_OPENED,
+            _ => false,
+        }
     }
 }
 
@@ -597,6 +641,41 @@ mod set_up {
             "Apple's answer that isn't a plist"
         );
     }
+
+    #[test]
+    fn a_server_that_answers_badly_was_reached() {
+        use tokio_tungstenite::tungstenite::{Error, http};
+        let gateway = http::Response::builder().status(502).body(None).unwrap();
+        assert!(!AnisetteError::from(Error::Http(gateway.into())).unreachable());
+        let offline = std::io::Error::from(std::io::ErrorKind::HostUnreachable);
+        assert!(AnisetteError::from(Error::Io(offline)).unreachable());
+        assert!(AnisetteError::from(anyhow!(NOT_OPENED)).unreachable());
+        assert!(!AnisetteError::from(anyhow!(HUNG_UP)).unreachable());
+    }
+
+    /// Without the address, Apple's connection dropping would be blamed on the anisette server.
+    #[test]
+    fn apples_answer_cut_off_keeps_its_address() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/lookup", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut stream = listener.accept().unwrap().0;
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n<plist>");
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let cut_off = runtime.block_on(async {
+            let answer = Client::builder().no_proxy().build().unwrap().get(&url);
+            apple_answer(answer.send().await.unwrap())
+                .await
+                .unwrap_err()
+        });
+        assert_eq!(cut_off.url().map(|url| url.as_str()), Some(url.as_str()));
+    }
 }
 
 pub struct RemoteAnisetteProviderV3 {
@@ -633,9 +712,8 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
         _skip_provisioning: bool,
     ) -> Result<HashMap<String, String>, AnisetteError> {
         if self.client.is_none() {
-            self.client = Some(
-                AnisetteClient::new(self.client_url.clone(), self.identity.clone()).await?,
-            );
+            self.client =
+                Some(AnisetteClient::new(self.client_url.clone(), self.identity.clone()).await?);
         }
         let client = self.client.as_ref().unwrap();
 
@@ -653,7 +731,7 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
         let state = self.state.as_mut().unwrap();
         if !state.is_provisioned() {
             client.provision(state).await?;
-            plist::to_file_xml(&config_path, state)?;
+            save_state(&config_path, state)?;
         }
         let data = match client.get_headers(&state).await {
             Ok(data) => data,
@@ -661,7 +739,7 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
                 if matches!(err, AnisetteError::AnisetteNotProvisioned) {
                     state.adi_pb = None;
                     client.provision(state).await?;
-                    plist::to_file_xml(config_path, state)?;
+                    save_state(&config_path, state)?;
                     client.get_headers(&state).await?
                 } else {
                     return Err(err);
@@ -679,7 +757,35 @@ mod tests {
     use crate::{AnisetteError, DEFAULT_ANISETTE_URL_V3};
     use log::info;
 
+    /// The file is replaced, not written over: a second name for the old one still finds it whole.
+    #[test]
+    fn a_state_is_saved_whole() {
+        let dir = std::env::temp_dir().join(format!("anisette-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, old) = (dir.join("state.plist"), dir.join("old"));
+        let made = || super::AnisetteState {
+            adi_pb: Some(vec![1]), // as Apple gives it: only then is it saved
+            ..Default::default()
+        };
+        let (first, second) = (made(), made());
+        super::save_state(&file, &first).unwrap();
+        std::fs::hard_link(&file, &old).unwrap();
+        super::save_state(&file, &second).unwrap();
+        for (path, state) in [(&old, first), (&file, second)] {
+            let read: super::AnisetteState = plist::from_file(path).unwrap();
+            assert_eq!(read.keychain_identifier, state.keychain_identifier);
+        }
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            2,
+            "a copy was left"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
+    #[ignore = "talks to the real anisette server and Apple: cargo test -p omnisette -- --ignored"]
     async fn fetch_anisette_remote_v3() -> Result<(), AnisetteError> {
         crate::tests::init_logger();
 

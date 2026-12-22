@@ -1,6 +1,7 @@
 //! Apple's own error words, in plain words where Sidelight knows what they mean.
 use rust_i18n::t;
 use sidelight_core::auth::Said;
+use sidelight_core::results;
 
 /// What the failed screen shows: its title, the words in the box, and any apps it names (bundle IDs).
 #[derive(Debug, Clone, PartialEq)]
@@ -33,19 +34,31 @@ pub fn connection_lost(raw: &str) -> bool {
     CONNECTION_LOST.iter().any(|words| raw.contains(words))
 }
 
-/// A failure inside a notice's sentence, a lost connection in plain words.
+/// The device's system is older than the app allows, as the device words it.
+const SYSTEM_TOO_OLD: &str = "DeviceOSVersionTooLow";
+
+/// The app is there already under another App ID, as the device words it.
+const SIGNED_OTHERWISE: &str = "MismatchedApplicationIdentifierEntitlement";
+
+/// A failure inside a notice's sentence, in plain words where Sidelight has short ones.
 pub fn notice_error(raw: &str) -> String {
-    match connection_lost(raw) {
-        true => t!("notice_connection_lost").to_string(),
+    if connection_lost(raw) {
+        return t!("notice_connection_lost").to_string();
+    }
+    if raw.contains(SYSTEM_TOO_OLD) {
+        return t!("notice_system_too_old").to_string();
+    }
+    match raw.contains(SIGNED_OTHERWISE) || raw == t!("progress_signed_otherwise") {
+        true => t!("notice_signed_otherwise").to_string(),
         false => raw.to_string(),
     }
 }
 
 /// An install's failure in plain words; Apple's signing block keeps its own words for your own certificate.
-pub fn failure(raw: &str, apple_id_signed: bool) -> PlainError {
-    let mut failure = plain_error(raw);
+pub fn failure(raw: &str, apple_id_signed: bool, apple_tv: bool) -> PlainError {
+    let mut failure = device_error(raw, apple_tv);
     if !apple_id_signed && sidelight_utils::signing_blocked(raw) {
-        failure.body = raw.to_string();
+        failure.body = without_error(raw).to_string();
     }
     failure
 }
@@ -73,14 +86,47 @@ fn id_not_prefixed(raw: &str) -> Option<String> {
         })
 }
 
-pub fn plain_error(raw: &str) -> PlainError {
+/// A device's failure in plain words. An Apple TV this computer isn't paired with is paired by its code: it has no Trust
+/// to tap.
+pub fn device_error(raw: &str, apple_tv: bool) -> PlainError {
+    let mut failure = plain_error(raw);
+    if apple_tv && not_trusted(raw) {
+        failure.body = t!("remote_phone_needs_code").to_string();
+    }
+    failure
+}
+
+fn not_trusted(raw: &str) -> bool {
+    NOT_TRUSTED.iter().any(|words| raw.contains(words))
+}
+
+/// Why an app couldn't be opened, unpacked or saved: a disk's limits are said in the person's words.
+pub(crate) fn package_error(e: &sidelight_utils::Error) -> String {
+    use super::github_link::mb;
+    use sidelight_utils::Error;
+    match e {
+        Error::NoRoom(needed) => t!("phone_file_no_space", size = mb(*needed)).into(),
+        Error::NoRoomToSave(needed) => t!("save_no_room", size = mb(*needed)).into(),
+        Error::NoRoomBesideOld(_) => t!("save_no_room_beside_old").into(),
+        Error::TooBigForDrive => t!("save_too_big").into(),
+        _ => e.to_string(),
+    }
+}
+
+/// An install's failure without the "Error:" it's sent with, which the page's title says already.
+fn without_error(raw: &str) -> &str {
+    raw.strip_prefix("Error: ").unwrap_or(raw)
+}
+
+fn plain_error(raw: &str) -> PlainError {
+    let raw = without_error(raw);
     let title = t!("progress_failed").to_string();
     let plain = |key: &str| PlainError {
         title: title.clone(),
         body: t!(key).to_string(),
         apps: Vec::new(),
     };
-    if NOT_TRUSTED.iter().any(|words| raw.contains(words)) {
+    if not_trusted(raw) {
         return plain("progress_not_trusted");
     }
     if sidelight_utils::signing_blocked(raw) {
@@ -88,6 +134,12 @@ pub fn plain_error(raw: &str) -> PlainError {
     }
     if connection_lost(raw) {
         return plain("progress_connection_lost");
+    }
+    if raw.contains(SYSTEM_TOO_OLD) {
+        return plain("progress_system_too_old");
+    }
+    if raw.contains(SIGNED_OTHERWISE) {
+        return plain("progress_signed_otherwise");
     }
     if sidelight_core::sign_in_ended(raw) {
         return plain("progress_sign_in_ended");
@@ -142,6 +194,8 @@ pub fn said(words: &Said) -> String {
         Said::KeepsAsking => t!("login_keeps_asking").to_string(),
         Said::NewAnisette => t!("login_new_anisette").to_string(),
         Said::AskedAgain => t!("login_asked_again").to_string(),
+        Said::Unreachable => t!("login_unreachable").to_string(),
+        Said::NoAnisette => t!("login_no_anisette").to_string(),
         Said::UseSms(why) => t!("login_use_sms", why = said(why)).to_string(),
     }
 }
@@ -154,9 +208,50 @@ pub fn sign_in_error(e: &sidelight_core::Error) -> String {
         Error::TwoFactor(words) => said(words),
         Error::SignInExpired => t!("login_expired").to_string(),
         Error::SignInRefused(why) => t!("login_refused", why = why).to_string(),
+        Error::RefusedAfterCode(why) => t!("login_refused_after_code", why = why).to_string(),
         Error::StillRefused(_, apple) => t!("login_still_refused", apple = apple).to_string(),
+        Error::GeneralHttpError { status, .. } => {
+            t!("login_service_failed", why = format!("HTTP\u{a0}{status}")).to_string()
+        }
+        Error::Plist(_) | Error::Parse => {
+            t!("login_service_failed", why = results::outcome(e)).to_string()
+        }
+        Error::Reqwest(_) | Error::Anisette(_) => said(&Said::of(e)),
         e => e.to_string(),
     }
+}
+
+/// Why no account came of a sign-in Apple accepted: its next steps (Xcode's token, the teams) failed. Apple's own words
+/// come with its code, as they may say what to do.
+pub fn after_sign_in_error(e: &sidelight_core::Error) -> String {
+    use sidelight_core::Error;
+    let why = match e {
+        e if e.account_locked() => return sign_in_error(e),
+        Error::AuthSrpWithMessage(code, words)
+        | Error::DeveloperApi {
+            result_code: code,
+            message: words,
+            ..
+        } if *code != 0 => {
+            let code = t!("login_apple_error", code = code);
+            match words.trim().trim_end_matches('.') {
+                "" => code.into(),
+                words => format!("{code}: {words}"),
+            }
+        }
+        Error::GeneralHttpError { status, .. } => format!("HTTP {status}"),
+        e => results::outcome(e),
+    };
+    t!("login_not_finished", why = why).to_string()
+}
+
+/// The new sign-in's account couldn't be written to the settings.
+pub fn not_saved(e: &sidelight_core::Error) -> String {
+    let why = match e {
+        sidelight_core::Error::Io(_) => e.to_string(),
+        e => results::outcome(e),
+    };
+    t!("login_not_saved", why = why).to_string()
 }
 
 /// The step's percentage, or none when the number isn't one (-1 marks a failure).
@@ -169,6 +264,47 @@ pub fn percent_text(progress: i32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_room_is_said_with_what_it_needs() {
+        rust_i18n::set_locale("en");
+        let words = package_error(&sidelight_utils::Error::NoRoom(32_000_000_000));
+        assert_eq!(words, t!("phone_file_no_space", size = "32.0 GB"));
+        assert_eq!(plain_error(&format!("Error: {words}")).body, words);
+        let full = package_error(&sidelight_utils::Error::NoRoomToSave(5_000_000_000));
+        assert!(full.contains("where you chose to save it"), "{full}");
+        assert_eq!(plain_error(&format!("Error: {full}")).body, full);
+        let beside = package_error(&sidelight_utils::Error::NoRoomBesideOld(5_000_000_000));
+        assert!(beside.contains("Delete the old file first"), "{beside}");
+        assert_eq!(plain_error(&format!("Error: {beside}")).body, beside);
+        let fat = package_error(&sidelight_utils::Error::TooBigForDrive);
+        assert!(fat.contains("FAT32"), "{fat}");
+        assert_eq!(plain_error(&format!("Error: {fat}")).body, fat);
+    }
+
+    #[test]
+    fn a_copy_signed_otherwise_in_plain_words() {
+        rust_i18n::set_locale("en");
+        let device = "Install error: Idevice error: unknown error `MismatchedApplicationIdentifierEntitlement \
+                      (Upgrade's application-identifier entitlement string does not match)`";
+        let ours = t!("progress_signed_otherwise");
+        for raw in [device, &ours] {
+            assert_eq!(plain_error(&format!("Error: {raw}")).body, ours);
+            assert_eq!(notice_error(raw), t!("notice_signed_otherwise"));
+        }
+        // Any refusal, without the word its title says already; Apple's block as it came.
+        let refused = t!("error_install_cancelled");
+        assert_eq!(plain_error(&format!("Error: {refused}")).body, refused);
+    }
+
+    /// As an Apple TV words it.
+    #[test]
+    fn a_system_too_old_in_plain_words() {
+        let raw = "Install error: Idevice error: unknown error `DeviceOSVersionTooLow (The system version is lower \
+                   than the minimum OS version specified for bundle at /var/x/Tiny.app. Have 27.2.1; need 99.0)`";
+        assert_eq!(plain_error(raw).body, t!("progress_system_too_old"));
+        assert_eq!(notice_error(raw), t!("notice_system_too_old"));
+    }
 
     #[test]
     fn a_lost_connection_in_plain_words() {
@@ -247,6 +383,8 @@ mod tests {
                     .body
                     .starts_with("This device doesn't trust this computer yet.")
             );
+            let tv = failure(raw, true, true).body;
+            assert_eq!(tv, "Pair it again from the device menu");
         }
     }
 
@@ -267,8 +405,10 @@ mod tests {
             Said::KeepsAsking,
             Said::NewAnisette,
             Said::AskedAgain,
+            Said::Unreachable,
+            Said::NoAnisette,
             Said::UseSms(Box::new(Said::NotSentToDevices(500))),
-            Said::Other("error sending request".into()),
+            Said::Other("Failed to parse".into()),
         ];
         for words in all {
             assert_eq!(said(&words), words.to_string());
@@ -276,10 +416,61 @@ mod tests {
         for e in [
             Error::SignInExpired,
             Error::SignInRefused("HTTP 503".into()),
+            Error::RefusedAfterCode("HTTP 503".into()),
             Error::StillRefused(-22410, "Apple's own words.".into()),
         ] {
             assert_eq!(sign_in_error(&e), e.to_string());
         }
+    }
+
+    /// A failure at Apple while the password is checked, in plain words: no address, no library's error.
+    #[test]
+    fn apple_failing_at_the_password_says_to_wait() {
+        use sidelight_core::Error;
+        let failed = |why: &str| {
+            format!("Apple's sign-in service failed ({why}).\nTry again in a few minutes.")
+        };
+        let url = "https://gsa.apple.com/grandslam/GsService2".to_string();
+        let down = Error::GeneralHttpError { url, status: 503 };
+        assert_eq!(sign_in_error(&down), failed("HTTP\u{a0}503"));
+        let page = plist::from_bytes::<plist::Dictionary>(b"<html></html>").unwrap_err();
+        for unreadable in [Error::Plist(page), Error::Parse] {
+            assert_eq!(sign_in_error(&unreadable), failed("not readable"));
+        }
+    }
+
+    /// A dropped connection in plain words, at the password and at the code: no address, no library's error.
+    #[test]
+    fn a_dropped_connection_says_to_check_the_internet() {
+        let dropped = reqwest::Client::new().get("not an address").build();
+        let dropped = sidelight_core::Error::from(dropped.unwrap_err());
+        let words = "Apple's sign-in service couldn't be reached. Check the internet connection and try again.";
+        assert_eq!(sign_in_error(&dropped), words);
+        assert_eq!(said(&Said::of(&dropped)), words);
+    }
+
+    /// No anisette server in reach, offline from the start or on the code screen.
+    #[test]
+    fn no_anisette_server_says_to_check_the_internet() {
+        use sidelight_core::auth::anisette_data::AnisetteData;
+        use sidelight_core::{AnisetteConfiguration, routes::Routes};
+        let dir =
+            std::env::temp_dir().join(format!("sidelight-no-anisette-{}", std::process::id()));
+        let mut route = Routes::load(&dir).active();
+        route.server = "https://127.0.0.1:9".into();
+        let config = AnisetteConfiguration::default().set_configuration_path(dir);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let failed = runtime.block_on(AnisetteData::with_route(config, route));
+        let words = "Sidelight couldn't reach an Anisette server, which signing in needs. Check the internet \
+            connection and try again.";
+        assert_eq!(sign_in_error(&failed.unwrap_err()), words);
+    }
+
+    #[test]
+    fn an_app_signed_otherwise_says_what_to_do() {
+        let raw = "Install error: MismatchedApplicationIdentifierEntitlement: Upgrade's application-identifier \
+            entitlement string (A.one) does not match installed application's (A.two); rejecting upgrade.";
+        assert_eq!(plain_error(raw).body, t!("progress_signed_otherwise"));
     }
 
     #[test]
@@ -313,6 +504,39 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_after_the_sign_in_says_which_and_shows_no_address() {
+        use sidelight_core::Error;
+        let url = "https://gsa.apple.com/grandslam/GsService2".to_string();
+        let words = after_sign_in_error(&Error::GeneralHttpError { url, status: 503 });
+        assert!(words.contains("(HTTP 503)") && !words.contains("gsa.apple.com"));
+        let refused =
+            Error::AuthSrpWithMessage(-22410, "This action could not be completed.".into());
+        let words = after_sign_in_error(&refused);
+        assert!(
+            words.contains("(Apple error -22410: This action could not be completed)"),
+            "{words}"
+        );
+        let agreement = Error::DeveloperApi {
+            url: "https://developerservices2.apple.com/services/QH65B2/listTeams.action".into(),
+            result_code: 1200,
+            http_code: Some(200),
+            message: "Accept the latest agreement.".into(),
+        };
+        let words = after_sign_in_error(&agreement);
+        assert!(words.contains("(Apple error 1200: Accept the latest agreement)"));
+        assert!(!words.contains("services"));
+        // Neither the library's words nor what the settings hold
+        let library = reqwest::Client::new().get("no address").build();
+        let words = after_sign_in_error(&library.unwrap_err().into());
+        assert!(words.contains("(no connection)"), "{words}");
+        let file = serde_json::from_str::<u8>(r#""made-up-token""#);
+        let words = not_saved(&file.unwrap_err().into());
+        assert!(words.contains("(not readable)"), "{words}");
+        let locked = Error::AuthSrpWithMessage(-20209, "Locked.".into());
+        assert_eq!(after_sign_in_error(&locked), t!("login_locked"));
+    }
+
+    #[test]
     fn a_faked_app_file_gets_plain_words() {
         let raw = sidelight_utils::Error::PackageNotAsDescribed.to_string();
         let shown = plain_error(&raw);
@@ -324,16 +548,22 @@ mod tests {
     fn a_signing_block_keeps_its_words_for_your_own_certificate() {
         let raw = "Install failed: 0xe8008024";
         assert!(sidelight_utils::signing_blocked(raw));
-        assert_eq!(failure(raw, true).body, t!("progress_signing_blocked"));
-        assert_eq!(failure(raw, false).body, raw);
+        assert_eq!(
+            failure(raw, true, false).body,
+            t!("progress_signing_blocked")
+        );
+        assert_eq!(failure(raw, false, false).body, raw);
         let faked = sidelight_utils::Error::PackageNotAsDescribed.to_string();
-        assert_eq!(failure(&faked, false).body, t!("progress_app_file_faked"));
+        assert_eq!(
+            failure(&faked, false, false).body,
+            t!("progress_app_file_faked")
+        );
     }
 
     #[test]
     fn plain_error_passes_unknown_text_through() {
-        let raw = "Error: Developer API error 9999: Something unforeseen.";
-        let e = plain_error(raw);
+        let raw = "Developer API error 9999: Something unforeseen.";
+        let e = plain_error(&format!("Error: {raw}"));
         assert_eq!(e.body, raw);
         assert!(e.apps.is_empty());
         assert_eq!(e.title, "Installation Failed");

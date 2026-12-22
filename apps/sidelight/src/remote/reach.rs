@@ -27,7 +27,7 @@ pub fn reach_advice(device: &RefreshDevice, paired: bool, remote_on: bool) -> St
     if device.is_mac {
         return String::new();
     }
-    let name = &device.name;
+    let name = device.shown_name();
     let advice = match (device.apple_tv, remote_on) {
         (true, _) if !paired => rust_i18n::t!("remote_needs_code_notice", phone = name),
         (true, true) => rust_i18n::t!("notice_reach_apple_tv_tailscale", phone = name),
@@ -106,7 +106,7 @@ async fn reach_inner(device: &RefreshDevice) -> Result<(Device, RemoteLink, bool
                 .is_some_and(|p| p.direct);
             log::info!(
                 "Refresh from anywhere: reached {} at port {:?} ({})",
-                device.name,
+                device.shown_name(),
                 link.port,
                 if direct {
                     "direct"
@@ -114,17 +114,12 @@ async fn reach_inner(device: &RefreshDevice) -> Result<(Device, RemoteLink, bool
                     "through a Tailscale relay"
                 }
             );
-            let phone = Device {
-                name: device.name.clone(),
-                udid: device.udid.clone(),
-                device_id: u32::MAX - 1,
-                usbmuxd_device: None,
-                tunnel: Some(tunnel),
-                is_mac: false,
-                tablet: false,
-                apple_tv: device.apple_tv,
-                wifi_pairing: None,
-            };
+            let mut phone = Device::away(device.name.clone(), &device.udid, tunnel).await;
+            phone.apple_tv |= device.apple_tv;
+            phone.tablet |= device.tablet;
+            if (phone.apple_tv, phone.tablet) != (device.apple_tv, device.tablet) {
+                super::known_kind(&phone);
+            }
             Ok((phone, link, direct))
         }
         Err(PhoneState::NeedsCable) => {
@@ -132,7 +127,7 @@ async fn reach_inner(device: &RefreshDevice) -> Result<(Device, RemoteLink, bool
             if path.exists() {
                 log::warn!(
                     "Refresh from anywhere: {} refused its pairing; moving it to the Bin",
-                    device.name
+                    device.shown_name()
                 );
                 if let Err(e) = to_bin(&path) {
                     log::warn!(
@@ -149,8 +144,7 @@ async fn reach_inner(device: &RefreshDevice) -> Result<(Device, RemoteLink, bool
 
 /// Saves where the phone was reached in the settings file at `store`.
 pub fn save_link(store: &std::path::Path, udid: &str, link: RemoteLink) -> Result<(), String> {
-    sidelight_store::AccountStore::load_sync(&Some(store.to_path_buf()))
-        .and_then(|mut s| s.set_remote_link_sync(udid, link))
+    sidelight_store::AccountStore::change(store, |s| s.set_remote_link_sync(udid, link))
         .map_err(|e| e.to_string())
 }
 
@@ -223,6 +217,7 @@ mod tests {
             is_mac,
             remote: RemoteLink::default(),
             apple_tv,
+            tablet: false,
         };
         let ipad = device("My iPad", false, false);
         assert_eq!(
@@ -232,6 +227,12 @@ mod tests {
         assert_eq!(
             reach_advice(&ipad, false, false),
             " Unlock My iPad on the same Wi-Fi as this computer, or plug it in, so Sidelight can refresh it."
+        );
+        // Saved before it gave a name: its kind, never a gap.
+        let nameless = device("", false, false);
+        assert_eq!(
+            reach_advice(&nameless, false, false),
+            " Unlock iPhone on the same Wi-Fi as this computer, or plug it in, so Sidelight can refresh it."
         );
         let tv = device("Living Room", true, false);
         assert_eq!(

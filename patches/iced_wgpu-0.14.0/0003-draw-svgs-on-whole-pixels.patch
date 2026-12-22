@@ -1,0 +1,78 @@
+Subject: [PATCH] Draw a vector picture on whole pixels
+
+An SVG is turned into a picture a whole number of pixels large, rounded
+up, and drawn between edges each snapped to its own nearest pixel. Those
+are often one pixel closer together than the picture is large, and with
+nearest-pixel sampling a row or column of it was left out. For a thin
+line that can be all there is of it: at 100% scaling a small plus showed
+as a minus, or not at all, at about half the sizes a window can have.
+The place is now worked out from the picture's own size: as many pixels
+as it has, as near as they go to where it should be. A picture that was
+drawn whole before is drawn the same.
+
+Patch 0001 dealt with one case of this, edges on exact half pixels, and
+still does for images. Not fixed upstream as of iced_wgpu 0.14.0; drop
+this copy once a release carries a fix.
+
+---
+diff --git a/src/image/mod.rs b/src/image/mod.rs
+--- a/src/image/mod.rs
++++ b/src/image/mod.rs
+@@ -340,9 +340,12 @@
+                             _ => {}
+                         }
+ 
++                        let (bounds, clip_bounds) =
++                            on_whole_pixels(*bounds, *clip_bounds, scale);
++
+                         add_instances(
+-                            *bounds,
+-                            *clip_bounds,
++                            bounds,
++                            clip_bounds,
+                             border::radius(0),
+                             f32::from(svg.rotation),
+                             svg.opacity,
+@@ -406,6 +409,42 @@
+     }
+ }
+ 
++/// Where a vector picture goes for each of its pixels to be drawn once. It is
++/// made a whole number of pixels large, rounded up, but its edges were snapped
++/// each to its own nearest pixel, often one closer together: a row or column
++/// was left out, which can be all there is of a thin line.
++#[cfg(feature = "svg")]
++fn on_whole_pixels(
++    bounds: Rectangle,
++    clip_bounds: Rectangle,
++    scale: f32,
++) -> (Rectangle, Rectangle) {
++    let along = |start: f32, length: f32| {
++        let pixels = (scale * length).ceil(); // as in `vector::Cache::upload`
++        let spare = pixels - scale * length;
++        // Past a half first, as the shader snaps.
++        let start = (scale * start - spare / 2.0 + 0.001).round();
++
++        (start / scale, pixels / scale)
++    };
++
++    let (x, width) = along(bounds.x, bounds.width);
++    let (y, height) = along(bounds.y, bounds.height);
++    let placed = Rectangle {
++        x,
++        y,
++        width,
++        height,
++    };
++
++    // A clip that cuts nothing off mustn't cut off the pixel gained.
++    if bounds.shrink(0.01).is_within(&clip_bounds) {
++        (placed, clip_bounds.union(&placed))
++    } else {
++        (placed, clip_bounds)
++    }
++}
++
+ #[derive(Debug)]
+ struct Layer {
+     uniforms: wgpu::Buffer,

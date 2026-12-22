@@ -9,8 +9,8 @@ use regex::Regex;
 use crate::self_update::{Download, Source, web_client};
 pub use sidelight_store::AppVersion;
 
-/// A believable size for an app file.
-const SIZES: std::ops::RangeInclusive<u64> = 1_000..=20_000_000_000;
+/// No app file is smaller; its room is asked before its download.
+const SMALLEST: u64 = 1_000;
 
 /// A GitHub page, `owner/name`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,7 +145,7 @@ pub fn read_releases(answer: &[u8], downloads: &str) -> Result<Vec<GhRelease>, R
                 .get(..downloads.len())
                 .is_some_and(|start| start.eq_ignore_ascii_case(downloads))
                 && !url.contains("..");
-            if !is_app_file(name) || !on_page || !SIZES.contains(&size) {
+            if !is_app_file(name) || !on_page || size < SMALLEST {
                 continue;
             }
             // A tag made again for each build keeps its first date: its app file's is the build's.
@@ -207,10 +207,26 @@ pub fn release_title(page_name: &str, tag: &str) -> String {
     }
 }
 
+/// The file's name says it's an Apple TV's.
+pub fn names_apple_tv(file_name: &str) -> bool {
+    let lower = file_name.to_lowercase();
+    ["tvos", "appletv", "apple-tv", "apple_tv"]
+        .iter()
+        .any(|tv| lower.contains(tv))
+}
+
 /// A file meant for an Apple TV, going by its name (the download is checked inside after).
 pub fn fits_apple_tv(file_name: &str) -> bool {
+    if names_apple_tv(file_name) {
+        return true;
+    }
     let lower = file_name.to_lowercase();
-    lower.ends_with(".tipa") || lower.contains("tv")
+    // An app with "TV" in its own name, its iPhone file marked so.
+    let phone = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .map(|word| word.trim_end_matches(|c: char| c.is_ascii_digit())) // "iOS16"
+        .any(|word| ["ios", "iphone", "ipad", "iphoneos"].contains(&word));
+    !phone && (lower.ends_with(".tipa") || lower.contains("tv"))
 }
 
 /// The file chosen first in the box: the first that fits the device, else the first.
@@ -339,6 +355,17 @@ pub fn judge(installed: &AppVersion, offered: &AppVersion, use_tests: bool) -> V
         Ordering::Equal if use_tests => Verdict::Install,
         _ => Verdict::Leave,
     }
+}
+
+/// Whether a release's tag reads as a newer version than the copy installed.
+pub fn tag_is_newer(tag: &str, installed: &AppVersion) -> bool {
+    compare(&numbers(tag), &numbers(&installed.short)).is_gt()
+}
+
+/// Whether a release's tag names the version installed ("v1.8" is 1.8.0).
+pub fn tag_is_installed(tag: &str, installed: &AppVersion) -> bool {
+    let tag = numbers(tag);
+    !tag.is_empty() && compare(&tag, &numbers(&installed.short)).is_eq()
 }
 
 /// GitHub's answer for one page is under a megabyte; far more is not its answer.
@@ -502,6 +529,29 @@ mod tests {
                 "published_at": "2026-12-14T03:00:00Z", "assets": assets })
     }
 
+    /// An app with "TV" in its own name: its iPhone file is never taken for the Apple TV's.
+    #[test]
+    fn an_app_named_tv_still_has_an_iphone_file() {
+        for name in [
+            "MyTV-tvOS.ipa",
+            "MyTV-AppleTV.ipa",
+            "AIOStreams-tvOS.ipa",
+            "Tiny_TV.ipa",
+        ] {
+            assert!(fits_apple_tv(name), "{name}");
+        }
+        for name in [
+            "MyTV-iOS.ipa",
+            "MyTV-iOS16.ipa",
+            "MyTV-iOS16.4.ipa",
+            "MyTV_iphone.ipa",
+            "MyTV.ios.ipa",
+            "AIOStreams.ipa",
+        ] {
+            assert!(!fits_apple_tv(name), "{name}");
+        }
+    }
+
     /// A tag made again for each build (SideStore's "nightly") is dated by its app file.
     #[test]
     fn a_rebuilt_release_is_dated_by_its_app_file() {
@@ -618,14 +668,20 @@ mod tests {
         let list = read(vec![release(
             "1",
             false,
-            vec![
-                elsewhere,
-                climbing,
-                asset("Empty.ipa", 0, true),
-                asset("Huge.ipa", 30_000_000_000, true),
-            ],
+            vec![elsewhere, climbing, asset("Empty.ipa", 0, true)],
         )]);
         assert!(list[0].apps.is_empty() && list[0].unchecked.is_empty());
+    }
+
+    #[test]
+    fn an_app_of_any_size_is_offered() {
+        let size = 2_000_000_000_000;
+        let list = read(vec![release(
+            "1",
+            false,
+            vec![asset("Huge.ipa", size, true)],
+        )]);
+        assert_eq!(list[0].apps[0].file.size, size);
     }
 
     #[test]

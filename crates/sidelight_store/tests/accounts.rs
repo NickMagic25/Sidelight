@@ -65,6 +65,7 @@ fn build_one(path: &Path) -> AccountStore {
             is_mac: false,
             remote: RemoteLink::default(),
             apple_tv: false,
+            tablet: false,
         })
         .unwrap();
     store
@@ -127,7 +128,7 @@ fn reads_and_writes_back_one_account() {
         .get_refresh_device("00008000-0000000000000001")
         .expect("device");
     assert_eq!(
-        (&*d.name, &*d.account, d.is_mac),
+        (d.shown_name(), &*d.account, d.is_mac),
         ("Test iPhone", "name@example.com", false)
     );
     assert_eq!(d.remote.address, Some("100.64.0.9".parse().unwrap()));
@@ -217,6 +218,7 @@ fn reads_and_writes_back_several() {
                     apps: vec![app("Tool", 20, false)],
                     is_mac,
                     apple_tv: false,
+                    tablet: false,
                     remote: RemoteLink::default(),
                 })
                 .unwrap();

@@ -7,7 +7,7 @@ use std::{fs, io, path::Path};
 use omnisette::{CURRENT_MAC_CLIENT_INFO, CURRENT_MAC_USER_AGENT};
 use serde::{Deserialize, Serialize};
 
-use crate::AnisetteConfiguration;
+use crate::{AnisetteConfiguration, read_or_set_aside, read_saved, replace_file, results};
 
 const FILE: &str = "sign-in-routes.json";
 /// Tried in this order; the first is the original route.
@@ -67,11 +67,21 @@ impl Default for Routes {
 impl Routes {
     /// The file beside the data, or the built-in lists if it's missing or unreadable.
     pub fn load(dir: &Path) -> Routes {
-        let routes = fs::read(dir.join(FILE)).ok();
-        let routes = routes.and_then(|bytes| serde_json::from_slice::<Routes>(&bytes).ok());
-        routes
-            .filter(|r| !r.servers.is_empty() && !r.identities.is_empty())
-            .unwrap_or_default()
+        let saved = read_saved::<Routes>(&dir.join(FILE)).ok().flatten();
+        saved.unwrap_or_default().filled()
+    }
+
+    /// `load`, to be changed and saved: a file that can't be read just now is left as it is.
+    fn to_change(dir: &Path) -> io::Result<Routes> {
+        let saved = read_or_set_aside::<Routes>(&dir.join(FILE))?;
+        saved.or_new().map(Routes::filled)
+    }
+
+    fn filled(self) -> Routes {
+        match self.servers.is_empty() || self.identities.is_empty() {
+            true => Routes::default(),
+            false => self,
+        }
     }
 
     pub fn active(&self) -> Route {
@@ -101,25 +111,53 @@ impl Routes {
 
     /// Makes `route` the one later sign-ins and the developer service start with.
     pub fn remember(dir: &Path, route: &Route) -> io::Result<()> {
+        Routes::to_change(dir)?.save(dir, route)
+    }
+
+    fn save(mut self, dir: &Path, route: &Route) -> io::Result<()> {
         if dir.as_os_str().is_empty() {
             return Ok(());
         }
-        let mut routes = Routes::load(dir);
-        routes.active = Some(route.clone());
-        let new = dir.join(format!("{FILE}.new"));
-        fs::write(&new, serde_json::to_vec_pretty(&routes)?)?;
-        fs::rename(new, dir.join(FILE))
+        self.active = Some(route.clone());
+        replace_file(&dir.join(FILE), &serde_json::to_vec_pretty(&self)?)
+    }
+
+    /// The route a sign-in went through becomes everyone's, once its account is saved.
+    pub fn keep(dir: &Path, route: &Route) {
+        let kept = match Routes::to_change(dir) {
+            Ok(routes) if routes.active() == *route => return,
+            Ok(routes) => routes.save(dir, route),
+            Err(e) => Err(e),
+        };
+        let kept = kept.map_err(crate::Error::from);
+        let outcome = kept.as_ref().map_or_else(results::outcome, |_| "ok".into());
+        results::record(dir, "keep route", Some(route), &outcome);
     }
 }
 
 /// Settings' Reset Anisette Data: every route's machine identity goes, and sign-ins start again from the original route
 /// (written in as the active one, as a maintainer may have moved its server down the list).
-pub fn reset(dir: &Path) {
-    let _ = fs::remove_file(dir.join("state.plist"));
-    let _ = fs::remove_dir_all(dir.join("anisette"));
-    if dir.join(FILE).exists() {
-        let _ = Routes::remember(dir, &Routes::default().active());
-    }
+pub fn reset(dir: &Path) -> io::Result<()> {
+    let gone = |removed: io::Result<()>| match removed {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    };
+    let steps = [
+        gone(fs::remove_file(dir.join("state.plist"))),
+        gone(fs::remove_dir_all(dir.join("anisette"))),
+        match dir.join(FILE).exists() {
+            true => Routes::remember(dir, &Routes::default().active()),
+            false => Ok(()),
+        },
+    ];
+    // Each is tried, whatever came of the others
+    let done: io::Result<()> = steps.into_iter().collect();
+    let outcome = match &done {
+        Ok(()) => "in Settings".into(),
+        Err(e) => format!("in Settings, file error, {}", e.kind()),
+    };
+    results::record(dir, "anisette reset", None, &outcome);
+    done
 }
 
 /// One route's machine identity goes, so the next sign-in through it makes a new one: done by the sign-in itself when
@@ -219,9 +257,51 @@ mod tests {
         fs::write(dir.join(FILE), serde_json::to_vec(&routes).unwrap()).unwrap();
         fs::write(dir.join("state.plist"), "x").unwrap();
         fs::create_dir_all(dir.join("anisette/ani.stikstore.app")).unwrap();
-        reset(&dir);
+        reset(&dir).unwrap();
+        // Nothing left to reset is no failure; what can't be removed is
+        reset(&dir).unwrap();
+        fs::create_dir_all(dir.join("state.plist")).unwrap();
+        fs::create_dir_all(dir.join("anisette/host")).unwrap();
+        assert!(reset(&dir).is_err());
+        assert!(
+            !dir.join("anisette").exists(),
+            "one failure stopped the rest"
+        );
+        fs::remove_dir(dir.join("state.plist")).unwrap();
+        let log = fs::read_to_string(dir.join("results.log")).unwrap();
+        assert_eq!(log.matches(r#""in Settings""#).count(), 2);
+        assert_eq!(log.matches(r#""in Settings, file error, "#).count(), 1);
         assert!(!dir.join("state.plist").exists() && !dir.join("anisette").exists());
         assert_eq!(Routes::load(&dir).active(), Routes::default().active());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// The route in use and the order of the rest were written over with the built-in ones.
+    #[test]
+    fn a_list_that_cant_be_read_is_left_as_it_is() {
+        let dir = folder("unread");
+        let file = dir.join(FILE);
+        let on = |server: &str| Route {
+            server: server.into(),
+            ..Routes::default().active()
+        };
+        Routes::remember(&dir, &on(SERVERS[2])).unwrap();
+        let whole = fs::read_to_string(&file).unwrap();
+        let saving = crate::utils::caught_halfway(&file, &whole);
+        assert_eq!(Routes::load(&dir).active(), on(SERVERS[2]));
+        saving.join().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let allow = |m| fs::set_permissions(&file, fs::Permissions::from_mode(m)).unwrap();
+            allow(0o200);
+            Routes::keep(&dir, &on(SERVERS[3]));
+            assert!(Routes::remember(&dir, &on(SERVERS[3])).is_err());
+            allow(0o600);
+            assert_eq!(fs::read_to_string(&file).unwrap(), whole);
+            let log = fs::read_to_string(dir.join("results.log")).unwrap();
+            assert!(log.contains(r#""outcome":"file error, "#), "{log}");
+        }
         let _ = fs::remove_dir_all(dir);
     }
 

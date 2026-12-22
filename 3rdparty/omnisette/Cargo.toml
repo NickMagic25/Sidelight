@@ -27,11 +27,8 @@ rand.workspace = true
 plist.workspace = true
 thiserror.workspace = true
 
-hex.workspace = true
 reqwest.workspace = true
 uuid.workspace = true
-android-loader = { git = "https://github.com/Dadoum/android-loader", branch = "bigger_pages" }
-libc = "0.2"
 log.workspace = true
 async-trait = { version = "0.1", optional = true }
 remove-async-await = { version = "1.0", optional = true }
@@ -45,11 +42,6 @@ chrono = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["time"] }
 anyhow = "1.0"
 
-[target.'cfg(target_os = "macos")'.dependencies]
-dlopen2 = "0.4"
-objc = "0.2"
-objc-foundation = "0.1"
-
 [dev-dependencies]
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
 simplelog = "0.12"

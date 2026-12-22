@@ -11,9 +11,9 @@ use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use sha1::{Digest, Sha1};
 use x509_certificate::{CapturedX509Certificate, Sign, X509Certificate};
 
-use crate::Error;
 use crate::developer::DeveloperSession;
 use crate::developer::qh::certs::{Cert, Csr};
+use crate::{Error, read_whole, replace_file};
 
 /// The machine name development certificates are requested under unless another is given (AltStore's, which
 /// SideStore and AltStore look for).
@@ -171,9 +171,10 @@ impl CertificateIdentity {
         let saved = match key_path.exists() {
             true => {
                 make_private(&key_path)?;
-                Some(RsaPrivateKey::from_pkcs8_pem(&fs::read_to_string(
-                    &key_path,
-                )?)?)
+                let pem = read_whole(&key_path)?;
+                Some(RsaPrivateKey::from_pkcs8_pem(&String::from_utf8_lossy(
+                    &pem,
+                ))?)
             }
             false => None,
         };
@@ -195,7 +196,7 @@ impl CertificateIdentity {
         let cert_der = cert.cert_content.ok_or(Error::CertificatePemMissing)?;
         let key_der = key.to_pkcs8_der()?;
         if identity.new {
-            write_private(&key_path, key.to_pkcs8_pem(Default::default())?.as_bytes())?;
+            replace_file(&key_path, key.to_pkcs8_pem(Default::default())?.as_bytes())?;
         }
         let password = match is_export {
             true => "",
@@ -481,7 +482,7 @@ pub fn summary(cert_der: &[u8]) -> Result<CertSummary, Error> {
 }
 
 /// Writes a file only its owner can read, tightening one already there (on Windows, as any file in the user's
-/// own folders).
+/// own folders), and on the disk before this returns, whatever the power does.
 pub fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -490,7 +491,9 @@ pub fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     if path.exists() {
         make_private(path)?;
     }
-    std::io::Write::write_all(&mut options.open(path)?, data)
+    let mut file = options.open(path)?;
+    std::io::Write::write_all(&mut file, data)?;
+    file.sync_all()
 }
 
 /// Makes an existing file readable by its owner only.
@@ -672,6 +675,7 @@ mod tests {
         if let Some(text) = saved {
             fs::create_dir_all(key_path.parent().unwrap()).unwrap();
             fs::write(&key_path, text).unwrap();
+            fs::hard_link(&key_path, dir.join("old")).unwrap();
         }
         let mut new_keys = 0;
         let mut answers = Answers {
@@ -696,6 +700,9 @@ mod tests {
                     },
                 ));
         let key_file = fs::read_to_string(&key_path).ok();
+        // A new key replaces the old file, never writes over it: half a key would stop every later signing.
+        let old = fs::read_to_string(dir.join("old")).ok();
+        assert_eq!(old.as_deref(), saved);
         fs::remove_dir_all(&dir).unwrap();
         Run {
             identity,
@@ -1246,6 +1253,18 @@ mod p12_tests {
     fn p12_3des_opens() {
         let (p12, cert, _) = one("pw", EncryptionAlgorithm::PbeWithShaAnd3KeyTripleDesCbc);
         assert_eq!(read_p12(&p12, "pw").unwrap().cert_der, cert);
+    }
+
+    /// As OpenSSL and Keychain Access wrote them for years: RC2, and an empty password written as two zero bytes.
+    #[test]
+    fn p12_in_the_old_style_opens() {
+        let (_, cert) = test_p12("");
+        let signing =
+            |name: &str| format!("../../apps/sidelight-cli/tests/fixtures/signing/{name}");
+        for (file, password) in [("old-style.p12", "pw"), ("old-style-no-password.p12", "")] {
+            let p12 = std::fs::read(signing(file)).unwrap();
+            assert_eq!(read_p12(&p12, password).unwrap().cert_der, cert, "{file}");
+        }
     }
 
     #[test]

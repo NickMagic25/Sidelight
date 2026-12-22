@@ -49,7 +49,8 @@ link**.
 
 ## If it doesn't work
 
-- **"There isn't room":** the download needs twice its size free on the computer: once for the file, once to sign it.
+- **"There isn't room":** the download needs twice its size free on the computer: once for the file, once to sign it (each on its own drive, if
+  your temp folder is on another).
 - **The file isn't SideStore:** Sidelight checks the downloaded app really is SideStore before installing it, and
   stops if it isn't.
 - **The pairing file didn't go in:** unlock the device, keep it close, and press Just send a new pairing file.

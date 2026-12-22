@@ -2,24 +2,130 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
-## [Unreleased]
+## [1.4.0] - 2026-12-22
 
 ### Added
 - **Refresh from anywhere reaches Apple TVs.** With the free Tailscale app on the TV, signed in to the same account,
   Auto Refresh and App Updates carry on when the computer and the TV aren't on the same Wi-Fi, the TV asleep or not.
   The pairing you made with the TV's code is all it needs. ([apple-tv.md](docs/apple-tv.md#away-from-the-tv))
+- **App updates in the window.** Settings' Apps and Profiles shows how each app's updates from GitHub or a source stand,
+  with a Check Now button. ([app-updates.md](docs/app-updates.md))
+- **A log you can send.** Sidelight keeps `sidelight.log` in its data folder, with device names, emails and device numbers
+  hidden. ([troubleshooting.md](docs/troubleshooting.md))
+- **Licence notices in every download.** The licences of everything built into Sidelight now come with each download,
+  and `sidelight-cli licences` prints them.
 
 ### Changed
 - **A touch of the icon's gold.** Switches, tick boxes and round selectors are gold when on or chosen, in the app and on
   the Install from your phone page. Buttons stay blue.
 - **The Settings button is bigger**, filling the main page's top right corner.
 - **Everything is bigger, and grows with the window.** The window opens bigger, with text, buttons and rows 15% larger,
-  and they keep growing as you make it larger or full screen. On a small screen it shrinks to fit.
+  and they keep growing as you make it larger or full screen, smoothly as you drag. On a small screen it shrinks to fit.
 - **The main page is easier to see**: a bigger circle, words and buttons in the drop area, sitting a little lower.
+- **The window can be made smaller** than it opens, down to about two thirds, with text and pictures shrinking more
+  gently so they stay easy to read. Sidelight remembers the size you leave it at.
 
 ### Fixed
+- **With your own certificate and a profile for one app, each app no longer replaces the last.** Every app keeps its own
+  ID, so any number sit side by side, and its add-ons stay in. More options shows the ID an app will get, and can give it
+  the profile's own ID, which notifications need, or any ID you type.
+  ([own-certificate.md](docs/own-certificate.md#installing-with-it))
+- **A profile for a group of apps no longer gives two apps the same ID.**
+- **An app update never goes over a different app.** When two apps had been given the same ID, only the one still on the
+  device is kept up to date.
+- **Sidelight asks before an app takes another's place**, when you type an ID another app on the device has.
+- **On This Mac, an app never replaces another whose folder has the same name.** Many apps come as `Runner.app`.
+- **An app installed again from the phone page keeps the ID you gave it**, instead of becoming a second copy.
+- **App Clips are listed with an app's add-ons**, so you can leave them out.
+- **An install stops if the device can't say what's on it**, instead of going on as if nothing were there.
+- **An app installed with your own certificate still reads what it kept in the keychain** after an update.
+- **An app already on the device, signed a different way, is said in plain words**, before anything is sent when you use
+  your own certificate.
+- **Signing in no longer ends with no account and no reason.** If Apple's servers stumble just after accepting your
+  password or code, Sidelight tries again instead of losing the sign-in. If it still can't add the account, the
+  sign-in window says why, and `results.log` has a line for every step.
+  ([sign-in.md](docs/sign-in.md#after-the-sign-in))
+- **A brief 503 from Apple while it checks your password no longer ends the sign-in.** Sidelight waits a moment and
+  tries again, then tries another Anisette server. If Apple's server still fails, the sign-in window says so in plain
+  words. ([apple-changes.md](docs/apple-changes.md#moving-on))
+- **A lost connection while signing in is said in plain words**, whether it is Apple or an Anisette server that can't be
+  reached.
+- **The code screen stays open when an Anisette server can't be reached**, so the code can be tried again.
+- **Cancel while Sidelight checks your password stops any further tries.**
+- **The sign-in window keeps Cancel and Next on the screen** however long its message is: it moves up, or on a small
+  Linux screen scrolls above them.
+- **Reset Anisette Data shows whether it worked.**
+- **A save cut short no longer costs your accounts.** `accounts.json` is replaced whole instead of written over,
+  except on Windows while another program has it open, where it is written over as before. Only your own user account
+  on the computer can read it (on Windows, as with the rest of your settings folder).
+- **Two changes saved at the same moment are both kept**, such as a new sign-in and a refresh finishing.
+- **A sign-in that can't be saved leaves your other Apple IDs as they were.** They could be moved to another Anisette
+  server, and Apple could then end their sign-ins.
+- **A damaged settings file no longer stops every later change.** Sidelight keeps it as `accounts.unreadable.json` when
+  it opens and starts a new one, so you can sign in again. `sidelight-cli account login` does the same, before it asks
+  for your password. A second damaged file gets a name of its own, so the first is still there.
+- **An install that finished is no longer called failed** when Sidelight then couldn't keep the app for Auto Refresh. A
+  notice says what went wrong.
+- **A save cut short no longer costs your paired Apple TVs, a certificate you added or the computer's identity at
+  Apple**: these files are replaced whole too.
+- **On a computer with a short name such as "Mac"**, the log now hides the name on your signing certificate too.
+- **On Windows, a file box answers as soon as it closes.** Choosing or saving a file could sit for some seconds afterwards.
+- **Sidelight says when something didn't work.** A file it can't open, a setting it couldn't save, a refresh that didn't
+  reach the device and a failed P12 export used to pass without a word.
+- **Saving an app to a file says so.** Its pages no longer speak of a device, and Cancel in the Save box goes back to the
+  app instead of saying "Finished!".
+- **Cancel is no longer called a failure.** Saying no when Sidelight asks something during an install goes back to the
+  app, on the phone page too, instead of showing "Installation Failed".
+- **App updates always say what's happening.** An app is only called up to date once Sidelight has looked. An update
+  that was refused, failed or can't go on says why in the menu, and when it's tried again.
+- **An older copy put on by hand is brought up to date again**, instead of being called up to date until the next
+  release.
+- **Updates no longer get stuck.** A refused file can be tried again with Check Now, a stalled install no longer holds up
+  other apps, and a page that couldn't be reached is asked again after 10 minutes.
+- **Apps on an Apple TV that Apple's device service lists are updated.** Sidelight took such a TV for an iPhone, so it
+  refused each new version and called the app up to date. Apps already followed there put themselves right.
+  ([apple-tv.md](docs/apple-tv.md#how-it-works))
+- **Apple TV apps from sources that don't name the platform** are recognised by their file's name.
+- **A version that needs a newer system is said at once**, on Apple TVs too, instead of being sent and refused; an
+  install refused for that says so in plain words.
+- **A version number typed at an install** no longer stops that app's updates.
+- **A computer without room for an app says so first**, with how much space the app needs, instead of stopping part way
+  with a system error. On a Mac, space macOS can clear by itself now counts as free.
+  ([troubleshooting.md](docs/troubleshooting.md#there-isnt-enough-free-space-on-this-computer-for-that-app-it-needs-about--free))
+- **Saving an app with a file over 4 GB in it works.** It used to stop with "Large file option has not been set".
+- **The window no longer freezes while a big app is copied from another drive.** The drop area shows how much of it is
+  copied, with a Cancel button.
+- **A file too big for the disk is refused before any of it is copied or downloaded.** On Windows and Linux, opening
+  one could fill the disk first and say so afterwards. The same goes for saving, tweaks and Sidelight's own updates.
+  ([work-folders.md](docs/work-folders.md#room-on-the-disk))
+- **Saving to a full drive no longer leaves part of a file, or spoils the one you were replacing.** Sidelight says when
+  there isn't enough room there, when deleting the old file first would make enough, or when the drive can't hold a file
+  over 4 GB (FAT32). Nor does quitting while a file is being saved.
+  ([troubleshooting.md](docs/troubleshooting.md#there-isnt-enough-free-space-where-you-chose-to-save-it-it-needs-about--free))
+- **An update there's no room for is no longer tried every 10 minutes without a word.** Sidelight waits longer each time
+  and shows a notice, as for any download that fails. The room is checked on the drive the file is opened on too.
+- **A list scrolled to its end no longer loses the bottom border of its last box.**
+- **A long message in the drop area no longer pushes the last button against its border.**
+- **The bar keeps moving while a big app is saved to a file.** It stood at 99% for the whole copy.
+- **An app's download that can't be saved no longer speaks of an update**, nor of GitHub when it came from a source.
+- **A download over 20 GB is no longer turned away**, or its release said to have no app. Only the room on your computer
+  limits a download.
+- **Linux: big apps are no longer refused when temporary files are kept in memory.** Sidelight unpacks them in
+  `/var/tmp`, on the disk. ([work-folders.md](docs/work-folders.md))
+- **Apps that update by themselves switch on Launch on Startup**, as Auto Refresh does, once.
 - **Titles, headings and buttons on Windows use Sidelight's own font.** They were drawn in one of Windows' fonts, so
   they didn't match the rest of the window, the Mac or Linux.
+- **Linux: the sign-in window shows Cancel and Next** on Wayland desktops such as Ubuntu's and Kubuntu's, where it
+  opened too short and hid them.
+- **Windows and Linux: an ended sign-in shows in the open window at once**, not up to half a minute later.
+- **The drop area no longer flickers while the window is resized.**
+- **Icons no longer lose lines at some window sizes:** a "+" could show as "-", or not at all.
+- **Add Bundle no longer breaks its words** in More options: the button goes below Add Tweak when there isn't room,
+  and thin divider lines stay visible in a small window.
+- **Mac and Linux: an open window uses almost no processor time while nothing happens.** It was drawn again about 30
+  times a second.
+- **Mac: the window stays closed when you close it.** Now and then it opened again by itself.
+- **Mac: the drop area no longer lights up while you drag the window bigger.**
 
 ## [1.3.0] - 2026-12-20
 

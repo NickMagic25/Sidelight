@@ -29,6 +29,8 @@ pub struct Signer {
     keep_keychain: Option<(String, Vec<String>)>,
     /// Signing with your own certificate: each app's or add-on's profile, by its bundle ID.
     own: Vec<(String, MobileProvision)>,
+    /// The App ID your own certificate signs the app as.
+    own_app_id: Option<String>,
 }
 
 impl Signer {
@@ -39,55 +41,57 @@ impl Signer {
             provisioning_files: Vec::new(),
             keep_keychain: None,
             own: Vec::new(),
+            own_app_id: None,
         }
     }
 
     /// Before signing for `device`: signs the app with the keychain groups of its copy already there, so it
     /// still reads what it kept in the keychain (some games keep their save key there; another tool's groups
     /// would hide it). Gives back that copy's team when another Apple ID signed it: no install can reach that
-    /// team's keychain.
+    /// team's keychain. An error when the device couldn't be asked: signed anyway, the app could lose what it kept.
     pub async fn keep_installed_keychain(
         &mut self,
         bundle: &Bundle,
         device: &Device,
         team_id: &str,
-    ) -> Option<String> {
-        let id = bundle.get_bundle_identifier()?;
-        match device.installed_keychain(&id).await {
-            Ok(Some((Some(team), _))) if team != team_id => Some(team),
-            Ok(Some((_, groups))) => {
+    ) -> Result<Option<String>, Error> {
+        let Some(id) = bundle.get_bundle_identifier() else {
+            return Ok(None);
+        };
+        Ok(match device.installed_keychain(&id).await? {
+            Some((Some(team), _)) if team != team_id => Some(team),
+            Some((_, groups)) => {
                 log::info!("Keeping the installed copy's keychain groups: {groups:?}");
                 self.keep_keychain = Some((id, groups));
                 None
             }
-            Ok(None) => None,
-            Err(e) => {
-                log::warn!("Couldn't read the installed copy's keychain groups: {e}");
-                None
-            }
-        }
+            None => None,
+        })
     }
 
     /// Before `modify_bundle`, with no bundle ID chosen: an app this team already put on `device` under the app's own
     /// ID (as Xcode installs it) is updated there, keeping its saves, not installed again beside it with the team's ID.
-    pub async fn follow_installed(&mut self, bundle: &Bundle, device: &Device, team_id: &str) {
+    pub async fn follow_installed(
+        &mut self,
+        bundle: &Bundle,
+        device: &Device,
+        team_id: &str,
+    ) -> Result<(), Error> {
         if self.options.custom_identifier.is_some() || self.options.mode == SignerMode::Adhoc {
-            return;
+            return Ok(());
         }
         let Some(id) = bundle.get_bundle_identifier() else {
-            return;
+            return Ok(());
         };
-        let team_of = async |id: &str| match device.installed_keychain(id).await {
-            Ok(Some((team, _))) => Some(team),
-            _ => None,
-        };
-        let ours = Some(team_id.to_owned());
-        if team_of(&team_identifier(&id, team_id)).await.is_none()
-            && team_of(&id).await == Some(ours)
+        let with_team = team_identifier(&id, team_id);
+        if device.installed_keychain(&with_team).await?.is_none()
+            && let Some((Some(team), _)) = device.installed_keychain(&id).await?
+            && team == team_id
         {
             log::info!("Updating {id}, already on the device from this team under its own ID");
             self.options.custom_identifier = Some(id);
         }
+        Ok(())
     }
 
     /// Makes the chosen changes to the app before it is signed. Without a custom bundle ID, an Apple ID
@@ -250,35 +254,22 @@ impl Signer {
     }
 
     /// Signing with your own certificate, after `modify_bundle`: the app takes the chosen profile, each add-on the
-    /// most specific one that fits its ID; an add-on with none is taken out of the app. Gives their names.
-    pub fn use_own_profiles(
-        &mut self,
-        bundle: &Bundle,
-        choice: &Choice,
-    ) -> Result<Vec<String>, Error> {
+    /// most specific one that fits its ID, else the app's.
+    pub fn use_own_profiles(&mut self, bundle: &Bundle, choice: &Choice) -> Result<(), Error> {
         let main = bundle.get_bundle_identifier().unwrap_or_default();
         self.own = vec![(main, choice.profile.clone())];
-        let mut left_out = Vec::new();
+        self.own_app_id = Some(choice.signed_as.clone());
         let addons = entitled_parts(bundle)?
             .into_iter()
             .filter(|p| p.bundle_dir() != bundle.bundle_dir());
         for part in addons.filter(|_| !self.options.embedding.single_profile) {
             let id = part.get_bundle_identifier().unwrap_or_default();
             let fits = choice.candidates.iter().filter(|p| p.fits(&id));
-            match fits.max_by_key(|p| (p.specificity(), p.expires())) {
-                Some(profile) => self.own.push((id, profile.clone())),
-                None => {
-                    let folder = part
-                        .bundle_dir()
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned());
-                    left_out.extend(part.get_name().or(folder));
-                    std::fs::remove_dir_all(part.bundle_dir())?;
-                }
-            }
+            let best = fits.max_by_key(|p| (p.specificity(), p.expires()));
+            self.own.push((id, best.unwrap_or(&choice.profile).clone()));
         }
         self.provisioning_files = self.own.iter().map(|(_, p)| p.clone()).collect();
-        Ok(left_out)
+        Ok(())
     }
 
     /// Signs every part, deepest first, each on its own (its insides are already signed).
@@ -344,6 +335,10 @@ impl Signer {
                     self.keep_keychain.as_ref().filter(|(kept, _)| kept == id)
                 {
                     profile.keep_keychain_groups(groups);
+                }
+                let is_app = self.own.first().is_some_and(|(app, _)| app == id);
+                if let Some(app_id) = self.own_app_id.as_ref().filter(|_| is_app) {
+                    profile.sign_as(app_id);
                 }
             }
             std::fs::write(
@@ -563,8 +558,8 @@ impl DeveloperServices for DeveloperSession {
 
 /// The ID an Apple ID signing gives an app: its own with the team's ID after it, added once (an app taken back off a
 /// device already has it, and doubling it would make a second app with empty saves).
-fn team_identifier(id: &str, team: &str) -> String {
-    match id.ends_with(&format!(".{team}")) {
+pub(crate) fn team_identifier(id: &str, team: &str) -> String {
+    match team.is_empty() || id.ends_with(&format!(".{team}")) {
         true => id.to_owned(),
         false => format!("{id}.{team}"),
     }
@@ -863,12 +858,8 @@ mod tests {
     }
 
     /// Signs the test app with your own profiles: `profiles` (App IDs, the first for the app) all fit the device.
-    /// Gives the add-ons left out, and each part's embedded profile's App ID by folder.
-    fn own(
-        name: &str,
-        profiles: &[&str],
-        single: bool,
-    ) -> (Vec<String>, Vec<(String, Option<String>)>, bool) {
+    /// Gives each part's embedded profile's App ID by folder, and whether the add-on is still there.
+    fn own(name: &str, profiles: &[&str], single: bool) -> (Vec<(String, Option<String>)>, bool) {
         let made = |id: &str| {
             let mut entitlements = plist::Dictionary::new();
             entitlements.insert(
@@ -883,16 +874,11 @@ mod tests {
         };
         let candidates: Vec<_> = profiles.iter().map(|id| made(id)).collect();
         let main = candidates[0].clone();
-        let app_id = crate::own_certificate::app_id_for(
-            &main,
-            "io.github.second-light.UpdateTest",
-            "ABCDE12345",
-            None,
-        );
+        let app_id = profiles[0].replace('*', "io.github.second-light.UpdateTest");
         let choice = crate::own_certificate::Choice {
+            signed_as: main.signed_as(&app_id).unwrap(),
             profile: main,
-            app_id: app_id.unwrap(),
-            fixed_id: false,
+            app_id,
             until: std::time::SystemTime::now(),
             candidates,
         };
@@ -912,7 +898,7 @@ mod tests {
             .unwrap();
         rt.block_on(signer.modify_bundle(&bundle, &Some("ABCDE12345".into())))
             .unwrap();
-        let left = signer.use_own_profiles(&bundle, &choice).unwrap();
+        signer.use_own_profiles(&bundle, &choice).unwrap();
         rt.block_on(signer.sign_bundle(&bundle)).unwrap();
         let mut embedded = Vec::new();
         for part in entitled_parts(&bundle).unwrap() {
@@ -934,7 +920,55 @@ mod tests {
         }
         let ext_kept = bundle.bundle_dir().join("PlugIns/Ext.appex").exists();
         let _ = std::fs::remove_dir_all(&dir);
-        (left, embedded, ext_kept)
+        (embedded, ext_kept)
+    }
+
+    /// An app 1.3.0 put on this Mac under a one-app profile's ID is found there with the App ID it was signed as, so
+    /// installing it again updates it in place; a folder that can't be read is an error.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[tokio::test]
+    async fn an_earlier_copy_on_this_mac_is_found_and_updated() {
+        use crate::own_certificate::remembered;
+        use crate::{InstalledCopy, device, installs};
+        let dir = crate::Stage::new("mac-copy").unwrap();
+        let bundle = app(dir.path(), &[], true);
+        let own_id = bundle.get_bundle_identifier().unwrap();
+        bundle
+            .set_info_plist_key("CFBundleIdentifier", "com.seller.app")
+            .unwrap();
+        let mut settings = SigningSettings::default();
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
+                   <key>application-identifier</key><string>ABCDE12345.com.seller.app</string></dict></plist>";
+        settings
+            .set_entitlements_xml(SettingsScope::Main, xml)
+            .unwrap();
+        UnifiedSigner::new(settings)
+            .sign_path_in_place(bundle.bundle_dir())
+            .unwrap();
+
+        let root = dir.path().join("iOS");
+        let ids = [own_id.clone(), "com.seller.app".to_string()];
+        assert!(device::mac_infos(&root, &ids).unwrap().is_empty()); // no iPhone app here yet
+        device::put_on_mac(&root, bundle.bundle_dir())
+            .await
+            .unwrap();
+        let there = device::mac_infos(&root, &ids).unwrap();
+        let [copy] = &there[..] else {
+            panic!("{there:?}")
+        };
+        let copy = InstalledCopy::of_info(copy).unwrap();
+        assert_eq!(copy.id, "com.seller.app");
+        assert_eq!(copy.signed_as, "ABCDE12345.com.seller.app");
+
+        // Its record, made from the app as signed, is of that copy, and says whose it is.
+        installs::remember(dir.path(), "MAC", &own_id, bundle.bundle_dir()).unwrap();
+        let kept = installs::on_device(dir.path(), "MAC");
+        assert!(installs::kept_of(&kept, &copy).is_some());
+        assert_eq!(remembered(&kept, &own_id)[0].same, installs::Same::Yes);
+
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"").unwrap();
+        assert!(device::mac_infos(&file, &ids).is_err());
     }
 
     fn named(pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
@@ -1081,8 +1115,7 @@ mod tests {
 
     #[test]
     fn own_wildcard_signs_every_part() {
-        let (left, embedded, kept) = own("wild", &["*"], false);
-        assert!(left.is_empty());
+        let (embedded, kept) = own("wild", &["*"], false);
         assert!(kept);
         assert_eq!(
             embedded,
@@ -1091,17 +1124,19 @@ mod tests {
     }
 
     #[test]
-    fn own_fixed_profile_leaves_addon_out() {
-        let (left, embedded, kept) = own("fixed", &["com.seller.app"], false);
-        assert_eq!(left, ["Ext"]);
-        assert!(!kept);
-        assert_eq!(embedded, named(&[("UpdateTest.app", "com.seller.app")]));
+    fn own_fixed_profile_keeps_addon() {
+        let (embedded, kept) = own("kept", &["com.seller.app"], false);
+        assert!(kept);
+        let both = [
+            ("Ext.appex", "com.seller.app"),
+            ("UpdateTest.app", "com.seller.app"),
+        ];
+        assert_eq!(embedded, named(&both));
     }
 
     #[test]
     fn own_addon_profile_used() {
-        let (left, embedded, _) = own("addon", &["com.seller.app", "com.seller.app.ext"], false);
-        assert!(left.is_empty());
+        let (embedded, _) = own("addon", &["com.seller.app", "com.seller.app.ext"], false);
         assert_eq!(
             embedded,
             named(&[
@@ -1113,8 +1148,7 @@ mod tests {
 
     #[test]
     fn own_single_profile_keeps_addons() {
-        let (left, embedded, kept) = own("single", &["com.seller.app"], true);
-        assert!(left.is_empty());
+        let (embedded, kept) = own("single", &["com.seller.app"], true);
         assert!(kept);
         assert_eq!(
             embedded,

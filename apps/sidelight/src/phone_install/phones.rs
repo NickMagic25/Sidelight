@@ -139,17 +139,12 @@ pub fn signs_with_certificate(
     certificates: &[sidelight_utils::own_certificate::OwnCertificate],
     phone: &RefreshDevice,
 ) -> bool {
-    let device = sidelight_utils::Device {
-        name: phone.name.clone(),
-        udid: phone.udid.clone(),
-        device_id: u32::MAX - 1,
-        usbmuxd_device: None,
-        tunnel: None,
-        is_mac: false,
-        tablet: false,
-        apple_tv: false,
-        wifi_pairing: None,
-    };
+    let device = sidelight_utils::Device::saved(
+        phone.shown_name(),
+        &phone.udid,
+        phone.is_mac,
+        phone.apple_tv,
+    );
     let chosen = crate::sign_with::resolve(store, certificates, Some(&device));
     matches!(chosen, crate::sign_with::Chosen::Certificate(_))
 }
@@ -182,6 +177,7 @@ pub(crate) mod tests {
                 ..Default::default()
             },
             apple_tv: false,
+            tablet: false,
         }
     }
 

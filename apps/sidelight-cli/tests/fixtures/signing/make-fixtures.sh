@@ -105,3 +105,9 @@ PLIST
 openssl smime -sign -binary -nodetach -outform DER -in $tmp/profile.plist -signer $tmp/cert.pem -inkey $tmp/key.pem \
   -out $out/profile.mobileprovision
 rm -rf $tmp
+
+# The identity as .p12 files in the old style (macOS's own openssl): RC2 and 3DES, with the password "pw" and with none.
+for file password in old-style pw old-style-no-password ""; do
+  /usr/bin/openssl pkcs12 -export -in $out/identity.pem -passout pass:$password -certpbe PBE-SHA1-RC2-40 \
+    -keypbe PBE-SHA1-3DES -out $out/$file.p12
+done

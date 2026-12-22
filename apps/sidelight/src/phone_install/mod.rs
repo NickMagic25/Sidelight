@@ -15,12 +15,13 @@ use std::time::Instant;
 use chrono::Utc;
 use rust_i18n::t;
 use sidelight_store::AccountStore;
-use sidelight_utils::PlistInfoTrait;
+use sidelight_utils::{PlistInfoTrait, installs};
 
 use crate::background::{Threads, run};
 use crate::install::SignWith;
 use crate::remote::{self, reach, setup};
 use crate::screen::plain_error;
+use crate::screen::progress::{CANCELLED, NOTE};
 use server::{Progress, Shared};
 
 /// Serves the page while Settings' switch is on (off the window's thread: telling the helper takes up to 10 s).
@@ -167,12 +168,13 @@ fn install(
         let store = AccountStore::load_sync(&Some(remote::store_path())).unwrap_or_default();
         let phone = store
             .get_refresh_device(&udid)
-            .map(|p| p.name.clone())
+            .map(|p| p.shown_name().to_string())
             .unwrap_or_default();
         let app = package.get_name().unwrap_or_default();
         remote::notice(&t!("phone_install_started", app = app, phone = phone));
         let questions = &shared.questions;
         questions.list_met.store(false, Ordering::Relaxed);
+        questions.said_no.store(false, Ordering::Relaxed);
         let window = mpsc::channel();
         let mut apple_id_signed = true;
         let work = install_to(
@@ -185,24 +187,16 @@ fn install(
             &mut apple_id_signed,
         );
         let result = questions.around(work).await;
-        let words = match &result {
-            Ok(()) => t!("progress_complete").to_string(),
-            // A list to pick a certificate from isn't shown on the phone.
-            Err(_) if questions.list_met.load(Ordering::Relaxed) => {
-                t!("phone_install_finish_at_computer").to_string()
-            }
-            Err(e) => format!("Error: {e}"),
-        };
+        let (words, percent) = last_step(&result, questions);
         log::info!(
             "Phone install: {} after {:.1} s",
-            if result.is_ok() {
-                "installed"
-            } else {
-                "failed"
+            match percent {
+                100 => "installed",
+                CANCELLED => "cancelled",
+                _ => "failed",
             },
             started.elapsed().as_secs_f64()
         );
-        let percent = if result.is_ok() { 100 } else { -1 };
         if result.is_ok() {
             let installed = upload::installed(&mut shared.upload.lock().unwrap(), &id);
             drop(installed); // its files removed here, the lock already let go
@@ -217,22 +211,40 @@ fn install(
             Some(raw) if plain_error::connection_lost(raw) => {
                 t!("phone_page_connection_lost").into()
             }
-            Some(raw) => plain_error::failure(raw, apple_id_signed).body,
+            // Never an Apple TV: `phones::set_up` leaves them out.
+            Some(raw) => plain_error::failure(raw, apple_id_signed, false).body,
             None => words,
         };
-        remote::notice(&match &result {
-            Ok(()) => t!("phone_install_done", app = app, phone = phone),
-            Err(_) => t!(
+        match percent {
+            100 => remote::notice(&t!("phone_install_done", app = app, phone = phone)),
+            CANCELLED => {}
+            _ => remote::notice(&t!(
                 "phone_install_failed",
                 app = app,
                 phone = phone,
                 error = words
-            ),
-        });
+            )),
+        }
         let mut progress = shared.progress.lock().unwrap();
         (progress.words, progress.percent, progress.running) = (words, percent, false);
     });
     reply(202, "")
+}
+
+/// An install's last words and how far it got, for the page and the window.
+fn last_step(
+    result: &Result<(), String>,
+    questions: &crate::certificate_reset::OnPage,
+) -> (String, i32) {
+    match result {
+        Ok(()) => (t!("progress_complete").to_string(), 100),
+        // A list to pick a certificate from isn't shown on the phone.
+        Err(_) if questions.list_met.load(Ordering::Relaxed) => {
+            (t!("phone_install_finish_at_computer").to_string(), -1)
+        }
+        Err(_) if questions.said_no.load(Ordering::Relaxed) => (String::new(), CANCELLED),
+        Err(e) => (format!("Error: {e}"), -1),
+    }
 }
 
 /// What the window hears of installs from the phone.
@@ -339,7 +351,7 @@ fn phone_entry(
         .map(|id| phones::plan(id, phone, store));
     serde_json::json!({
         "udid": phone.udid,
-        "name": phone.name,
+        "name": phone.shown_name(),
         "certificate": certificate,
         "plan": plan.as_ref().and_then(|p| p.as_ref().ok()),
         "refused": plan.and_then(Result::err),
@@ -408,6 +420,36 @@ pub(super) async fn reach_check(udid: &str, size: u64) -> serde_json::Value {
     }
 }
 
+/// The ID this app was last installed with on `device`, while that copy is still there and `sign_with` can update it: the
+/// phone's page has no ID to type, so an app given one at the computer would else get a second copy.
+async fn earlier_id(
+    package: &sidelight_utils::Package,
+    device: &sidelight_utils::Device,
+    sign_with: &SignWith,
+) -> Result<Option<String>, String> {
+    let own_id = package.get_bundle_identifier().unwrap_or_default();
+    let kept = installs::on_device(&crate::defaults::get_data_path(), &device.udid);
+    let ours = |k: &&installs::Kept| installs::same_id(&k.original_id, &own_id);
+    let Some(last) = kept.iter().rev().find(ours) else {
+        return Ok(None);
+    };
+    let _awake = device.kept_awake().await.map_err(|e| e.to_string())?;
+    let copies = device.installed_copies(vec![last.copy.id.clone()]).await;
+    let copies = copies.map_err(|e| e.to_string())?;
+    let there = copies.iter().find(|copy| {
+        installs::kept_of(&kept, copy).is_some()
+            && match sign_with {
+                SignWith::Certificate(cert) => {
+                    cert.profiles.iter().any(|p| p.allows(&copy.signed_as))
+                }
+                SignWith::AppleId(account) => {
+                    copy.signed_as.split('.').next() == Some(account.team_id().as_str())
+                }
+            }
+    });
+    Ok(there.map(|copy| copy.id.clone()))
+}
+
 /// Installs the app on the phone. `apple_id_signed` is left saying whether an Apple ID signed it, as the failure's
 /// words depend on it.
 async fn install_to(
@@ -437,9 +479,9 @@ async fn install_to(
     // The phone's own "Sign with", as at the computer: your own certificate, else the Apple ID the plan picks.
     let certificates =
         sidelight_utils::own_certificate::load_all(&crate::defaults::get_data_path());
-    let (sign_with, custom_identifier) =
+    let (sign_with, custom_identifier, second_copy) =
         match crate::sign_with::sign_with(&store, &certificates, Some(&device)) {
-            Some(SignWith::Certificate(cert)) => (SignWith::Certificate(cert), None),
+            Some(SignWith::Certificate(cert)) => (SignWith::Certificate(cert), None, false),
             _ => {
                 let original_id = package.get_bundle_identifier().unwrap_or_default();
                 let plan = phones::plan(&original_id, &phone, &store)?;
@@ -449,7 +491,7 @@ async fn install_to(
                     .ok_or_else(|| t!("error_sign_in_first").to_string())?;
                 log::info!(
                     "Phone install: to {} ({}, Auto Refresh {})",
-                    phone.name,
+                    phone.shown_name(),
                     if plan.custom_identifier.is_some() {
                         "replacing the app on its list"
                     } else if plan.second_copy {
@@ -459,16 +501,26 @@ async fn install_to(
                     },
                     if refresh { "on" } else { "off" }
                 );
-                (SignWith::AppleId(account), plan.custom_identifier)
+                (
+                    SignWith::AppleId(account),
+                    plan.custom_identifier,
+                    plan.second_copy,
+                )
             }
         };
     *apple_id_signed = matches!(sign_with, SignWith::AppleId(_));
     if !*apple_id_signed {
-        log::info!("Phone install: to {} with your own certificate", phone.name);
+        log::info!(
+            "Phone install: to {} with your own certificate",
+            phone.shown_name()
+        );
     }
 
     let mut options = crate::install::start_options(&package);
-    options.custom_identifier = custom_identifier;
+    options.custom_identifier = match custom_identifier {
+        None if !second_copy => earlier_id(package, &device, &sign_with).await?,
+        id => id,
+    };
     options.refresh = refresh;
     tell_window(Heard::Started {
         steps: Arc::new(Mutex::new(window_steps)),
@@ -481,7 +533,7 @@ async fn install_to(
     let shown = shared.clone();
     let forward = std::thread::spawn(move || {
         for (words, percent) in said {
-            if percent == crate::screen::progress::NOTE {
+            if percent == NOTE {
                 let _ = window.send((words, percent)); // a note for the window's finished page, not a step
                 continue;
             }
@@ -511,4 +563,27 @@ async fn install_to(
         crate::refresh::note_signing(&store_path, account.email(), installed.as_ref().map(|_| ()));
     }
     installed.map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use super::*;
+
+    /// A no pressed on the phone goes back there; a question left unanswered, or a list the phone isn't shown, still
+    /// says how the install ended.
+    #[test]
+    fn a_no_on_the_phone_is_not_a_failure() {
+        let questions = crate::certificate_reset::OnPage::default();
+        let ended = || last_step(&Err(t!("error_install_cancelled").into()), &questions).1;
+        assert_eq!(ended(), -1, "nobody answered");
+        questions.said_no.store(true, Relaxed);
+        assert_eq!(ended(), CANCELLED);
+        assert!(include_str!("page.html").contains(&format!("const CANCELLED = {CANCELLED};")));
+        assert_eq!(last_step(&Ok(()), &questions).1, 100);
+        questions.said_no.store(false, Relaxed);
+        questions.list_met.store(true, Relaxed);
+        assert_eq!(ended(), -1, "a list");
+    }
 }

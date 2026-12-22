@@ -8,14 +8,15 @@ use plist::{Dictionary, Value};
 use reqwest::header::{
     ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT,
 };
+use serde::de::DeserializeOwned;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use super::qh::QHResponseMeta;
 use super::v1::V1ErrorResponse;
 use crate::auth::{Account, anisette_data::AnisetteData};
-use crate::routes::Routes;
-use crate::{Error, results};
+use crate::routes::Route;
+use crate::{Error, asked_again, results};
 
 pub struct DeveloperSession {
     anisette: Arc<Mutex<AnisetteData>>,
@@ -36,13 +37,23 @@ pub(super) enum Method {
 impl DeveloperSession {
     /// For a new sign-in: the account's ID, and the app token for Xcode, asked for now.
     pub async fn using_account(account: Account) -> Result<Self, Error> {
+        let token = asked_again(async || {
+            let token = account.get_app_token("com.apple.gs.xcode.auth").await;
+            let outcome = token
+                .as_ref()
+                .map_or_else(results::outcome, |_| "ok".into());
+            let anisette = account.anisette.lock().await;
+            let dir = anisette.config.configuration_path();
+            results::record(dir, "app token", Some(&anisette.route), &outcome);
+            token
+        });
+        let xcode_gs_token = token.await?;
         let adsid = account
             .spd
             .as_ref()
             .and_then(|spd| spd.get("adsid")?.as_string())
             .ok_or(Error::Parse)?
             .to_string();
-        let xcode_gs_token = account.get_app_token("com.apple.gs.xcode.auth").await?;
         Ok(DeveloperSession {
             anisette: account.anisette,
             client: account.client,
@@ -68,14 +79,9 @@ impl DeveloperSession {
         Ok(session)
     }
 
-    /// Once a new sign-in has loaded its teams, the route it went through becomes the one later sign-ins and
-    /// refreshes use; not before, so a route that fails at the app token or the teams never replaces a working one.
-    pub async fn keep_route(&self) {
-        let anisette = self.anisette.lock().await;
-        let dir = anisette.config.configuration_path();
-        if Routes::load(dir).active() != anisette.route {
-            let _ = Routes::remember(dir, &anisette.route);
-        }
+    /// The route it goes through, kept (`Routes::keep`) once a new sign-in's account is saved.
+    pub async fn route(&self) -> Route {
+        self.anisette.lock().await.route.clone()
     }
 
     pub fn adsid(&self) -> &String {
@@ -87,11 +93,11 @@ impl DeveloperSession {
     }
 
     /// A plist request, `body` with a request ID added. A reply whose result code isn't 0 is Apple's error.
-    pub(super) async fn qh_send_request(
+    pub(super) async fn qh_send_request<T: DeserializeOwned>(
         &self,
         url: &str,
         mut body: Dictionary,
-    ) -> Result<Dictionary, Error> {
+    ) -> Result<T, Error> {
         let result = async {
             let plist = HeaderValue::from_static("text/x-xml-plist");
             let mut headers =
@@ -116,9 +122,10 @@ impl DeveloperSession {
             let reply: Dictionary = plist::from_bytes(&reply.bytes().await?)?;
             log::debug!("QH Response from {url}: {reply:?}");
 
-            let meta: QHResponseMeta = plist::from_value(&Value::Dictionary(reply.clone()))?;
+            let reply = Value::Dictionary(reply);
+            let meta: QHResponseMeta = plist::from_value(&reply)?;
             match meta.result_code.as_signed().unwrap_or(0) {
-                0 => Ok(reply),
+                0 => Ok(plist::from_value(&reply)?),
                 _ => Err(meta.to_error(url.into())),
             }
         }
@@ -128,12 +135,12 @@ impl DeveloperSession {
     }
 
     /// A JSON request. A reply listing errors is Apple's error (the first of them).
-    pub(super) async fn v1_send_request(
+    pub(super) async fn v1_send_request<T: DeserializeOwned>(
         &self,
         url: &str,
         body: serde_json::Value,
         method: Method,
-    ) -> Result<serde_json::Value, Error> {
+    ) -> Result<T, Error> {
         let result = async {
             let mut headers = HeaderMap::from_iter([
                 (
@@ -174,7 +181,7 @@ impl DeveloperSession {
                 .map(|answer| answer.errors);
             match errors.as_deref() {
                 Ok([first, ..]) => Err(first.to_error(url.into())),
-                _ => Ok(reply),
+                _ => Ok(serde_json::from_value(reply)?),
             }
         }
         .await;

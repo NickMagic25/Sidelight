@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use super::guide::Guide;
 use super::parts::{
     group, headed, in_group, item_then_remove, line, menu, menu_row, middle, page_list, select,
-    setting, small, words,
+    setting, setting_with, small, words,
 };
 use super::remote::RemoteSection;
 use super::utilities::{self, UtilitiesScreen};
@@ -149,9 +149,13 @@ pub struct SettingsScreen {
     menu: Option<Menu>,
     /// Read once, not at every frame; read again when switched.
     pub auto_start: bool,
+    /// Any app updates from GitHub or a source.
+    any_updates: bool,
     pub remote: RemoteSection,
     pub device: UtilitiesScreen,
     pub guide: Option<Guide>,
+    /// What came of Reset Anisette Data, shown in its row until Settings is left.
+    reset: Option<Result<(), String>>,
 }
 
 impl SettingsScreen {
@@ -163,9 +167,13 @@ impl SettingsScreen {
             asking: None,
             menu: None,
             auto_start,
+            any_updates: !sidelight_store::AppUpdates::load(&crate::app_updates::list_path())
+                .apps
+                .is_empty(),
             remote: RemoteSection::default(),
             device: UtilitiesScreen::new(device),
             guide: None,
+            reset: None,
         }
     }
 
@@ -183,8 +191,8 @@ impl SettingsScreen {
 
     /// The chosen device changed: its name, UDID and apps instead.
     pub fn device_changed(&mut self, device: Option<Device>) -> Task<Message> {
-        let now = device.as_ref().map(|d| d.device_id);
-        if self.device.device.as_ref().map(|d| d.device_id) == now {
+        let known = |device: &Option<Device>| device.as_ref().map(|d| (d.device_id, d.silent()));
+        if known(&self.device.device) == known(&device) {
             return Task::none();
         }
         self.device = UtilitiesScreen::new(device);
@@ -235,7 +243,8 @@ impl SettingsScreen {
                 Task::none()
             }
             Message::ResetAnisetteData => {
-                sidelight_core::routes::reset(&crate::defaults::get_data_path());
+                let reset = sidelight_core::routes::reset(&crate::defaults::get_data_path());
+                self.reset = Some(reset.map_err(|e| e.to_string()));
                 Task::none()
             }
             Message::Device(message) => self.device.update(message).map(Message::Device),
@@ -256,13 +265,8 @@ impl SettingsScreen {
                 Task::none()
             }
             Message::OpenLoginLink => {
-                // The link is never written to the log, so neither is open's error (it holds it).
-                if let Some(url) = self.remote.login_link()
-                    && super::general::open_page(&url).is_err()
-                {
-                    log::warn!(
-                        "Refresh from anywhere: couldn't open the browser for the Tailscale sign-in"
-                    );
+                if let Some(url) = self.remote.login_link() {
+                    super::general::open_page(&url);
                 }
                 Task::none()
             }
@@ -271,9 +275,7 @@ impl SettingsScreen {
                 Task::none()
             }
             Message::OpenGuide(guide) => {
-                if let Err(e) = super::general::open_page(guide.page()) {
-                    log::warn!("Couldn't open the guide in the browser: {e}");
-                }
+                super::general::open_page(guide.page());
                 self.guide = None;
                 Task::none()
             }
@@ -321,7 +323,7 @@ impl SettingsScreen {
         let mut page = column![
             self.accounts(look, store),
             self.certificates(look, certificates),
-            self.general(look, locale, any_auto_refresh, store),
+            self.general(look, locale, any_auto_refresh, self.any_updates, store),
             self.remote.view(look, store),
             self.this_device(look, wifi),
         ]
@@ -340,6 +342,11 @@ impl SettingsScreen {
             Some(Symbol::Refresh),
             Some(Message::ResetAnisetteData),
         );
+        let reset_help = match &self.reset {
+            None => (t!("settings_reset_adi_help").to_string(), look.dim),
+            Some(Ok(())) => (t!("settings_reset_done").to_string(), look.green),
+            Some(Err(why)) => (t!("settings_reset_failed", why = why).to_string(), look.red),
+        };
         let version = words(
             t!("settings_version", version = env!("CARGO_PKG_VERSION")),
             appearance::TEXT_HELP,
@@ -349,19 +356,14 @@ impl SettingsScreen {
             .push(group(
                 look,
                 t!("settings_troubleshooting"),
-                setting(
-                    look,
-                    t!("settings_reset_adi"),
-                    Some(t!("settings_reset_adi_help").into()),
-                    reset,
-                ),
+                setting_with(look, t!("settings_reset_adi"), Some(reset_help), reset),
             ))
             .push(
                 container(version)
                     .center_x(Fill)
                     .padding(padding::top(2).bottom(4)),
             );
-        page_list(look, SCROLL, middle(page), 1.0, 1.0)
+        page_list(look, SCROLL, middle(page), 1.0, 1.0).into()
     }
 
     /// Each Apple ID with its "…" menu, the team picker beside the chosen one, then Add Account.
@@ -493,11 +495,15 @@ impl SettingsScreen {
         look: Look,
         locale: &'a Option<String>,
         any_auto_refresh: bool,
+        any_updates: bool,
         store: &AccountStore,
     ) -> Element<'a, Message> {
         // Auto Refresh switched it on, and renews only while Sidelight runs.
-        let note =
-            (self.auto_start && any_auto_refresh).then(|| t!("settings_startup_note").to_string());
+        let note = match any_auto_refresh {
+            true => Some(t!("settings_startup_note").to_string()),
+            false => any_updates.then(|| t!("settings_startup_note_updates").to_string()),
+        };
+        let note = note.filter(|_| self.auto_start);
         let startup = switch(look, self.auto_start, Message::ToggleAutoStart);
         group(
             look,
@@ -568,7 +574,7 @@ impl SettingsScreen {
             let none = note_row(t!("utilities_no_device_connected").into(), look.dim);
             return group(look, t!("settings_this_device"), none);
         };
-        let name = words(device.name.clone(), appearance::TEXT, look.text);
+        let name = words(device.shown_name(), appearance::TEXT, look.text);
         let udid = button(
             text(device.udid.clone())
                 .size(11.5)
@@ -595,7 +601,7 @@ impl SettingsScreen {
                 .push(line(look))
                 .push(setting(look, t!("device_view_title"), help, open));
         }
-        if device.apple_tv {
+        if device.paired_tv() {
             let forget = small(
                 look,
                 t!("settings_forget").into(),
@@ -606,7 +612,7 @@ impl SettingsScreen {
             body =
                 body.push(line(look))
                     .push(setting(look, t!("settings_forget_tv"), help, forget));
-        } else if !device.is_mac {
+        } else if device.asks_trust() {
             let state = wifi.get(&device.udid);
             body = body
                 .push(line(look))

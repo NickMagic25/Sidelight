@@ -112,6 +112,7 @@ mod linux {
             log::error!(
                 "No file picker: no desktop portal, no zenity, and no GTK 3 for GTK's (install one of them)"
             );
+            crate::remote::notice(&rust_i18n::t!("notice_no_file_chooser"));
             return None;
         }
         log::info!(

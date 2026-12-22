@@ -166,7 +166,7 @@ pub async fn send_pairing_file(device: &Device, app: String, path: String) -> bo
             }
         };
     }
-    let note = t!("progress_no_pairing", device = device.name).to_string();
+    let note = t!("progress_no_pairing", device = device.shown_name()).to_string();
     let device = device.clone();
     let work = async move { pairing_file(&device, &app, &path).await };
     in_background(work, move || super::notice(&note));
@@ -221,9 +221,12 @@ pub async fn newer_pairing_file(device: &Device, app: &String, path: &str) -> Re
             .await
             .map_err(|e| e.to_string())
     });
-    let sent = newer
-        .await
-        .unwrap_or_else(|_| Err(format!("no Trust from {} in 3 minutes", device.name)));
+    let sent = newer.await.unwrap_or_else(|_| {
+        Err(format!(
+            "no Trust from {} in 3 minutes",
+            device.shown_name()
+        ))
+    });
     match &sent {
         Ok(()) => {
             make_private(&pairing_path(&device.udid));
@@ -264,24 +267,35 @@ pub fn pairing_path(udid: &str) -> PathBuf {
 /// Whether the device has a pairing to try: its file is there, and it isn't an Apple TV that refused it (whose file
 /// is kept), which waits to be paired again.
 pub fn paired(udid: &str) -> bool {
-    pairing_path(udid).exists()
-        && super::hub_lock().phones.get(udid) != Some(&PhoneState::NeedsCode)
+    pairing_path(udid).exists() && !refused(udid)
+}
+
+/// Whether the device is an Apple TV that refused the pairing it has.
+pub fn refused(udid: &str) -> bool {
+    super::hub_lock().phones.get(udid) == Some(&PhoneState::NeedsCode)
+        && pairing_path(udid).exists()
 }
 
 /// Makes the phone's remote pairing (it must be on the cable or the same Wi-Fi): one attempt per
 /// phone at a time, the Trust notice first, 3 minutes to answer. On "Don't Trust" or no answer it
 /// stops until the next trigger. Also stores the phone's Tailscale name for `locate`.
 pub async fn pair_phone(device: &Device) {
-    if device.is_mac || device.usbmuxd_device.is_none() {
+    // A silent one is paired once it says what it is.
+    if device.is_mac || device.usbmuxd_device.is_none() || device.silent() {
         return;
     }
     let udid = device.udid.clone();
+    // An Apple TV has no Trust to tap: it's paired by its code, from the device menu.
+    if device.apple_tv && !pairing_path(&udid).exists() {
+        super::hub_lock().phones.insert(udid, PhoneState::NeedsCode);
+        return;
+    }
     let Some(_held) = hold(&udid) else {
         return;
     };
 
     if !pairing_path(&udid).exists() {
-        let text = t!("remote_trust_notice", phone = device.name).to_string();
+        let text = t!("remote_trust_notice", phone = device.shown_name()).to_string();
         super::notice(&text);
         hub()
             .lock()
@@ -292,17 +306,20 @@ pub async fn pair_phone(device: &Device) {
     match tokio::time::timeout(TRUST_WAIT, device.ensure_remote_pairing(get_data_path())).await {
         Ok(Ok(_)) => {
             make_private(&pairing_path(&udid));
-            log::info!("Refresh from anywhere: {} is paired", device.name);
+            log::info!("Refresh from anywhere: {} is paired", device.shown_name());
         }
         Ok(Err(e)) => {
-            log::warn!("Refresh from anywhere: pairing {} failed: {e}", device.name);
+            log::warn!(
+                "Refresh from anywhere: pairing {} failed: {e}",
+                device.shown_name()
+            );
             pairing_ended(&udid);
             return;
         }
         Err(_) => {
             log::warn!(
                 "Refresh from anywhere: no answer from {} within 3 minutes",
-                device.name
+                device.shown_name()
             );
             pairing_ended(&udid);
             return;
@@ -319,12 +336,12 @@ pub async fn pair_phone(device: &Device) {
         Err(e) => {
             log::warn!(
                 "Refresh from anywhere: can't read {}'s model: {e}",
-                device.name
+                device.shown_name()
             );
             return;
         }
     };
-    let saved = AccountStore::load_sync(&Some(store_path())).and_then(|mut store| {
+    let saved = AccountStore::change(&store_path(), |store| {
         let mut link = store
             .get_refresh_device(&udid)
             .map(|d| d.remote.clone())
@@ -338,7 +355,7 @@ pub async fn pair_phone(device: &Device) {
     if let Err(e) = saved {
         log::warn!(
             "Refresh from anywhere: can't save {}'s Tailscale name: {e}",
-            device.name
+            device.shown_name()
         );
     }
 }
@@ -428,7 +445,7 @@ pub async fn locate_and_open(
             Err(Tried::Failed(e)) => {
                 log::info!(
                     "Refresh from anywhere: {} didn't answer at one address ({e})",
-                    device.name
+                    device.shown_name()
                 )
             }
         }
@@ -569,6 +586,7 @@ mod tests {
                 ..RemoteLink::default()
             },
             apple_tv,
+            tablet: false,
         }
     }
 
@@ -698,6 +716,28 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(pairing, 0o600);
         assert_eq!(other, 0o644);
+    }
+
+    /// An Apple TV the device service lists is never told to tap Trust, nor a silent device; only one with a pairing
+    /// can have refused it.
+    #[test]
+    fn only_a_phone_is_asked_to_trust() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        let runtime = runtime.unwrap();
+        for (udid, name, apple_tv, state) in [
+            ("trust-tv", "Den", true, Some(PhoneState::NeedsCode)),
+            ("trust-silent", "", false, None),
+        ] {
+            let mut device = Device::saved(name, udid, false, apple_tv);
+            device.usbmuxd_device = Some(idevice::usbmuxd::UsbmuxdDevice {
+                connection_type: idevice::usbmuxd::Connection::Usb,
+                udid: udid.into(),
+                device_id: u32::MAX, // no real device's
+            });
+            runtime.block_on(pair_phone(&device));
+            assert_eq!(super::super::hub_lock().phones.get(udid), state.as_ref());
+            assert!(!refused(udid) && !paired(udid));
+        }
     }
 
     #[test]

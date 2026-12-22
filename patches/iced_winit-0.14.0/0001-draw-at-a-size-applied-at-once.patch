@@ -1,0 +1,52 @@
+Subject: [PATCH] Draw at a size the window took at once
+
+winit's request_inner_size answers with the new size when the system
+applied it straight away, and then sends no Resized event. That is
+always so on Wayland. iced_winit dropped the answer, so the window was
+the new size while its page was still laid out and drawn at the old
+one, stretched to fit: the sign-in window, which grows to fit its
+words, showed no buttons. The new size is now taken as a Resized event
+would be. Windows, macOS and X11 answer with nothing and do send the
+event, so nothing changes there. Not fixed in iced_winit 0.14.0; drop
+this copy once a release carries a fix.
+
+---
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1445,7 +1445,7 @@
+             }
+             window::Action::Resize(id, size) => {
+                 if let Some(window) = window_manager.get_mut(id) {
+-                    let _ = window.raw.request_inner_size(
++                    let applied = window.raw.request_inner_size(
+                         winit::dpi::LogicalSize {
+                             width: size.width,
+                             height: size.height,
+@@ -1454,6 +1454,27 @@
+                             window.state.scale_factor(),
+                         )),
+                     );
++
++                    // Applied at once, as on Wayland: no `Resized` follows, so
++                    // the window would be drawn at its old size, stretched.
++                    if let Some(new_size) = applied
++                        && Size::new(new_size.width, new_size.height)
++                            != window.state.physical_size()
++                    {
++                        window.state.update(
++                            program,
++                            &window.raw,
++                            &winit::event::WindowEvent::Resized(new_size),
++                        );
++                        window.raw.request_redraw();
++
++                        events.push((
++                            id,
++                            core::Event::Window(core::window::Event::Resized(
++                                window.state.logical_size(),
++                            )),
++                        ));
++                    }
+                 }
+             }
+             window::Action::SetMinSize(id, size) => {

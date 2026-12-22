@@ -286,10 +286,8 @@ pub fn certificate_title(certificate: &str, device: &str) -> String {
 const REMINDER_IDS: &str = "reminders.json";
 
 fn reminder_ids(folder: &Path) -> BTreeMap<String, String> {
-    std::fs::read(folder.join(REMINDER_IDS))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    let saved = sidelight_core::read_saved(&folder.join(REMINDER_IDS));
+    saved.ok().flatten().unwrap_or_default()
 }
 
 fn kept_reminder_id(folder: &Path, device: &str) -> Option<String> {
@@ -301,7 +299,7 @@ fn keep_reminder_id(folder: &Path, device: &str, id: &str) {
     ids.insert(device.into(), id.into());
     if let Err(e) = serde_json::to_vec(&ids)
         .map_err(std::io::Error::other)
-        .and_then(|json| std::fs::write(folder.join(REMINDER_IDS), json))
+        .and_then(|json| sidelight_core::replace_file(&folder.join(REMINDER_IDS), &json))
     {
         log::warn!("Couldn't note the reminder: {e}");
     }
@@ -445,6 +443,20 @@ mod tests {
         assert_eq!(ids, ["id-dist", "id-phone"]);
         assert!(certificate_reminder_ids(&dir.join("none")).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Replaced, not written over: a second name for the old file still finds it whole.
+    #[test]
+    fn reminder_ids_are_saved_whole() {
+        let dir = std::env::temp_dir().join(format!("sidelight-ids-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        keep_reminder_id(&dir, "iPad", "first");
+        std::fs::hard_link(dir.join(REMINDER_IDS), dir.join("old")).unwrap();
+        keep_reminder_id(&dir, "iPad", "second");
+        let old = std::fs::read_to_string(dir.join("old")).unwrap();
+        assert_eq!(old, r#"{"iPad":"first"}"#);
+        assert_eq!(kept_reminder_id(&dir, "iPad").unwrap(), "second");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

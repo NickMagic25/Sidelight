@@ -549,7 +549,10 @@ async fn slice(
             return json(StatusCode::CONFLICT, json!({ "received": received }));
         }
         Slice::Wrong => return refused(""),
-        Slice::CantSave => return refused(&FileRefusal::CantSave.words()),
+        Slice::CantSave => {
+            let mut slot = shared.upload.lock().unwrap();
+            return refused(&upload::refuse(&mut slot, id, FileRefusal::CantSave));
+        }
     };
     if received < size {
         return json(StatusCode::OK, json!({ "received": received }));
@@ -572,12 +575,8 @@ async fn slice(
             .await
             .unwrap_or_else(|_| {
                 // An open that crashed: refused, so the page asking again isn't left waiting.
-                let words = FileRefusal::CantSave.words();
                 let mut slot = shared.upload.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Some(u) = slot.as_mut().filter(|u| u.id == id) {
-                    u.state = upload::State::Refused(words.clone());
-                }
-                refused(&words)
+                refused(&upload::refuse(&mut slot, &id, FileRefusal::CantSave))
             })
     });
     task.await
@@ -615,9 +614,7 @@ async fn opened(
                 r.err().unwrap_or(FileRefusal::NotAnApp)
             });
             log::info!("Phone install: the upload isn't an app ({refusal:?})");
-            let words = refusal.words();
-            slot.as_mut().unwrap().state = upload::State::Refused(words.clone());
-            refused(&words)
+            refused(&upload::refuse(&mut slot, id, refusal))
         }
     }
 }

@@ -1,0 +1,51 @@
+Subject: [PATCH] A list scrolled to its end shows all of its last line
+
+Lists scroll by whole points, so words stay sharp. A list whose length
+isn't a whole number of points longer than its window was then up to half
+a point short of its end, which cut the last line of pixels off whatever
+ends it: a box lost its bottom border. The very end is now gone to as it
+is; anywhere before it is still a whole point.
+---
+ src/scrollable.rs | 13 ++++++++-----
+ 1 file changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/src/scrollable.rs b/src/scrollable.rs
+index 3ebaefef..ed7af545 100644
+--- a/src/scrollable.rs
++++ b/src/scrollable.rs
+@@ -1718,11 +1718,16 @@ impl Offset {
+         alignment: Anchor,
+     ) -> f32 {
+         let offset = self.absolute(viewport, content);
++        let end = (content - viewport).max(0.0);
+ 
+-        match alignment {
++        let offset = match alignment {
+             Anchor::Start => offset,
+-            Anchor::End => ((content - viewport).max(0.0) - offset).max(0.0),
+-        }
++            Anchor::End => (end - offset).max(0.0),
++        };
++
++        // Whole points, but the very end as it is: rounded down, it would cut
++        // the last line's foot.
++        if offset >= end { end } else { offset.round() }
+     }
+ }
+ 
+@@ -1888,7 +1893,6 @@ impl State {
+                         content_bounds.width,
+                         horizontal.alignment,
+                     )
+-                    .round()
+             } else {
+                 0.0
+             },
+@@ -1899,7 +1903,6 @@ impl State {
+                         content_bounds.height,
+                         vertical.alignment,
+                     )
+-                    .round()
+             } else {
+                 0.0
+             },

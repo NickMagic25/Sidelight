@@ -21,24 +21,17 @@ const TAG_SIZE: f32 = 10.5;
 
 /// The name shown for `device`: "This Mac" in the reader's language, or its kind when it didn't say its name.
 pub(super) fn name(device: &Device) -> String {
-    let name = if device.is_mac {
-        t!("this_mac").to_string()
-    } else if device.name.trim().is_empty() {
-        match (device.apple_tv, device.tablet) {
-            (true, _) => "Apple TV",
-            (false, true) => "iPad",
-            (false, false) => "iPhone",
-        }
-        .to_string()
-    } else {
-        device.name.clone()
+    let name = match device.is_mac {
+        true => t!("this_mac"),
+        false => device.shown_name().into(),
     };
     appearance::fit(&name, NAME_W, appearance::TEXT, INTER_SEMIBOLD)
 }
 
-/// How `device` is connected: USB or Wi-Fi (an Apple TV's); none for this Mac or a device reached from anywhere.
+/// How `device` is connected: USB or Wi-Fi (always, for an Apple TV paired by its code); none for this Mac or a device
+/// reached from anywhere.
 fn tag(device: &Device) -> Option<String> {
-    if device.apple_tv {
+    if device.paired_tv() {
         return Some(t!("wifi").to_string());
     }
     match device.usbmuxd_device.as_ref()?.connection_type {
@@ -114,6 +107,18 @@ fn sized<'a>(
         .into()
 }
 
+/// Whether `device` is an Apple TV also in the list by its other way (paired by its code, listed by Apple's device
+/// service), so it's shown once: the chosen one, or else the paired.
+fn listed_already(devices: &[Device], device: &Device, chosen: Option<u32>) -> bool {
+    let is_chosen = |d: &Device| chosen == Some(d.device_id);
+    device.apple_tv
+        && devices.iter().any(|d| {
+            d.udid == device.udid
+                && d.paired_tv() != device.paired_tv()
+                && (is_chosen(d) || d.paired_tv() && !is_chosen(device))
+        })
+}
+
 impl Sidelight {
     pub(super) fn view_top_bar(&self) -> Element<'_, Message> {
         let look = self.look();
@@ -186,7 +191,9 @@ impl Sidelight {
 
     fn device_menu(&self, look: Look) -> Element<'_, Message> {
         let chosen = self.selected_device.as_ref().map(|d| d.device_id);
-        let rows = self.devices.iter().map(|device| {
+        let shown = self.devices.iter();
+        let rows = shown.filter(|d| !listed_already(&self.devices, d, chosen));
+        let rows = rows.map(|device| {
             let on = chosen == Some(device.device_id);
             let row = label(look, device)
                 .push(Space::new().width(Fill))
@@ -205,5 +212,46 @@ impl Sidelight {
             false => rows.chain([line(look), pair]).collect(),
         };
         menu(look, menu_width(&self.devices), rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An Apple TV with a USB port, on the cable, is said to be on the cable.
+    #[test]
+    fn an_apple_tv_s_tag_says_how_it_s_reached() {
+        let mut tv = Device::apple_tv("TV".into(), "UDID".into(), None);
+        assert_eq!(tag(&tv).as_deref(), Some(&*t!("wifi")));
+        tv.usbmuxd_device = Some(idevice::usbmuxd::UsbmuxdDevice {
+            connection_type: Connection::Usb,
+            udid: "UDID".into(),
+            device_id: 1,
+        });
+        assert_eq!(tag(&tv).as_deref(), Some("USB"));
+    }
+
+    #[test]
+    fn an_apple_tv_in_reach_both_ways_is_shown_once() {
+        let paired = Device::apple_tv("TV".into(), "UDID".into(), None);
+        let mut listed = paired.clone();
+        listed.device_id = 1;
+        listed.usbmuxd_device = Some(idevice::usbmuxd::UsbmuxdDevice {
+            connection_type: Connection::Usb,
+            udid: "UDID".into(),
+            device_id: 1,
+        });
+        let den = Device::apple_tv("Den".into(), "ANOTHER".into(), None);
+        let (first, other) = (paired.device_id, den.device_id);
+        let all = [listed, paired, den];
+        let shown = |chosen| {
+            let shown = all.iter().filter(|d| !listed_already(&all, d, chosen));
+            shown.map(|d| d.device_id).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(None), [first, other]);
+        assert_eq!(shown(Some(first)), [first, other]);
+        assert_eq!(shown(Some(other)), [first, other]);
+        assert_eq!(shown(Some(1)), [1, other]);
     }
 }

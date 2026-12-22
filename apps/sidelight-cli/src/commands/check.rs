@@ -7,7 +7,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use clap::{Args, Subcommand};
 
-use idevice::usbmuxd::UsbmuxdAddr;
 use sidelight_core::auth::{Account, anisette_data::AnisetteData};
 use sidelight_core::developer::Platform;
 use sidelight_core::routes::{Identity, Route, Routes};
@@ -192,8 +191,7 @@ async fn profile(args: &ProfileArgs) -> Result<(String, usize), (&'static str, S
     let (uuid, expires) = facts(&profile.data).ok_or(("profile", "unreadable".to_string()))?;
 
     let found = async {
-        UsbmuxdAddr::from_env_var()
-            .unwrap_or_default()
+        sidelight_utils::usbmuxd()
             .connect(0)
             .await?
             .get_devices()

@@ -7,14 +7,15 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, anyhow};
 use clap::Args;
-use dialoguer::{Password, Select};
+use dialoguer::{Confirm, Password, Select};
 use rust_i18n::t;
 use sidelight_core::developer::qh::certs::Cert;
 use sidelight_core::revocation::{self, Revocation};
 use sidelight_core::{AtTheLimit, CertificateIdentity, MobileProvision};
 use sidelight_utils::own_certificate::{self, DeviceKind, ImportRefusal, Refusal, Target};
 use sidelight_utils::{
-    Bundle, Device, Package, PlistInfoTrait, Signer, SignerMode, SignerOptions, addons,
+    Bundle, Device, InstalledCopy, Package, PlistInfoTrait, Signer, SignerMode, SignerOptions,
+    addons, installs,
 };
 use zeroize::Zeroizing;
 
@@ -51,7 +52,8 @@ pub struct SignArgs {
     /// Perform ad-hoc signing (no certificate required)
     #[arg(long, short, num_args = 1..)]
     tweaks: Option<Vec<PathBuf>>,
-    /// Leave an add-on (an extension in the app's PlugIns, such as Widget or Widget.appex) out of the install
+    /// Leave an add-on out of the install: an extension in the app's PlugIns, such as Widget or Widget.appex, or an App
+    /// Clip, such as AppClips/Name.app
     #[arg(long = "remove-addon", value_name = "NAME")]
     remove_addons: Vec<String>,
     /// Leave every add-on out of the install (saves an App ID each on a free Apple ID)
@@ -90,7 +92,10 @@ fn addons_to_remove(args: &SignArgs, bundle: &Bundle) -> Vec<String> {
         .iter()
         .filter_map(|name| {
             let lower = name.to_ascii_lowercase();
-            let wanted = match lower.ends_with(".appex") || lower.starts_with("watch/") {
+            let whole = lower.ends_with(".appex")
+                || lower.starts_with("watch/")
+                || lower.starts_with("appclips/");
+            let wanted = match whole {
                 true => name.clone(),
                 false => format!("{name}.appex"),
             };
@@ -137,6 +142,7 @@ pub async fn execute(args: SignArgs) -> Result<()> {
         (package.get_package_bundle()?, Some(package))
     };
 
+    let own_id = bundle.get_bundle_identifier().unwrap_or_default();
     let on_mac = args.mac.chosen();
     let device = match (args.register_and_install, on_mac) {
         (false, _) => None,
@@ -166,16 +172,20 @@ pub async fn execute(args: SignArgs) -> Result<()> {
     }
 
     if let Some(device) = &device {
-        log::info!("Installing to device: {}", device.name);
+        log::info!("Installing to device: {}", device.shown_name());
         install(device, bundle.bundle_dir(), on_mac, args.update).await?;
         log::info!("Installation complete!");
+        let (data, app) = (data_folder(), bundle.bundle_dir());
+        if let Err(e) = installs::remember(&data, &device.udid, &own_id, app) {
+            log::warn!("Which app was installed wasn't kept: {e}");
+        }
     }
 
     if let Some(package) = package {
         match &args.output {
             Some(output) => {
                 let signed = package.get_archive_based_on_path(bundle.bundle_dir())?;
-                tokio::fs::copy(&signed, output).await?;
+                sidelight_utils::save_file(&signed, output, |_| ())?;
                 log::info!("Saved signed package to: {}", output.display());
             }
             None => log::info!("Signed .ipa successfully (not archived, use -o to save)"),
@@ -207,6 +217,7 @@ async fn sign(
                 named: args.revoke_certificate.clone(),
                 terminal: std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
                 revoked_named: false,
+                cancelled: false,
             };
             let data = data_folder();
             let identity = CertificateIdentity::new_with_session(
@@ -217,7 +228,11 @@ async fn sign(
                 false,
                 &mut at_limit,
             );
-            Some(identity.await?)
+            let identity = identity.await;
+            if at_limit.cancelled {
+                return Err(anyhow!(t!("error_install_cancelled")));
+            }
+            Some(identity?)
         }
         (None, None) => None,
     };
@@ -235,15 +250,27 @@ async fn sign(
     match &apple {
         Some((session, team)) => {
             if let Some(device) = device {
-                signer.follow_installed(bundle, device, team).await;
+                signer.follow_installed(bundle, device, team).await?;
+                let typed = &signer.options;
+                let other = installs::another(&data_folder(), device, bundle, typed).await?;
+                let name = typed.custom_name.clone().or_else(|| bundle.get_name());
+                if let Some(copy) = other
+                    && !may_go_over(&copy, &name.unwrap_or_default(), false)
+                {
+                    return Err(anyhow!(t!("error_install_cancelled")));
+                }
             }
             signer.modify_bundle(bundle, &Some(team.clone())).await?;
             if let Some(device) = device {
-                log::info!("Registering device: {} ({})", device.name, device.udid);
+                log::info!(
+                    "Registering device: {} ({})",
+                    device.shown_name(),
+                    device.udid
+                );
                 session
-                    .qh_ensure_device(team, &device.name, &device.udid, device.platform())
+                    .qh_ensure_device(team, device.shown_name(), &device.udid, device.platform())
                     .await?;
-                if let Some(other) = signer.keep_installed_keychain(bundle, device, team).await {
+                if let Some(other) = signer.keep_installed_keychain(bundle, device, team).await? {
                     log::warn!(
                         "This app is on the device from another Apple ID (team {other}): it won't read what it kept in the keychain (some games then start a new game)"
                     );
@@ -258,7 +285,7 @@ async fn sign(
 }
 
 /// Signs with your own .p12 and profiles, by the app's rules: the same checks and profile choice, Apple asked whether
-/// it's revoked (5 s at most), add-ons without a profile left out. No Apple registration; the key never touches the
+/// it's revoked (5 s at most), the device's copy of the app looked at. No Apple registration; the key never touches the
 /// disk.
 async fn sign_own(
     p12: &Path,
@@ -287,14 +314,25 @@ async fn sign_own(
     }
 
     let own_id = bundle.get_bundle_identifier().unwrap_or_default();
+    let custom_id = options.custom_identifier.as_deref();
+    let installed = match device {
+        Some(device) => {
+            own_certificate::installed(cert, bundle, &options, device, &data_folder()).await?
+        }
+        None => Vec::new(),
+    };
     let target = Target {
         device: device.map(|d| (d.udid.as_str(), DeviceKind::of(d))),
         apple_tv_app: bundle.platform() == sidelight_core::developer::Platform::Tvos,
         own_id: &own_id,
-        custom_id: options.custom_identifier.as_deref(),
+        custom_id,
         export: device.is_none(),
+        installed: &installed,
     };
-    let choice = own_certificate::choose(cert, &target, now)
+    let name = options.custom_name.clone().or_else(|| bundle.get_name());
+    let name = name.unwrap_or_default();
+    let ask = |copy: &InstalledCopy, earlier: bool| may_go_over(copy, &name, earlier);
+    let choice = own_certificate::settle(cert, &target, now, ask)
         .map_err(|refusal| anyhow!(refusal_words(&refusal, device)))?;
     log::info!(
         "Signing as {} with {}",
@@ -307,12 +345,9 @@ async fn sign_own(
     };
     let mut signer = Signer::new(Some(opened.identity()?), options);
     signer.modify_bundle(bundle, &cert.summary.team).await?;
-    let left = signer.use_own_profiles(bundle, &choice)?;
-    if !left.is_empty() {
-        log::warn!(
-            "Left out: {}. Their profiles weren't added.",
-            left.join(", ")
-        );
+    signer.use_own_profiles(bundle, &choice)?;
+    if let (Some(device), Some(team)) = (device, &cert.summary.team) {
+        signer.keep_installed_keychain(bundle, device, team).await?;
     }
     signer.sign_bundle(bundle).await?;
     if let Some(device) = device.filter(|d| DeviceKind::of(d) == DeviceKind::PhoneOrTablet)
@@ -320,11 +355,33 @@ async fn sign_own(
     {
         log::warn!(
             "Before it opens: on {}, open Settings, General, VPN & Device Management, and trust {}.",
-            device.name,
+            device.shown_name(),
             cert.summary.name
         );
     }
     Ok(())
+}
+
+/// Asks before the app goes over `copy`: updating one that may be `earlier`, else replacing another app. No ends the
+/// install.
+fn may_go_over(copy: &InstalledCopy, app: &str, earlier: bool) -> bool {
+    let (other, id) = (copy.known_as(), &copy.id);
+    let question = match earlier {
+        true => format!(
+            "{other} ({id}) looks like an earlier copy of {app}. Update it, keeping what it saved? \
+             (--custom-identifier installs {app} beside it)"
+        ),
+        false => format!(
+            "{other} has the bundle ID {id} on the device. Replace it with {app}, which then opens with what {other} \
+             saved?"
+        ),
+    };
+    if !std::io::stdin().is_terminal() {
+        log::warn!("{question} Going on: nobody to ask, and the ID was asked for");
+        return true;
+    }
+    let asked = Confirm::new().with_prompt(question).default(false);
+    asked.interact().unwrap_or(false)
 }
 
 /// Why the .p12 or a profile wasn't taken, in the app's words.
@@ -341,10 +398,11 @@ fn refusal_words(refusal: &Refusal, device: Option<&Device>) -> String {
         Refusal::NoProfileFor(DeviceKind::AppleTv) => t!("sign_with_no_tv_profile"),
         Refusal::NoProfileFor(_) => t!("sign_with_no_ios_profile"),
         Refusal::NotListed => {
-            let name = device.map_or("This device", |d| d.name.as_str());
+            let name = device.map_or("This device", |d| d.shown_name());
             t!("sign_with_not_listed", device = name)
         }
-        Refusal::OtherApps(app) => format!("{} ({app})", t!("sign_with_other_apps")).into(),
+        Refusal::SignedOtherwise => t!("progress_signed_otherwise"),
+        Refusal::Cancelled => t!("error_install_cancelled"),
     }
     .to_string()
 }
@@ -361,6 +419,8 @@ struct AtLimit {
     terminal: bool,
     /// The named one went already, and Apple is still at its limit.
     revoked_named: bool,
+    /// None was picked from the list.
+    cancelled: bool,
 }
 
 impl AtTheLimit for AtLimit {
@@ -393,7 +453,7 @@ impl AtTheLimit for AtLimit {
             return None;
         }
         let cancel = certs.len();
-        Select::new()
+        let picked = Select::new()
             .with_prompt(
                 "Too many certificates. Choose one to revoke (apps installed with it stop opening until they're \
                  installed again)",
@@ -403,7 +463,9 @@ impl AtTheLimit for AtLimit {
             .interact_opt()
             .ok()
             .flatten()
-            .filter(|&i| i < cancel)
+            .filter(|&i| i < cancel);
+        self.cancelled = picked.is_none();
+        picked
     }
 }
 
@@ -489,6 +551,7 @@ mod tests {
             named: Some(serial.into()),
             terminal,
             revoked_named: false,
+            cancelled: false,
         };
         // Found ignoring case, and offered only once: still at the limit after it, none more goes
         let mut cd34 = named("cd34", false);
@@ -500,6 +563,7 @@ mod tests {
             named: None,
             terminal: false,
             revoked_named: false,
+            cancelled: false,
         };
         assert_eq!(unasked.revoke_other(&certs), None);
         assert!(unasked.revoke_own(&certs[0]));

@@ -60,10 +60,12 @@ pub struct Refresher {
 }
 
 /// Starts the passes on a thread of their own; the window keeps the connected devices up to date.
-pub fn start() -> (thread::JoinHandle<()>, ConnectedDevices) {
+///
+/// `said`: why the settings couldn't be read, if a notice has said so.
+pub fn start(said: Option<String>) -> (thread::JoinHandle<()>, ConnectedDevices) {
     let refresher = Refresher::new();
     let devices = refresher.devices.clone();
-    (refresher.run(), devices)
+    (refresher.run(said), devices)
 }
 
 impl Refresher {
@@ -111,7 +113,7 @@ impl Refresher {
         self.saved().is_ok_and(|s| s.sign_in_ended(account))
     }
 
-    fn run(self) -> thread::JoinHandle<()> {
+    fn run(self, mut said: Option<String>) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -123,7 +125,7 @@ impl Refresher {
                 if let Ok(store) = self.saved() {
                     runtime.block_on(crate::remote::notice_keys(&store));
                 }
-                if let Err(e) = pass {
+                if let Some(e) = news(&mut said, pass) {
                     log::error!("Auto Refresh pass stopped: {e}");
                     notice(&t!("notice_refresh_error", error = e));
                 }
@@ -136,7 +138,7 @@ impl Refresher {
     async fn pass(&self) -> Result<(), String> {
         let store = AccountStore::load(&Some(self.store_path.clone()))
             .await
-            .map_err(|e| format!("Failed to load account store: {}", e))?;
+            .map_err(|e| crate::screen::settings_trouble(&e))?;
         let now = Utc::now();
         let remote_on = store.remote_refresh();
         // Phones reached through Tailscale in this pass (None: tried, not reached), each held as
@@ -253,7 +255,7 @@ impl Refresher {
                         self.local_only.lock().unwrap().insert(app.path.clone());
                         let text = crate::remote::reach::full_install_notice(
                             &app_name(app),
-                            &phone.name,
+                            phone.shown_name(),
                             phone.apple_tv,
                         );
                         self.notice(&app.path, &text);
@@ -283,7 +285,7 @@ impl Refresher {
         let text = t!(
             "notice_refresh_failed_again",
             app = app_name(app),
-            phone = phone.name,
+            phone = phone.shown_name(),
             error = plain_error::notice_error(error).trim_end_matches('.'),
             time = time
         );
@@ -303,7 +305,7 @@ impl Refresher {
         if left > chrono::Duration::days(2) {
             return;
         }
-        let (app_name, name) = (app_name(app), &phone.name);
+        let (app_name, name) = (app_name(app), phone.shown_name());
         let state = if left <= chrono::Duration::zero() {
             t!("notice_run_out", app = app_name, phone = name)
         } else {
@@ -373,20 +375,23 @@ impl Refresher {
                 crate::remote::hub_lock().away.insert(udid.clone());
                 let saved = crate::remote::reach::save_link(&self.store_path, udid, link);
                 if let Err(e) = saved {
-                    log::warn!("Couldn't save where {} was reached: {e}", phone.name);
+                    log::warn!(
+                        "Couldn't save where {} was reached: {e}",
+                        phone.shown_name()
+                    );
                 }
                 Some((device, direct))
             }
             Err(state) => {
                 log::info!(
                     "Refresh from anywhere: {} not reached ({state:?})",
-                    phone.name
+                    phone.shown_name()
                 );
                 if state == PhoneState::NeedsCable && before != Some(PhoneState::NeedsCable) {
-                    notice(&t!("remote_needs_cable_notice", phone = phone.name));
+                    notice(&t!("remote_needs_cable_notice", phone = phone.shown_name()));
                 }
                 if state == PhoneState::NeedsCode && before != Some(PhoneState::NeedsCode) {
-                    notice(&t!("remote_needs_code_notice", phone = phone.name));
+                    notice(&t!("remote_needs_code_notice", phone = phone.shown_name()));
                 }
                 None
             }
@@ -450,7 +455,11 @@ impl Refresher {
         // A retry after a failure starts quietly; its outcome still shows.
         if !self.retry_at.lock().unwrap().contains_key(&app.path) {
             let name = app_name(app);
-            notice(&t!("notice_refreshing", app = name, phone = phone.name));
+            notice(&t!(
+                "notice_refreshing",
+                app = name,
+                phone = phone.shown_name()
+            ));
         }
 
         let account = store
@@ -496,9 +505,9 @@ impl Refresher {
         // A new certificate: every app of the account on every device is still signed with the
         // old one, so each must be signed again, even if this renewal stops part way.
         if identity.new {
-            let marked = AccountStore::load(&Some(self.store_path.clone()))
-                .await
-                .and_then(|mut s| s.mark_resign_owed_sync(&phone.account));
+            let marked = AccountStore::change(&self.store_path, |s| {
+                s.mark_resign_owed_sync(&phone.account)
+            });
             if let Err(e) = marked {
                 log::error!(
                     "Couldn't note that {}'s apps need signing again: {e}",
@@ -588,7 +597,7 @@ impl Refresher {
         notice(&t!(
             "notice_refreshed",
             app = app_name(app),
-            phone = phone.name
+            phone = phone.shown_name()
         ));
         Ok(())
     }
@@ -604,7 +613,8 @@ impl Refresher {
         max_send: Option<u64>,
     ) -> Result<(), String> {
         let (mut signer, bundle) = on_team(app, device, session, team, Some(identity)).await?;
-        if let Some(other) = signer.keep_installed_keychain(&bundle, device, team).await {
+        let kept = signer.keep_installed_keychain(&bundle, device, team).await;
+        if let Some(other) = kept.map_err(|e| e.to_string())? {
             log::warn!(
                 "{:?} is on the device from another team ({other})",
                 app.path
@@ -683,13 +693,15 @@ impl Refresher {
         resigned: bool,
     ) -> Result<(), String> {
         // Read again: an install or Forget may have changed the list while this refresh ran.
-        let mut store = AccountStore::load(&Some(self.store_path.clone()))
-            .await
-            .map_err(|e| format!("Failed to load account store: {}", e))?;
-        let Some(mut phone) = store.get_refresh_device(udid).cloned() else {
-            return Ok(());
-        };
-        if let Some(kept) = phone.apps.iter_mut().find(|a| a.path == app.path) {
+        let saved = AccountStore::change(&self.store_path, |store| {
+            let Some(mut phone) = store.get_refresh_device(udid).cloned() else {
+                return Ok(Ok(None));
+            };
+            #[cfg(target_os = "macos")]
+            let shown = phone.shown_name().to_string();
+            let Some(kept) = phone.apps.iter_mut().find(|a| a.path == app.path) else {
+                return Ok(Ok(None));
+            };
             kept.scheduled_refresh = next;
             if resigned {
                 kept.resign_owed = false;
@@ -703,23 +715,28 @@ impl Refresher {
             #[cfg(target_os = "macos")]
             let moved = (step != ReminderStep::Nothing).then(|| {
                 let set = step == ReminderStep::Set;
-                (kept.clone(), phone.name.clone(), phone.apple_tv, set)
+                (kept.clone(), shown, phone.apple_tv, set)
             });
-            store
-                .add_or_update_refresh_device_sync(phone)
-                .map_err(|e| format!("Failed to update refresh schedule: {}", e))?;
-            // The reminder on the phone moves with the schedule (reminders.rs); never asks for
-            // access here, where nobody may be at the computer.
-            #[cfg(target_os = "macos")]
-            if let Some((moved, phone, tv, create)) = moved {
-                let set = crate::reminders::set_reminder(&moved, &phone, tv, create, false);
-                match tokio::time::timeout(REMINDER_LIMIT, set).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => log::warn!("Reminder not moved: {e}"),
-                    Err(_) => log::warn!("Reminder not moved: Reminders didn't answer within 30 s"),
-                }
+            #[cfg(not(target_os = "macos"))]
+            let moved = None::<()>;
+            let saved = store.add_or_update_refresh_device_sync(phone);
+            let saved = saved.map_err(|e| format!("Failed to update refresh schedule: {}", e));
+            Ok(saved.map(|()| moved))
+        });
+        let moved = saved.map_err(|e| crate::screen::settings_trouble(&e))??;
+        // The reminder on the phone moves with the schedule (reminders.rs); never asks for
+        // access here, where nobody may be at the computer.
+        #[cfg(target_os = "macos")]
+        if let Some((moved, phone, tv, create)) = moved {
+            let set = crate::reminders::set_reminder(&moved, &phone, tv, create, false);
+            match tokio::time::timeout(REMINDER_LIMIT, set).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => log::warn!("Reminder not moved: {e}"),
+                Err(_) => log::warn!("Reminder not moved: Reminders didn't answer within 30 s"),
             }
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = moved;
         log::info!("Next refresh: {next}");
         Ok(())
     }
@@ -735,7 +752,7 @@ async fn on_team(
 ) -> Result<(Signer, Bundle), String> {
     // A new profile only lists the devices on the team.
     session
-        .qh_ensure_device(team, &device.name, &device.udid, device.platform())
+        .qh_ensure_device(team, device.shown_name(), &device.udid, device.platform())
         .await
         .map_err(|e| format!("Failed to ensure device: {}", e))?;
     let bundle =
@@ -761,29 +778,27 @@ async fn register(
 }
 
 /// The apps `gone` picks taken off device `udid`'s Auto Refresh list (and the device with it when none are left),
-/// saved; their kept copies and reminders are the caller's to remove.
+/// saved; their kept copies and reminders are the caller's to remove (not when the list couldn't be saved: it still
+/// has them).
 pub(crate) fn take_off(
     store: &mut AccountStore,
     udid: &str,
     gone: impl Fn(&RefreshApp) -> bool,
-) -> Vec<RefreshApp> {
+) -> Result<Vec<RefreshApp>, sidelight_core::Error> {
     let Some(mut phone) = store.get_refresh_device(udid).cloned() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let (gone, kept): (Vec<_>, Vec<_>) =
         std::mem::take(&mut phone.apps).into_iter().partition(gone);
     if gone.is_empty() {
-        return gone;
+        return Ok(gone);
     }
     phone.apps = kept;
-    let saved = match phone.apps.is_empty() {
+    match phone.apps.is_empty() {
         true => store.remove_refresh_device_sync(udid),
         false => store.add_or_update_refresh_device_sync(phone),
-    };
-    if let Err(e) = saved {
-        log::error!("Auto Refresh list not saved: {e}");
-    }
-    gone
+    }?;
+    Ok(gone)
 }
 
 pub(crate) fn app_name(app: &RefreshApp) -> &str {
@@ -894,8 +909,9 @@ pub(crate) fn note_signing(store_path: &Path, account: &str, outcome: Result<(),
         Err(e) if sidelight_utils::signing_blocked(e) => true,
         Err(_) => return false,
     };
-    let noted = AccountStore::load_sync(&Some(store_path.to_path_buf()))
-        .and_then(|mut store| store.set_signing_blocked_sync(account, blocked));
+    let noted = AccountStore::change(store_path, |store| {
+        store.set_signing_blocked_sync(account, blocked)
+    });
     match noted {
         Ok(changed) => {
             if changed {
@@ -916,8 +932,9 @@ pub(crate) fn note_signing(store_path: &Path, account: &str, outcome: Result<(),
 /// Apple has ended `account`'s saved sign-in: marked, so Settings, the tray and the window's box ask for a new sign-in
 /// and Auto Refresh leaves its apps alone until then; a notification says so once, while the window is closed.
 pub(crate) fn note_sign_in_ended(store_path: &Path, account: &str, ended: bool) {
-    let marked = AccountStore::load_sync(&Some(store_path.to_path_buf()))
-        .and_then(|mut store| store.set_sign_in_ended_sync(account, ended));
+    let marked = AccountStore::change(store_path, |store| {
+        store.set_sign_in_ended_sync(account, ended)
+    });
     match marked {
         Ok(true) if !ended => {
             log::info!("The saved sign-in of {account} works again");
@@ -962,8 +979,50 @@ pub(crate) fn time_left(left: chrono::Duration) -> String {
     .to_string()
 }
 
+/// What stopped a pass, unless the last pass (`said`) stopped for the same reason: one comes every three minutes.
+fn news(said: &mut Option<String>, pass: Result<(), String>) -> Option<String> {
+    let stopped = pass.err();
+    let before = std::mem::replace(said, stopped.clone());
+    stopped.filter(|_| before != *said)
+}
+
 #[cfg(test)]
 mod tests {
+    /// As `main` starts: the settings are read, then the first pass.
+    #[test]
+    fn settings_that_cant_be_read_at_the_start_are_said_once() {
+        let dir = std::env::temp_dir().join(format!("start-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("accounts.json");
+        let start = || {
+            let (_, mut said) = crate::screen::settings_at_start(&file);
+            let refresher = super::Refresher {
+                store_path: file.clone(),
+                ..super::Refresher::new()
+            };
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let again = news(&mut said, runtime.block_on(refresher.pass()));
+            (crate::notices::shown().len(), again)
+        };
+        std::fs::write(&file, "torn").unwrap();
+        assert_eq!(start(), (1, None), "damaged");
+        assert_eq!(start(), (0, None), "missing");
+        std::fs::create_dir(&file).unwrap(); // there, and not to be read
+        assert_eq!(start(), (1, None), "unreadable");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_stops_every_pass_is_said_once() {
+        let mut said = None;
+        let damaged = || Err("damaged".to_string());
+        assert_eq!(news(&mut said, damaged()).as_deref(), Some("damaged"));
+        assert_eq!(news(&mut said, damaged()), None);
+        assert!(news(&mut said, Err("no permission".into())).is_some());
+        assert_eq!(news(&mut said, Ok(())), None);
+        assert!(news(&mut said, damaged()).is_some(), "it came back");
+    }
+
     /// A no to revoking a certificate holds every app of that Apple ID back for the longest wait, and only that one.
     #[test]
     fn a_no_waits_the_longest_for_that_apple_id_only() {

@@ -1718,11 +1718,16 @@ impl Offset {
         alignment: Anchor,
     ) -> f32 {
         let offset = self.absolute(viewport, content);
+        let end = (content - viewport).max(0.0);
 
-        match alignment {
+        let offset = match alignment {
             Anchor::Start => offset,
-            Anchor::End => ((content - viewport).max(0.0) - offset).max(0.0),
-        }
+            Anchor::End => (end - offset).max(0.0),
+        };
+
+        // Whole points, but the very end as it is: rounded down, it would cut
+        // the last line's foot.
+        if offset >= end { end } else { offset.round() }
     }
 }
 
@@ -1888,7 +1893,6 @@ impl State {
                         content_bounds.width,
                         horizontal.alignment,
                     )
-                    .round()
             } else {
                 0.0
             },
@@ -1899,7 +1903,6 @@ impl State {
                         content_bounds.height,
                         vertical.alignment,
                     )
-                    .round()
             } else {
                 0.0
             },

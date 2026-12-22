@@ -27,7 +27,7 @@ use super::KeptPairing;
 #[cfg(any(windows, target_os = "linux"))]
 use super::arp;
 use crate::Device;
-use crate::device::{CONNECTION_LABEL, name_of, number_from};
+use crate::device::{self, CONNECTION_LABEL, name_of, number_from};
 
 /// How long reaching a phone on Wi-Fi may take.
 pub(crate) const REACH: Duration = Duration::from_secs(10);
@@ -399,8 +399,8 @@ impl Device {
             heard.then_some(()).ok_or(())
         };
         // Either failing ends both at once.
-        let ((name, tablet), ()) = futures::future::try_join(named, heard).await.ok()?;
-        let device = listed(udid, address, (name, tablet), pairing, Some(beating));
+        let (said, ()) = futures::future::try_join(named, heard).await.ok()?;
+        let device = listed(udid, address, said, pairing, Some(beating));
         Some((device, gone))
     }
 
@@ -433,30 +433,21 @@ pub(super) fn wifi_number(udid: &str) -> u32 {
 fn listed(
     udid: &str,
     address: IpAddr,
-    (name, tablet): (String, bool),
+    said: device::Said,
     pairing: Arc<PairingFile>,
     beating: Option<Arc<Beating>>,
 ) -> Device {
-    let device_id = wifi_number(udid);
-    Device {
-        name,
+    let at = UsbmuxdDevice {
+        connection_type: Connection::Network(address),
         udid: udid.to_owned(),
-        device_id,
-        usbmuxd_device: Some(UsbmuxdDevice {
-            connection_type: Connection::Network(address),
-            udid: udid.to_owned(),
-            device_id,
-        }),
-        tunnel: None,
-        is_mac: false,
-        tablet,
-        apple_tv: false,
-        wifi_pairing: Some(KeptPairing {
-            pairing,
-            _beating: beating,
-            keeper: Default::default(),
-        }),
-    }
+        device_id: wifi_number(udid),
+    };
+    let kept = KeptPairing {
+        pairing,
+        _beating: beating,
+        keeper: Default::default(),
+    };
+    Device::described(said, at, Some(kept))
 }
 
 #[cfg(test)]
@@ -669,10 +660,9 @@ pub(crate) mod tests {
                 ("SupportedDeviceFamilies", vec![Value::from(1u64)].into()),
             ]);
             if session {
-                let class = match self.product_type.starts_with("iPad") {
-                    true => "iPad",
-                    false => "iPhone",
-                };
+                let class = self
+                    .product_type
+                    .trim_end_matches(|c: char| !c.is_alphabetic());
                 values.insert("UniqueDeviceID".into(), self.udid.into());
                 values.insert("DeviceClass".into(), class.into());
             }
@@ -871,7 +861,7 @@ pub(crate) mod tests {
         let (phone, _gone) = Device::on_wifi(UDID, at("127.0.0.2"), ours.clone())
             .await
             .expect("the phone gave its name");
-        assert_eq!((phone.name.as_str(), phone.tablet), ("Test iPad", true));
+        assert_eq!((phone.shown_name(), phone.tablet), ("Test iPad", true));
         assert_eq!(phone.to_string(), "[WiFi] Test iPad");
         assert!(
             !heard.asked_all_in_session.load(SeqCst),
@@ -916,9 +906,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// Outside a session a phone on Wi-Fi gives no class, but its model says whether it's an iPad.
+    /// Outside a session a device on Wi-Fi gives no class, but its model says what it is.
     #[tokio::test]
-    async fn outside_a_session_an_ipad_is_known_by_its_model() {
+    async fn outside_a_session_a_device_is_known_by_its_model() {
         let keys = keys();
         let ours = pairing(&keys, HOST_ID);
         let ipad = ("Test iPad", "iPad13,4", UDID);
@@ -929,11 +919,15 @@ pub(crate) mod tests {
             let way = OnWifi::new(at(address), ours.clone(), "test");
             name_of(&way, Duration::from_secs(5), None).await
         };
-        assert_eq!(named("127.0.0.6").await, Some(("Test iPad".into(), true)));
-        assert_eq!(
-            named("127.0.0.7").await,
-            Some(("Test iPhone".into(), false))
-        );
+        let is = |name, kind| Some(device::Said::new(name, Some(kind)));
+        assert_eq!(named("127.0.0.6").await, is("Test iPad", "iPad"));
+        assert_eq!(named("127.0.0.7").await, is("Test iPhone", "iPhone"));
+        let tv = ("Test TV", "AppleTV14,1", UDID);
+        fake_phone("127.0.0.45", tv, &keys, (usize::MAX, false)).await;
+        let (tv, _gone) = Device::on_wifi(UDID, at("127.0.0.45"), ours.clone())
+            .await
+            .expect("the Apple TV gave its name");
+        assert!(tv.apple_tv && !tv.tablet && !tv.paired_tv());
     }
 
     /// A listed phone's heartbeat is answered, as Apple's device service answers it, until the listing is dropped (an

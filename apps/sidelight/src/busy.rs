@@ -79,12 +79,12 @@ pub(crate) fn holder(udid: &str) -> Option<Holder> {
     held().iter().find(|(u, _)| u == udid).map(|(_, h)| *h)
 }
 
-/// Whether a device is held or a pairing file is being sent.
+/// Whether a device is held, a pairing file being sent or a file being saved.
 pub(crate) fn any() -> bool {
     !held().is_empty() || SENDING.load(Ordering::SeqCst) > 0
 }
 
-/// A pairing file being sent, until dropped: `close` waits for it; it waits for nothing (`close` may be waiting for
+/// A pairing file being sent, or a file being saved, until dropped: `close` waits for it; it waits for nothing (`close` may be waiting for
 /// the install sending it).
 #[must_use]
 pub(crate) struct Sending(());

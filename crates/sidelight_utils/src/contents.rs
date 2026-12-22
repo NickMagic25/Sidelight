@@ -190,7 +190,7 @@ impl Device {
     }
 
     /// Its `ProductType` and system version: from the tunnel's handshake for an Apple TV, else from lockdown.
-    async fn facts(&self) -> (Option<String>, Option<String>) {
+    pub(crate) async fn facts(&self) -> (Option<String>, Option<String>) {
         if let Some(tunnel) = &self.tunnel {
             let open = tunnel.0.lock().await;
             let properties = &open.1.properties;

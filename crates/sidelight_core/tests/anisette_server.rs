@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use omnisette::anisette_headers_provider::AnisetteHeadersProvider;
 use omnisette::remote_anisette_v3::RemoteAnisetteProviderV3;
+use sidelight_core::auth::Said;
 
 const INFO: (&str, &str, &str) = (
     "/v3/client_info",
@@ -99,7 +100,7 @@ fn provisioned(name: &str) -> PathBuf {
     dir
 }
 
-/// The headers the provider makes through `url`, or its error as text.
+/// The headers the provider makes through `url`, or its error as the sign-in says it.
 fn headers(
     url: String,
     dir: &PathBuf,
@@ -111,7 +112,7 @@ fn headers(
     let mut provider = RemoteAnisetteProviderV3::new(url, dir.clone(), "0".into(), None);
     let answer = runtime.block_on(provider.get_authentication_headers());
     let _ = std::fs::remove_dir_all(dir);
-    answer.map_err(|e| e.to_string())
+    answer.map_err(|e| Said::of(&e.into()).to_string())
 }
 
 #[test]
@@ -230,10 +231,7 @@ fn a_dropped_connection_is_asked_again() {
         let _ = BufReader::new(&stream).read_line(&mut String::new());
     });
     let error = headers(url, &provisioned("dropped")).unwrap_err();
-    assert!(
-        error.contains("dropped the connection") && error.contains("3 tries"),
-        "{error}"
-    );
+    assert_eq!(error, Said::NoAnisette.to_string());
     assert_eq!(*knocks.lock().unwrap(), 3);
 }
 

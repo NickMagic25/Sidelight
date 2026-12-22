@@ -8,10 +8,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sidelight_core::{
-    CertSummary, CertificateIdentity, MobileProvision, read_p12, summary, write_private,
+    CertSummary, CertificateIdentity, MobileProvision, read_p12, read_saved, replace_file, summary,
+    write_private,
 };
 
-use crate::Device;
+use crate::installs::{self, Same};
+use crate::signer::team_identifier;
+use crate::{Bundle, Device, Error, InstalledCopy, PlistInfoTrait, SignerOptions};
 
 const CERT: &str = "certificate.pem";
 const KEY: &str = "key.pem";
@@ -175,10 +178,8 @@ pub fn add_profiles(
 
 fn write_new(folder: &Path, cert: &[u8], key: &[u8]) -> io::Result<()> {
     fs::create_dir_all(folder.join(PROFILES))?;
-    fs::write(
-        folder.join(CERT),
-        pem::encode(&pem::Pem::new("CERTIFICATE", cert)),
-    )?;
+    let cert = pem::encode(&pem::Pem::new("CERTIFICATE", cert));
+    write_private(&folder.join(CERT), cert.as_bytes())?;
     let key = pem::encode(&pem::Pem::new("PRIVATE KEY", key));
     write_private(&folder.join(KEY), key.as_bytes())
 }
@@ -232,14 +233,14 @@ fn keep(cert: &OwnCertificate, new: Vec<MobileProvision>) -> Result<OwnCertifica
     let all = merge(cert.profiles.clone(), new);
     let has =
         |list: &[MobileProvision], p: &MobileProvision| list.iter().any(|q| q.uuid() == p.uuid());
-    for gone in cert.profiles.iter().filter(|p| !has(&all, p)) {
-        fs::remove_file(folder.join(format!("{}.mobileprovision", gone.uuid())))
-            .map_err(unwritable)?;
-    }
     fs::create_dir_all(&folder).map_err(unwritable)?;
+    let file = |p: &MobileProvision| folder.join(format!("{}.mobileprovision", p.uuid()));
     for added in all.iter().filter(|p| !has(&cert.profiles, p)) {
-        let file = folder.join(format!("{}.mobileprovision", added.uuid()));
-        fs::write(file, &added.data).map_err(unwritable)?;
+        replace_file(&file(added), &added.data).map_err(unwritable)?;
+    }
+    // Only now: a full disk leaves the profiles kept before.
+    for gone in cert.profiles.iter().filter(|p| !has(&all, p)) {
+        fs::remove_file(file(gone)).map_err(unwritable)?;
     }
     load(&cert.folder).ok_or_else(|| ImportRefusal::Unwritable(cert.folder.display().to_string()))
 }
@@ -282,10 +283,8 @@ fn load(folder: &Path) -> Option<OwnCertificate> {
         })
         .collect();
     profiles.sort_by(|a, b| (a.name(), a.uuid()).cmp(&(b.name(), b.uuid())));
-    let status: Option<serde_json::Value> = fs::read(folder.join(STATUS))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok());
-    let checked = status.and_then(|s| {
+    let status = read_saved::<serde_json::Value>(&folder.join(STATUS)).ok();
+    let checked = status.flatten().and_then(|s| {
         Some(Checked {
             revoked: s.get("revoked")?.as_bool()?,
             at: UNIX_EPOCH + Duration::from_secs(s.get("at")?.as_u64()?),
@@ -329,7 +328,7 @@ pub fn note_check(cert: &OwnCertificate, revoked: bool) -> io::Result<()> {
         .unwrap_or_default()
         .as_secs();
     let status = serde_json::json!({ "revoked": revoked, "at": at });
-    fs::write(cert.folder.join(STATUS), status.to_string())
+    replace_file(&cert.folder.join(STATUS), status.to_string().as_bytes())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -362,6 +361,68 @@ pub struct Target<'a> {
     pub custom_id: Option<&'a str>,
     /// Saving as a file: the device needn't be on the profile.
     pub export: bool,
+    /// What the device has already, once asked (`installed`).
+    pub installed: &'a [Installed],
+}
+
+impl<'a> Target<'a> {
+    fn copy(&self, id: &str) -> Option<&'a Installed> {
+        self.installed.iter().find(|c| c.copy.id == id)
+    }
+}
+
+/// A copy the device has under an ID the app could get.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installed {
+    /// iOS updates it only with an app signed as the same App ID.
+    pub copy: InstalledCopy,
+    /// Whether it's this app, or another under its ID.
+    pub same: Same,
+}
+
+/// What's kept of a device's copies (`installs`), for the app whose own ID is `own_id`: to show what an install would do
+/// before the device is asked.
+pub fn remembered(kept: &[installs::Kept], own_id: &str) -> Vec<Installed> {
+    let same = |k: &installs::Kept| match installs::same_id(&k.original_id, own_id) {
+        true => Same::Yes,
+        false => Same::No,
+    };
+    let copies = kept.iter().map(|k| Installed {
+        copy: k.copy.clone(),
+        same: same(k),
+    });
+    copies.collect()
+}
+
+/// Asks `device` for the copies `app` would update or replace, before `settle`. `data`: the data folder.
+pub async fn installed(
+    cert: &OwnCertificate,
+    app: &Bundle,
+    options: &SignerOptions,
+    device: &Device,
+    data: &Path,
+) -> Result<Vec<Installed>, Error> {
+    let own_id = app.get_bundle_identifier().unwrap_or_default();
+    let custom_id = options.custom_identifier.as_deref();
+    let team = cert.summary.team.as_deref().unwrap_or_default();
+    let mut ids: Vec<_> = cert
+        .profiles
+        .iter()
+        .flat_map(|p| {
+            let ids = ids_with(p, &own_id, team, custom_id);
+            ids.new.into_iter().chain(ids.earlier)
+        })
+        .collect();
+    ids.sort();
+    ids.dedup();
+    let kept = installs::on_device(data, &device.udid);
+    let copies = device.installed_copies(ids).await?.into_iter();
+    Ok(copies
+        .map(|copy| Installed {
+            same: installs::same(&kept, &copy, app, options.custom_name.as_deref()),
+            copy,
+        })
+        .collect())
 }
 
 #[derive(Clone)]
@@ -369,12 +430,20 @@ pub struct Choice {
     pub profile: MobileProvision,
     /// The bundle ID the app gets.
     pub app_id: String,
-    /// The profile is for one app, so its ID can't be changed.
-    pub fixed_id: bool,
+    /// The App ID it's signed as, with the team's prefix.
+    pub signed_as: String,
     /// When apps signed with it stop opening: the earlier of the certificate's and the profile's end.
     pub until: SystemTime,
     /// Every profile fit for the device, for the app's add-ons.
     pub candidates: Vec<MobileProvision>,
+}
+
+impl Choice {
+    /// A one-app profile's ID, when the app gets another: some features (notifications) work only with it.
+    pub fn unused_profile_id(&self) -> Option<String> {
+        let id = self.profile.bundle_id()?;
+        (self.profile.specificity() == usize::MAX && id != self.app_id).then_some(id)
+    }
 }
 
 impl fmt::Debug for Choice {
@@ -391,12 +460,33 @@ pub enum Refusal {
     NoProfileFor(DeviceKind),
     ProfilesRanOut(SystemTime),
     NotListed,
-    /// Its profiles' App ID, which the app's typed ID doesn't fit.
-    OtherApps(String),
+    /// The device's copy of this app is signed as another App ID, which no profile allows: iOS wouldn't update it.
+    SignedOtherwise,
+    /// The person said no to `settle`'s question.
+    Cancelled,
 }
 
-/// The profile to sign with, and the ID the app gets. Profiles that fit the app's own ID come first; among them the
-/// most specific, then the one listing the device, then the one ending last.
+/// `choose`, once `ask` has allowed the app to go over the copy it would: one that may be an earlier copy of it (true for
+/// its second value), or another app.
+pub fn settle(
+    cert: &OwnCertificate,
+    target: &Target,
+    now: SystemTime,
+    ask: impl FnOnce(&InstalledCopy, bool) -> bool,
+) -> Result<Choice, Refusal> {
+    let choice = choose(cert, target, now)?;
+    let over = target.copy(&choice.app_id);
+    let allowed = over.is_none_or(|c| match c.same {
+        Same::Yes => true,
+        Same::Maybe => target.custom_id.is_some() || ask(&c.copy, true), // a typed ID says which copy is meant
+        Same::No => ask(&c.copy, false),
+    });
+    allowed.then_some(choice).ok_or(Refusal::Cancelled)
+}
+
+/// The profile to sign with, and the IDs the app gets. Those that can update the device's copy come first, then those
+/// that replace no other app, then those for the app's own ID; among them the most specific, then the one listing the
+/// device, then the one ending last.
 pub fn choose(cert: &OwnCertificate, target: &Target, now: SystemTime) -> Result<Choice, Refusal> {
     if cert.checked.is_some_and(|c| c.revoked) {
         return Err(Refusal::Revoked);
@@ -431,50 +521,92 @@ pub fn choose(cert: &OwnCertificate, target: &Target, now: SystemTime) -> Result
         return Err(Refusal::NotListed);
     }
     let team = cert.summary.team.as_deref().unwrap_or_default();
-    let natural = target
-        .custom_id
-        .map_or_else(|| format!("{}.{team}", target.own_id), str::to_owned);
-    let own = |p: &MobileProvision| {
-        p.fits(&natural) || (target.custom_id.is_none() && p.fits(target.own_id))
+    let wanted = match target.custom_id {
+        Some(typed) => vec![typed.to_owned()],
+        None => vec![team_identifier(target.own_id, team), target.own_id.into()],
     };
+    let own = |p: &MobileProvision| wanted.iter().any(|id| p.fits(id));
     let best = candidates
         .iter()
-        .filter_map(|p| Some((*p, app_id_for(p, target.own_id, team, target.custom_id)?)))
-        .max_by_key(|(p, _)| (own(p), p.specificity(), lists(p), p.expires()));
-    let Some((profile, app_id)) = best else {
-        let widest = candidates.iter().max_by_key(|p| p.specificity());
-        let id = widest.and_then(|p| p.bundle_id()).unwrap_or_default();
-        return Err(Refusal::OtherApps(id.to_owned()));
+        .filter_map(|p| {
+            let app_id = id_for(p, target, team);
+            let copy = target.copy(&app_id);
+            let allowed = copy.filter(|c| p.allows(&c.copy.signed_as));
+            // This Mac puts any app in place of the one with its ID.
+            let updates = copy.is_none() || allowed.is_some() || kind == DeviceKind::Mac;
+            let signed_as = match allowed {
+                Some(c) => c.copy.signed_as.clone(),
+                None => p.signed_as(&app_id)?,
+            };
+            let rank = copy.map_or(1, |c| if c.same == Same::No { 0 } else { 2 });
+            Some((*p, app_id, signed_as, (updates, rank)))
+        })
+        .max_by_key(|(p, id, _, updates)| {
+            let fit = (own(p), p.fits(id), p.specificity());
+            (*updates, fit, lists(p), p.expires())
+        });
+    let Some((profile, app_id, signed_as, (true, _))) = best else {
+        return Err(Refusal::SignedOtherwise);
     };
     Ok(Choice {
         profile: profile.clone(),
         app_id,
-        fixed_id: profile.specificity() == usize::MAX,
+        signed_as,
         until: cert.summary.not_after.min(profile.expires()),
         candidates: candidates.into_iter().cloned().collect(),
     })
 }
 
-/// The bundle ID an app gets with `profile`: a one-app profile's own; for any app, the typed ID or the app's own with
-/// the team after it; for a partial wildcard, that if it fits, else the wildcard's start and the app's last part.
-/// None when a typed ID doesn't fit a partial wildcard.
-pub fn app_id_for(
-    profile: &MobileProvision,
-    own_id: &str,
-    team: &str,
-    custom_id: Option<&str>,
-) -> Option<String> {
-    let id = profile.bundle_id()?;
-    let natural = || custom_id.map_or_else(|| format!("{own_id}.{team}"), str::to_owned);
-    match id.strip_suffix('*') {
-        None => Some(id.to_owned()),
-        Some("") => Some(natural()),
-        Some(_) if custom_id.is_some() => custom_id.filter(|c| profile.fits(c)).map(str::to_owned),
-        Some(_) if profile.fits(&natural()) => Some(natural()),
-        Some(start) => Some(format!(
-            "{start}{}",
-            own_id.rsplit('.').next().unwrap_or(own_id)
-        )),
+/// The bundle ID the app gets with `profile`: that of its copy the profile can update; else that of its copy from this
+/// team, refused rather than joined by a second one with nothing saved; else the first that isn't another app's.
+fn id_for(profile: &MobileProvision, target: &Target, team: &str) -> String {
+    let ids = ids_with(profile, target.own_id, team, target.custom_id);
+    let mine = |id: &str| target.copy(id).filter(|c| c.same != Same::No);
+    let updated = ids
+        .new
+        .iter()
+        .chain(&ids.earlier)
+        .find(|id| mine(id).is_some_and(|c| profile.allows(&c.copy.signed_as)));
+    let stuck = ids.earlier.first().filter(|id| mine(id).is_some());
+    let free = |id: &&String| target.copy(id).is_none() || mine(id).is_some();
+    let free = ids.new.iter().find(free);
+    updated.or(stuck).or(free).unwrap_or(&ids.new[0]).clone()
+}
+
+/// The bundle IDs an app can have with a profile.
+struct Ids {
+    /// Those it may be given, the best first.
+    new: Vec<String>,
+    /// Those it may be on the device under: its own with the team after it, its own (as Xcode installs it), and what
+    /// 1.3.0 gave it. None for a typed one.
+    earlier: Vec<String>,
+}
+
+/// An app is given the typed ID; else the profile's, if it's for this very app; else its own with the team after it, or
+/// behind a partial wildcard's start.
+fn ids_with(profile: &MobileProvision, own_id: &str, team: &str, custom_id: Option<&str>) -> Ids {
+    if let Some(typed) = custom_id {
+        return Ids {
+            new: vec![typed.to_owned()],
+            earlier: Vec::new(),
+        };
+    }
+    let natural = team_identifier(own_id, team);
+    let last = own_id.rsplit('.').next().unwrap_or(own_id);
+    let id = profile.bundle_id().unwrap_or_default();
+    let (new, before) = match id.strip_suffix('*') {
+        None if id == own_id => (vec![id, natural.clone()], None),
+        None => (vec![natural.clone()], Some(id)),
+        Some(start) if natural.starts_with(start) => (vec![natural.clone()], None),
+        Some(start) => (
+            vec![format!("{start}{own_id}")],
+            Some(format!("{start}{last}")),
+        ),
+    };
+    let earlier = [natural, own_id.to_owned()].into_iter().chain(before);
+    Ids {
+        new,
+        earlier: earlier.collect(),
     }
 }
 
@@ -517,10 +649,12 @@ mod tests {
     struct Folder(PathBuf);
 
     impl Folder {
+        /// Numbered, so tests running together never share one.
         fn new(name: &str) -> Self {
-            let path =
-                std::env::temp_dir().join(format!("sidelight-own-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static MADE: AtomicU32 = AtomicU32::new(0);
+            let (id, n) = (std::process::id(), MADE.fetch_add(1, Ordering::Relaxed));
+            let path = std::env::temp_dir().join(format!("sidelight-own-{name}-{id}-{n}"));
             fs::create_dir_all(&path).unwrap();
             Self(path)
         }
@@ -571,6 +705,7 @@ mod tests {
             own_id: "com.example.app",
             custom_id: None,
             export: false,
+            installed: &[],
         }
     }
 
@@ -681,6 +816,33 @@ mod tests {
         );
     }
 
+    /// A full disk, here a folder in the new profile's place: the profile kept before stays.
+    #[test]
+    fn a_remade_profile_that_cant_be_saved_leaves_the_old_one() {
+        let folder = Folder::new("unsaved");
+        let cert = import_with(&folder, &[folder.profile("same", &[])]).unwrap();
+        let remade = folder.profile("same", &[("UUID", Value::from("uuid-new"))]);
+        let taken = cert.folder.join("profiles/uuid-new.mobileprovision");
+        fs::create_dir(&taken).unwrap();
+        let refused = add_profiles(&cert, &[remade], now());
+        assert!(matches!(refused, Err(ImportRefusal::Unwritable(_))));
+        fs::remove_dir(&taken).unwrap();
+        assert_eq!(load(&cert.folder).unwrap().profiles[0].uuid(), "uuid-same");
+    }
+
+    /// Replaced, not written over: a second name for the old answer still finds it whole.
+    #[test]
+    fn apples_answer_is_saved_whole() {
+        let folder = Folder::new("answer");
+        let cert = import_with(&folder, &[folder.profile("any", &[])]).unwrap();
+        note_check(&cert, true).unwrap();
+        let old = cert.folder.join("old");
+        fs::hard_link(cert.folder.join(STATUS), &old).unwrap();
+        note_check(&cert, false).unwrap();
+        assert!(fs::read_to_string(old).unwrap().contains("true"));
+        assert!(!load(&cert.folder).unwrap().checked.unwrap().revoked);
+    }
+
     #[test]
     fn newest_remade_profile_wins() {
         let folder = Folder::new("newest");
@@ -733,7 +895,8 @@ mod tests {
         let (_f, cert) = one("listed", &[]);
         let choice = choose(&cert, &phone(), now()).unwrap();
         assert_eq!(choice.app_id, "com.example.app.ABCDE12345");
-        assert!(!choice.fixed_id);
+        assert_eq!(choice.signed_as, "ABCDE12345.com.example.app.ABCDE12345");
+        assert_eq!(choice.unused_profile_id(), None);
         assert_eq!(choice.candidates.len(), 1);
     }
 
@@ -775,16 +938,246 @@ mod tests {
     }
 
     #[test]
-    fn choose_fixed_id() {
+    fn a_one_app_profile_signs_as_its_own_app() {
         let (_f, cert) = one(
             "fixed",
             &[("Entitlements", app_id("ABCDE12345.com.seller.app"))],
         );
         let choice = choose(&cert, &phone(), now()).unwrap();
+        assert_eq!(choice.app_id, "com.example.app.ABCDE12345");
+        assert_eq!(choice.signed_as, "ABCDE12345.com.seller.app");
+        assert_eq!(choice.unused_profile_id().unwrap(), "com.seller.app");
+    }
+
+    /// `com.example.app`'s ID and App ID on a phone that has `copies` (bundle ID, App ID, name), with `profiles`.
+    fn updating(
+        name: &str,
+        profiles: &[&str],
+        copies: &[(&str, &str, &str)],
+    ) -> Result<(String, String), Refusal> {
+        let folder = Folder::new(name);
+        let files: Vec<_> = (profiles.iter().enumerate())
+            .map(|(n, id)| {
+                let entitlements = app_id(&format!("ABCDE12345.{id}"));
+                folder.profile(&format!("p{n}"), &[("Entitlements", entitlements)])
+            })
+            .collect();
+        let cert = import_with(&folder, &files).unwrap();
+        let copies: Vec<_> = copies.iter().map(there).collect();
+        let target = Target {
+            installed: &copies,
+            ..phone()
+        };
+        choose(&cert, &target, now()).map(|c| (c.app_id, c.signed_as))
+    }
+
+    /// A copy (bundle ID, App ID, name): this app when it's called Game, perhaps when Maybe.
+    fn there((id, signed_as, name): &(&str, &str, &str)) -> Installed {
+        Installed {
+            copy: InstalledCopy {
+                id: id.to_string(),
+                signed_as: signed_as.to_string(),
+                name: name.to_string(),
+                ..Default::default()
+            },
+            same: match *name {
+                "Game" => Same::Yes,
+                "Maybe" => Same::Maybe,
+                _ => Same::No,
+            },
+        }
+    }
+
+    fn ids(id: &str, signed_as: &str) -> Result<(String, String), Refusal> {
+        Ok((id.into(), signed_as.into()))
+    }
+
+    #[test]
+    fn a_copy_is_updated_by_a_profile_that_can() {
+        let (natural, seller) = ("com.example.app.ABCDE12345", "ABCDE12345.com.seller.app");
+        let there = [(natural, seller, "Game")];
+        // A one-app copy stays updatable once a profile for any app is added, and by that one alone.
+        let both = updating("both", &["com.seller.app", "*"], &there);
+        assert_eq!(both, ids(natural, seller));
+        assert_eq!(updating("any", &["*"], &there), ids(natural, seller));
+        // Of two one-app profiles, the one that signed it.
+        let two = ["com.seller.app", "com.seller.zeta"];
+        assert_eq!(updating("two", &two, &there), ids(natural, seller));
+        // An Apple ID's copy can't be updated with a one-app profile.
+        let apple = [(natural, "ABCDE12345.com.example.app.ABCDE12345", "Game")];
+        let refused = updating("refused", &["com.seller.app"], &apple);
+        assert_eq!(refused, Err(Refusal::SignedOtherwise));
+    }
+
+    #[test]
+    fn a_copy_from_1_3_0_keeps_its_id_and_saves() {
+        let seller = "ABCDE12345.com.seller.app";
+        let ours = [("com.seller.app", seller, "Game")];
+        let kept = updating("kept", &["com.seller.app"], &ours);
+        assert_eq!(kept, ids("com.seller.app", seller));
+        // Another app has it: this one goes beside it.
+        let others = [("com.seller.app", seller, "Other")];
+        let beside = updating("beside", &["com.seller.app"], &others);
+        assert_eq!(beside, ids("com.example.app.ABCDE12345", seller));
+        // Also once a profile for any app is added, or beside an Apple ID's copy, which a one-app profile can't update.
+        let added = updating("added", &["com.seller.app", "*"], &ours);
+        assert_eq!(added, ids("com.seller.app", seller));
+        let natural = "com.example.app.ABCDE12345";
+        let apple = (natural, "ABCDE12345.com.example.app.ABCDE12345", "Game");
+        let two = updating("apple-too", &["com.seller.app"], &[apple, ours[0]]);
+        assert_eq!(two, ids("com.seller.app", seller));
+        // 1.3.0 repeated a partial wildcard's start.
+        let twice = "ABCDE12345.com.seller.com.seller.app";
+        let partial = [("com.seller.app", twice, "Game")];
+        let kept = updating("partial-kept", &["com.seller.*"], &partial);
+        assert_eq!(kept, ids("com.seller.app", twice));
+    }
+
+    #[test]
+    fn an_app_whose_id_another_has_goes_beside_it() {
+        let own = [("com.example.app", "ABCDE12345.com.example.app", "Other")];
+        let natural = "com.example.app.ABCDE12345";
+        let its_own = updating("others-own", &["com.example.app"], &own);
+        assert_eq!(its_own, ids(natural, "ABCDE12345.com.example.app"));
+        let any = updating("others-any", &["*"], &own);
+        assert_eq!(any, ids(natural, &format!("ABCDE12345.{natural}")));
+        // Installed again, it's found there.
+        let both = [own[0], (natural, "ABCDE12345.com.example.app", "Game")];
+        let again = updating("others-again", &["com.example.app"], &both);
+        assert_eq!(again, ids(natural, "ABCDE12345.com.example.app"));
+    }
+
+    #[test]
+    fn an_apple_ids_copy_is_never_joined_by_an_empty_one() {
+        let natural = "com.example.app.ABCDE12345";
+        let apple = [(natural, "ABCDE12345.com.example.app.ABCDE12345", "Game")];
+        for (n, profile) in ["com.example.app", "com.seller.*"].into_iter().enumerate() {
+            let refused = updating(&format!("joined-{n}"), &[profile], &apple);
+            assert_eq!(refused, Err(Refusal::SignedOtherwise), "{profile}");
+        }
+    }
+
+    /// What `settle` gives, with a one-app profile, on `kind` of device with `copies`, each question answered `yes`;
+    /// and the questions: the copy's name, and whether it may be an earlier one.
+    fn settled(
+        kind: DeviceKind,
+        custom_id: Option<&str>,
+        copies: &[(&str, &str, &str)],
+        yes: bool,
+    ) -> (Result<String, Refusal>, Vec<(String, bool)>) {
+        let seller = app_id("ABCDE12345.com.seller.app");
+        let (_f, cert) = one("settled", &[("Entitlements", seller)]);
+        let copies: Vec<_> = copies.iter().map(there).collect();
+        let target = Target {
+            device: Some((PHONE, kind)),
+            custom_id,
+            installed: &copies,
+            ..phone()
+        };
+        let mut asked = Vec::new();
+        let choice = settle(&cert, &target, now(), |copy, earlier| {
+            asked.push((copy.name.clone(), earlier));
+            yes
+        });
+        (choice.map(|c| c.app_id), asked)
+    }
+
+    #[test]
+    fn a_copy_that_may_be_another_app_is_asked_about() {
+        let phone = DeviceKind::PhoneOrTablet;
+        let (own, seller) = ("com.example.app.ABCDE12345", "com.seller.app");
+        let copy = |name| [(seller, "ABCDE12345.com.seller.app", name)];
+        let question = |name: &str, earlier| vec![(name.to_string(), earlier)];
+        // Perhaps an earlier copy: updated, or nothing installed.
+        let maybe = question("Maybe", true);
+        let yes = settled(phone, None, &copy("Maybe"), true);
+        assert_eq!(yes, (Ok(seller.into()), maybe.clone()));
+        let no = settled(phone, None, &copy("Maybe"), false);
+        assert_eq!(no, (Err(Refusal::Cancelled), maybe));
+        // A typed ID (or the profile's, by its button) that another app has: replaced, or nothing installed.
+        let other = question("Other", false);
+        let yes = settled(phone, Some(seller), &copy("Other"), true);
+        assert_eq!(yes, (Ok(seller.into()), other.clone()));
+        let no = settled(phone, Some(seller), &copy("Other"), false);
+        assert_eq!(no, (Err(Refusal::Cancelled), other));
+        // Nothing to ask.
+        for (typed, name, id) in [
+            (None, "Game", seller),
+            (None, "Other", own),
+            (Some(seller), "Game", seller),
+            (Some(seller), "Maybe", seller),
+        ] {
+            let done = settled(phone, typed, &copy(name), false);
+            assert_eq!(done, (Ok(id.into()), vec![]), "{typed:?} {name}");
+        }
+    }
+
+    /// This Mac's copy from 1.3.0 keeps its ID, and so its saves. One signed otherwise is replaced, as macOS lets it be.
+    #[test]
+    fn a_copy_on_this_mac_keeps_its_id() {
+        let earlier = [("com.seller.app", "ABCDE12345.com.seller.app", "Game")];
+        let kept = settled(DeviceKind::Mac, None, &earlier, false);
+        assert_eq!(kept, (Ok("com.seller.app".into()), vec![]));
+        let natural = "com.example.app.ABCDE12345";
+        let apple = [(natural, "ABCDE12345.com.example.app.ABCDE12345", "Game")];
+        let replaced = settled(DeviceKind::Mac, None, &apple, false);
+        assert_eq!(replaced, (Ok(natural.into()), vec![]));
+    }
+
+    #[test]
+    fn a_copy_under_its_own_id_is_updated_there() {
+        let xcode = [("com.example.app", "ABCDE12345.com.example.app", "Game")];
+        let updated = updating("xcode", &["*"], &xcode);
         assert_eq!(
-            (choice.app_id.as_str(), choice.fixed_id),
-            ("com.seller.app", true)
+            updated,
+            ids("com.example.app", "ABCDE12345.com.example.app")
         );
+        // The App Store's is another team's.
+        let store = [("com.example.app", "ZZZZZ12345.com.example.app", "Game")];
+        let natural = "com.example.app.ABCDE12345";
+        let beside = updating("store", &["*"], &store);
+        assert_eq!(beside, ids(natural, &format!("ABCDE12345.{natural}")));
+    }
+
+    /// The ID `own_id` gets with a profile for `profile`, a typed one if any.
+    fn id_with(profile: &str, own_id: &str, custom_id: Option<&str>) -> Option<String> {
+        let name = format!("{profile}-{own_id}-{}", custom_id.unwrap_or_default());
+        let name = name.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+        let entitlements = app_id(&format!("ABCDE12345.{profile}"));
+        let (_f, cert) = one(&name, &[("Entitlements", entitlements)]);
+        let target = Target {
+            own_id,
+            custom_id,
+            ..phone()
+        };
+        Some(choose(&cert, &target, now()).ok()?.app_id)
+    }
+
+    #[test]
+    fn every_app_keeps_an_id_of_its_own() {
+        for profile in ["com.seller.app", "com.seller.*", "*"] {
+            let first = id_with(profile, "com.first.game", None).unwrap();
+            let second = id_with(profile, "com.second.game", None).unwrap();
+            assert_ne!(first, second, "with a profile for {profile}");
+        }
+        let own = id_with("com.seller.app", "com.first.game", None);
+        assert_eq!(own.as_deref(), Some("com.first.game.ABCDE12345"));
+        // The profile's own app keeps its ID, as notifications and the like need.
+        let own = id_with("com.first.game", "com.first.game", None);
+        assert_eq!(own.as_deref(), Some("com.first.game"));
+        // Taken back off a device, it has the team already.
+        let again = id_with("*", "com.first.game.ABCDE12345", None);
+        assert_eq!(again.as_deref(), Some("com.first.game.ABCDE12345"));
+    }
+
+    #[test]
+    fn a_typed_id_is_used_with_any_profile() {
+        for profile in ["com.seller.app", "com.seller.*", "*"] {
+            for typed in ["org.mine.app", "com.seller.app"] {
+                let id = id_with(profile, "com.first.game", Some(typed));
+                assert_eq!(id.as_deref(), Some(typed), "with a profile for {profile}");
+            }
+        }
     }
 
     #[test]
@@ -818,22 +1211,6 @@ mod tests {
         assert_eq!(
             (choice.profile.name(), choice.app_id.as_str()),
             ("any", "com.example.app.ABCDE12345")
-        );
-    }
-
-    #[test]
-    fn choose_other_apps() {
-        let (_f, cert) = one(
-            "partial",
-            &[("Entitlements", app_id("ABCDE12345.com.seller.*"))],
-        );
-        let target = Target {
-            custom_id: Some("org.mine.app"),
-            ..phone()
-        };
-        assert_eq!(
-            choose(&cert, &target, now()).unwrap_err(),
-            Refusal::OtherApps("com.seller.*".into())
         );
     }
 
@@ -884,30 +1261,11 @@ mod tests {
 
     #[test]
     fn partial_wildcard_ids() {
-        let profile = |id: &str| {
-            MobileProvision::load_with_bytes(test_profile(&[("Entitlements", app_id(id))])).unwrap()
-        };
-        let partial = profile("ABCDE12345.com.seller.*");
+        let id = |own_id| id_with("com.seller.*", own_id, None).unwrap();
         assert_eq!(
-            app_id_for(&partial, "com.example.pixelarcade", "ABCDE12345", None).as_deref(),
-            Some("com.seller.pixelarcade")
+            id("com.example.pixelarcade"),
+            "com.seller.com.example.pixelarcade"
         );
-        assert_eq!(
-            app_id_for(&partial, "com.seller.game", "ABCDE12345", None).as_deref(),
-            Some("com.seller.game.ABCDE12345")
-        );
-        assert_eq!(
-            app_id_for(&partial, "x", "ABCDE12345", Some("com.seller.mine")).as_deref(),
-            Some("com.seller.mine")
-        );
-        assert_eq!(
-            app_id_for(&partial, "x", "ABCDE12345", Some("org.mine")),
-            None
-        );
-        let any = profile("ABCDE12345.*");
-        assert_eq!(
-            app_id_for(&any, "a.b", "ABCDE12345", Some("c.d")).as_deref(),
-            Some("c.d")
-        );
+        assert_eq!(id("com.seller.game"), "com.seller.game.ABCDE12345");
     }
 }

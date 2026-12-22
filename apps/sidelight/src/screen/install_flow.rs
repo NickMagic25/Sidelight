@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use iced::Task;
 use rust_i18n::t;
-use sidelight_utils::{SignerInstallMode, SignerMode};
+use sidelight_utils::{SignerInstallMode, SignerMode, installs};
 
 use super::{Message, Screen, Sidelight, package, progress};
 use crate::background::{Threads, run};
@@ -103,17 +103,17 @@ impl Sidelight {
             }
             package::Message::PickAppleId(email) => {
                 let _ = page.update(package::Message::Menu(None));
-                if let Some(store) = super::as_saved(&mut self.store) {
-                    let _ = store.account_select_sync(&email);
-                    crate::sign_with::remember(store, device, &Chosen::AppleId);
-                }
+                super::change_settings(&mut self.store, |store| {
+                    store.account_select_sync(&email)?;
+                    crate::sign_with::remember(store, device, &Chosen::AppleId)
+                });
                 Task::none()
             }
             package::Message::PickCertificate(fingerprint) => {
                 let _ = page.update(package::Message::Menu(None));
-                if let Some(store) = super::as_saved(&mut self.store) {
-                    crate::sign_with::remember(store, device, &Chosen::Certificate(fingerprint));
-                }
+                super::change_settings(&mut self.store, |store| {
+                    crate::sign_with::remember(store, device, &Chosen::Certificate(fingerprint))
+                });
                 Task::none()
             }
             // Settings, with the Add Certificate box over it; Back comes here again.
@@ -212,12 +212,21 @@ impl Sidelight {
             }
         });
         let choices = apple_ids.chain(certificates).collect();
+        let options = page.install_options();
+        let app = page.selected_package.as_ref();
+        let own_id = app
+            .and_then(|a| a.get_bundle_identifier())
+            .unwrap_or_default();
+        let kept = page.installs.as_deref().unwrap_or_default();
+        let changed = options.mode == SignerMode::Pem;
         let Chosen::Certificate(fingerprint) = chosen else {
-            let shown = selected.unwrap_or_default().to_string();
+            let team = store.selected_account().map(|a| a.team_id().as_str());
+            let team = team.filter(|team| changed && !team.is_empty());
             return package::SignWithRow {
-                shown,
+                shown: selected.unwrap_or_default().to_string(),
                 certificate: None,
                 choices,
+                app_id: team.map(|team| installs::id_from_apple_id(kept, &own_id, team)),
             };
         };
         let Some(cert) = self
@@ -227,27 +236,27 @@ impl Sidelight {
         else {
             return Default::default();
         };
-        let options = page.install_options();
-        let app = page.selected_package.as_ref();
-        let own_id = app
-            .and_then(|a| a.get_bundle_identifier())
-            .unwrap_or_default();
         let tv_app = app.is_some_and(|a| a.platform() == Platform::Tvos);
-        let target = Target {
+        let now = std::time::SystemTime::now();
+        let there = own_certificate::remembered(kept, &own_id);
+        let target = |custom_id, installed| Target {
             device: device.map(|d| (d.udid.as_str(), DeviceKind::of(d))),
             apple_tv_app: tv_app,
             own_id: &own_id,
-            custom_id: options.custom_identifier.as_deref(),
+            custom_id,
             export: options.install_mode == SignerInstallMode::Export,
+            installed,
         };
-        let chose = own_certificate::choose(cert, &target, std::time::SystemTime::now());
+        // A copy kept may be gone from the device since, so it never refuses the app: the install asks the device.
+        let choose = |custom_id| {
+            own_certificate::choose(cert, &target(custom_id, &there), now)
+                .or_else(|_| own_certificate::choose(cert, &target(custom_id, &[]), now))
+        };
+        let chose = choose(options.custom_identifier.as_deref());
+        let app_id = choose(None).ok().filter(|_| changed).map(|c| c.app_id);
         let certificate = package::CertificateRow {
             until: chose.as_ref().map_or(cert.summary.not_after, |c| c.until),
-            fixed_id: chose
-                .as_ref()
-                .ok()
-                .filter(|c| c.fixed_id)
-                .map(|c| c.app_id.clone()),
+            profile_id: chose.as_ref().ok().and_then(|c| c.unused_profile_id()),
             refusal: chose.err(),
             device: device.map(super::top_bar::name).unwrap_or_default(),
         };
@@ -256,6 +265,7 @@ impl Sidelight {
             shown,
             certificate: Some(certificate),
             choices,
+            app_id,
         }
     }
 
@@ -295,13 +305,14 @@ impl Sidelight {
         let (steps, step_by_step) = mpsc::channel();
         let shown = Arc::new(Mutex::new(step_by_step));
         let apple_id_signed = options.mode == SignerMode::Pem && account.is_some();
-        let progress =
+        let mut progress =
             progress::ProgressScreen::started(shown, name, icon, device.clone(), apple_id_signed)
                 .with_phone_steps(
                     page.phone_steps
                         .clone()
                         .filter(|s| device.as_ref().is_some_and(|d| d.udid == s.udid)),
                 );
+        progress.to_file = options.install_mode == SignerInstallMode::Export;
         if let Screen::Install(page) =
             std::mem::replace(&mut self.screen, Screen::Progress(progress))
         {
@@ -350,13 +361,35 @@ impl Sidelight {
             {
                 use crate::app_updates::{folder, follow, list_path};
                 let install = follow::Install::new(device, &app_file, &options, done, signer);
-                if let Err(e) = follow::apply(following, &install, &list_path(), &folder()) {
-                    log::warn!("Couldn't note the app's updates from GitHub: {e}");
+                let follows = !matches!(following, follow::Following::Stop);
+                let starts = matches!(following, follow::Following::Start(_));
+                match follow::apply(following, &install, &list_path(), &folder()) {
+                    Ok(()) if follows => {
+                        crate::startup::switch_on_for_auto_refresh(
+                            &crate::defaults::get_data_path(),
+                        );
+                        crate::app_updates::look_soon();
+                    }
+                    Ok(()) => {}
+                    Err(e) => {
+                        log::error!("Couldn't note the app's updates: {e}");
+                        if starts {
+                            crate::remote::notice(&t!(
+                                "notice_update_not_followed",
+                                app = install.name,
+                                device = install
+                                    .device_name
+                                    .or_kind(install.apple_tv, install.tablet)
+                            ));
+                        } else {
+                            crate::remote::notice(&t!("notice_not_saved", error = e));
+                        }
+                    }
                 }
             }
             // A finished install already sent its last step (100); the page listens no further.
             if let Err(e) = installed {
-                let _ = steps.send((format!("Error: {e}"), -1));
+                let _ = steps.send(progress::last_step_of_unfinished(&e));
             }
         });
         Task::none()

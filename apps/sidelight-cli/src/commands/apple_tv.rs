@@ -61,7 +61,7 @@ pub async fn execute(args: AppleTvArgs) -> Result<()> {
                 async move { ask_code(&name) }
             })
             .await?;
-            log::info!("Paired with {}: UDID {}", device.name, device.udid);
+            println!("Paired with {}: UDID {}", device.shown_name(), device.udid); // the log hides both
             Ok(())
         }
         AppleTvCommand::List => {
@@ -71,7 +71,7 @@ pub async fn execute(args: AppleTvArgs) -> Result<()> {
                     true => "on this network",
                     false => "not found on this network",
                 };
-                println!("{}  {} ({}), {state}", tv.udid, tv.name, tv.model);
+                println!("{}  {} ({}), {state}", tv.udid, tv.shown_name(), tv.model);
             }
             Ok(())
         }

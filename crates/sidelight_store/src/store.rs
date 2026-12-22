@@ -2,11 +2,14 @@
 //! for code on a tokio runtime, the `_sync` ones for everywhere else.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use sidelight_core::Error;
-use sidelight_core::auth::Account;
+use sidelight_core::routes::{Route, Routes};
+use sidelight_core::{
+    Error, Saved, read_or_set_aside, read_saved, read_whole, replace_file, results,
+};
 
 use crate::{GsaAccount, RefreshDevice, RemoteLink};
 
@@ -77,6 +80,15 @@ pub struct WindowPlace {
     pub pixels: Option<[i32; 4]>,
 }
 
+/// Whether a file was read but isn't its JSON, or not even text.
+pub fn damaged(why: &Error) -> bool {
+    match why {
+        Error::SerdeJson(_) => true,
+        Error::Io(e) => e.kind() == std::io::ErrorKind::InvalidData,
+        _ => false,
+    }
+}
+
 fn switched_on() -> bool {
     true
 }
@@ -123,49 +135,72 @@ impl AccountStore {
     /// Reads the file at `path`. One not written yet gives an empty store that saves there; no path at all, an
     /// empty store that never saves.
     pub async fn load(path: &Option<PathBuf>) -> Result<Self, Error> {
-        let text = match path {
-            Some(file) if file.exists() => Some(tokio::fs::read_to_string(file).await?),
-            _ => None,
-        };
-        Self::read(path, text)
+        Self::load_sync(path)
     }
 
     /// `load` for code off the tokio runtime.
     pub fn load_sync(path: &Option<PathBuf>) -> Result<Self, Error> {
-        let text = match path {
-            Some(file) if file.exists() => Some(std::fs::read_to_string(file)?),
-            _ => None,
+        let Some(file) = path else {
+            return Ok(Self::default());
         };
-        Self::read(path, text)
-    }
-
-    fn read(path: &Option<PathBuf>, text: Option<String>) -> Result<Self, Error> {
-        let mut store = match text {
-            Some(text) => serde_json::from_str(&text)?,
-            None => Self::default(),
+        let mut store = match read_saved::<Self>(file)? {
+            Some(store) => store,
+            None => serde_json::from_slice(&read_whole(file)?)?, // for what's wrong with it
         };
         store.path = path.clone();
         Ok(store)
     }
 
-    /// Writes the file (pretty JSON, no line break at the end), making its folder first if need be.
-    async fn save(&self) -> Result<(), Error> {
-        if let Some(file) = &self.path {
-            if let Some(folder) = file.parent() {
-                tokio::fs::create_dir_all(folder).await?;
-            }
-            tokio::fs::write(file, serde_json::to_string_pretty(self)?).await?;
+    /// Empty settings for a file that can't be read: a change still goes to the file, or says why not.
+    pub fn empty_at(path: &Path) -> Self {
+        Self {
+            path: Some(path.into()),
+            ..Self::default()
         }
-        Ok(())
     }
 
-    /// `save` for code off the tokio runtime.
+    /// `load_sync`, with a damaged file kept aside so a new one can be saved.
+    pub fn load_or_set_aside(path: &Path) -> Result<Saved<Self>, Error> {
+        let mut found = read_or_set_aside::<Self>(path)?;
+        if let Saved::Good(store) = &mut found {
+            store.path = Some(path.into());
+        }
+        Ok(found)
+    }
+
+    /// Reads the file again for `edit` to change and save, one at a time, so none undoes another's. `edit` mustn't come
+    /// back here.
+    pub fn change<T>(
+        path: &Path,
+        edit: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _held = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        edit(&mut Self::load_sync(&Some(path.into()))?)
+    }
+
+    /// `change` for a store read earlier, which becomes what is saved; one without a file is only edited.
+    pub fn change_saved<T>(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let Some(path) = self.path() else {
+            return edit(self);
+        };
+        Self::change(&path, |saved| {
+            let done = edit(saved)?;
+            *self = saved.clone();
+            Ok(done)
+        })
+    }
+
+    /// Writes the file (pretty JSON, no line break at the end), making its folder first if need be.
     pub fn save_sync(&self) -> Result<(), Error> {
         if let Some(file) = &self.path {
             if let Some(folder) = file.parent() {
                 std::fs::create_dir_all(folder)?;
             }
-            std::fs::write(file, serde_json::to_string_pretty(self)?)?;
+            replace_file(file, serde_json::to_string_pretty(self)?.as_bytes())?;
         }
         Ok(())
     }
@@ -196,15 +231,19 @@ impl AccountStore {
         self.save_sync()
     }
 
-    /// Makes a fresh sign-in a saved account (`account_from_session`) and puts it in use.
-    pub async fn accounts_add_from_session(
-        &mut self,
-        email: String,
-        account: Account,
-    ) -> Result<(), Error> {
-        let account = crate::account_from_session(email, account).await?;
-        self.put_in_use(account);
-        self.save().await
+    /// Saves a new sign-in's account in the file at `path` and puts it in use, the outcome added to the result log. Only
+    /// then is its route kept: every account's refreshes change to it.
+    pub fn save_sign_in(path: &Path, account: GsaAccount, route: &Route) -> Result<(), Error> {
+        let saved = Self::change(path, |store| store.accounts_add_sync(account));
+        let outcome = saved
+            .as_ref()
+            .map_or_else(results::outcome, |_| "ok".into());
+        let dir = path.parent().unwrap_or(Path::new(""));
+        results::record(dir, "save account", None, &outcome);
+        if saved.is_ok() {
+            Routes::keep(dir, route);
+        }
+        saved
     }
 
     /// A new Apple ID becomes the one in use; one signed in again leaves the choice as it was.
@@ -217,12 +256,6 @@ impl AccountStore {
     }
 
     /// Forgets an account; if it was in use, none is.
-    pub async fn accounts_remove(&mut self, email: &str) -> Result<(), Error> {
-        self.forget(email);
-        self.save().await
-    }
-
-    /// `accounts_remove` for code off the tokio runtime.
     pub fn accounts_remove_sync(&mut self, email: &str) -> Result<(), Error> {
         self.forget(email);
         self.save_sync()
@@ -238,12 +271,6 @@ impl AccountStore {
     }
 
     /// Puts a saved account in use; one not saved is refused (`Error::Parse`) and nothing is written.
-    pub async fn account_select(&mut self, email: &str) -> Result<(), Error> {
-        self.choose(email)?;
-        self.save().await
-    }
-
-    /// `account_select` for code off the tokio runtime.
     pub fn account_select_sync(&mut self, email: &str) -> Result<(), Error> {
         self.choose(email)?;
         self.save_sync()
@@ -682,6 +709,124 @@ mod tests {
         std::fs::remove_file(&path).ok();
         assert!(loaded.get_refresh_device("U1").unwrap().apps[0].resign_owed);
         assert!(!loaded.get_refresh_device("U2").unwrap().apps[0].resign_owed);
+    }
+
+    #[test]
+    fn changes_made_at_once_are_all_kept() {
+        let path = scratch("at_once");
+        std::fs::remove_file(&path).ok();
+        let add = |n: usize| {
+            let email = format!("{n}@example.com");
+            let account = GsaAccount::new(email, "N".into(), "1".into(), "t".into(), "".into());
+            AccountStore::change(&path, |store| store.accounts_add_sync(account)).unwrap();
+        };
+        std::thread::scope(|threads| {
+            for part in 0..4 {
+                threads.spawn(move || (0..5).for_each(|n| add(part * 5 + n)));
+            }
+        });
+        let saved = AccountStore::load_sync(&Some(path.clone())).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(saved.accounts().len(), 20);
+    }
+
+    /// A save cut short mustn't cost the accounts: a whole new file takes the old one's place, as private as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_replaces_the_file_whole() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("sidelight-whole-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (real, link) = (dir.join("real.json"), dir.join("accounts.json"));
+        std::fs::write(&real, "{\"selected_account\":null,\"accounts\":{}}").unwrap();
+        let mode =
+            |mode| std::fs::set_permissions(&real, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o600);
+        symlink(&real, &link).unwrap();
+        // Held open, so the new file can't be given the same number
+        let held = std::fs::File::open(&real).unwrap();
+        let store = AccountStore::load_sync(&Some(link.clone())).unwrap();
+        store.save_sync().unwrap();
+        let after = std::fs::metadata(&real).unwrap();
+        assert_ne!(after.ino(), held.metadata().unwrap().ino());
+        assert_eq!(after.permissions().mode() & 0o777, 0o600);
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        // One that mustn't be written stays as it is, and nothing is left behind
+        mode(0o400);
+        assert!(store.save_sync().is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Another program part way through a save looked like damage.
+    #[test]
+    fn settings_caught_halfway_are_waited_for() {
+        let name = format!("sidelight-halfway-{}.json", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        let load = || AccountStore::load_sync(&Some(file.clone()));
+        load().unwrap().set_remote_refresh_sync(true).unwrap();
+        let whole = std::fs::read_to_string(&file).unwrap();
+        let saving = sidelight_core::caught_halfway(&file, &whole);
+        assert!(load().unwrap().remote_refresh());
+        saving.join().unwrap();
+        std::fs::write(&file, &whole[..9]).unwrap();
+        assert!(damaged(&load().unwrap_err()));
+        std::fs::remove_file(file).unwrap();
+    }
+
+    /// Issue 87: an account that can't be saved says so, and either way the result log has a line, codes only.
+    #[test]
+    fn saving_a_sign_in_is_logged_and_its_failure_told() {
+        let dir = std::env::temp_dir().join(format!("sidelight-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("accounts.json");
+        let account = || {
+            let text = |s: &str| s.to_string();
+            GsaAccount::new(
+                text("name@example.com"),
+                text("Test"),
+                text("made-up-id"),
+                text("made-up-token"),
+                String::new(),
+            )
+        };
+        let route = Route {
+            server: "https://ani.example.com".into(),
+            ..Routes::default().active()
+        };
+        // A file that doesn't read is left as it is, and so is the route
+        std::fs::write(&file, r#"{"selected_account":null,"accounts":[]}"#).unwrap();
+        assert!(AccountStore::save_sign_in(&file, account(), &route).is_err());
+        assert_ne!(Routes::load(&dir).active(), route);
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .contains(r#""accounts":[]"#)
+        );
+        std::fs::remove_file(&file).unwrap();
+        AccountStore::save_sign_in(&file, account(), &route).unwrap();
+        assert_eq!(Routes::load(&dir).active(), route);
+        let saved = AccountStore::load_sync(&Some(file)).unwrap();
+        assert_eq!(
+            saved.selected_account().unwrap().email(),
+            "name@example.com"
+        );
+        // The route can't be kept: the account is saved all the same, and the log says so
+        let routes = dir.join("sign-in-routes.json");
+        std::fs::remove_file(&routes).unwrap();
+        std::fs::create_dir(&routes).unwrap();
+        AccountStore::save_sign_in(&dir.join("accounts.json"), account(), &route).unwrap();
+        let log = std::fs::read_to_string(dir.join("results.log")).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let lines: Vec<&str> = log.lines().collect();
+        let line = |n: usize, step: &str, outcome: &str| {
+            let step = format!(r#""step":"{step}""#);
+            lines[n].contains(&step) && lines[n].contains(&format!(r#""outcome":"{outcome}"#))
+        };
+        assert!(lines.len() == 5 && line(0, "save account", "not readable"));
+        assert!(line(1, "save account", "ok") && line(2, "keep route", "ok"));
+        assert!(line(3, "save account", "ok") && line(4, "keep route", "file error"));
+        assert!(!log.contains("name@") && !log.contains("made-up"));
     }
 
     #[test]

@@ -125,6 +125,33 @@ where
     End::Lost("it closed the connection".into())
 }
 
+/// A device that was `silent` when it was listed, asked again every so often until it says what it is; none once the
+/// service no longer lists it (its number may be another device's by then). A service that doesn't answer, restarting
+/// perhaps, says neither.
+pub async fn once_it_answers(
+    service: UsbmuxdAddr,
+    at: UsbmuxdDevice,
+    every: Duration,
+) -> Option<Device> {
+    loop {
+        tokio::time::sleep(every).await;
+        let Ok(mut asked) = service.connect(0).await else {
+            continue;
+        };
+        let Ok(listed) = asked.get_devices().await else {
+            continue;
+        };
+        let same = |d: &UsbmuxdDevice| d.device_id == at.device_id && d.udid == at.udid;
+        if !listed.iter().any(same) {
+            return None;
+        }
+        let device = Device::listed_by(service.clone(), at.clone()).await;
+        if !device.silent() {
+            return Some(device);
+        }
+    }
+}
+
 /// Whether a phone that has just appeared should be the one chosen in the list: it's the phone last chosen (its number
 /// changes when the service restarts or it's plugged in again) and something else is chosen, or the same phone over
 /// Wi-Fi while this entry is on the cable.
@@ -186,6 +213,14 @@ mod tests {
     /// Dropping it closes every connection, as stopping the service does.
     struct FakeService(JoinHandle<()>);
 
+    impl FakeService {
+        /// Stopped, its address free for another once this returns.
+        async fn stop(mut self) {
+            self.0.abort();
+            let _ = (&mut self.0).await;
+        }
+    }
+
     impl Drop for FakeService {
         fn drop(&mut self) {
             self.0.abort();
@@ -199,6 +234,8 @@ mod tests {
         SilentFirst,
         /// Lists its phones but refuses to tell of changes.
         RefusingListen,
+        /// Lists its devices, but none can be reached: asleep.
+        Asleep,
     }
 
     async fn start_service(at: SocketAddr, phones: &[(u32, &str)], how: How) -> FakeService {
@@ -280,9 +317,99 @@ mod tests {
                         send(&mut socket, attached(*id, udid)).await;
                     }
                 }
+                Some("Connect") => {
+                    let id = request
+                        .get("DeviceID")
+                        .and_then(|v| v.as_unsigned_integer());
+                    let model = phones.iter().find(|p| Some(p.0.into()) == id).unwrap();
+                    let mut answer = plist::Dictionary::new();
+                    answer.insert("MessageType".into(), "Result".into());
+                    let asleep = how == How::Asleep;
+                    answer.insert("Number".into(), if asleep { 3 } else { 0 }.into());
+                    send(&mut socket, answer).await;
+                    if asleep {
+                        return;
+                    }
+                    return lockdown(socket, &model.1).await;
+                }
                 other => panic!("unexpected request {other:?}"),
             }
         }
+    }
+
+    /// The device's own answer about itself, as one on Wi-Fi gives it outside a session: its model, no class.
+    async fn lockdown(mut socket: TcpStream, model: &str) {
+        while let Ok(length) = socket.read_u32().await {
+            let mut body = vec![0u8; length as usize];
+            socket.read_exact(&mut body).await.unwrap();
+            let mut values = plist::Dictionary::new();
+            values.insert("DeviceName".into(), "Test".into());
+            values.insert("ProductType".into(), model.into());
+            let mut answer = plist::Dictionary::new();
+            answer.insert("Request".into(), "GetValue".into());
+            answer.insert("Value".into(), values.into());
+            let mut body = Vec::new();
+            plist::to_writer_xml(&mut body, &plist::Value::Dictionary(answer)).unwrap();
+            socket.write_u32(body.len() as u32).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+        }
+    }
+
+    /// Issue #73: an Apple TV the device service lists was taken for an iPhone, so its app's updates were refused as
+    /// another kind of device's.
+    #[test]
+    fn the_device_service_s_devices_are_known_for_what_they_are() {
+        run(async {
+            let at = free_address().await;
+            let models = ["iPhone18,3", "iPad14,8", "AppleTV14,1", "AppleTV5,3"];
+            let listed: Vec<_> = (1..).zip(models).collect();
+            let _service = start_service(at, &listed, How::Answering).await;
+            for (id, model) in listed {
+                let dev = UsbmuxdDevice {
+                    connection_type: Connection::Network([192, 168, 1, 9].into()),
+                    udid: model.into(),
+                    device_id: id,
+                };
+                let device = Device::listed_by(UsbmuxdAddr::TcpSocket(at), dev).await;
+                assert_eq!(device.shown_name(), "Test", "{model}");
+                assert_eq!(device.tablet, model.starts_with("iPad"), "{model}");
+                assert_eq!(device.apple_tv, model.starts_with("AppleTV"), "{model}");
+            }
+        });
+    }
+
+    /// Asleep as it's listed, it isn't taken for an iPhone for good: it's asked again until it answers or goes.
+    #[test]
+    fn a_silent_device_is_asked_again() {
+        run(async {
+            let at = free_address().await;
+            let service = UsbmuxdAddr::TcpSocket(at);
+            let dev = |id| UsbmuxdDevice {
+                connection_type: Connection::Usb,
+                udid: "AppleTV14,1".into(),
+                device_id: id,
+            };
+            let again = |id| once_it_answers(service.clone(), dev(id), Duration::from_millis(20));
+            let asleep = start_service(at, &[(1, "AppleTV14,1")], How::Asleep).await;
+            assert!(Device::listed_by(service.clone(), dev(1)).await.silent());
+            let still = timeout(Duration::from_millis(300), again(1)).await;
+            assert!(still.is_err(), "asked for as long as it's listed");
+            assert!(again(2).await.is_none(), "gone from the list");
+            asleep.stop().await;
+            let waited = tokio::task::spawn_local(again(1));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(
+                !waited.is_finished(),
+                "the service restarting isn't it gone"
+            );
+            let _awake = start_service(at, &[(1, "AppleTV14,1")], How::Answering).await;
+            let tv = timeout(WAIT, waited).await.unwrap().unwrap().unwrap();
+            assert!(tv.apple_tv && !tv.silent());
+            let mut other = dev(1);
+            other.udid = "iPhone18,3".into();
+            let other = once_it_answers(service.clone(), other, Duration::from_millis(20));
+            assert!(other.await.is_none(), "its number is another device's now");
+        });
     }
 
     async fn free_address() -> SocketAddr {
@@ -353,7 +480,7 @@ mod tests {
             wait_for(&mut events, &mut phones, &[(1, "PHONE-A")]).await;
 
             // Stopped: every phone it listed is gone.
-            drop(service);
+            service.stop().await;
             wait_for(&mut events, &mut phones, &[]).await;
 
             // Back, renumbering its phones.
@@ -387,7 +514,7 @@ mod tests {
 
             let service = start_service(at, &[(1, "PHONE-A")], How::Answering).await;
             assert!(next_service_report(&mut events).await, "started: answering");
-            drop(service);
+            service.stop().await;
             assert!(!next_service_report(&mut events).await, "stopped: missing");
 
             // Several failed tries in a row are one report, not one each.

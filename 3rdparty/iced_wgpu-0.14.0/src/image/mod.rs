@@ -340,9 +340,12 @@ impl State {
                             _ => {}
                         }
 
+                        let (bounds, clip_bounds) =
+                            on_whole_pixels(*bounds, *clip_bounds, scale);
+
                         add_instances(
-                            *bounds,
-                            *clip_bounds,
+                            bounds,
+                            clip_bounds,
                             border::radius(0),
                             f32::from(svg.rotation),
                             svg.opacity,
@@ -403,6 +406,42 @@ impl State {
         }
 
         self.prepare_layer = 0;
+    }
+}
+
+/// Where a vector picture goes for each of its pixels to be drawn once. It is
+/// made a whole number of pixels large, rounded up, but its edges were snapped
+/// each to its own nearest pixel, often one closer together: a row or column
+/// was left out, which can be all there is of a thin line.
+#[cfg(feature = "svg")]
+fn on_whole_pixels(
+    bounds: Rectangle,
+    clip_bounds: Rectangle,
+    scale: f32,
+) -> (Rectangle, Rectangle) {
+    let along = |start: f32, length: f32| {
+        let pixels = (scale * length).ceil(); // as in `vector::Cache::upload`
+        let spare = pixels - scale * length;
+        // Past a half first, as the shader snaps.
+        let start = (scale * start - spare / 2.0 + 0.001).round();
+
+        (start / scale, pixels / scale)
+    };
+
+    let (x, width) = along(bounds.x, bounds.width);
+    let (y, height) = along(bounds.y, bounds.height);
+    let placed = Rectangle {
+        x,
+        y,
+        width,
+        height,
+    };
+
+    // A clip that cuts nothing off mustn't cut off the pixel gained.
+    if bounds.shrink(0.01).is_within(&clip_bounds) {
+        (placed, clip_bounds.union(&placed))
+    } else {
+        (placed, clip_bounds)
     }
 }
 

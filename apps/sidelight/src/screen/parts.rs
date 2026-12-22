@@ -5,8 +5,8 @@ use iced::alignment::Horizontal;
 use iced::{
     Color, Element, Length, Padding,
     widget::{
-        Button, Column, Row, Space, TextInput, button, column, container, progress_bar, row, rule,
-        scrollable, text, text::LineHeight, text_input,
+        Button, Column, Row, Space, TextInput, button, column, container, progress_bar, responsive,
+        row, rule, scrollable, text, text::LineHeight, text_input,
     },
 };
 
@@ -250,13 +250,12 @@ pub(super) fn page_list<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
     thumb: f32,
     resting: f32,
-) -> Element<'a, M> {
+) -> scrollable::Scrollable<'a, M> {
     scrollable(gutter(content))
         .id(id)
         .direction(scrollable::Direction::Vertical(style::scrollbar()))
         .style(move |_, status| style::scroll(look, status, thumb, resting))
         .height(Fill)
-        .into()
 }
 
 /// An options group: its name, then its box.
@@ -299,9 +298,14 @@ pub(super) fn headed<'a, M: 'a>(
 }
 
 pub(super) fn line<'a, M: 'a>(look: Look) -> Element<'a, M> {
-    rule::horizontal(1)
-        .style(move |_| style::divider(look))
-        .into()
+    // Never under a pixel at 100% scaling, or it is lost. Asked at each layout: a resize changes the zoom.
+    responsive(move |_| {
+        rule::horizontal((1.05 / appearance::zoom()).max(1.0))
+            .style(move |_| style::divider(look))
+            .into()
+    })
+    .height(Shrink)
+    .into()
 }
 
 /// A setting's row: its name (and a line of help) on the left, its control on the right.
@@ -527,6 +531,69 @@ mod tests {
     use iced::Size;
     use iced::advanced::layout::Limits;
     use iced::advanced::widget::Tree;
+
+    /// Scrolled to its end, a list's foot is on its window's, or its last box loses its border (iced goes by whole
+    /// points); short of it, whole points still.
+    #[test]
+    fn a_list_scrolled_to_its_end_shows_all_of_its_last_line() {
+        use iced::advanced::{Layout, widget::Operation, widget::operation::Scrollable};
+        use iced::widget::scrollable::{AbsoluteOffset, RelativeOffset};
+        use iced::widget::{Id, scrollable, space};
+        use iced::{Rectangle, Vector};
+
+        enum Go {
+            To(f32),
+            End,
+            Tell(f32),
+        }
+        impl Operation for Go {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn scrollable(
+                &mut self,
+                _: Option<&Id>,
+                bounds: Rectangle,
+                content: Rectangle,
+                translation: Vector,
+                list: &mut dyn Scrollable,
+            ) {
+                match self {
+                    Go::To(y) => list.scroll_to(AbsoluteOffset {
+                        x: None,
+                        y: Some(*y),
+                    }),
+                    Go::End => list.snap_to(RelativeOffset {
+                        x: None,
+                        y: Some(1.0),
+                    }),
+                    Go::Tell(below) => *below = content.height - translation.y - bounds.height,
+                }
+            }
+        }
+        for height in [193.2, 193.5, 193.6, 193.9, 194.0] {
+            let mut list: iced::Element<'_, (), iced::Theme, ()> =
+                scrollable(space().width(50).height(height))
+                    .height(56.5)
+                    .into();
+            let mut tree = Tree::new(&list);
+            let room = Limits::new(Size::ZERO, Size::new(50.0, 400.0));
+            let node = list.as_widget_mut().layout(&mut tree, &(), &room);
+            let mut below = |go: Go| {
+                let mut tell = Go::Tell(0.0);
+                for step in [&mut { go }, &mut tell] {
+                    list.as_widget_mut()
+                        .operate(&mut tree, Layout::new(&node), &(), step);
+                }
+                match tell {
+                    Go::Tell(below) => below,
+                    _ => unreachable!(),
+                }
+            };
+            assert!(below(Go::End).abs() < 0.001, "{height}");
+            assert!((below(Go::To(20.4)) - (height - 56.5 - 20.0)).abs() < 0.001);
+        }
+    }
 
     /// Arabic's bar, in its mirrored window, is filled from the right by its share: none, part, all.
     #[test]

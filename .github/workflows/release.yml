@@ -26,6 +26,19 @@ env:
   SIGNING_POLICY: ${{ vars.SIGNPATH_PROJECT_SLUG == '' && 'none' || startsWith(github.ref, 'refs/tags/v') && (vars.SIGNPATH_RELEASE_SIGNING_READY == 'true' && 'release-signing' || 'none') || inputs.signing-policy || 'none' }}
 
 jobs:
+  # A release goes out only with every licence notice: THIRD_PARTY_LICENSES.txt must match the libraries built in.
+  licences:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Here and below, the Rust version is the one in rust-toolchain.toml.
+      - run: rustup toolchain install && rustup target add aarch64-apple-darwin x86_64-pc-windows-gnu
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/sidelight-tailnet/go.mod
+          cache-dependency-path: tools/sidelight-tailnet/go.sum
+      - run: python3 tools/licences.py --check
+
   windows:
     strategy:
       matrix:
@@ -37,9 +50,7 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+      - run: rustup toolchain install && rustup target add ${{ matrix.target }}
       # Keeps the ready-built parts between runs. Only main saves them, so a version tag's run can use them too.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -126,7 +137,7 @@ jobs:
         id: installer
         run: |
           New-Item -ItemType Directory dist\nsis | Out-Null
-          Copy-Item package\windows\*, dist\sidelight-tailnet.exe dist\nsis\
+          Copy-Item package\windows\*, dist\sidelight-tailnet.exe, THIRD_PARTY_LICENSES.txt dist\nsis\
           Copy-Item dist\Sidelight-windows-${{ matrix.arch }}-portable.exe dist\nsis\Sidelight.exe
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
           "version=$version" >> $env:GITHUB_OUTPUT
@@ -169,7 +180,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: linux-${{ matrix.arch }}
@@ -204,9 +215,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+      - run: rustup toolchain install && rustup target add ${{ matrix.target }}
       # Keeps the ready-built parts between runs. Only main saves them, so a version tag's run can use them too.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -303,7 +312,7 @@ jobs:
   # A tag makes a draft release; a run started by hand only keeps the same files as one artifact, ready to check.
   release:
     if: github.event_name != 'schedule'
-    needs: [windows-installer, macos, linux]
+    needs: [licences, windows-installer, macos, linux]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -312,12 +321,12 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # 8.0.1
         with:
           path: built
-      # Each portable goes out as a zip with the Tailscale helper beside it, or refresh from anywhere can't start;
-      # the helper's Go modules' licences go with every release.
+      # Each portable goes out as a zip with the Tailscale helper beside it, or refresh from anywhere can't start,
+      # and with the licences; the licences go with every release as a file of their own too.
       - name: The downloads
         run: |
           mkdir upload
-          licences=tools/sidelight-tailnet/THIRD_PARTY_LICENSES.txt
+          licences=THIRD_PARTY_LICENSES.txt
           for arch in x86_64; do
             folder=Sidelight-windows-$arch-portable
             mkdir -p portable/$folder

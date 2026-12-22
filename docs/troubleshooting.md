@@ -33,8 +33,10 @@ and "Apple has stopped this Apple ID from signing apps" (installing).
   (`$XDG_CONFIG_HOME/Sidelight` when that is set). A data folder left by Impactor (`PlumeImpactor`, in the same place)
   is moved into Sidelight's on its first launch, unless Sidelight already has one. Quit Impactor first: while it runs,
   Sidelight says so and closes.
-  `results.log` there records Apple's answer to every sign-in and developer-service call, as codes only, never an
-  email, password or token ([apple-changes.md](apple-changes.md)).
+  `sidelight.log` there keeps what went wrong and every step of [app updates](app-updates.md), with device names,
+  emails and device numbers hidden: attach it to a report. Past 1 MB it starts afresh, the last one kept as
+  `sidelight.log.old`. `results.log` there records Apple's answer to every sign-in and developer-service call, as
+  codes only, never an email, password or token ([apple-changes.md](apple-changes.md)).
 
 ## Finding the phone
 
@@ -166,6 +168,48 @@ The line under it says why:
 - Cause: Apple turned the computer away before the password step on every route Sidelight knows. This usually means
   Apple changed something, or every anisette server is down at once.
 - What to do: try again later, and check for a newer Sidelight ([apple-changes.md](apple-changes.md)).
+
+### "Apple's sign-in service failed (...). Try again in a few minutes."
+- Cause: Apple's server failed while it checked the password (HTTP 503, or an answer that is "not readable", such as a
+  web page), at every try and through one other Anisette server if one answers; or Apple answered with another HTTP
+  error, such as 429 (too many requests). It doesn't mean the password is wrong.
+- What to do: wait a few minutes before trying again, as many attempts close together can lock an Apple ID
+  ([sign-in.md](sign-in.md)).
+
+### "Apple's sign-in service couldn't be reached. Check the internet connection and try again."
+- Cause: the connection to Apple dropped, or never opened, while Sidelight sent the password, asked for a code or checked
+  one. A firewall or VPN that blocks `gsa.apple.com` does the same.
+- What to do: check the internet connection. On the code screen, type the code again, or press "Send via SMS" if none has
+  come; on the email screen, type the password and press Next again.
+
+### "Sidelight couldn't reach an Anisette server, which signing in needs. Check the internet connection and try again."
+- Cause: the computer is offline, or a firewall or VPN blocks the Anisette servers. A sign-in starts by trying each
+  server on its list, and the message is about the last one; later it is about the one the sign-in uses.
+  ([apple-changes.md](apple-changes.md))
+- What to do: check the internet connection. On the code screen, type the code again, or press "Send via SMS" if none has
+  come; on the email screen, type the password and press Next again. If other websites open, the servers may be down: try
+  again later.
+- Any other fault of a server keeps its technical words ("Anisette error: ..."), such as "answered 502 Bad Gateway".
+
+### "Apple accepted the code, then refused the sign-in (...)."
+- Cause: Apple's sign-in service failed just after the code, three times in a row, or turned the sign-in away (HTTP
+  429: too many requests). Other servers aren't tried, as the code belongs to this one.
+- What to do: try again in a few minutes. Apple may not ask for another code.
+
+### "Apple accepted the sign-in, but the next step failed (...), so the account wasn't added."
+- Cause: Apple took the password and code, then didn't give the token or the team list Sidelight needs. The
+  reason is in the brackets, and in `results.log` (`app token`, `listTeams`).
+- What to do: if Apple's words in the brackets ask for something, such as accepting an agreement, do that first. Then
+  try again in a few minutes. If it keeps failing, report it with the last lines of `results.log`
+  ([apple-changes.md](apple-changes.md), "The result log"); it holds no email, password or token.
+
+### "Apple accepted the sign-in, but Sidelight couldn't save the account (...)."
+- Cause: `accounts.json` in the data folder can't be read or written; the reason is in the brackets.
+- What to do: check that the folder can be written to and the disk isn't full, then sign in again. If the brackets say
+  the settings file is damaged, quit Sidelight and open it again first: it renames the damaged file to
+  `accounts.unreadable.json` (`accounts.unreadable-2.json` and so on if there is one already) and starts a new one, so
+  sign in again and set up Auto Refresh again. `sidelight-cli account login` does the same before it asks for the
+  password, and says where the damaged file is.
 
 ### "Apple has locked this Apple ID after too many sign-in attempts." (Apple's -20209)
 - Cause: Apple locks an account after too many sign-in attempts in a short time (for example, a dozen within an hour).
@@ -419,6 +463,30 @@ Every message the page shows, and what to do about it, is in
 
 ## Disk space
 
+### "There isn't enough free space on this computer for that app. It needs about ... free."
+- Cause: Sidelight unpacks an app in the computer's temp folder to sign it, so it needs the app's unpacked size free
+  there. Saving it as an .ipa needs room for the new file too. On Windows and Linux so do the copy Sidelight makes of a
+  file it opens and the one kept for Auto Refresh. This is checked before anything is copied.
+- What to do: free that much space on the computer and try again. Sidelight removes what it unpacked when it's done.
+- If a notice says it after "Sidelight couldn't save its settings", the app is installed, but the copy for Auto Refresh
+  didn't fit: free the space and install it again.
+- On Linux, where the temp folder is kept in memory, the app is unpacked in `/var/tmp` instead, so that is where the
+  space is needed.
+
+### "There isn't enough free space where you chose to save it. It needs about ... free."
+- Cause: the drive you picked for the `.ipa` has less room than the file needs. Nothing is left there, and a file you
+  were replacing is kept as it was.
+- What to do: free that much space on that drive, or save it somewhere else.
+
+### "There isn't room for the new file beside the old one it replaces. ..."
+- Cause: you're saving over an older file, on a drive with room for only one of them. Sidelight keeps the old file until
+  the whole of the new one is there, so a save that goes wrong never costs you both.
+- What to do: delete the old file, then save again.
+
+### "The drive you chose can't hold a file over 4 GB, as it's formatted as FAT32."
+- Cause: FAT32, common on USB sticks and memory cards, has a 4 GB limit for one file, however much space is free.
+- What to do: save it on another drive, or format that one as exFAT (which erases it, so copy off what's on it first).
+
 ### Gigabytes of folders named `plume_*` in the temp folder
 - Seen as: folders such as `plume_stage_<ID>` in `%TEMP%` on Windows or `$TMPDIR` on macOS, 12 GB or more each after
   installing a large app.
@@ -436,8 +504,6 @@ Every message the page shows, and what to do about it, is in
   refusal costs one plug-in on the cable.
 - A phone unplugged in the instant Sidelight connects to Apple's device service can stay listed until the service
   restarts.
-- Signing in with the local anisette provider, which runs only when Apple's Android library has been put in the data
-  folder by hand, can still make Sidelight quit on an unexpected answer from Apple.
 
 ### Not yet proven
 - Auto Refresh and refresh from anywhere have been tested with a paid developer team's profiles only, not with a free

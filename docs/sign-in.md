@@ -68,7 +68,7 @@ User-Agent:        akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
 This is the identity iloader moved to in nab138/iloader@f4a605d. The same identity and user agent are used when the
 anisette server sets the computer up with Apple (`provision_steps`), so the machine Apple registers is the same Mac
 that signs in. The address lookup before that set-up (`GsService2/lookup`) keeps its own fixed line,
-`LOOKUP_CLIENT_INFO` in `adi_proxy.rs` (`macOS;13.1`), which Apple still accepted in December 2026.
+`LOOKUP_CLIENT_INFO` in `remote_anisette_v3.rs` (`macOS;13.1`), which Apple still accepted in December 2026.
 
 The system has to be written `Mac OS X`. Apple's first password step (SRP init at `gsa.apple.com/grandslam/GsService2`)
 answers every `macOS` line tried with a 503 web page, whatever the version. Measured in December 2026 with a fake
@@ -102,21 +102,43 @@ identity. A computer set up under the old identity needs no reset: its saved ani
 The whole sign-in is one loop in `Account::login_with_anisette` (`crates/sidelight_core/src/auth/account/login.rs`). Each
 time it needs a code it calls the caller's prompt with a `TwoFactorRequest`: the method (`Device` or `Sms`), the trusted
 phone numbers, and `error`, the reason the code is asked for again. The app shows `error` in red on the code screen
-(`RequestTwoFactor` in `login_window.rs`); sidelight-cli prints it as a warning.
+(`AskCode` in `login_window.rs`); sidelight-cli prints it as a warning.
 
 | What happens | What Sidelight does |
 |---|---|
-| Apple refuses a code, the code is mistyped or late, or the connection drops | asks again with Apple's reason, up to eight times; the ninth refusal ends the sign-in |
+| Apple refuses a code, the code is mistyped or late, or the connection to Apple or the Anisette server drops | asks again with the reason, up to eight times; the ninth refusal ends the sign-in |
 | Apple answers -20209 (the Apple ID is locked) | ends at once, without asking again or trying another route: "Apple has locked this Apple ID after too many sign-in attempts. ..." (`Error::account_locked`, `code_refused` in `two_factor_auth.rs`); the same at the password step |
 | Apple can't push the code to the account's devices | shows the code box with "Use Send via SMS instead." if Apple lists phone numbers; ends the sign-in if it lists none |
+| The connection drops as a text is asked for, and no phone number is known | ends: "Apple's sign-in service couldn't be reached. ...", as the code screen would have nothing to offer |
 | A code check answers HTTP 401 or 403 | ends: "The sign-in has expired. Sign in again for a new code." (`Error::SignInExpired`) |
 | Apple accepts a code but asks for a new one | asks again: "Apple accepted the code but asked for a new one. Type the next code it sends." |
 | The same happens after a second accepted code | resets that route's anisette data once (below) and asks for a new code: more codes alone won't change Apple's view of the computer |
 | It happens again after that reset | ends: "... even with new Anisette data. Try again later." |
+| Apple accepts the code, then the sign-in after it meets a server error, a web page or a dropped connection | tries twice more, 1 and 3 seconds apart; then ends: "Apple accepted the code, then refused the sign-in (HTTP 503). Try again in a few minutes." (`Error::RefusedAfterCode`; the brackets may also say "a web page", "not readable" or "no connection"). Any other HTTP status, such as 429, is Apple's decision and ends it at once. It never moves to another route, as the code belongs to this one's identity |
 | The user presses Cancel | ends |
 
-`LoginFailed` always returns the window to the first screen, where Next starts a new sign-in, so an error never leaves
-the code screen open with nothing waiting for its input.
+Before any code, a server error or a web page in place of Apple's answer to the password is tried again too, then
+through one other route ([apple-changes.md](apple-changes.md), "Moving on"). If that answer fails there too, the
+sign-in ends, and the app says: "Apple's sign-in service failed (HTTP 503). Try again in a few minutes." A connection
+that drops there ends the sign-in at once, as Apple may already have judged the password: "Apple's sign-in service
+couldn't be reached. Check the internet connection and try again."
+
+When it is the anisette server that can't be reached, or that drops the connection at every try, the app says:
+"Sidelight couldn't reach an Anisette server, which signing in needs. Check the internet connection and try again." At
+the start that is about the last route tried, later about this sign-in's own. A new computer's set-up asks Apple too, so
+`Said::of` tells the two apart by the address that failed. A server that answers with an error keeps its technical words
+(`AnisetteError::unreachable`).
+
+### After the sign-in
+
+An accepted sign-in becomes an account in three more steps, each with its line in the result log: Xcode's token
+(`DeveloperSession::using_account`), the team list (`account_from_session`) and the settings file
+(`AccountStore::save_sign_in`). The token and the teams are tried twice more after a passing fault
+(`asked_again` in `lib.rs`), so one bad answer doesn't lose the sign-in and its code. Anything else returns the
+window to its first screen with the reason, Apple's own words beside its code; it closes only once the account is saved.
+
+`Failed` (in `login_window.rs`) always returns the window to the first screen, where Next starts a new sign-in, so an
+error never leaves the code screen open with nothing waiting for its input.
 
 ### Automatic anisette reset
 
@@ -176,7 +198,7 @@ Smaller points on the same path:
 
 Release builds stop the whole app on any panic (`panic = "abort"` in `Cargo.toml`), with no message. So where the
 sign-in reads data from outside the app (the anisette server's answers, Apple's provisioning answers, `check_error`
-and `parse_response`, the SRP values, `decrypt_cbc`, the app token, the account name, header values built from
+and `parse_response`, the SRP values, `decrypt_spd`, the app token, the account name, header values built from
 Apple's data, and a saved `state.plist`), it returns an error that the window shows rather than calling `unwrap` or
 `panic!`.
 
@@ -223,8 +245,6 @@ Apple's round count only between 1 and 1,000,000.
 - If Apple refuses the push to the account's devices and lists no phone numbers, the sign-in ends.
 - The `s2k_fo` handling matches other clients (pyicloud, isideload) but has not been confirmed with an account Apple
   puts on that scheme.
-- The local anisette provider (`adi_proxy.rs`, `store_services_core.rs`) still unwraps Apple's answers. It runs only
-  when Apple's Android library has been placed in the data folder by hand.
 
 ## How it was tested
 
@@ -258,6 +278,6 @@ Apple's round count only between 1 and 1,000,000.
   `Error::StillRefused`, `client()`.
 - `apps/sidelight/src/screen/plain_error.rs`: `said` and `sign_in_error`, the same sentences in the app's language
   (the `login_*` lines of `locales/`; a test checks the English matches `said.rs` word for word).
-- `apps/sidelight/src/screen/windows/login_window.rs`: the sign-in window, `RequestTwoFactor`, `LoginFailed`;
+- `apps/sidelight/src/screen/windows/login_window.rs`: the sign-in window, `AskCode`, `Failed`;
   `BodySized` makes the window taller while a long message needs it, so Cancel and Next always stay in view.
 - `apps/sidelight-cli/src/commands/account.rs`: `sidelight-cli account login`.

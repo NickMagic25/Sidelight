@@ -1,0 +1,25 @@
+Subject: [PATCH] Upload a picture that is already pixels at once
+
+A picture of 2 MB or more is uploaded to the GPU on a worker thread and
+not drawn until it arrives. One made from pixels in memory and remade at
+each size, as the drop area's glow and dashed edge are while the window
+is resized, was so left out of a frame or more at every size: the box
+flickered. Its pixels are ready, so they go up with the frame.
+
+---
+--- a/src/image/cache.rs
++++ b/src/image/cache.rs
+@@ -234,8 +234,12 @@ impl Cache {
+ 
+         const MAX_SYNC_SIZE: usize = 2 * 1024 * 1024;
+ 
++        // Pixels already in memory go up at once, however big: in the background, a picture
++        // remade as a window is resized goes undrawn for a frame at each size, and flickers.
++        let pixels = matches!(handle, core::image::Handle::Rgba { .. });
++
+         // TODO: Concurrent Wasm support
+-        if image.len() < MAX_SYNC_SIZE || cfg!(target_arch = "wasm32") {
++        if image.len() < MAX_SYNC_SIZE || pixels || cfg!(target_arch = "wasm32") {
+             let entry = self.atlas.upload(
+                 device,
+                 encoder,

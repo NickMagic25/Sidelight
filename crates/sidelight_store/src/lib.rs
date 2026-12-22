@@ -7,6 +7,8 @@ mod refresh;
 mod store;
 
 pub use account::{GsaAccount, account_from_session};
-pub use app_updates::{AppUpdates, AppVersion, FollowedApp, Signer, Waiting};
+pub use app_updates::{
+    AppUpdates, AppVersion, FollowedApp, RefusedRelease, RefusedWhy, Signer, Waiting,
+};
 pub use refresh::{RefreshApp, RefreshDevice, RemoteLink};
-pub use store::{AccountStore, WindowPlace};
+pub use store::{AccountStore, WindowPlace, damaged};

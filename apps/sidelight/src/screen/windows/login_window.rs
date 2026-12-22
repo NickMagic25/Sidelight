@@ -1,5 +1,5 @@
 use iced::Alignment::Center;
-use iced::widget::{Space, button, column, container, image, operation, row, sensor, text};
+use iced::widget::{button, column, container, image, operation, row, scrollable, sensor, text};
 use iced::{Element, Fill, Padding, Task, padding, window};
 use rust_i18n::t;
 use sidelight_core::AnisetteConfiguration;
@@ -7,23 +7,33 @@ use sidelight_core::auth::anisette_data::AnisetteData;
 use sidelight_core::auth::{Account, TwoFactorAction, TwoFactorMethod, TwoFactorRequest};
 use sidelight_core::routes::Route;
 use sidelight_store::{AccountStore, GsaAccount};
+use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::appearance::{self, INTER_SEMIBOLD, LINE, Look, balance, style};
+use crate::appearance::{self, INTER_SEMIBOLD, LINE, Look, SCALE, balance, style};
 use crate::background::{Threads, run, task};
 use crate::screen::code_entry::{self, DIGITS};
 use crate::screen::parts::{help, labelled, text_field};
-use crate::screen::plain_error::{said, sign_in_error};
+use crate::screen::plain_error::{after_sign_in_error, not_saved, said, sign_in_error};
+use crate::window_place::Room;
 
 /// The fields' ids, to put the typing in them.
 pub const EMAIL: &str = "login-email";
 pub const PASSWORD: &str = "login-password";
 const CODE: &str = "login-code";
+const PAGE: &str = "login-page";
 /// The heading's words fit this width: the window less its sides and the heading's own.
 const HEAD_W: f32 = 400.0 - 2.0 * 24.0 - 2.0 * 12.0;
 /// The window's height; it grows past this only to fit a long message.
 const HEIGHT: f32 = 360.0 + appearance::TITLE_BAR;
+/// Kept clear under the window, and what a Wayland desktop's panel and the window's title bar take, in the screen's
+/// points.
+const GAP: f32 = 6.0;
+const PANEL: f32 = 60.0;
+const FRAME: f32 = 32.0;
+/// How often the screen is asked for, a tenth of a second apart.
+const MOST_ASKS: u32 = 20;
 /// The page's top and bottom padding.
 const TOP: f32 = appearance::PAGE_TOP + 8.0;
 const BOTTOM: f32 = 16.0;
@@ -39,6 +49,8 @@ pub enum Message {
     /// Cancel, or the window closed: the sign-in, and any code step, end.
     Cancel,
     BodySized(iced::Size),
+    /// The room round the window, which Wayland doesn't tell, and its screen's height in the page's points.
+    Placed(Option<Room>, Option<f32>),
     /// Apple asks for a code: sent by text message (`sms`) or to a trusted device; `phones` a text can go to,
     /// each by its number and last two digits; `error` why a code was refused.
     AskCode {
@@ -50,7 +62,8 @@ pub enum Message {
     Verify,
     /// A code sent by text to the phone with this number.
     TextCode(u32),
-    SignedIn(GsaAccount),
+    /// The account, and the route to keep once it is saved.
+    SignedIn(GsaAccount, Route),
     Failed(String),
     /// Anisette data fetched while the details are typed, or the route that failed.
     Anisette(Result<AnisetteData, Route>),
@@ -79,12 +92,20 @@ pub struct LoginWindow {
     /// To the sign-in under way, for the code step's answers.
     answer: Option<mpsc::Sender<Answer>>,
     height: f32,
+    /// The height the page's words need; past `height` it scrolls.
+    full: f32,
+    /// Not yet put in place for its first page.
+    opening: bool,
+    /// How often the screen has been asked for in vain since the page last changed height.
+    asks: u32,
     /// Anisette data fetched ahead (`fetch_ahead`).
     ready: Option<Result<AnisetteData, Route>>,
     asked_ahead: Option<Instant>,
     fetching: bool,
     /// Settings reset the anisette data while a fetch was out: what it brings is dropped.
     forgotten: bool,
+    /// The sign-in's account is in the settings, so the window has done its job.
+    saved: bool,
 }
 
 impl LoginWindow {
@@ -108,10 +129,14 @@ impl LoginWindow {
             asked: None,
             answer: None,
             height: HEIGHT,
+            full: HEIGHT,
+            opening: true,
+            asks: 0,
             ready: None,
             asked_ahead: None,
             fetching: false,
             forgotten: false,
+            saved: false,
         };
         (window, opened.discard().chain(operation::focus(EMAIL)))
     }
@@ -181,12 +206,9 @@ impl LoginWindow {
                 self.error = None;
                 self.waiting = true;
             }
-            Message::SignedIn(account) => {
+            Message::SignedIn(account, route) => {
                 let file = crate::defaults::get_data_path().join("accounts.json");
-                if let Ok(mut store) = AccountStore::load_sync(&Some(file)) {
-                    let _ = store.accounts_add_sync(account);
-                }
-                return self.close();
+                return self.save(&file, account, &route);
             }
             // The sign-in has ended, so back to the first screen, where Next starts a new one
             Message::Failed(error) => {
@@ -200,18 +222,104 @@ impl LoginWindow {
                 self.ready = None;
                 self.asked_ahead = None;
             }
-            // Taller only while the words need it: the body, the two gaps, the buttons and the padding.
             Message::BodySized(body) => {
-                let height = (TOP + body.height + 2.0 * 12.0 + appearance::MAIN_H + BOTTOM)
-                    .ceil()
-                    .max(HEIGHT);
-                if height != self.height {
-                    self.height = height;
-                    return window::resize(self.id, iced::Size::new(400.0, height));
+                let full = page_height(body.height);
+                if full != self.full {
+                    self.full = full;
+                    self.asks = 0;
+                    return self.measure();
                 }
+            }
+            Message::Placed(room, screen) => {
+                if room.is_some() || screen.is_some() {
+                    return self.keep_on_screen(room, screen);
+                }
+                // Wayland says which screen a new window is on only once it is drawn; one that never says keeps the page
+                // scrolling
+                self.asks += 1;
+                if self.asks > MOST_ASKS {
+                    return Task::none();
+                }
+                return crate::screen::preview::wait(100).chain(self.measure());
             }
         }
         Task::none()
+    }
+
+    /// Asks for the page's height. Wayland's desktops hold the window to its limits too, which a resize leaves as they
+    /// were; the largest never goes under the smallest, which Wayland treats as an error.
+    fn fit(&self, grows: bool) -> Task<Message> {
+        let size = iced::Size::new(400.0, self.height);
+        let resize = window::resize(self.id, size);
+        if !cfg!(target_os = "linux") {
+            return resize;
+        }
+        let least = window::set_min_size(self.id, Some(size));
+        let most = window::set_max_size(self.id, Some(size));
+        match grows {
+            true => most.chain(least).chain(resize),
+            false => least.chain(most).chain(resize),
+        }
+    }
+
+    /// The window changed size. A Wayland desktop's answer to its first size can arrive after it grew and undo that,
+    /// hiding the buttons: grown again.
+    #[cfg(target_os = "linux")]
+    pub fn resized(&self) -> Task<Message> {
+        let wanted = iced::Size::new(400.0, self.height);
+        let id = self.id;
+        window::size(id).then(move |size| match too_short(size, wanted) {
+            true => window::resize(id, wanted),
+            false => Task::none(),
+        })
+    }
+
+    fn measure(&self) -> Task<Message> {
+        let id = self.id;
+        crate::window_place::room(id).then(move |room| {
+            window::monitor_size(id).map(move |screen| {
+                crate::screen::preview::placed(room, screen.map(|screen| screen.height))
+            })
+        })
+    }
+
+    /// Makes the window as tall as its words need, moved up or stopped short to keep the buttons on the screen.
+    fn keep_on_screen(&mut self, room: Option<Room>, screen: Option<f32>) -> Task<Message> {
+        let opening = std::mem::replace(&mut self.opening, false);
+        let (height, up) = fitted(opening, self.height, self.full, room, screen);
+        let moved = match room {
+            Some(room) if up > 0.0 => {
+                window::move_to(self.id, room.corner - iced::Vector::new(0.0, up))
+            }
+            _ => Task::none(),
+        };
+        let was = std::mem::replace(&mut self.height, height);
+        let resized = match height != was {
+            true => self.fit(height > was),
+            false => Task::none(),
+        };
+        // What went wrong is the last of the page.
+        let shown = match self.error.is_some() {
+            true => operation::snap_to_end(PAGE),
+            false => operation::snap_to(PAGE, scrollable::RelativeOffset::START),
+        };
+        moved.chain(resized).chain(shown)
+    }
+
+    /// Whether the account was signed in and saved.
+    pub fn saved(&self) -> bool {
+        self.saved
+    }
+
+    /// Saves the new sign-in's account and closes; if it can't be saved, the window stays and says so.
+    fn save(&mut self, file: &Path, account: GsaAccount, route: &Route) -> Task<Message> {
+        match AccountStore::save_sign_in(file, account, route) {
+            Ok(()) => {
+                self.saved = true;
+                self.close()
+            }
+            Err(e) => self.update(Message::Failed(not_saved(&e))),
+        }
     }
 
     /// Starts signing in with the details typed, once both are there; the password stays until Apple answers.
@@ -279,12 +387,16 @@ impl LoginWindow {
             Some(asked) => self.view_two_factor(look, asked),
             None => self.view_login(look),
         };
-        let body = sensor(body)
-            .on_show(Message::BodySized)
-            .on_resize(Message::BodySized);
-        let page = column![body, Space::new().height(Fill), actions].spacing(12);
+        let body = sized(body);
+        // The sides are inside, where a field's ring and the handle have room
+        let body = scrollable(container(body).padding(padding::horizontal(24)))
+            .id(PAGE)
+            .direction(scrollable::Direction::Vertical(style::scrollbar()))
+            .style(move |_, status| style::scroll(look, status, 1.0, 1.0))
+            .height(Fill);
+        let page = column![body, container(actions).padding(padding::horizontal(24))].spacing(24);
         container(page)
-            .padding(Padding::new(24.0).top(TOP).bottom(BOTTOM))
+            .padding(padding::top(TOP).bottom(BOTTOM))
             .width(Fill)
             .height(Fill)
             .style(move |_| container::Style {
@@ -471,6 +583,12 @@ impl LoginWindow {
     }
 }
 
+/// Under the height asked for by more than rounding to whole pixels.
+#[cfg(target_os = "linux")]
+fn too_short(size: iced::Size, wanted: iced::Size) -> bool {
+    size.height < wanted.height - 1.0
+}
+
 /// Signs in on a thread of its own. Apple's request for a code comes back as AskCode, and the code step's answers
 /// reach it through `answers`; it ends with SignedIn or Failed.
 fn sign_in(
@@ -481,7 +599,10 @@ fn sign_in(
 ) -> impl futures::Stream<Item = Message> {
     let (tell, told) = futures::channel::mpsc::unbounded();
     let _ = run(Threads::One, move || async move {
-        let details = || Ok((email.clone(), password.clone()));
+        let details = || match closed(&answers) {
+            true => Err("cancelled".to_string()),
+            false => Ok((email.clone(), password.clone())),
+        };
         let ask = |request: TwoFactorRequest| {
             let phones = request
                 .trusted_phone_numbers
@@ -499,8 +620,8 @@ fn sign_in(
         let end = match Account::login(details, ask, anisette(), ready).await {
             Ok(session) => {
                 match sidelight_store::account_from_session(email.clone(), session).await {
-                    Ok(account) => Message::SignedIn(account),
-                    Err(e) => Message::Failed(e.to_string()),
+                    Ok((account, route)) => Message::SignedIn(account, route),
+                    Err(e) => Message::Failed(after_sign_in_error(&e)),
                 }
             }
             Err(e) => Message::Failed(sign_in_error(&e)),
@@ -508,6 +629,11 @@ fn sign_in(
         let _ = tell.unbounded_send(end);
     });
     told
+}
+
+/// The window closed, which drops the answers' other end (none has come before the code step).
+fn closed(answers: &mpsc::Receiver<Answer>) -> bool {
+    matches!(answers.try_recv(), Err(mpsc::TryRecvError::Disconnected))
 }
 
 fn anisette() -> AnisetteConfiguration {
@@ -519,9 +645,241 @@ fn fresh(data: &AnisetteData) -> bool {
     data.age().is_some_and(|age| age < AHEAD)
 }
 
+/// Tells of every size the page's words take, however far they are scrolled.
+fn sized<'a, R: iced::advanced::Renderer + 'a>(
+    body: impl Into<Element<'a, Message, iced::Theme, R>>,
+) -> Element<'a, Message, iced::Theme, R> {
+    sensor(body)
+        .anticipate(f32::INFINITY)
+        .on_show(Message::BodySized)
+        .on_resize(Message::BodySized)
+        .into()
+}
+
+/// The words, gaps, buttons and padding, and half of the whole pixel or point a window is rounded to.
+fn page_height(body: f32) -> f32 {
+    let page = (TOP + body + 2.0 * 12.0 + appearance::MAIN_H + BOTTOM).ceil();
+    page.max(HEIGHT) + 0.5 / SCALE
+}
+
+/// For a page `was` high now and needing `full`: the window's height, and how far up it has to go.
+fn fitted(
+    opening: bool,
+    was: f32,
+    full: f32,
+    room: Option<Room>,
+    screen: Option<f32>,
+) -> (f32, f32) {
+    match (room, screen) {
+        // Only a window that grows is moved: up by half as it opens, staying in the middle; later, only off the foot
+        (Some(room), _) if full > was => {
+            let grown = (full - was) * SCALE;
+            let past = grown - (room.below - GAP);
+            let least = if opening { grown / 2.0 } else { 0.0 };
+            let up = past.max(least).clamp(0.0, room.above.max(0.0));
+            let short = (past - up).max(0.0) / SCALE;
+            ((full - short).max(HEIGHT), up)
+        }
+        (Some(_), _) => (full, 0.0),
+        // Opened in the middle of what a panel at the foot leaves, and grown downwards
+        (None, Some(screen)) => {
+            let free = screen * SCALE - PANEL - FRAME;
+            (full.min((free / SCALE + HEIGHT) / 2.0).max(HEIGHT), 0.0)
+        }
+        // Not known yet: the page scrolls above the buttons
+        (None, None) => (was, 0.0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{LoginWindow, Message};
+    use super::{
+        BOTTOM, FRAME, GAP, GsaAccount, HEIGHT, LoginWindow, Message, PANEL, Room, SCALE, TOP,
+        fitted, page_height,
+    };
+
+    fn room(above: f32, below: f32) -> Option<Room> {
+        let corner = iced::Point::new(100.0, 100.0);
+        Some(Room {
+            corner,
+            above,
+            below,
+        })
+    }
+
+    /// The longest message, wherever the window stands on its own screen and however big the Dock or taskbar.
+    #[test]
+    fn the_buttons_stay_on_a_short_screen() {
+        const LONG: f32 = 560.0;
+        let was = 398.0;
+        for work in [500.0, 574.0, 640.0, 728.0, 797.0, 1040.0] {
+            let free = work - FRAME - was * SCALE;
+            for above in [0.0, free / 2.0, free - GAP, free + 80.0] {
+                let below = free - above;
+                let (height, up) = fitted(false, was, LONG, room(above, below), None);
+                assert!((0.0..=above).contains(&up), "{work}, {above}: up {up}");
+                assert!((HEIGHT..=LONG).contains(&height));
+                let left = below + up - (height - was) * SCALE;
+                assert!(left >= GAP - 0.5, "{work}, {above}: {left} left under it");
+            }
+        }
+        // Under Wayland: opened in the middle of what the panel leaves
+        for screen in [576.0, 768.0, 800.0, 1080.0] {
+            let (height, up) = fitted(false, was, LONG, None, Some(screen / SCALE));
+            let top = (screen - PANEL - HEIGHT * SCALE - FRAME) / 2.0;
+            assert_eq!(up, 0.0);
+            let foot = top + FRAME + height * SCALE;
+            assert!(height == HEIGHT || foot <= screen - PANEL + 0.5);
+        }
+    }
+
+    #[test]
+    fn a_new_window_grows_from_its_middle() {
+        let grown = 42.0 * SCALE;
+        let full = HEIGHT + 42.0;
+        assert_eq!(
+            fitted(true, HEIGHT, full, room(300.0, 300.0), None),
+            (full, grown / 2.0)
+        );
+        // A message later on makes it longer at its foot only.
+        assert_eq!(
+            fitted(false, full, full + 42.0, room(300.0, 300.0), None),
+            (full + 42.0, 0.0)
+        );
+    }
+
+    /// An error after the window has opened, whether its first page fitted or the screen was too short for it.
+    #[test]
+    fn a_first_error_never_moves_the_window_from_where_it_was_put() {
+        for (above, below) in [(300.0, 300.0), (0.0, 0.0)] {
+            let (mut window, _) = LoginWindow::new();
+            let _ = window.update(Message::BodySized(iced::Size::new(400.0, 200.0)));
+            let _ = window.update(Message::Placed(room(above, below), None));
+            let full = window.height + 42.0;
+            let (_, up) = fitted(
+                window.opening,
+                window.height,
+                full,
+                room(300.0, 300.0),
+                None,
+            );
+            assert_eq!(up, 0.0, "opened with {below} below");
+        }
+    }
+
+    #[test]
+    fn a_shorter_message_leaves_the_window_where_it_was_put() {
+        // Parked at the foot of the screen, or past it
+        for below in [10.0, 0.0, -80.0] {
+            for full in [420.0, 555.0, 560.0] {
+                assert_eq!(
+                    fitted(false, 560.0, full, room(300.0, below), None),
+                    (full, 0.0)
+                );
+            }
+        }
+    }
+
+    /// Rounded to whole pixels, never less than the words need.
+    #[test]
+    fn the_words_fit_in_whole_pixels() {
+        for body in (0..400).map(|tenths| 300.0 + tenths as f32 / 10.0) {
+            let needed = (TOP + body + 2.0 * 12.0 + crate::appearance::MAIN_H + BOTTOM).ceil();
+            let needed = needed.max(HEIGHT);
+            for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+                let pixels = SCALE * scale;
+                let given = (page_height(body) * pixels).round() / pixels;
+                assert!(given >= needed, "{body} at {scale}: {given} for {needed}");
+            }
+        }
+    }
+
+    /// Scrolled so that neither end of the page shows.
+    #[cfg(debug_assertions)] // iced's headless renderer `()` exists only in debug builds
+    #[test]
+    fn a_new_size_is_told_while_scrolled() {
+        use iced::advanced::{Layout, Shell, clipboard, layout, mouse, widget::Tree};
+        use iced::{Rectangle, Size, widget::space};
+        let mut tree: Option<Tree> = None;
+        let mut sizes = |height: f32, scrolled: f32| {
+            let page = space().width(350).height(height);
+            let mut page: iced::Element<'_, Message, iced::Theme, ()> = super::sized(page);
+            let tree = tree.get_or_insert_with(|| Tree::new(&page));
+            tree.diff(&page);
+            let room = layout::Limits::new(Size::ZERO, Size::new(350.0, f32::INFINITY));
+            let node = page.as_widget_mut().layout(tree, &(), &room);
+            let mut told = Vec::new();
+            page.as_widget_mut().update(
+                tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(
+                    std::time::Instant::now(),
+                )),
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &(),
+                &mut clipboard::Null,
+                &mut Shell::new(&mut told),
+                &Rectangle::new(iced::Point::new(0.0, scrolled), Size::new(350.0, 200.0)),
+            );
+            let size = |message: &Message| match message {
+                Message::BodySized(size) => size.height,
+                other => panic!("{other:?}"),
+            };
+            told.iter().map(size).collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(500.0, 0.0), [500.0]);
+        assert_eq!(sizes(600.0, 100.0), [600.0]);
+    }
+
+    #[test]
+    fn a_roomy_screen_changes_nothing() {
+        assert_eq!(
+            fitted(false, 398.0, 560.0, room(400.0, 400.0), None),
+            (560.0, 0.0)
+        );
+        let screen = |height: f32| Some(height / SCALE);
+        assert_eq!(
+            fitted(false, 398.0, 560.0, None, screen(1440.0)),
+            (560.0, 0.0)
+        );
+        // As measured under KDE at 1280 x 800: English fits whole
+        assert_eq!(fitted(false, 398.0, 462.0, None, screen(800.0)).0, 462.0);
+    }
+
+    /// Not known at first under Wayland: no taller than it opened, buttons and all, until it is.
+    #[test]
+    fn an_unknown_screen_is_asked_for_again() {
+        let (mut window, _) = LoginWindow::new();
+        let _ = window.update(Message::BodySized(iced::Size::new(400.0, 400.0)));
+        assert!(window.update(Message::Placed(None, None)).units() > 0);
+        assert_eq!(window.height, HEIGHT);
+        let _ = window.update(Message::Placed(None, Some(1000.0)));
+        assert_eq!(window.height, window.full);
+        assert!(window.full > HEIGHT);
+    }
+
+    /// Not for ever: after two seconds only a new message asks again.
+    #[test]
+    fn a_screen_never_told_is_left_alone() {
+        let (mut window, _) = LoginWindow::new();
+        let _ = window.update(Message::BodySized(iced::Size::new(400.0, 400.0)));
+        let asked = |window: &mut LoginWindow| {
+            let asks = (0..100).map(|_| window.update(Message::Placed(None, None)).units());
+            asks.take_while(|units| *units > 0).count()
+        };
+        assert_eq!(asked(&mut window), 20);
+        let _ = window.update(Message::BodySized(iced::Size::new(400.0, 440.0)));
+        assert_eq!(asked(&mut window), 20);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_window_cut_short_grows_again() {
+        let size = |height| iced::Size::new(400.0, height);
+        assert!(super::too_short(size(360.0), size(398.0)));
+        assert!(!super::too_short(size(397.4), size(398.0)));
+        assert!(!super::too_short(size(700.0), size(398.0))); // maximised by the desktop
+    }
 
     #[test]
     fn next_while_signing_in_does_nothing() {
@@ -542,6 +900,18 @@ mod tests {
         assert!(window.waiting && window.answer.is_none());
     }
 
+    /// Cancel during the password step: no further try goes to Apple.
+    #[test]
+    fn cancel_reaches_the_password_step() {
+        let mut login = LoginWindow::for_apple_id("name@example.com".into()).0;
+        login.password = "made-up password".into();
+        let (answer, answers) = super::mpsc::channel();
+        login.answer = Some(answer);
+        assert!(!super::closed(&answers));
+        let _ = login.close();
+        assert!(super::closed(&answers));
+    }
+
     /// Apple's answer clears the password.
     #[test]
     fn password_cleared_when_apple_answers() {
@@ -557,6 +927,32 @@ mod tests {
             let _ = window.update(answer);
             assert!(window.password.is_empty());
         }
+    }
+
+    /// Issue 87: an account that couldn't be saved closed the window as if all was well.
+    #[test]
+    fn an_account_that_cannot_be_saved_keeps_the_window_open() {
+        let dir = std::env::temp_dir().join(format!("sidelight-login-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("accounts.json");
+        let text = |s: &str| s.to_string();
+        let account = GsaAccount::new(
+            text("name@example.com"),
+            text("Test"),
+            text("made-up-id"),
+            text("made-up-token"),
+            String::new(),
+        );
+        let (mut window, _) = LoginWindow::new();
+        window.waiting = true;
+        std::fs::write(&file, "not the settings").unwrap();
+        let route = sidelight_core::routes::Routes::default().active();
+        let _ = window.save(&file, account.clone(), &route);
+        assert!(!window.saved() && !window.waiting && window.error.is_some());
+        std::fs::remove_file(&file).unwrap();
+        let _ = window.save(&file, account, &route);
+        assert!(window.saved() && file.exists());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// iced's headless renderer `()` exists only in debug builds, so release test runs leave this out.

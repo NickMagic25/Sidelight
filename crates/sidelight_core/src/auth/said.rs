@@ -2,6 +2,8 @@
 //! each in the person's own language.
 use std::fmt;
 
+use omnisette::AnisetteError::ReqwestError;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Said {
     /// Apple's own words, as it gave them
@@ -21,7 +23,11 @@ pub enum Said {
     AskedAgain,
     /// The code didn't reach the devices, but a text can
     UseSms(Box<Said>),
-    /// Anything else, such as a dropped connection, in its own technical words
+    /// The connection to Apple dropped, or never opened
+    Unreachable,
+    /// No anisette server could be reached
+    NoAnisette,
+    /// Anything else, in its own technical words
     Other(String),
 }
 
@@ -30,7 +36,25 @@ impl Said {
     pub fn of(e: &crate::Error) -> Said {
         match e {
             crate::Error::TwoFactor(said) => said.clone(),
+            crate::Error::Reqwest(_) => Said::Unreachable,
+            // A set-up asks Apple too
+            crate::Error::Anisette(ReqwestError(e))
+                if e.url()
+                    .and_then(|url| url.host_str())
+                    .is_some_and(|host| host.ends_with(".apple.com")) =>
+            {
+                Said::Unreachable
+            }
+            crate::Error::Anisette(e) if e.unreachable() => Said::NoAnisette,
             e => Said::Other(e.to_string()),
+        }
+    }
+
+    /// Why a code wasn't pushed, with the text to use instead.
+    pub fn or_sms(self) -> Said {
+        match self {
+            Said::Unreachable | Said::NoAnisette => self,
+            why => Said::UseSms(Box::new(why)),
         }
     }
 }
@@ -59,7 +83,46 @@ impl fmt::Display for Said {
                  Apple sends.",
             ),
             Said::AskedAgain => f.write_str("Apple accepted the code but asked for a new one. Type the next code it sends."),
+            Said::Unreachable => f.write_str(
+                "Apple's sign-in service couldn't be reached. Check the internet connection and try again.",
+            ),
+            Said::NoAnisette => f.write_str(
+                "Sidelight couldn't reach an Anisette server, which signing in needs. Check the internet connection and \
+                 try again.",
+            ),
             Said::UseSms(why) => write!(f, "{why} Use Send via SMS instead."),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Said;
+    use omnisette::AnisetteError;
+
+    /// A set-up asks Apple as well as the anisette server: the words name the one that couldn't be reached.
+    #[test]
+    fn names_what_could_not_be_reached() {
+        let lost = |url: &str| {
+            let e = reqwest::Client::new().get("not an address").build();
+            let e = e.unwrap_err().with_url(url.parse().unwrap());
+            Said::of(&AnisetteError::from(e).into())
+        };
+        let apple = lost("https://gsa.apple.com/grandslam/GsService2/lookup");
+        assert_eq!(apple, Said::Unreachable);
+        let server = lost("https://ani.example.com/v3/client_info");
+        assert_eq!(
+            server.to_string(),
+            "Sidelight couldn't reach an Anisette server, which signing in needs. Check the internet connection and \
+             try again."
+        );
+        // A text goes the same way as the push, so it isn't offered in the words
+        assert_eq!(server.clone().or_sms(), server);
+        let refused = Said::NotSentToDevices(500);
+        assert_eq!(refused.clone().or_sms(), Said::UseSms(Box::new(refused)));
+        let cdn = lost("https://gsas.apple.com/grandslam/MidService/startMachineProvisioning");
+        assert_eq!(cdn, Said::Unreachable);
+        let other = AnisetteError::AnisetteNotProvisioned;
+        assert!(matches!(Said::of(&other.into()), Said::Other(_)));
     }
 }

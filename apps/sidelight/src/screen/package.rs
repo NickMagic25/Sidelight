@@ -10,12 +10,13 @@ use iced::widget::{Column, button, column, container, hover, image, row, stack, 
 use iced::{Border, Color, Element, Radians, Rotation, Shadow, Task, Vector, padding};
 use rust_i18n::t;
 use sidelight_store::RefreshDevice;
-use sidelight_utils::addons::{Addon, WATCH};
+use sidelight_utils::addons::{APP_CLIP, Addon, WATCH};
 use sidelight_utils::own_certificate::Refusal;
 use sidelight_utils::{Package, PlistInfoTrait, SignerInstallMode, SignerMode, SignerOptions};
 
 use super::github_link::{FollowSetup, Origin};
 use crate::app_updates::follow::Following;
+use sidelight_utils::installs::Kept;
 use tiny_skia::{FillRule, Mask, PathBuilder, Transform};
 
 use super::parts::{
@@ -37,7 +38,8 @@ const MENU_W: f32 = 250.0;
 pub enum Message {
     /// What is typed for the app's name, bundle ID and version.
     Name(String),
-    BundleId(String),
+    /// None for the ID it gets anyway.
+    BundleId(Option<String>),
     Version(String),
     /// A tick box or switch changed.
     Set(Flag, bool),
@@ -111,6 +113,8 @@ pub struct SignWithRow {
     pub certificate: Option<CertificateRow>,
     /// Its menu's rows: the Apple IDs, then the certificates.
     pub choices: Vec<MenuChoice>,
+    /// The bundle ID the app gets when none is typed; none when it keeps its own.
+    pub app_id: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -119,10 +123,17 @@ pub struct CertificateRow {
     pub until: SystemTime,
     /// Why it can't sign for this device and app.
     pub refusal: Option<Refusal>,
-    /// The ID a one-app profile fixes.
-    pub fixed_id: Option<String>,
+    /// A one-app profile's ID, when the app gets another.
+    pub profile_id: Option<String>,
     /// The device as the device menu names it.
     pub device: String,
+}
+
+impl SignWithRow {
+    /// The bundle ID `app` gets when none is typed.
+    fn id_of(&self, app: &Package) -> Option<String> {
+        self.app_id.clone().or_else(|| app.get_bundle_identifier())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -165,6 +176,8 @@ pub struct PackageScreen {
     pub github: Option<GitHubRow>,
     /// The device the row was looked up for (`github_for`).
     github_device: Option<Option<String>>,
+    /// What's kept of the chosen device's apps, to show the ID and date an install would give; none until read.
+    pub installs: Option<Vec<Kept>>,
     /// SideStore's first install by its own button: the finished page lists what's left on the phone.
     pub phone_steps: Option<super::sidestore::PhoneSteps>,
 }
@@ -200,6 +213,7 @@ impl PackageScreen {
             last_on: None,
             github: None,
             github_device: None,
+            installs: None,
             phone_steps: None,
         }
     }
@@ -233,6 +247,7 @@ impl PackageScreen {
     /// The row for a dropped app already followed on the chosen device `udid`, from the followed list.
     pub fn github_for(&mut self, list: &sidelight_store::AppUpdates, udid: Option<&str>) {
         self.github_device = Some(udid.map(str::to_owned));
+        self.installs = None;
         if self.github.as_ref().is_some_and(|row| row.setup.is_some()) {
             return;
         }
@@ -271,7 +286,7 @@ impl PackageScreen {
             .and_then(|p| p.get_bundle_identifier());
         let on_list = device.zip(id).and_then(|(d, id)| d.on_list(&id));
         self.last_on = device.filter(|_| on_list == Some(true)).map(|d| LastOn {
-            name: d.name.clone(),
+            name: d.shown_name().to_string(),
             apple_tv: d.apple_tv,
         });
         if !self.refresh_touched {
@@ -343,10 +358,7 @@ impl PackageScreen {
             Message::Name(typed) => {
                 self.options.custom_name = unless_own(typed, self.own(Package::get_name));
             }
-            Message::BundleId(typed) => {
-                let own = self.own(Package::get_bundle_identifier);
-                self.options.custom_identifier = unless_own(typed, own);
-            }
+            Message::BundleId(typed) => self.options.custom_identifier = typed,
             Message::Version(typed) => {
                 self.options.custom_version = unless_own(typed, self.own(Package::get_version));
             }
@@ -455,13 +467,19 @@ impl PackageScreen {
         match kind {
             Pick::Tweaks => self.options.tweaks.get_or_insert_default().extend(files),
             Pick::Bundles => {
-                for bundle in files.into_iter().filter(|f| is_bundle(f)) {
-                    self.options.tweaks.get_or_insert_default().push(bundle);
+                for file in files {
+                    match is_bundle(&file) {
+                        true => self.options.tweaks.get_or_insert_default().push(file),
+                        false => crate::remote::notice(&cant_use(&file)),
+                    }
                 }
             }
             Pick::Icon => {
                 if let Some(file) = files.into_iter().next() {
-                    self.chosen_icon = icon_from_file(&file);
+                    let Some(icon) = icon_from_file(&file) else {
+                        return crate::remote::notice(&cant_use(&file));
+                    };
+                    self.chosen_icon = Some(icon);
                     self.options.custom_icon = Some(file);
                 }
             }
@@ -513,8 +531,7 @@ impl PackageScreen {
                 gutter(self.basic(look, parts.basic.0, pkg, sign_with)),
             ),
         );
-        let certificate = sign_with.certificate.as_ref();
-        let options = standby(self.advanced, self.options(look, parts, pkg, certificate));
+        let options = standby(self.advanced, self.options(look, parts, pkg, sign_with));
         let blocked = self.blocked(sign_with);
         column![
             stack![basic, options].width(Fill).height(Fill),
@@ -586,7 +603,7 @@ impl PackageScreen {
         sign_with: &SignWithRow,
     ) -> Element<'a, Message> {
         let look = look.fade(alpha);
-        let [name, id, version] = self.fields(pkg);
+        let [name, id, version] = self.fields(pkg, sign_with);
         let icon = icon_shadow(
             self.icon(look, alpha, 76.0, 24.0, Vector::new(6.0, 6.0)),
             76.0,
@@ -746,18 +763,21 @@ impl PackageScreen {
         look: Look,
         parts: Parts,
         pkg: &Package,
-        certificate: Option<&CertificateRow>,
+        sign_with: &SignWithRow,
     ) -> Element<'_, Message> {
+        let certificate = sign_with.certificate.as_ref();
         let place = |k: usize, group: Element<'static, Message>| shift(parts.groups[k].1, group);
         let fade = |k: usize| look.fade(parts.groups[k].0);
-        let fixed_id = certificate.and_then(|c| c.fixed_id.clone());
         let general = self.general_group(fade(0));
         let top_right = match self.addons_group(fade(0)) {
             Some(addons) => column![addons, general].spacing(GAP).into(),
             None => general,
         };
         let left = column![
-            place(0, self.app_group(fade(0), parts.groups[0].0, pkg, fixed_id)),
+            place(
+                0,
+                self.app_group(fade(0), parts.groups[0].0, pkg, sign_with)
+            ),
             place(1, self.entitlements_group(fade(1))),
             place(2, self.tweaks_group(fade(2))),
         ];
@@ -772,33 +792,41 @@ impl PackageScreen {
         ]
         .spacing(GAP);
         let resting = parts.thumb * parts.hint * self.transition.map_or(0.0, |m| m.from);
-        page_list(look, OPTIONS, columns, parts.thumb, resting)
+        page_list(look, OPTIONS, columns, parts.thumb, resting).into()
     }
 
-    /// The name, bundle ID and version the fields show: what was typed, else the app's own.
-    fn fields(&self, pkg: &Package) -> [String; 3] {
+    /// The name, bundle ID and version the fields show: what was typed, else what the app gets.
+    fn fields(&self, pkg: &Package, sign_with: &SignWithRow) -> [String; 3] {
         let o = &self.options;
         [
             (&o.custom_name, pkg.get_name()),
-            (&o.custom_identifier, pkg.get_bundle_identifier()),
+            (&o.custom_identifier, sign_with.id_of(pkg)),
             (&o.custom_version, pkg.get_version()),
         ]
         .map(|(typed, own)| typed.clone().or(own).unwrap_or_default())
     }
 
-    /// `fixed_id`: the ID a one-app profile fixes, shown greyed in place of the field.
+    /// A one-app profile's ID is a press away: notifications and some features work only with it.
     fn app_group(
         &self,
         look: Look,
         alpha: f32,
         pkg: &Package,
-        fixed_id: Option<String>,
+        sign_with: &SignWithRow,
     ) -> Element<'static, Message> {
-        let [name, id, version] = self.fields(pkg);
-        let identifier = match fixed_id {
-            Some(fixed) => appearance::field_ring(look, text_field(look, "", &fixed)),
-            None => field(look, id, Message::BundleId),
-        };
+        let [name, id, version] = self.fields(pkg, sign_with);
+        let certificate = sign_with.certificate.as_ref();
+        let use_profiles = certificate.and_then(|c| c.profile_id.clone()).map(|id| {
+            let press = Some(Message::BundleId(Some(id)));
+            small(look, t!("options_profile_id").into(), None, press)
+        });
+        let given = sign_with.id_of(pkg).unwrap_or_default();
+        let typed = move |typed| Message::BundleId(unless_own(typed, given.clone()));
+        let size = id_size(&id);
+        let id = text_field(look, "", &id).on_input(typed).size(size);
+        let identifier = column![appearance::field_ring(look, id)]
+            .push(use_profiles)
+            .spacing(6);
         let top = row![
             self.icon(look, alpha, 52.0, 20.0, Vector::new(5.0, 5.0)),
             labelled(look, t!("options_name"), field(look, name, Message::Name)),
@@ -967,7 +995,8 @@ impl PackageScreen {
             ),
         ]
         .spacing(8)
-        .padding(in_group(8.0, 12.0));
+        .padding(in_group(8.0, 12.0))
+        .wrap(); // the second goes below rather than break its words
         group(look, t!("options_tweaks"), body.push(add))
     }
 
@@ -1218,9 +1247,15 @@ fn signing_label(certificate: bool) -> (String, String) {
     (name.into(), help.into())
 }
 
-/// What was typed, or nothing when it's the app's own.
+/// What was typed, or nothing when it's what the app has anyway.
 fn unless_own(typed: String, own: String) -> Option<String> {
     (typed != own).then_some(typed)
+}
+
+/// Said of a chosen file that isn't of the kind asked for.
+pub(super) fn cant_use(file: &std::path::Path) -> String {
+    let named = file.file_name().unwrap_or_default().to_string_lossy();
+    t!("file_refused", file = named).into()
 }
 
 fn is_bundle(folder: &std::path::Path) -> bool {
@@ -1277,6 +1312,7 @@ fn addon_kind(point: &str) -> Option<std::borrow::Cow<'static, str>> {
         "com.apple.message-payload-provider" => t!("addon_messages"),
         "com.apple.fileprovider-nonui" | "com.apple.fileprovider-actionsui" => t!("addon_files"),
         WATCH => t!("addon_watch"),
+        APP_CLIP => t!("addon_clip"),
         _ => return None,
     })
 }
@@ -1307,8 +1343,19 @@ fn ticked<const N: usize>(
     rows.into()
 }
 
-fn field(look: Look, value: String, on_input: fn(String) -> Message) -> Element<'static, Message> {
+fn field(
+    look: Look,
+    value: String,
+    on_input: impl Fn(String) -> Message + 'static,
+) -> Element<'static, Message> {
     appearance::field_ring(look, text_field(look, "", &value).on_input(on_input))
+}
+
+/// The Identifier's text size: a long ID is drawn smaller, so its end, where the team is, shows too.
+fn id_size(id: &str) -> f32 {
+    const ROOM: f32 = 236.0; // the field's, in the narrowest page
+    let wide = appearance::text_width(id, appearance::TEXT, appearance::INTER);
+    (appearance::TEXT * ROOM / wide.max(ROOM)).max(10.0)
 }
 
 /// "More options" and "Fewer options" in one place, each with its arrow: one fades out as the other comes in.
@@ -1542,6 +1589,7 @@ mod tests {
             is_mac: false,
             remote: Default::default(),
             apple_tv: false,
+            tablet: false,
         }
     }
 
@@ -1573,6 +1621,62 @@ mod tests {
 
     fn screen() -> PackageScreen {
         PackageScreen::new(None, SignerOptions::default())
+    }
+
+    #[test]
+    fn a_long_id_is_drawn_whole() {
+        let wide = |id: &str| appearance::text_width(id, id_size(id), appearance::INTER);
+        assert_eq!(id_size("com.example.app"), appearance::TEXT);
+        for id in [
+            "com.example.pixelarcade.ABCDE12345",
+            "com.example.pixelarcade.WWWWWWWWWW",
+        ] {
+            assert!(wide(id) <= 237.0, "{id} {}", wide(id));
+        }
+    }
+
+    /// The field shows the ID the app will get; any other typed counts, the app's own too.
+    #[test]
+    fn the_apps_own_id_typed_counts() {
+        let app = {
+            use crate::phone_install::files::{open, tests::tiny_ipa};
+            let stage = sidelight_utils::Stage::new("typed_id").unwrap();
+            let file = stage.path().join("Tiny.ipa");
+            std::fs::write(&file, tiny_ipa()).unwrap();
+            open(stage, file, "Tiny.ipa").unwrap()
+        };
+        let own = app.get_bundle_identifier().unwrap();
+        let given = format!("{own}.ABCDE12345");
+        let row = SignWithRow {
+            app_id: Some(given.clone()),
+            ..Default::default()
+        };
+        let mut s = screen();
+        assert_eq!(s.fields(&app, &row)[1], given);
+        assert_eq!(s.fields(&app, &SignWithRow::default())[1], own);
+        let typed = unless_own(own.clone(), given.clone());
+        let _ = s.update(Message::BundleId(typed));
+        assert_eq!(s.install_options().custom_identifier, Some(own.clone()));
+        assert_eq!(s.fields(&app, &row)[1], own);
+        let _ = s.update(Message::BundleId(unless_own(given.clone(), given)));
+        assert_eq!(s.install_options().custom_identifier, None);
+    }
+
+    #[test]
+    fn a_chosen_file_it_cant_use_is_said() {
+        rust_i18n::set_locale("en");
+        let mut s = screen();
+        let _ = crate::notices::shown();
+        s.picked(Pick::Icon, vec!["/no/Logo.png".into()]);
+        s.picked(
+            Pick::Bundles,
+            vec!["/no/Folder".into(), "/no/Good.framework".into()],
+        );
+        let said = ["Logo.png", "Folder"].map(|f| format!("Sidelight can't use {f} here."));
+        assert_eq!(crate::notices::shown(), said);
+        assert!(s.options.custom_icon.is_none());
+        let good: PathBuf = "/no/Good.framework".into();
+        assert_eq!(s.options.tweaks, Some(vec![good]));
     }
 
     #[test]
@@ -1639,9 +1743,6 @@ mod tests {
         assert_eq!(said, "This certificate has no Apple TV profile");
         assert_eq!(help, "Add one made for Apple TV in Settings.");
         assert!(!copy);
-        let (said, help, _) = refusal_row(&Refusal::OtherApps("com.example.app".into()), "Phone");
-        assert_eq!(said, "This certificate's profiles are for other apps");
-        assert!(help.starts_with("Its profiles are for com.example.app."));
         let (said, _, copy) = refusal_row(&Refusal::Revoked, "Phone");
         assert_eq!(said, "Apple has revoked this certificate");
         assert!(!copy);

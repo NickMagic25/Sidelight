@@ -61,6 +61,9 @@ pub fn tar_extract(
                 }
             }
 
+            if !(opts.room)(entry.size()) {
+                return Err(io::Error::from(io::ErrorKind::StorageFull).into());
+            }
             let mut outfile = fs::File::create(&outpath)?;
 
             #[cfg(unix)]

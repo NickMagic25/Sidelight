@@ -9,6 +9,8 @@ mod background;
 mod busy;
 mod certificate_reset;
 mod defaults;
+#[cfg(target_os = "linux")]
+mod gtk_turn;
 mod install;
 mod language;
 #[cfg(target_os = "linux")]
@@ -52,7 +54,9 @@ fn main() -> iced::Result {
             Err(_) => 2,
         });
     }
-    sidelight_utils::log_mask::init_logging("error");
+    sidelight_utils::log_mask::init_logging(
+        "error,sidelight=warn,sidelight::app_updates=info,sidelight::notices=info",
+    );
     rustls::crypto::ring::default_provider()
         .install_default()
         .ok();
@@ -95,6 +99,7 @@ fn main() -> iced::Result {
             None
         }
     };
+    sidelight_utils::log_mask::keep_in(&defaults::get_data_path().join("sidelight.log"));
 
     // The tray's menus on Linux need GTK; its picker, GTK 3's settings descriptions, added first where missing.
     #[cfg(target_os = "linux")]
@@ -102,6 +107,7 @@ fn main() -> iced::Result {
         picker::carried_schemas_where_missing();
         gtk::init().expect("GTK init failed");
         linux_tray::note_display();
+        gtk_turn::take();
     }
 
     // Work folders left by a run that was quit or crashed, now and every hour.
@@ -113,16 +119,13 @@ fn main() -> iced::Result {
     });
 
     // Refresh from anywhere: the Tailscale helper runs while the switch is on.
-    let store = sidelight_store::AccountStore::load_sync(&Some(
-        defaults::get_data_path().join("accounts.json"),
-    ));
-    for device in store.iter().flat_map(|s| s.refreshes().values()) {
-        sidelight_utils::log_mask::hide(&device.name);
-    }
+    let (store, unread) = screen::settings_at_start(&remote::store_path());
+    let phones = store.refreshes().values();
+    phones
+        .filter_map(|phone| phone.name.given())
+        .for_each(sidelight_utils::log_mask::hide);
     app_updates::hide_device_names(&app_updates::list_path());
-    let (remote_on, phone_on) = store
-        .map(|s| (s.remote_refresh(), s.phone_install()))
-        .unwrap_or_default();
+    let (remote_on, phone_on) = (store.remote_refresh(), store.phone_install());
     if remote_on || phone_on {
         std::thread::spawn(move || {
             if phone_on {
@@ -134,7 +137,7 @@ fn main() -> iced::Result {
         });
     }
 
-    let (_refresher, connected) = refresh::start();
+    let (_refresher, connected) = refresh::start(unread);
     screen::share_connected(connected);
     let _updater = app_updates::start();
 

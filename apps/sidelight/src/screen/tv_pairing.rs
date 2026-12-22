@@ -77,6 +77,7 @@ impl Pairing {
 
     /// Asks `tv` to pair; it shows its code, which `Pair` sends on.
     fn pair(&mut self, tv: Waiting) -> Task<Message> {
+        sidelight_utils::log_mask::hide(&tv.name);
         self.attempt += 1;
         self.code.clear();
         let (answer, answered) = oneshot::channel();
@@ -338,5 +339,15 @@ mod tests {
         );
         let _ = box_.update(Message::Paired(1, Err("refused".into())));
         assert!(matches!(box_.step, Step::Failed(_)));
+    }
+
+    /// A pairing that fails is in the log: its TV isn't.
+    #[test]
+    fn a_tv_s_name_is_hidden_before_it_s_paired() {
+        let _ = looking().pair(tv("Attic Projector"));
+        assert_eq!(
+            sidelight_utils::log_mask::mask("Pairing with Attic Projector failed"),
+            "Pairing with <device> failed"
+        );
     }
 }

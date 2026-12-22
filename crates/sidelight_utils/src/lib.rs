@@ -12,12 +12,14 @@ pub mod device_service_setup;
 mod device_watch;
 pub mod github_releases;
 mod in_use;
+pub mod installs;
 pub mod link;
 pub mod log_mask;
 mod options;
 pub mod own_certificate;
 mod package;
 pub mod remote;
+mod saving;
 pub mod self_update;
 mod signer;
 mod stage;
@@ -30,17 +32,26 @@ pub mod wifi;
 
 pub use blocked::signing_blocked;
 pub use bundle::{Bundle, BundleType};
-pub use device::{Device, get_device_for_id, install_app_mac};
+pub use device::{
+    Device, InstalledCopy, device_service_left_alone, get_device_for_id, install_app_mac,
+    no_real_devices, usbmuxd,
+};
 pub use device_watch::{
     DeviceEvent, choice_after_leaving, choose_again, follow_devices, left_out, on_cable,
+    once_it_answers,
 };
 pub use options::{
     SignerApp, SignerAppReal, SignerEmbedding, SignerFeatures, SignerInstallMode, SignerMode,
     SignerOptions,
 };
-pub use package::{Package, app_info_plist, folder_bytes};
+pub use package::{Package, app_info, app_info_plist, folder_bytes};
+use saving::Copies;
+pub use saving::{copy_file, save_file, stop_copies};
 pub use signer::Signer;
-pub use stage::{Stage, free_space, free_space_at, remove_left_stages};
+pub use stage::{
+    Stage, ensure_room, free_space, free_space_at, remove_left_stages, room_to_copy,
+    room_to_download, work_dir,
+};
 pub use tweak::Tweak;
 
 /// `Error::PackageNotAsDescribed`'s words, for the app to find.
@@ -66,6 +77,17 @@ pub enum Error {
     UnsupportedFileType(String),
     #[error("Zip error: {0}")]
     Zip(#[from] zip::result::ZipError),
+    /// A disk without room for what's to be written: the bytes it would need free.
+    #[error("Not enough free space on this computer: about {} is needed", size_text(*.0))]
+    NoRoom(u64),
+    /// The disk a file was to be saved on has no room for it: the bytes it needs.
+    #[error("Not enough free space there: about {} is needed", size_text(*.0))]
+    NoRoomToSave(u64),
+    /// Nor beside the older file it would replace, though there is with that one gone.
+    #[error("Not enough free space there beside the old file: delete that first (about {} is needed)", size_text(*.0))]
+    NoRoomBesideOld(u64),
+    #[error("That drive is formatted as FAT32, which can't hold files over 4 GB")]
+    TooBigForDrive,
     /// An .ipa with no app in its Payload folder.
     #[error("Info.plist not found")]
     PackageInfoPlistMissing,
@@ -92,6 +114,32 @@ pub enum Error {
     /// An update-only install that would send more than allowed.
     #[error("{0} bytes would have to be sent")]
     NeedsFullInstall(u64),
+}
+
+/// A size as people read it, in the units Apple shows.
+pub fn size_text(bytes: u64) -> String {
+    match bytes {
+        // From where it would round to 1000 of the smaller unit.
+        b if b >= 999_950_000_000 => {
+            let tb = (b as f64 / 1e11).round() / 10.0;
+            format!("{tb} TB")
+        }
+        b if b >= 999_500_000 => format!("{:.1} GB", b as f64 / 1e9),
+        b => format!("{} MB", (b as f64 / 1e6).round().max(1.0) as u64),
+    }
+}
+
+impl Error {
+    /// A disk that filled part way through a write is told as no room, with the bytes the whole write needs.
+    pub fn or_no_room(self, needed: u64) -> Self {
+        use std::io::ErrorKind::StorageFull;
+        match self {
+            Error::Io(e) | Error::Zip(zip::result::ZipError::Io(e)) if e.kind() == StorageFull => {
+                Error::NoRoom(needed)
+            }
+            other => other,
+        }
+    }
 }
 
 /// The names and numbers an app gives in its Info.plist.
@@ -132,9 +180,35 @@ pub trait PlistInfoTrait {
     }
 }
 
+impl PlistInfoTrait for plist::Dictionary {
+    fn info_string(&self, key: &str) -> Option<String> {
+        Some(self.get(key)?.as_string()?.to_owned())
+    }
+}
+
 /// Copies the folder `src` to `dst`, everything inside it included, in the order each folder lists. Links are
 /// made again as links to the same place (on Windows, where that needs special rights, they are left out).
+/// Nothing is begun that doesn't all fit, and a `dst` made here goes if the copy fails or Sidelight quits.
 pub async fn copy_dir_recursively(src: &Path, dst: &Path) -> Result<(), Error> {
+    copy_dir_with(saving::copies(), src, dst).await
+}
+
+async fn copy_dir_with(copies: &'static Copies, src: &Path, dst: &Path) -> Result<(), Error> {
+    let _copying = copies.begin();
+    let new = !dst.exists();
+    tokio::fs::create_dir_all(dst).await?;
+    let size = folder_bytes(src);
+    let copied = match ensure_room(&[(dst, room_to_copy(src, dst, size))]) {
+        Ok(()) => copy_what_is_in(copies, src, dst).await,
+        no_room => no_room,
+    };
+    if new && copied.is_err() {
+        let _ = tokio::fs::remove_dir_all(dst).await;
+    }
+    copied.map_err(|e| e.or_no_room(size))
+}
+
+async fn copy_what_is_in(copies: &'static Copies, src: &Path, dst: &Path) -> Result<(), Error> {
     tokio::fs::create_dir_all(dst).await?;
     let mut listing = tokio::fs::read_dir(src).await?;
     while let Some(entry) = listing.next_entry().await? {
@@ -144,9 +218,13 @@ pub async fn copy_dir_recursively(src: &Path, dst: &Path) -> Result<(), Error> {
             #[cfg(unix)]
             std::os::unix::fs::symlink(tokio::fs::read_link(&from).await?, &to)?;
         } else if kind.is_dir() {
-            Box::pin(copy_dir_recursively(&from, &to)).await?;
+            Box::pin(copy_what_is_in(copies, &from, &to)).await?;
         } else if kind.is_file() {
-            tokio::fs::copy(&from, &to).await?;
+            let copied = tokio::task::spawn_blocking(move || {
+                copies.copy(&from, &to, |_| true)?;
+                std::fs::set_permissions(&to, std::fs::metadata(&from)?.permissions())
+            });
+            copied.await.map_err(std::io::Error::other)??;
         }
     }
     Ok(())
@@ -192,10 +270,13 @@ fn outside(dirs: &std::ffi::OsStr, mount: &Path) -> Option<std::ffi::OsString> {
 
 /// Starts the first of `programs` that can be started, holding none of this one's handles (`hand_down_nothing`), and
 /// waits on a thread of its own, logging a failed end by name alone (its arguments can hold a sign-in link).
+/// `refused` hears of an end that comes at once: no browser.
 #[cfg(target_os = "linux")]
 pub fn start_apart(
     programs: impl IntoIterator<Item = std::process::Command>,
+    refused: impl FnOnce() + Send + 'static,
 ) -> std::io::Result<()> {
+    const AT_ONCE: std::time::Duration = std::time::Duration::from_secs(10);
     use std::process::Stdio;
     let mut tried = None;
     for mut program in programs {
@@ -207,11 +288,15 @@ pub fn start_apart(
         match program.spawn() {
             Ok(mut started) => {
                 let name = program.get_program().to_string_lossy().into_owned();
+                let since = std::time::Instant::now();
                 let _ = std::thread::Builder::new().spawn(move || match started.wait() {
                     Ok(ended) if !ended.success() => {
                         log::warn!(
                             "{name}, started to open a page or a program, ended with {ended}"
-                        )
+                        );
+                        if since.elapsed() < AT_ONCE {
+                            refused();
+                        }
                     }
                     _ => {}
                 });
@@ -244,7 +329,7 @@ mod tests {
         program.args(["-c", &list]);
         let missing = std::process::Command::new("/nonexistent/opener");
         let started = Instant::now();
-        super::start_apart([missing, program]).unwrap();
+        super::start_apart([missing, program], || {}).unwrap();
         let took = started.elapsed();
         for end in ends {
             unsafe { libc::close(end) };
@@ -261,6 +346,18 @@ mod tests {
         let listing = listing.expect("the second program ran");
         assert!(took < Duration::from_secs(2), "waited {took:?} for it");
         assert!(!listing.contains(&*pipe.to_string_lossy()), "{listing}");
+    }
+
+    #[test]
+    fn an_opener_that_fails_at_once_is_told_of() {
+        for (ends, told) in [("exit 3", true), ("exit 0", false)] {
+            let mut opener = std::process::Command::new("/bin/sh");
+            opener.args(["-c", ends]);
+            let (tell, heard) = std::sync::mpsc::channel();
+            super::start_apart([opener], move || tell.send(()).unwrap()).unwrap();
+            let heard = heard.recv_timeout(Duration::from_secs(10)).is_ok();
+            assert_eq!(heard, told, "{ends}");
+        }
     }
 
     /// A program started from Sidelight isn't sent to read GLib's settings descriptions from the AppImage's mount.

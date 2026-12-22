@@ -3,7 +3,7 @@
 
 use crate::{
     Bundle, Error, PlistInfoTrait, SignerApp, SignerOptions, addons, addons::Addon, cgbi,
-    stage::Stage,
+    ensure_room, room_to_copy, saving::copies, stage::Stage,
 };
 use plist::{Dictionary, Value};
 use std::{
@@ -13,6 +13,9 @@ use std::{
     sync::Arc,
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+/// A file this big or bigger needs the zip's large-file form; its packed size can pass 4 GiB too.
+const LARGE_FILE: u64 = 4_000_000_000;
 
 #[derive(Debug, Clone)]
 pub struct Package {
@@ -24,13 +27,31 @@ pub struct Package {
     pub app_icon_data: Option<Vec<u8>>,
     /// The app's own add-ons, in the order the file lists them.
     pub addons: Vec<Addon>,
+    unpacked: u64,
 }
 
 impl Package {
     pub fn new(package_file: PathBuf) -> Result<Self, Error> {
+        Self::new_told(package_file, |_| true)
+    }
+
+    /// `new`, telling `going` the bytes of the file copied so far; it stops when that says false.
+    pub fn new_told(package_file: PathBuf, going: impl FnMut(u64) -> bool) -> Result<Self, Error> {
+        let copies = copies();
+        let _copying = copies.begin(); // until the work folder is gone, if this stops
         let stage = Stage::new("stage")?;
         let copy = stage.path().join("stage.ipa");
-        fs::copy(&package_file, &copy)?;
+        let size = fs::metadata(&package_file)?.len();
+        let copied = ensure_room(&[(
+            stage.path(),
+            room_to_copy(&package_file, stage.path(), size),
+        )])
+        .and_then(|()| Ok(copies.copy(&package_file, &copy, going)?));
+        // The room told counts the unpacking to come.
+        copied.map_err(|e| match e.or_no_room(size) {
+            Error::NoRoom(_) => Error::NoRoom(size.saturating_add(unpacked_size(&package_file))),
+            other => other,
+        })?;
         Self::from_stage(stage, copy)
     }
 
@@ -41,10 +62,11 @@ impl Package {
             .filter_map(|i| Some(zip.by_index(i).ok()?.name().to_owned()))
             .collect();
         let info_path = app_info_plist(&entries).ok_or(Error::PackageInfoPlistMissing)?;
-        let info: Dictionary = plist::from_bytes(&read_entry(&mut zip, info_path)?)?;
+        let info = info_in(&mut zip, info_path)?;
         let app_folder = info_path.trim_end_matches("/Info.plist").to_owned();
         let app_icon_data = icon(&mut zip, &app_folder, &info);
         let addons = addons(&mut zip, &entries, &app_folder);
+        let unpacked = unpacked_bytes(&mut zip);
 
         Ok(Self {
             package_file: copy,
@@ -53,6 +75,7 @@ impl Package {
             entries,
             app_icon_data,
             addons,
+            unpacked,
         })
     }
 
@@ -68,7 +91,24 @@ impl Package {
 
     /// As [Self::get_package_bundle], telling `shown` the share unpacked so far, from 0 to 1, as it goes.
     pub fn get_package_bundle_showing(&self, shown: impl FnMut(f32)) -> Result<Bundle, Error> {
-        // Unpacked afresh (a retry would meet the first try's links); only what the zip makes goes, never the lock.
+        self.clear_unpacked()?; // a retry would meet the first try's links
+        let mut zip = ZipArchive::new(fs::File::open(&self.package_file)?)?;
+        let needed = unpacked_bytes(&mut zip);
+        ensure_room(&[(self.stage.path(), needed)])?;
+        unpack(&mut zip, self.stage.path(), shown).map_err(|e| {
+            let _ = self.clear_unpacked(); // no part of it stays
+            e.or_no_room(needed)
+        })?;
+        let app = fs::read_dir(self.payload())?
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| path.is_dir() && path.extension().is_some_and(|e| e == "app"))
+            .ok_or(Error::PackageInfoPlistMissing)?;
+        Bundle::new(app)
+    }
+
+    /// Removes what unpacking the zip makes, never the lock.
+    fn clear_unpacked(&self) -> Result<(), Error> {
         for top in self.entries.iter().filter_map(|e| e.split('/').next()) {
             let path = self.stage.path().join(top);
             let one_name = matches!(
@@ -84,17 +124,33 @@ impl Package {
                 Err(_) => {}
             }
         }
-        unpack(
-            &mut ZipArchive::new(fs::File::open(&self.package_file)?)?,
-            self.stage.path(),
-            shown,
-        )?;
-        let app = fs::read_dir(self.payload())?
-            .flatten()
-            .map(|entry| entry.path())
-            .find(|path| path.is_dir() && path.extension().is_some_and(|e| e == "app"))
-            .ok_or(Error::PackageInfoPlistMissing)?;
-        Bundle::new(app)
+        Ok(())
+    }
+
+    /// The bytes the app takes unpacked.
+    pub fn unpacked_bytes(&self) -> u64 {
+        self.unpacked
+    }
+
+    /// The bytes still to be written in the work folder before the app is installed or, with `saving`, saved: what
+    /// isn't unpacked yet, and a saved app's new file (about the size of the one opened).
+    pub fn bytes_to_write(&self, saving: bool) -> u64 {
+        let unpack = self
+            .unpacked_bytes()
+            .saturating_sub(folder_bytes(&self.payload()));
+        unpack.saturating_add(if saving { self.bytes_to_pack() } else { 0 })
+    }
+
+    /// A saved app's new file, less the one it replaces: about the size of the one opened, and never more than
+    /// everything in it.
+    fn bytes_to_pack(&self) -> u64 {
+        let size = |path: &Path| fs::metadata(path).map_or(0, |m| m.len());
+        let whole = size(&self.package_file).min(self.unpacked_bytes());
+        whole.saturating_sub(size(&self.resigned()))
+    }
+
+    fn resigned(&self) -> PathBuf {
+        self.stage.path().join("resigned.ipa")
     }
 
     /// The file to install or export: a fresh .ipa of the unpacked Payload when `path` is a folder (the signed
@@ -112,7 +168,8 @@ impl Package {
         if !path.is_dir() {
             return Ok(self.package_file.clone());
         }
-        let out = self.stage.path().join("resigned.ipa");
+        let (out, needed) = (self.resigned(), self.bytes_to_pack());
+        ensure_room(&[(self.stage.path(), needed)])?;
         let mut zip = ZipWriter::new(fs::File::create(&out)?);
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         let (mut done, total) = (0, folder_bytes(&self.payload()).max(1));
@@ -120,14 +177,18 @@ impl Package {
             done += bytes;
             shown(done as f32 / total as f32);
         };
-        add_folder(
+        let written = add_folder(
             &mut zip,
             &self.payload(),
             self.stage.path(),
             options,
             &mut packed,
-        )?;
-        zip.finish()?;
+        )
+        .and_then(|()| Ok(zip.finish().map(drop)?));
+        written.map_err(|e| {
+            let _ = fs::remove_file(&out); // no part of it stays
+            e.or_no_room(needed)
+        })?;
         Ok(out)
     }
 
@@ -172,6 +233,18 @@ pub fn app_info_plist(entries: &[String]) -> Option<&str> {
     })
 }
 
+fn info_in(zip: &mut ZipArchive<fs::File>, info_path: &str) -> Result<Dictionary, Error> {
+    Ok(plist::from_bytes(&read_entry(zip, info_path)?)?)
+}
+
+/// The Info.plist of the app in an .ipa file, read where it is, with nothing copied.
+pub fn app_info(file: &Path) -> Result<Dictionary, Error> {
+    let mut zip = ZipArchive::new(fs::File::open(file)?)?;
+    let entries: Vec<String> = zip.file_names().map(str::to_owned).collect();
+    let info_path = app_info_plist(&entries).ok_or(Error::PackageInfoPlistMissing)?;
+    info_in(&mut zip, info_path)
+}
+
 /// The most an Info.plist or icon may unpack to: real ones are well under 1 MB.
 const ENTRY_LIMIT: u64 = 8 << 20;
 
@@ -186,23 +259,16 @@ fn read_entry(zip: &mut ZipArchive<fs::File>, name: &str) -> Result<Vec<u8>, Err
     Ok(bytes)
 }
 
-/// The app's own add-ons, read from their Info.plist: each folder `PlugIns/<name>.appex` directly inside it, and each
-/// Apple Watch app `Watch/<name>.app`. One whose plist can't be read is still listed, by its folder's name.
+/// The app's own add-ons, read from their Info.plist: each folder `addons::named` knows, directly inside it. One whose
+/// plist can't be read is still listed, by its folder's name.
 fn addons(zip: &mut ZipArchive<fs::File>, entries: &[String], app_folder: &str) -> Vec<Addon> {
-    let (plug_ins, watch) = (
-        format!("{app_folder}/PlugIns/"),
-        format!("{app_folder}/Watch/"),
-    );
     let mut found = Vec::new();
     for entry in entries {
-        let in_folder = |inside: &String, ending: &str| {
-            let folder = entry.strip_prefix(inside)?.strip_suffix("/Info.plist")?;
-            (folder.ends_with(ending) && !folder.contains('/')).then_some(folder)
-        };
-        let (folder, is_watch) = match (in_folder(&plug_ins, ".appex"), in_folder(&watch, ".app")) {
-            (Some(folder), _) => (folder.to_owned(), false),
-            (_, Some(folder)) => (format!("Watch/{folder}"), true),
-            _ => continue,
+        let inside = entry
+            .strip_prefix(app_folder)
+            .and_then(|e| e.strip_prefix('/')?.strip_suffix("/Info.plist"));
+        let Some((folder, kind)) = inside.and_then(addons::named) else {
+            continue;
         };
         let info: Option<Dictionary> = read_entry(zip, entry)
             .ok()
@@ -211,13 +277,13 @@ fn addons(zip: &mut ZipArchive<fs::File>, entries: &[String], app_folder: &str) 
             let value = info.as_ref()?.get(key)?.as_string()?;
             Some(value.trim().to_owned()).filter(|v| !v.is_empty())
         };
-        let point = match is_watch {
-            true => addons::WATCH,
-            false => info
-                .as_ref()
-                .and_then(|info| info.get("NSExtension")?.as_dictionary())
-                .and_then(|ext| ext.get("NSExtensionPointIdentifier")?.as_string())
-                .unwrap_or_default(),
+        let extension = || {
+            let extension = info.as_ref()?.get("NSExtension")?.as_dictionary()?;
+            extension.get("NSExtensionPointIdentifier")?.as_string()
+        };
+        let point = match kind {
+            "" => extension().unwrap_or_default(),
+            kind => kind,
         };
         let stem = folder.rsplit('/').next().unwrap_or(&folder);
         found.push(Addon {
@@ -306,7 +372,8 @@ fn add_folder(
             .map_err(|_| Error::PackageInfoPlistMissing)?;
         let name = relative.to_string_lossy().replace('\\', "/");
         if path.is_file() {
-            zip.start_file(name, options)?;
+            let large = fs::metadata(&path)?.len() >= LARGE_FILE;
+            zip.start_file(name, options.large_file(large))?;
             let (mut file, mut buffer) = (fs::File::open(&path)?, vec![0u8; 1 << 20]);
             loop {
                 let read = file.read(&mut buffer)?;
@@ -336,6 +403,39 @@ pub fn folder_bytes(folder: &Path) -> u64 {
         .sum()
 }
 
+/// The bytes the .ipa at `file` takes unpacked, or 0 when a brief look doesn't tell.
+fn unpacked_size(file: &Path) -> u64 {
+    let zip = fs::File::open(file)
+        .ok()
+        .and_then(|f| ZipArchive::new(Briefly(f, 64 << 20)).ok());
+    zip.map_or(0, |mut zip| unpacked_bytes(&mut zip))
+}
+
+/// A file read for so many bytes and no more: a zip's list of files is looked for through all of one with something
+/// before it, or that isn't a zip.
+struct Briefly(fs::File, u64);
+
+impl Read for Briefly {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let read = self.0.read(into)?;
+        self.1 = (self.1.checked_sub(read as u64)).ok_or(io::ErrorKind::TimedOut)?;
+        Ok(read)
+    }
+}
+
+impl io::Seek for Briefly {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        self.0.seek(to)
+    }
+}
+
+/// The sizes `zip` gives its files, added up.
+pub(crate) fn unpacked_bytes<R: Read + io::Seek>(zip: &mut ZipArchive<R>) -> u64 {
+    (0..zip.len())
+        .filter_map(|i| Some(zip.by_index_raw(i).ok()?.size()))
+        .fold(0, u64::saturating_add)
+}
+
 /// Unpacks `zip` into `into`, a fresh work folder. Each file stops at the size the zip gives it, so a faked
 /// app can't fill the drive; links are made last, so nothing is written through one.
 fn unpack(
@@ -345,9 +445,7 @@ fn unpack(
 ) -> Result<(), Error> {
     let into = into.canonicalize()?;
     let mut links = Vec::new();
-    let total: u64 = (0..zip.len())
-        .filter_map(|i| Some(zip.by_index_raw(i).ok()?.size()))
-        .sum();
+    let total = unpacked_bytes(zip);
     let (mut done, mut buffer) = (0u64, vec![0u8; 1 << 20]);
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i)?;
@@ -462,6 +560,7 @@ fn mirror(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stage::room::Room;
 
     const MB: usize = 1 << 20;
 
@@ -587,6 +686,145 @@ mod tests {
         );
         let written = fs::metadata(into.path().join("Payload/A.app/big")).map_or(0, |m| m.len());
         assert!(written <= 101, "wrote {written} bytes");
+    }
+
+    const PLIST: &[u8] = br#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>a.b</string></dict></plist>"#;
+
+    /// An app claiming to unpack to more than any disk here holds is refused before a file of it is written.
+    #[test]
+    fn unpacking_more_than_the_disk_holds_is_refused_first() {
+        let big: Vec<String> = (0..500).map(|i| format!("Payload/A.app/big{i}")).collect();
+        let mut files = vec![("Payload/A.app/Info.plist", PLIST, 0o644)];
+        files.extend(big.iter().map(|name| (name.as_str(), &b"x"[..], 0o644)));
+        let (stage, path) = zip_of(&files, &[]);
+        // The zip's directory is told that each of those files is 4 GB.
+        let mut zip = fs::read(&path).unwrap();
+        let mut told = 0;
+        for at in 0..zip.len() - 46 {
+            if zip[at..at + 4] == *b"PK\x01\x02" && zip[at + 24..at + 28] == 1u32.to_le_bytes() {
+                zip[at + 24..at + 28].copy_from_slice(&4_000_000_000u32.to_le_bytes());
+                told += 1;
+            }
+        }
+        assert_eq!(told, 500);
+        fs::write(&path, zip).unwrap();
+        let package = Package::from_stage(stage, path).unwrap();
+        let unpacked = package.get_package_bundle();
+        assert!(matches!(unpacked, Err(Error::NoRoom(n)) if n >= 2_000_000_000_000));
+        assert!(!package.stage.path().join("Payload").exists());
+    }
+
+    /// A file longer than the disk's room isn't begun, whatever little of it is really written (a sparse one).
+    #[test]
+    fn opening_a_file_that_doesnt_fit_is_refused_before_a_byte() {
+        let (_stage, path) = zip_of(&[("Payload/A.app/Info.plist", PLIST, 0o644)], &[]);
+        let size = fs::metadata(&path).unwrap().len();
+        let _disk = Room::only(size - 1);
+        let opened = Package::new_told(path.clone(), |_| panic!("begun with no room"));
+        let needed = size + PLIST.len() as u64;
+        assert!(matches!(opened, Err(Error::NoRoom(n)) if n == needed));
+        let _disk = Room::only(size);
+        Package::new(path).unwrap();
+    }
+
+    /// As a made-up file on a test PC, 2 TB of nothing with an app at its end: refused at once, not read through.
+    #[cfg(unix)] // Windows would really set the room aside
+    #[test]
+    fn a_vast_file_is_refused_without_reading_it_through() {
+        use io::Seek;
+        let (_stage, path) = zip_of(&[("Payload/A.app/Info.plist", PLIST, 0o644)], &[]);
+        let app = fs::read(&path).unwrap();
+        let mut file = fs::File::create(&path).unwrap();
+        let start = file.seek(io::SeekFrom::Start(2_000_000_000_000)).unwrap();
+        file.write_all(&app).unwrap();
+        let _disk = Room::only(1_000_000_000);
+        let opened = Package::new_told(path, |_| panic!("begun with no room"));
+        assert!(matches!(opened, Err(Error::NoRoom(n)) if n == start + app.len() as u64));
+    }
+
+    #[test]
+    fn packing_an_app_that_doesnt_fit_isnt_begun() {
+        let (_stage, path) = zip_of(&[("Payload/A.app/Info.plist", PLIST, 0o644)], &[]);
+        let package = Package::new(path).unwrap();
+        let app = package.get_package_bundle().unwrap().bundle_dir().clone();
+        let _disk = Room::only(10);
+        let packed = package.get_archive_showing(&app, |_| {});
+        assert!(matches!(packed, Err(Error::NoRoom(_))), "{packed:?}");
+        assert!(!package.resigned().exists());
+    }
+
+    #[cfg(target_os = "macos")] // root reads any file, as on a Linux test machine
+    #[test]
+    fn packing_that_stops_part_way_leaves_no_part() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_stage, path) = zip_of(&[("Payload/A.app/Info.plist", PLIST, 0o644)], &[]);
+        let package = Package::new(path).unwrap();
+        let app = package.get_package_bundle().unwrap().bundle_dir().clone();
+        let unreadable = fs::Permissions::from_mode(0o000);
+        fs::set_permissions(app.join("Info.plist"), unreadable).unwrap();
+        assert!(package.get_archive_showing(&app, |_| {}).is_err());
+        assert!(!package.resigned().exists());
+    }
+
+    /// The zip's directory says a file is a byte shorter than it is: found once it's written.
+    #[test]
+    fn unpacking_that_stops_part_way_leaves_no_part() {
+        let (stage, path) = zip_of(&[("Payload/A.app/Info.plist", PLIST, 0o644)], &[]);
+        let mut zip = fs::read(&path).unwrap();
+        let entry = zip.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        let short = (PLIST.len() as u32 - 1).to_le_bytes();
+        zip[entry + 24..entry + 28].copy_from_slice(&short);
+        fs::write(&path, zip).unwrap();
+        let into = Stage::new("test").unwrap();
+        let _ = &stage;
+        let copy = into.path().join("stage.ipa");
+        fs::copy(&path, &copy).unwrap();
+        let Ok(package) = Package::from_stage(into, copy) else {
+            panic!("it opens")
+        };
+        assert!(package.get_package_bundle().is_err());
+        assert!(!package.stage.path().join("Payload").exists());
+    }
+
+    /// Saving a signed app whose one file is over 4 GiB needs the zip's large-file form.
+    #[cfg(unix)] // Windows would really set the room aside
+    #[test]
+    fn a_file_over_4_gib_is_saved() {
+        let (_stage, path) = zip_of(&[("Payload/A.app/Info.plist", PLIST, 0o644)], &[]);
+        let package = Package::new(path).unwrap();
+        let app = package.get_package_bundle().unwrap().bundle_dir().clone();
+        let size = u64::from(u32::MAX) + 100_000_000;
+        // A file of zeros that takes no room on the disk.
+        fs::File::create(app.join("Big"))
+            .unwrap()
+            .set_len(size)
+            .unwrap();
+        let saved = package.get_archive_showing(&app, |_| {}).unwrap();
+        let mut zip = ZipArchive::new(fs::File::open(saved).unwrap()).unwrap();
+        assert_eq!(zip.by_name("Payload/A.app/Big").unwrap().size(), size);
+    }
+
+    /// Room is asked for what's still to write: the unpacking once, and a saved file when saving.
+    #[test]
+    fn what_is_still_to_write_shrinks_as_it_is_written() {
+        let program = vec![7u8; MB];
+        let (_stage, path) = zip_of(
+            &[
+                ("Payload/A.app/A", &program, 0o755),
+                ("Payload/A.app/Info.plist", PLIST, 0o644),
+            ],
+            &[],
+        );
+        let package = Package::new(path).unwrap();
+        let (unpacked, file) = (
+            package.unpacked_bytes(),
+            fs::metadata(package.package_file()).unwrap().len(),
+        );
+        assert_eq!(unpacked, (MB + PLIST.len()) as u64);
+        assert_eq!(package.bytes_to_write(false), unpacked);
+        assert_eq!(package.bytes_to_write(true), unpacked + file);
+        package.get_package_bundle().unwrap();
+        assert_eq!(package.bytes_to_write(false), 0);
     }
 
     /// An install tried again unpacks the same package a second time: the first try's links mustn't be in the way.

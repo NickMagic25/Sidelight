@@ -1,0 +1,108 @@
+> POST https://gsa.apple.com/grandslam/GsService2
+  Accept: */*
+  Accept-Encoding: gzip
+  Content-Length: (the body's length)
+  Content-Type: text/x-xml-plist
+  Host: gsa.apple.com
+  User-Agent: akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
+  X-Mme-Client-Info: <MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>
+  | <?xml version="1.0" encoding="UTF-8"?>
+  | <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  | <plist version="1.0">
+  | <dict>
+  | 	<key>Header</key>
+  | 	<dict>
+  | 		<key>Version</key>
+  | 		<string>1.0.1</string>
+  | 	</dict>
+  | 	<key>Request</key>
+  | 	<dict>
+  | 		<key>app</key>
+  | 		<array>
+  | 			<string>com.apple.gs.xcode.auth</string>
+  | 		</array>
+  | 		<key>c</key>
+  | 		<data>
+  | 		bWFkZS11cC10b2tlbi1j
+  | 		</data>
+  | 		<key>cpd</key>
+  | 		<dict>
+  | 			<key>X-Apple-I-Client-Time</key>
+  | 			<string>2026-01-01T12:00:00Z</string>
+  | 			<key>X-Apple-I-MD</key>
+  | 			<string>TWFkZS11cCBvbmUtdGltZQ==</string>
+  | 			<key>X-Apple-I-MD-LU</key>
+  | 			<string>4D414445555041</string>
+  | 			<key>X-Apple-I-MD-M</key>
+  | 			<string>TWFkZS11cCBtYWNoaW5l</string>
+  | 			<key>X-Apple-I-MD-RINFO</key>
+  | 			<string>17106176</string>
+  | 			<key>X-Apple-I-SRL-NO</key>
+  | 			<string>0</string>
+  | 			<key>X-Apple-I-TimeZone</key>
+  | 			<string>UTC</string>
+  | 			<key>X-Apple-Locale</key>
+  | 			<string>en_US</string>
+  | 			<key>X-Mme-Device-Id</key>
+  | 			<string>00000000-0000-4000-A000-0000000000AA</string>
+  | 			<key>bootstrap</key>
+  | 			<string>true</string>
+  | 			<key>icscrec</key>
+  | 			<string>true</string>
+  | 			<key>loc</key>
+  | 			<string>en_GB</string>
+  | 			<key>pbe</key>
+  | 			<string>false</string>
+  | 			<key>prkgen</key>
+  | 			<string>true</string>
+  | 			<key>svct</key>
+  | 			<string>iCloud</string>
+  | 		</dict>
+  | 		<key>o</key>
+  | 		<string>apptokens</string>
+  | 		<key>t</key>
+  | 		<string>made-up-idms-token</string>
+  | 		<key>u</key>
+  | 		<string>000000-00-made-up-dsid</string>
+  | 		<key>checksum</key>
+  | 		<data>
+  | 		57rcPkzn51CvMMOtyQ7BVY2bPiq95W2rXEANSG9TdcI=
+  | 		</data>
+  | 	</dict>
+  | </dict>
+  | </plist>
+< 200 (the checksum matched; the token sealed)
+= the developer services' ID "000000-00-made-up-dsid", token "made-up-xcode-token"
+> POST https://developerservices2.apple.com/services/QH65B2/listTeams.action
+  Accept: text/x-xml-plist
+  Accept-Encoding: gzip
+  Accept-Language: en-us
+  Content-Length: (the body's length)
+  Content-Type: text/x-xml-plist
+  Host: developerservices2.apple.com
+  User-Agent: Xcode
+  X-Apple-App-Info: com.apple.gs.xcode.auth
+  X-Apple-Gs-Token: made-up-xcode-token
+  X-Apple-I-Client-Time: 2026-01-01T12:00:00Z
+  X-Apple-I-Identity-Id: 000000-00-made-up-dsid
+  X-Apple-I-Md: TWFkZS11cCBvbmUtdGltZQ==
+  X-Apple-I-Md-Lu: 4D414445555041
+  X-Apple-I-Md-M: TWFkZS11cCBtYWNoaW5l
+  X-Apple-I-Md-Rinfo: 17106176
+  X-Apple-I-Srl-No: 0
+  X-Apple-I-Timezone: UTC
+  X-Apple-Locale: en_US
+  X-Mme-Client-Info: <MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>
+  X-Mme-Device-Id: 00000000-0000-4000-A000-0000000000AA
+  X-Xcode-Version: 11.2 (11B41)
+  | <?xml version="1.0" encoding="UTF-8"?>
+  | <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  | <plist version="1.0">
+  | <dict>
+  | 	<key>requestId</key>
+  | 	<string>(random UUID)</string>
+  | </dict>
+  | </plist>
+< 200
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"ok","server":"127.0.0.1:9","step":"app token"}
+results.log: {"outcome":"not readable","step":"listTeams"}

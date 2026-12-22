@@ -43,6 +43,16 @@ pub enum Message {
 /// A step's place for a note on the finished page in place of how far it has got.
 pub const NOTE: i32 = 101;
 
+/// The step that ends an install the person cancelled: back to the app's page, nothing said.
+pub const CANCELLED: i32 = 102;
+
+pub(crate) fn last_step_of_unfinished(why: &str) -> (String, i32) {
+    match why == t!("error_install_cancelled") {
+        true => (String::new(), CANCELLED),
+        false => (format!("Error: {why}"), -1),
+    }
+}
+
 /// An install's steps passed on to its page until `pass` refuses one. An install that ends without its last step (its
 /// thread stopped short) is passed on as failed, so its page doesn't wait for ever with Back greyed out.
 pub(crate) fn pass_on(
@@ -51,7 +61,7 @@ pub(crate) fn pass_on(
 ) {
     let mut ended = false;
     while let Ok(step) = steps.recv() {
-        // The page's own rule (`update`): 100 finishes, -1 fails, a note is neither.
+        // The page's own rule (`update`): 100 finishes, -1 fails, a cancelled one goes back, a note is neither.
         ended |= step.1 == -1 || (step.1 >= 100 && step.1 != NOTE);
         if !pass(step) {
             return;
@@ -81,6 +91,8 @@ pub struct ProgressScreen {
     pub apple_id_signed: bool,
     /// An install sent from the phone, shown here while it runs.
     pub from_phone: bool,
+    /// An export: the app is saved to a file, on no device.
+    pub to_file: bool,
     names: HashMap<String, String>,
     /// Lines for the finished page.
     notes: Vec<String>,
@@ -117,6 +129,10 @@ impl ProgressScreen {
                 self.notes.push(note);
                 Task::none()
             }
+            Message::Step(_, CANCELLED) => {
+                self.end();
+                Task::done(Message::Back)
+            }
             Message::Step(words, done) => {
                 (self.status, self.progress) = (words, done);
                 if done < 100 {
@@ -136,7 +152,7 @@ impl ProgressScreen {
             }
             Message::Back => Task::none(),
             Message::Guide => {
-                let _ = super::general::open_page(super::sidestore::GUIDE);
+                super::general::open_page(super::sidestore::GUIDE);
                 Task::none()
             }
         }
@@ -165,7 +181,11 @@ impl ProgressScreen {
     /// The failed state; when the words name apps, asks the device what it calls them.
     fn fail(&mut self, raw: &str) -> Task<Message> {
         log::warn!("Install failed: {raw}");
-        let failure = failure(raw, self.apple_id_signed);
+        let tv = self.device.as_ref().is_some_and(|d| d.apple_tv);
+        let mut failure = failure(raw, self.apple_id_signed, tv);
+        if self.to_file {
+            failure.title = t!("progress_export_failed").into();
+        }
         self.progress = -1;
         self.end();
         let ask = self.device.clone().filter(|_| !failure.apps.is_empty());
@@ -192,11 +212,7 @@ impl ProgressScreen {
                 well(look.green, Symbol::Check),
                 words(t!("progress_finished"), appearance::TEXT_TITLE, look.text)
                     .font(INTER_SEMIBOLD),
-                words(
-                    t!("progress_now_on", app = self.app, device = device),
-                    12.5,
-                    look.dim
-                ),
+                words(self.done(&device), 12.5, look.dim),
             ]
             .extend(self.notes.iter().map(|note| {
                 container(warning(look, note, NOTE_W))
@@ -214,6 +230,26 @@ impl ProgressScreen {
         column![container(centre).center(Fill), self.back(look)]
             .spacing(appearance::GAP)
             .into()
+    }
+
+    /// The finished page's line: where the app is now.
+    fn done(&self, device: &str) -> String {
+        match self.to_file {
+            true => t!("progress_saved", app = self.app).into(),
+            false => t!("progress_now_on", app = self.app, device = device).into(),
+        }
+    }
+
+    /// The line over the bar, and for a device, which one and to keep it connected.
+    fn doing(&self, device: &str) -> (String, Option<[String; 2]>) {
+        if self.to_file {
+            return (t!("progress_export_title", app = self.app).into(), None);
+        }
+        let on = t!("progress_on", device = device).into();
+        let keep = t!("progress_keep_connected");
+        let keep = balance(&keep, NOTE_W, appearance::TEXT_HELP, INTER);
+        let doing = t!("progress_installing", app = self.app).into();
+        (doing, Some([on, keep]))
     }
 
     /// SideStore installed (big, with its tick), a line, then the steps left on the phone, numbered, the WireGuard one
@@ -306,29 +342,22 @@ impl ProgressScreen {
         };
         let bar =
             super::parts::progress(look, self.progress.clamp(0, 100) as f32 / 100.0, BAR_W, 6.0);
-        let note = balance(
-            &t!("progress_keep_connected"),
-            NOTE_W,
-            appearance::TEXT_HELP,
-            INTER,
-        );
+        let (doing, about) = self.doing(device);
+        let (on, keep) = about.map(|[on, keep]| (on, keep)).unzip();
         column![
             gap_below(
                 icon_shadow(icon_picture(look, self.icon.clone(), ICON, 1.0), ICON, 0.25),
                 10.0
             ),
-            words(
-                t!("progress_installing", app = self.app),
-                appearance::TEXT_TITLE,
-                look.text
-            )
-            .font(INTER_SEMIBOLD),
-            words(t!("progress_on", device = device), 12.5, look.dim),
-            container(bar).padding(padding::top(14).bottom(4)),
-            words(step, 12.5, look.dim),
-            container(centred(note, appearance::TEXT_HELP, 1.4, look.dim, INTER))
-                .padding(padding::top(10)),
+            words(doing, appearance::TEXT_TITLE, look.text).font(INTER_SEMIBOLD),
         ]
+        .push(on.map(|on| words(on, 12.5, look.dim)))
+        .push(container(bar).padding(padding::top(14).bottom(4)))
+        .push(words(step, 12.5, look.dim))
+        .push(keep.map(|keep| {
+            container(centred(keep, appearance::TEXT_HELP, 1.4, look.dim, INTER))
+                .padding(padding::top(10))
+        }))
     }
 
     /// The error's words in a box, and the apps it names by the device's own names where it gave them.
@@ -407,16 +436,10 @@ mod tests {
     #[test]
     fn the_device_is_named_as_the_device_menu_names_it() {
         let mut screen = ProgressScreen::default();
-        let device = |name: &str, is_mac: bool| Device {
-            name: name.into(),
-            udid: "u".into(),
-            device_id: 1,
-            usbmuxd_device: None,
-            tunnel: None,
-            is_mac,
-            tablet: true,
-            apple_tv: false,
-            wifi_pairing: None,
+        let device = |name: &str, is_mac: bool| {
+            let mut device = Device::saved(name, "u", is_mac, false);
+            device.tablet = true;
+            device
         };
         screen.device = Some(device("", false));
         assert_eq!(screen.device_name(), "iPad");
@@ -448,5 +471,64 @@ mod tests {
         assert_eq!(passed(&[50, NOTE, 100]), [50, NOTE, 100]);
         assert_eq!(passed(&[50, NOTE]), [50, NOTE, -1], "a note isn't the end");
         assert_eq!(passed(&[]), [-1], "its thread never began");
+        assert_eq!(passed(&[90, CANCELLED]), [90, CANCELLED], "gone back");
+    }
+
+    fn export() -> ProgressScreen {
+        rust_i18n::set_locale("en");
+        ProgressScreen {
+            installing: true,
+            to_file: true,
+            app: "Tiny".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_export_never_speaks_of_a_device() {
+        let mut page = export();
+        assert_eq!(page.doing(""), ("Exporting Tiny".to_string(), None));
+        assert_eq!(page.done(""), "Tiny is saved.");
+        let _ = page.update(Message::Step("Error: no room".into(), -1));
+        assert_eq!(page.failure.unwrap().title, "Export Failed");
+    }
+
+    #[test]
+    fn an_install_names_its_device() {
+        let page = ProgressScreen {
+            to_file: false,
+            ..export()
+        };
+        let (doing, about) = page.doing("Test iPad");
+        assert_eq!(doing, "Installing Tiny");
+        assert_eq!(about.unwrap()[0], "on Test iPad");
+        assert_eq!(page.done("Test iPad"), "Tiny is now on Test iPad.");
+    }
+
+    #[test]
+    fn a_cancelled_save_box_never_finishes() {
+        let mut page = export();
+        let _ = page.update(Message::Step(String::new(), CANCELLED));
+        assert!(page.progress < 100 && page.failure.is_none());
+        assert!(!page.installing, "Back works");
+    }
+
+    /// A no to any of an install's questions goes back as a cancelled Save box does; a failure still says why.
+    #[test]
+    fn a_no_to_a_question_is_not_a_failure() {
+        let refusal = sidelight_utils::own_certificate::Refusal::Cancelled;
+        for why in [
+            t!("error_install_cancelled").to_string(),
+            crate::install::refusal_words(&refusal, "Test iPad").0,
+        ] {
+            let mut page = export();
+            let (words, done) = super::last_step_of_unfinished(&why);
+            let _ = page.update(Message::Step(words, done));
+            assert!(page.failure.is_none() && !page.installing, "{why}");
+        }
+        let mut page = export();
+        let (words, done) = super::last_step_of_unfinished("no room");
+        let _ = page.update(Message::Step(words, done));
+        assert!(page.failure.is_some());
     }
 }

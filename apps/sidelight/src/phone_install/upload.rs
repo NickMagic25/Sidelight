@@ -100,6 +100,15 @@ pub fn expire(slot: &mut Option<Upload>, now: Instant) -> Option<Upload> {
     slot.take()
 }
 
+/// The upload `id` is refused for `why`, in the words given back, and its files go.
+pub fn refuse(slot: &mut Option<Upload>, id: &str, why: FileRefusal) -> String {
+    let words = why.words();
+    if let Some(u) = slot.as_mut().filter(|u| u.id == id) {
+        u.state = State::Refused(words.clone());
+    }
+    words
+}
+
 /// Takes out the upload `id` once it's installed (not a newer one chosen meanwhile).
 pub fn installed(slot: &mut Option<Upload>, id: &str) -> Option<Upload> {
     slot.take_if(|u| u.id == id)
@@ -250,6 +259,24 @@ mod tests {
 
     fn body(bytes: &[u8]) -> Full<Bytes> {
         Full::new(Bytes::copy_from_slice(bytes))
+    }
+
+    /// A disk that filled up part way keeps nothing of the upload, and the phone is told when it asks again.
+    #[test]
+    fn an_upload_that_cant_be_saved_leaves_nothing() {
+        let mut slot = None;
+        let (id, _) = start(&mut slot, "Game.ipa", 1_000, || None).unwrap();
+        let folder = {
+            let receiving = receiving(&slot);
+            let writer = receiving.writer.try_lock().unwrap();
+            writer.path.parent().unwrap().to_path_buf()
+        };
+        assert!(folder.exists());
+        refuse(&mut slot, "another", FileRefusal::CantSave);
+        assert!(folder.exists());
+        let words = refuse(&mut slot, &id, FileRefusal::CantSave);
+        assert!(!folder.exists());
+        assert!(matches!(&slot.unwrap().state, State::Refused(said) if *said == words));
     }
 
     #[test]

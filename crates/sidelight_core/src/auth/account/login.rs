@@ -1,6 +1,8 @@
 //! The sign-in: the password step (SRP, as Apple's own sign-in does it), then the two-factor codes, with the sign-in
 //! fix's ways round Apple turning this computer away (`docs/sign-in.md`): another route, or new anisette data.
 
+use std::time::Duration;
+
 use aes::cipher::BlockModeDecrypt;
 use cbc::cipher::{KeyIvInit, block_padding::Pkcs7};
 use hmac::{Hmac, KeyInit, Mac};
@@ -17,7 +19,7 @@ use crate::auth::{
     TwoFactorRequest, VerifyBody,
 };
 use crate::routes::Route;
-use crate::{AnisetteConfiguration, Error, results, routes};
+use crate::{AnisetteConfiguration, Error, asked_again, results, routes};
 
 /// Apple's answers at the password step that mean stale anisette data: -22410 ("could not be completed"), -45061.
 const STALE_ANISETTE: [i64; 2] = [-22410, -45061];
@@ -44,25 +46,35 @@ impl Account {
         account
     }
 
-    /// A sign-in: `appleid` gives the address and password, `code` each two-factor code.
+    /// A sign-in: `appleid` gives the address and password (again before each new try: an error ends
+    /// it), `code` each two-factor code.
     pub async fn login_with_anisette(
         appleid: impl Fn() -> Result<(String, String), String>,
         code: impl Fn(TwoFactorRequest) -> Result<TwoFactorAction, String>,
         anisette: AnisetteData,
     ) -> Result<Account, Error> {
         let mut account = Account::new_with_anisette(anisette)?;
-        let (email, password) = appleid().map_err(|e| {
-            Error::AuthSrpWithMessage(0, format!("Failed to get Apple ID credentials: {e}"))
-        })?;
+        let details = || {
+            appleid().map_err(|e| {
+                Error::AuthSrpWithMessage(0, format!("Failed to get Apple ID credentials: {e}"))
+            })
+        };
+        let (email, password) = details()?;
         let mut reset = false;
+        let mut faults = 0;
         // A refused first step moves on to the next route (kept once the teams load: DeveloperSession::keep_route)
         let mut state = loop {
             match account.login_email_pass(&email, &password).await {
-                Err(Error::SignInRefused(why)) => {
-                    let tried = account.anisette.lock().await.clone();
-                    match AnisetteData::first_answering(&tried.config, Some(&tried.route)).await {
-                        Ok(next) => account = Account::new_with_anisette(next)?,
-                        Err(_) => return Err(Error::SignInRefused(why)),
+                Err(e @ Error::SignInRefused(_)) if !matches!(faults, 1 | 2) || !e.passing() => {
+                    account = account.next_route(e).await?
+                }
+                // Three tries here (the first step's failures counted), then one through the next route
+                Err(e) if not_judged(&e) && faults < 3 => {
+                    faults += 1;
+                    match faults {
+                        1 => tokio::time::sleep(Duration::from_secs(1)).await,
+                        2 => tokio::time::sleep(Duration::from_secs(3)).await,
+                        _ => account = account.next_route(e).await?,
                     }
                 }
                 Err(Error::AuthSrpWithMessage(ec, em)) if STALE_ANISETTE.contains(&ec) => {
@@ -74,6 +86,7 @@ impl Account {
                 }
                 result => break result?,
             }
+            details()?;
         };
 
         // The account's numbers, fetched the first time a code is needed, so a text can be offered
@@ -112,7 +125,7 @@ impl Account {
                         if phones.is_empty() {
                             return Err(e);
                         }
-                        notice = Some(Said::UseSms(Box::new(Said::of(&e))));
+                        notice = Some(Said::of(&e).or_sms());
                         LoginState::Needs2FAVerification
                     }
                 },
@@ -176,7 +189,7 @@ impl Account {
                     }
                 }
                 LoginState::NeedsLogin => {
-                    let state = account.login_email_pass(&email, &password).await?;
+                    let state = account.after_code(&email, &password).await?;
                     let asks_again =
                         !matches!(state, LoginState::LoggedIn | LoginState::NeedsExtraStep(_));
                     // Apple asking again after accepting codes means it doesn't recognise this computer: more codes
@@ -189,7 +202,7 @@ impl Account {
                         accepted = 0;
                         account = account.fresh_anisette("asked again after 2 codes").await?;
                         notice = Some(Said::NewAnisette);
-                        account.login_email_pass(&email, &password).await?
+                        account.after_code(&email, &password).await?
                     } else {
                         if asks_again {
                             notice = Some(Said::AskedAgain);
@@ -206,6 +219,31 @@ impl Account {
                     };
                 }
             };
+        }
+    }
+
+    /// The password step again, which signs in once a code is accepted. The code belongs to this route's machine
+    /// identity, so a refusal can't move on to another.
+    async fn after_code(&mut self, email: &str, password: &str) -> Result<LoginState, Error> {
+        let state = asked_again(async || self.login_email_pass(email, password).await).await;
+        state.map_err(|e| match e {
+            Error::SignInRefused(why) => Error::RefusedAfterCode(why),
+            Error::GeneralHttpError { status, .. } => {
+                Error::RefusedAfterCode(format!("HTTP {status}"))
+            }
+            Error::Reqwest(_) | Error::Plist(_) | Error::Parse => {
+                Error::RefusedAfterCode(results::outcome(&e))
+            }
+            e => e,
+        })
+    }
+
+    /// A new sign-in through the next route whose anisette server answers; without one, `why` ends it.
+    async fn next_route(&self, why: Error) -> Result<Account, Error> {
+        let tried = self.anisette.lock().await.clone();
+        match AnisetteData::first_answering(&tried.config, Some(&tried.route)).await {
+            Ok(next) => Account::new_with_anisette(next),
+            Err(_) => Err(why),
         }
     }
 
@@ -241,6 +279,10 @@ impl Account {
                 (why, retry)
             }
             Err(e) if e.account_locked() => return Err(e),
+            // The code box would lead nowhere
+            Err(e @ (Error::Reqwest(_) | Error::Anisette(_))) if phones.is_empty() => {
+                return Err(e);
+            }
             Err(e) => (Said::of(&e), retry),
         };
         *notice = Some(why);
@@ -343,7 +385,8 @@ impl Account {
         exchange
             .verify_server(data("M2")?)
             .map_err(|_| Error::Parse)?;
-        let mut spd: Dictionary = plist::from_bytes(&decrypt_spd(exchange.key(), data("spd")?)?)?;
+        let spd = decrypt_spd(exchange.key(), data("spd")?)?;
+        let mut spd: Dictionary = plist::from_bytes(&spd).map_err(|_| Error::Parse)?;
         if !spd.contains_key("appleId") {
             spd.insert("appleId".into(), username.into());
         }
@@ -384,11 +427,16 @@ impl Account {
     }
 }
 
+/// Apple's server failed before judging the password (behind a dropped connection it may have).
+fn not_judged(e: &Error) -> bool {
+    e.passing() && !matches!(e, Error::Reqwest(_))
+}
+
 /// A refused code or a dropped connection asks again, with why; anything else (an expired sign-in) ends the sign-in,
 /// and so does the ninth refusal.
 fn again(e: Error, refused: &mut u32, notice: &mut Option<Said>) -> Result<(), Error> {
     match e {
-        Error::TwoFactor(_) | Error::Reqwest(_) if *refused < 8 => {
+        Error::TwoFactor(_) | Error::Reqwest(_) | Error::Anisette(_) if *refused < 8 => {
             *refused += 1;
             *notice = Some(Said::of(&e));
             Ok(())

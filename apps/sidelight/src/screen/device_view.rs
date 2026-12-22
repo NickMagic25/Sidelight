@@ -11,7 +11,7 @@ use rust_i18n::t;
 use sidelight_utils::{Device, contents};
 
 use super::parts::{
-    gutter, headed, item_then_remove, line, middle, page_list, setting, small, words,
+    gutter, headed, item_then_remove, line, middle, page_list, setting, setting_with, small, words,
 };
 use crate::appearance::{
     self, Align, HACK, INTER_MEDIUM, INTER_SEMIBOLD, Look, MENU_GAP_NEAR, Symbol, popover, ringed,
@@ -46,6 +46,8 @@ pub enum Message {
     Stop(String),
     /// An Auto Refresh app's "…" menu opened, by its kept copy's folder, or closed.
     Menu(Option<String>),
+    /// Check Now for an app that updates from GitHub or a source, by its entry's id.
+    CheckUpdate(String),
     /// Remove every profile no app needs: run out, or replaced by a newer one for the same app.
     RemoveOld,
     /// Read the device again.
@@ -123,8 +125,33 @@ impl Profile {
     }
 }
 
+/// An app on the device that updates from GitHub or a source: its name, and how its updates stand.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Updating {
+    pub id: String,
+    pub name: String,
+    pub installed: sidelight_store::AppVersion,
+    pub said: String,
+    pub warns: bool,
+    pub busy: bool,
+}
+
+impl Updating {
+    fn of(app: &sidelight_store::FollowedApp, line: &crate::app_updates::Line) -> Self {
+        Self {
+            id: app.id.clone(),
+            name: app.name.clone(),
+            installed: app.installed.clone(),
+            said: crate::tray::update_words(app, line),
+            warns: line.warns(),
+            busy: line.busy(),
+        }
+    }
+}
+
 pub struct DeviceScreen {
     pub device: Device,
+    pub updating: Vec<Updating>,
     pub tab: Tab,
     pub about: Option<About>,
     pub apps: Option<Vec<App>>,
@@ -145,6 +172,7 @@ impl DeviceScreen {
     pub fn new(device: Device) -> Self {
         Self {
             device,
+            updating: Vec::new(),
             tab: Tab::default(),
             about: None,
             apps: None,
@@ -157,8 +185,37 @@ impl DeviceScreen {
         }
     }
 
+    /// Its device as it's reached now; true when it's to be read again: it had dropped off, or was silent until now.
+    pub fn reached(&mut self, device: Device) -> bool {
+        let again = std::mem::take(&mut self.away) || self.device.silent() && !device.silent();
+        self.device = device;
+        if again {
+            self.problem = None;
+        }
+        again
+    }
+
+    /// The device's apps that update by themselves, as their lines stand now; true when one has been updated, so the
+    /// list below them is out of date.
+    pub fn note_updates(&mut self, saved: &sidelight_store::AppUpdates) -> bool {
+        let here = saved.apps.iter().filter(|a| a.udid == self.device.udid);
+        let now: Vec<Updating> = here
+            .map(|app| Updating::of(app, &crate::app_updates::line(app)))
+            .collect();
+        let updated = now.iter().any(|app| {
+            let before = self.updating.iter().find(|b| b.id == app.id);
+            before.is_some_and(|b| b.installed != app.installed)
+        });
+        self.updating = now;
+        updated
+    }
+
     pub fn update(&mut self, message: Message) {
         match message {
+            Message::CheckUpdate(id) => {
+                let pressed = self.updating.iter_mut().filter(|u| u.id == id);
+                pressed.for_each(|u| u.busy = true);
+            }
             Message::Tab(tab) => self.tab = tab,
             Message::Menu(open) => self.menu = open,
             Message::Refresh(folder) => {
@@ -201,12 +258,15 @@ impl DeviceScreen {
         let now = SystemTime::now();
         let body = match self.tab {
             Tab::Info => self.info(look, now),
-            Tab::Apps => self.apps(look, now),
+            Tab::Apps if self.updating.is_empty() => self.apps(look, now),
+            Tab::Apps => column![self.app_updates(look), self.apps(look, now)]
+                .spacing(14)
+                .into(),
             Tab::Profiles => self.profiles(look, now),
         };
         let mut page = Column::new().spacing(14);
         if self.away {
-            let said = t!("device_view_away", device = self.device.name);
+            let said = t!("device_view_away", device = self.device.shown_name());
             page = page.push(container(note(look, said.into())).style(move |_| style::group(look)));
         }
         if let Some(problem) = &self.problem {
@@ -225,7 +285,7 @@ impl DeviceScreen {
     fn trouble(&self, look: Look, problem: &str) -> Element<'_, Message> {
         let said = t!(
             "device_view_unreadable",
-            device = self.device.name,
+            device = self.device.shown_name(),
             error = problem
         );
         let again = small(
@@ -252,7 +312,7 @@ impl DeviceScreen {
             look,
             t!("settings_device_name"),
             None,
-            value(device.name.clone()),
+            value(device.shown_name().into()),
         )];
         if let Some(about) = &self.about {
             rows.push(setting(
@@ -361,6 +421,17 @@ impl DeviceScreen {
             page = page.push(group(t!("device_view_other_apps").into(), other));
         }
         page.into()
+    }
+
+    /// The apps that update by themselves, each with how its updates stand and Check Now.
+    fn app_updates(&self, look: Look) -> Element<'_, Message> {
+        let rows = self.updating.iter().map(|app| {
+            let ink = if app.warns { look.amber_text } else { look.dim };
+            let press = (!app.busy).then(|| Message::CheckUpdate(app.id.clone()));
+            let check = small(look, t!("tray_check_now").into(), None, press);
+            setting_with(look, app.name.clone(), Some((app.said.clone(), ink)), check)
+        });
+        boxed(look, t!("tray_app_updates"), None, rows.collect())
     }
 
     fn profiles(&self, look: Look, now: SystemTime) -> Element<'_, Message> {
@@ -482,14 +553,14 @@ fn reading(look: Look, problem: &Option<String>) -> Element<'static, Message> {
     .into()
 }
 
-/// How the device is reached: by its cable, or over Wi-Fi (an Apple TV always).
+/// How the device is reached: by its cable, or over Wi-Fi.
 fn connection(device: &Device) -> String {
     use idevice::usbmuxd::Connection;
     let cable = device
         .usbmuxd_device
         .as_ref()
         .is_some_and(|d| matches!(d.connection_type, Connection::Usb));
-    match cable && !device.apple_tv {
+    match cable {
         true => t!("device_view_cable").into(),
         false => t!("wifi").into(),
     }
@@ -752,6 +823,58 @@ pub fn preview(device: Device, tab: Tab) -> DeviceScreen {
         }),
     ));
     page.tab = tab;
+    // `SIDELIGHT_PREVIEW_UPDATES`: made-up apps that update by themselves, one for each kind of line.
+    if std::env::var_os("SIDELIGHT_PREVIEW_UPDATES").is_some() {
+        use crate::app_updates::{Line, Why};
+        let version = String::from("2.5");
+        let again = now + Duration::from_secs(30 * 60);
+        let lines = [
+            ("Pixel Arcade", Line::UpToDate),
+            (
+                "Tune Box",
+                Line::Installing {
+                    version: version.clone(),
+                },
+            ),
+            (
+                "Paper Planes",
+                Line::Waiting {
+                    version: version.clone(),
+                    why: Why::Turn,
+                },
+            ),
+            (
+                "Star Maps",
+                Line::Waiting {
+                    version: version.clone(),
+                    why: Why::Failed(again),
+                },
+            ),
+            (
+                "Sky Journal",
+                Line::Refused {
+                    version,
+                    why: sidelight_store::RefusedWhy::OtherDevice,
+                },
+            ),
+        ];
+        page.updating = lines
+            .into_iter()
+            .map(|(name, line)| {
+                let app = sidelight_store::FollowedApp {
+                    id: name.into(),
+                    name: name.into(),
+                    device_name: page.device.name.clone(),
+                    installed: sidelight_store::AppVersion {
+                        short: "2.4.1".into(),
+                        build: "1".into(),
+                    },
+                    ..Default::default()
+                };
+                Updating::of(&app, &line)
+            })
+            .collect();
+    }
     // `SIDELIGHT_PREVIEW_MENU`: the first Auto Refresh app's "…" menu open.
     if std::env::var_os("SIDELIGHT_PREVIEW_MENU").is_some() {
         page.menu = page.apps.iter().flatten().find_map(|a| a.kept.clone());
@@ -838,6 +961,44 @@ mod tests {
         ];
         let names: Vec<_> = by_end(&apps).iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["ran out", "soon", "later", "none"]);
+    }
+
+    /// Asleep, it couldn't be read; once it answers it's read again and the page no longer says so.
+    #[test]
+    fn a_device_that_drops_off_or_answers_late_is_read_again() {
+        let mut silent = Device::saved("", "UDID", false, false);
+        silent.usbmuxd_device = Some(idevice::usbmuxd::UsbmuxdDevice {
+            connection_type: idevice::usbmuxd::Connection::Usb,
+            udid: "UDID".into(),
+            device_id: 1,
+        });
+        let mut den = silent.clone();
+        (den.name, den.apple_tv) = ("Den".into(), true);
+        let mut page = DeviceScreen::new(silent.clone());
+        page.problem = Some("asleep".into());
+        assert!(!page.reached(silent) && page.problem.is_some());
+        assert!(page.reached(den.clone()) && page.problem.is_none());
+        assert_eq!(page.device.shown_name(), "Den");
+        assert!(!page.reached(den.clone()), "read already");
+        page.away = true;
+        assert!(page.reached(den) && !page.away);
+    }
+
+    /// The list below is read again once an update has gone on, and only then.
+    #[test]
+    fn an_update_makes_the_list_out_of_date() {
+        let mut page = DeviceScreen::new(Device::apple_tv("TV".into(), "UDID".into(), None));
+        let mut saved = sidelight_store::AppUpdates::default();
+        saved.apps.push(sidelight_store::FollowedApp {
+            id: "a".into(),
+            udid: "UDID".into(),
+            ..Default::default()
+        });
+        assert!(!page.note_updates(&saved));
+        assert!(!page.note_updates(&saved));
+        saved.apps[0].installed.short = "2.0".into();
+        assert!(page.note_updates(&saved));
+        assert!(!page.note_updates(&saved));
     }
 
     #[test]

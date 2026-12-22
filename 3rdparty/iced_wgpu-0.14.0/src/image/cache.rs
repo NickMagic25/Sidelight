@@ -234,8 +234,12 @@ impl Cache {
 
         const MAX_SYNC_SIZE: usize = 2 * 1024 * 1024;
 
+        // Pixels already in memory go up at once, however big: in the background, a picture
+        // remade as a window is resized goes undrawn for a frame at each size, and flickers.
+        let pixels = matches!(handle, core::image::Handle::Rgba { .. });
+
         // TODO: Concurrent Wasm support
-        if image.len() < MAX_SYNC_SIZE || cfg!(target_arch = "wasm32") {
+        if image.len() < MAX_SYNC_SIZE || pixels || cfg!(target_arch = "wasm32") {
             let entry = self.atlas.upload(
                 device,
                 encoder,

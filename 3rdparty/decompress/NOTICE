@@ -1,6 +1,9 @@
 decompress 0.6.0 (https://github.com/rusty-ferris-club/decompress), by Dotan Nahum, under the
 Apache License 2.0 (LICENSE in this folder).
 
+Changed in Sidelight: each file's size can be checked before it is written (`ExtractOpts::room` in src/lib.rs,
+src/decompressors/ar.rs and tar_common.rs).
+
 This copy was changed in Impactor (https://github.com/claration/impactor): LZMA archives added
 (src/decompressors/lzma.rs and tarlzma.rs), the other formats' files, src/lib.rs and Cargo.toml
 edited to match. Those changes are Copyright 2025 Samara M, under the MIT licence:
