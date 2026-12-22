@@ -33,8 +33,8 @@ pub mod wifi;
 pub use blocked::signing_blocked;
 pub use bundle::{Bundle, BundleType};
 pub use device::{
-    Device, InstalledCopy, device_service_left_alone, get_device_for_id, install_app_mac,
-    no_real_devices, usbmuxd,
+    Device, InstalledCopy, StoreApps, device_service_left_alone, get_device_for_id,
+    install_app_mac, no_real_devices, usbmuxd,
 };
 pub use device_watch::{
     DeviceEvent, choice_after_leaving, choose_again, follow_devices, left_out, on_cable,

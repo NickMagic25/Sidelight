@@ -192,19 +192,18 @@ impl Package {
         Ok(out)
     }
 
-    /// Resets the choices for the kind of app this is: LiveContainer with SideStore inside is told by
-    /// SideStore's framework, every other kind by its bundle ID.
+    /// LiveContainer with SideStore inside is told by SideStore's framework, every other kind by its bundle ID.
+    pub fn kind(&self) -> SignerApp {
+        let has_sidestore = |e: &String| e.contains("SideStoreApp.framework");
+        match self.entries.iter().any(has_sidestore) {
+            true => SignerApp::LiveContainerAndSideStore,
+            false => SignerApp::from_bundle_identifier(self.get_bundle_identifier()),
+        }
+    }
+
+    /// Resets the choices for this kind of app.
     pub fn load_into_signer_options(&self, settings: &mut SignerOptions) {
-        let app = if self
-            .entries
-            .iter()
-            .any(|e| e.contains("SideStoreApp.framework"))
-        {
-            SignerApp::LiveContainerAndSideStore
-        } else {
-            SignerApp::from_bundle_identifier(self.get_bundle_identifier())
-        };
-        *settings = SignerOptions::new_for_app(app);
+        *settings = SignerOptions::new_for_app(self.kind());
     }
 
     /// Made for the Apple TV: Xcode's `DTPlatformName`, or 3 (Apple TV) in `UIDeviceFamily`.

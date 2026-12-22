@@ -60,7 +60,7 @@ pub enum Message {
     Opened(Package),
     GitHub,
     Support,
-    /// Paste a link, Install SideStore: their boxes open (screen/mod.rs).
+    /// Paste a link, Install SideStore or LiveContainer: their boxes open (screen/mod.rs).
     PasteLink,
     InstallSideStore,
 }

@@ -155,15 +155,17 @@ impl Sidelight {
             }
         }
         // `SIDELIGHT_PREVIEW_STEPS=iphone|ipad|ipad-dev` (Developer Mode on): board 12 finishes SideStore's first
-        // install on that device, its steps listed.
-        let steps =
-            std::env::var("SIDELIGHT_PREVIEW_STEPS")
-                .ok()
-                .map(|on| super::sidestore::PhoneSteps {
-                    tablet: on.starts_with("ipad"),
-                    developer_mode: Some(on.ends_with("-dev")),
-                    udid: String::new(),
-                });
+        // install on that device, its steps listed; LiveContainer's with `live-` in front.
+        let steps = std::env::var("SIDELIGHT_PREVIEW_STEPS").ok().map(|on| {
+            use super::sidestore::{PhoneSteps, Store};
+            let live = on.strip_prefix("live-");
+            PhoneSteps {
+                store: live.map_or(Store::SideStore, |_| Store::LiveContainer),
+                tablet: live.unwrap_or(&on).starts_with("ipad"),
+                developer_mode: Some(on.ends_with("-dev")),
+                udid: String::new(),
+            }
+        });
         if steps.as_ref().is_some_and(|s| s.tablet) {
             self.selected_device = self.devices.get(1).cloned();
         }

@@ -14,7 +14,6 @@ use iced::{Element, Subscription, Task, window};
 use rust_i18n::t;
 use sidelight_core::Saved;
 use sidelight_store::AccountStore;
-use sidelight_utils::SignerApp;
 use sidelight_utils::{Device, SignerInstallMode, SignerMode, on_cable};
 
 use crate::certificate_reset::ConfirmationRequest;
@@ -184,6 +183,9 @@ fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Mes
                     },
                     "github-cancel" => Message::GitHubLink(github_link::Message::Cancel),
                     "sidestore" => Message::Main(general::Message::InstallSideStore),
+                    "sidestore-live" => Message::SideStore(sidestore::Message::Pick(
+                        sidestore::Store::LiveContainer,
+                    )),
                     "sidestore-install" => Message::SideStore(sidestore::Message::Install),
                     "sidestore-pairing" => Message::SideStore(sidestore::Message::SendPairing),
                     "sidestore-cancel" => Message::SideStore(sidestore::Message::Cancel),
@@ -293,7 +295,7 @@ pub enum Message {
     DeviceView(device_view::Message),
     Certificates(certificates::Message),
     GitHubLink(github_link::Message),
-    /// The Install SideStore box's steps.
+    /// The store box's steps.
     SideStore(sidestore::Message),
     /// The clipboard read for the Install from GitHub box: by its button (false), or by Cmd+V (true).
     GitHubPaste(Option<String>, bool),
@@ -436,7 +438,7 @@ pub struct Sidelight {
     add_certificate: Option<certificates::AddBox>,
     /// The Install from GitHub box, while it shows.
     github_link: Option<github_link::LinkBox>,
-    /// The Install SideStore box, while it shows.
+    /// The store box, while it shows.
     sidestore: Option<sidestore::SideStoreBox>,
     /// The certificates Apple is being asked about now, by fingerprint.
     checking: std::collections::BTreeSet<String>,
@@ -1483,7 +1485,7 @@ impl Sidelight {
         }
     }
 
-    /// The Install SideStore box for the iPhone or iPad chosen, reading SideStore's releases and what's on the device.
+    /// The Install SideStore or LiveContainer box, reading both pages and the device chosen.
     fn open_sidestore(&mut self) -> Task<Message> {
         use crate::background::{Threads, task};
         let Some(device) = self.selected_device.clone().filter(phone_or_ipad) else {
@@ -1491,7 +1493,7 @@ impl Sidelight {
         };
         let udid = device.udid.clone();
         let open = sidestore::SideStoreBox::new(top_bar::name(&device), device.tablet, udid);
-        let page = open.page();
+        let [sidestore, livecontainer] = open.pages();
         self.sidestore = Some(open);
         task(
             Threads::One,
@@ -1499,30 +1501,31 @@ impl Sidelight {
                 // A device that doesn't answer (asleep on Wi-Fi) counts as not known.
                 let wait = std::time::Duration::from_secs(10);
                 let reader = crate::app_updates::reader();
-                let (read, installed, developer_mode) = tokio::join!(
-                    reader.releases(&page),
-                    tokio::time::timeout(wait, device.sidestore()),
+                let (sidestore, livecontainer, apps, developer_mode) = tokio::join!(
+                    reader.releases(&sidestore),
+                    reader.releases(&livecontainer),
+                    tokio::time::timeout(wait, device.store_apps()),
                     tokio::time::timeout(wait, device.developer_mode())
                 );
-                let installed = match installed {
-                    Ok(Ok(installed)) => installed,
+                let apps = match apps {
+                    Ok(Ok(apps)) => apps,
                     Ok(Err(e)) => {
                         log::warn!("SideStore: the device's apps weren't read: {e}");
-                        None
+                        Default::default()
                     }
-                    Err(_) => None,
+                    Err(_) => Default::default(),
                 };
                 let found = sidestore::Found {
-                    installed,
+                    apps,
                     developer_mode: developer_mode.ok().flatten(),
                 };
-                (read, found, device.udid)
+                ([sidestore, livecontainer], found, device.udid)
             },
             |(read, found, udid)| Message::SideStore(sidestore::Message::Read(read, found, udid)),
         )
     }
 
-    /// The Install SideStore box's steps: the download as the Install from GitHub box's, then the install page, which
+    /// That box's steps: the download as the Install from GitHub box's, then the install page, which
     /// goes straight on to install; or a new pairing file sent.
     fn on_sidestore(&mut self, message: sidestore::Message) -> Task<Message> {
         use crate::background::{Threads, task};
@@ -1570,9 +1573,9 @@ impl Sidelight {
                 let install = Message::Install(package::Message::RequestInstallation);
                 opening.chain(Task::done(install))
             }
-            Action::SendPairing(bundle_id) => {
+            Action::SendPairing(bundle_id, app) => {
                 let device = self.selected_device.clone();
-                let place = SignerApp::SideStore.pairing_file_path().unwrap_or_default();
+                let place = app.pairing_file_path().unwrap_or_default();
                 task(
                     Threads::One,
                     move || async move {
@@ -2260,7 +2263,7 @@ fn source_icons(
     Task::run(messages, |message| message)
 }
 
-/// An iPhone or iPad: what Install SideStore is for.
+/// An iPhone or iPad: what the store box is for.
 fn phone_or_ipad(device: &Device) -> bool {
     !device.is_mac && !device.apple_tv
 }

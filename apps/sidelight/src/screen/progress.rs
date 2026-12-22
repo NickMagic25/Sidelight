@@ -152,13 +152,15 @@ impl ProgressScreen {
             }
             Message::Back => Task::none(),
             Message::Guide => {
-                super::general::open_page(super::sidestore::GUIDE);
+                if let Some((steps, _)) = &self.phone_steps {
+                    super::general::open_page(steps.store.guide());
+                }
                 Task::none()
             }
         }
     }
 
-    /// The finished page lists what's left on the phone (SideStore's first install).
+    /// The finished page lists what's left on the phone (a store's first install).
     pub fn with_phone_steps(mut self, steps: Option<PhoneSteps>) -> Self {
         let qr = || super::remote::qr_picture(super::sidestore::WIREGUARD.into());
         self.phone_steps = steps.map(|steps| (steps, qr()));
@@ -252,7 +254,7 @@ impl ProgressScreen {
         (doing, Some([on, keep]))
     }
 
-    /// SideStore installed (big, with its tick), a line, then the steps left on the phone, numbered, the WireGuard one
+    /// Its name installed (big, with its tick), a line, then the steps left on the phone, numbered, the WireGuard one
     /// with its QR code; a note (a pairing file that didn't go in) above the steps.
     fn finish_on_phone(
         &self,
@@ -267,14 +269,14 @@ impl ProgressScreen {
         };
         let guide = super::parts::small(
             look,
-            t!("sidestore_guide").into(),
+            steps.store.guide_label(),
             Some(Symbol::Share),
             Some(Message::Guide),
         );
         let tick = container(symbol_stroke(Symbol::Check, 16.0, 1.6, look.green))
             .center(32)
             .style(move |_| style::well(look.green.scale_alpha(0.14)));
-        let installed = words(t!("sidestore_installed"), 22.0, look.text).font(INTER_SEMIBOLD);
+        let installed = words(steps.store.installed_label(), 22.0, look.text).font(INTER_SEMIBOLD);
         let head = container(row![tick, installed].spacing(12).align_y(Center))
             .center_x(Fill)
             .padding(padding::bottom(4));

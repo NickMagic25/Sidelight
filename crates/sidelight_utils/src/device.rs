@@ -480,18 +480,9 @@ impl Device {
         self.text_value("ProductType").await
     }
 
-    /// SideStore on the device, on its own (not inside LiveContainer): its bundle ID and version.
-    pub async fn sidestore(&self) -> Result<Option<(String, String)>, Error> {
-        use crate::options::SignerApp;
-        let apps = self.user_apps().await?;
-        Ok(apps.into_iter().find_map(|(id, info)| {
-            let app = SignerApp::from_bundle_identifier_or_name(Some(&id), shown_name(&info));
-            let version = info
-                .as_dictionary()?
-                .get("CFBundleShortVersionString")?
-                .as_string()?;
-            (app == SignerApp::SideStore).then(|| (id.clone(), version.to_owned()))
-        }))
+    /// SideStore and LiveContainer, where they're on the device.
+    pub async fn store_apps(&self) -> Result<StoreApps, Error> {
+        Ok(StoreApps::among(&self.user_apps().await?))
     }
 
     /// Developer Mode, on systems that have it (iOS 16 and later); None when the device doesn't say.
@@ -601,6 +592,44 @@ async fn xpc_to(
     xpc.do_handshake().await?;
     let _ = xpc.recv_root().await;
     Ok(xpc)
+}
+
+/// The device's copies of SideStore and LiveContainer, each its bundle ID and version.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StoreApps {
+    pub sidestore: Option<(String, String)>,
+    pub livecontainer: Option<(String, String)>,
+    /// That LiveContainer has SideStore inside.
+    pub sidestore_inside: bool,
+}
+
+impl StoreApps {
+    fn among(apps: &HashMap<String, Value>) -> Self {
+        use crate::options::SignerApp;
+        let mut found = Self::default();
+        for (id, info) in apps {
+            let Some(keys) = info.as_dictionary() else {
+                continue;
+            };
+            let version = keys
+                .get("CFBundleShortVersionString")
+                .and_then(Value::as_string);
+            let Some(version) = version else { continue };
+            let copy = Some((id.clone(), version.to_owned()));
+            // By its own ID only: the extra copies it makes of itself (`com.kdt.LiveContainer2`) are other apps.
+            let after = id.strip_prefix("com.kdt.livecontainer");
+            if after.is_some_and(|team| team.is_empty() || team.starts_with('.')) {
+                found.livecontainer = copy;
+                // Its makers add this key only to the file with SideStore inside.
+                found.sidestore_inside = keys.contains_key("ALTAppGroups");
+            } else if SignerApp::from_bundle_identifier_or_name(Some(id), shown_name(info))
+                == SignerApp::SideStore
+            {
+                found.sidestore = copy;
+            }
+        }
+        found
+    }
 }
 
 pub(crate) fn shown_name(info: &Value) -> Option<String> {
@@ -879,9 +908,44 @@ pub async fn install_app_mac(_app_path: &PathBuf) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Device, folders_above};
+    use super::{Device, Dictionary, StoreApps, Value, folders_above};
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    use super::{Dictionary, InstalledCopy, Path, PathBuf, mac_apps};
+    use super::{InstalledCopy, Path, PathBuf, mac_apps};
+
+    #[test]
+    fn sidestore_and_livecontainer_are_told_apart_on_the_device() {
+        let app = |id: &str, name: &str, groups: bool| {
+            let mut keys = Dictionary::new();
+            keys.insert("CFBundleDisplayName".into(), name.into());
+            keys.insert("CFBundleShortVersionString".into(), "3.8.0".into());
+            if groups {
+                keys.insert("ALTAppGroups".into(), Value::Array(Vec::new()));
+            }
+            (id.to_string(), Value::Dictionary(keys))
+        };
+        let id = |copy: Option<(String, String)>| copy.map(|(id, _)| id);
+        let side = "com.SideStore.SideStore.ABCDE12345";
+        let live = "com.kdt.livecontainer.ABCDE12345";
+
+        let both = [
+            app(side, "SideStore", true),
+            app(live, "LiveContainer", true),
+        ];
+        let found = StoreApps::among(&both.into());
+        assert_eq!(id(found.sidestore).as_deref(), Some(side));
+        assert_eq!(id(found.livecontainer).as_deref(), Some(live));
+        assert!(found.sidestore_inside);
+
+        let second = "com.kdt.LiveContainer2.ABCDE12345";
+        let plain = [
+            app(live, "LiveContainer", false),
+            app(second, "LiveContainer2", true),
+            app("com.example.game", "Game", false),
+        ];
+        let found = StoreApps::among(&plain.into());
+        assert_eq!(id(found.livecontainer).as_deref(), Some(live));
+        assert!(found.sidestore.is_none() && !found.sidestore_inside);
+    }
 
     #[test]
     fn a_device_with_no_name_is_shown_as_its_kind() {

@@ -2,6 +2,14 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
+## [Unreleased]
+
+### Added
+- **Install LiveContainer.** LiveContainer runs other apps inside itself, past a free Apple ID's limit of 3. The Install
+  SideStore button is now Install SideStore or LiveContainer: pick one, and Sidelight gets it from GitHub, checks it,
+  installs it and gives it its pairing file, then shows the steps left on the phone. LiveContainer comes with SideStore
+  inside, and App Updates keeps it on the newest build. ([sidestore.md](docs/sidestore.md))
+
 ## [1.4.0] - 2026-12-22
 
 ### Added
