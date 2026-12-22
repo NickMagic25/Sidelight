@@ -56,13 +56,18 @@ agent that goes with it (`Route` and `Identity` in `crates/sidelight_core/src/ro
 5. When no candidate is left after a refused first request, the user sees: "Apple refused the sign-in at its first step
    (HTTP 503), through every anisette server and Mac identity tried. Try again later, or update Sidelight."
 
-Apart from a failing anisette server, only those two moves take the sign-in to another route. A refused first request
+Apart from a failing anisette server, those two moves and one more take the sign-in to another route. A refused first request
 means Apple turned the computer away before looking at the account, the clearest sign that another route may help. A
 503 at the second can pass by itself, and staying put keeps the machine identity Apple knows; but in December 2026 one
 user of another tool met a 503 at every sign-in until they changed anisette server, hence the one move. Apple's answers
 about the account (a wrong password, a locked account) are not refusals. The steps after it (codes, the app token, the
 developer service) stay on the route that signed in, because the saved sign-in belongs to the machine identity it was
 made under.
+
+The third is Apple answering the password step with -29004 ("This action could not be completed due to possible
+environment mismatch"), met by other sideloading tools from December 2026, one of which stayed stuck with the anisette
+server it had set up. One other route is tried, once; if Apple says the same there, the sign-in ends with Apple's words,
+since it may be caution that more tries would feed.
 
 So when the anisette server fails during a developer-service call (a 502, or an answer without `X-Apple-I-MD-M`), it is
 asked up to three times within about ten seconds (`server_json` in `remote_anisette_v3.rs`); then the call fails, with
