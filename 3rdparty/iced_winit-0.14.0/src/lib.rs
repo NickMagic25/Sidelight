@@ -449,7 +449,18 @@ where
     #[cfg(not(target_arch = "wasm32"))]
     {
         let mut runner = runner;
+
+        #[cfg(not(target_os = "linux"))]
         let _ = event_loop.run_app(&mut runner);
+
+        // The loop owns the connection to the screen, which the app's own
+        // threads use too: kept open until the program ends, as closing it
+        // under them crashed.
+        #[cfg(target_os = "linux")]
+        {
+            use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
+            let _ = ManuallyDrop::new(event_loop).run_app_on_demand(&mut runner);
+        }
 
         runner.error.map(Err).unwrap_or(Ok(()))
     }
