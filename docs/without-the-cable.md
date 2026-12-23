@@ -70,9 +70,11 @@ the phone keeps answering.
 
 So Sidelight has the service list it again (`listed_again.rs`):
 
-- **When:** every 5 seconds it reads the service's list. If a phone with an app on Auto Refresh isn't on it over Wi-Fi,
-  or one that was since Sidelight opened, it asks the network which phones offer Wi-Fi sync to this computer, as on
-  Windows (below). While none is missing, nothing is asked.
+- **When:** every 5 seconds it reads the service's list. It asks the network which phones offer Wi-Fi sync to this
+  computer, as on Windows (below), if a phone isn't on the list over Wi-Fi and it has an app on Auto Refresh, or was on
+  the list over Wi-Fi since Sidelight opened, or has been unplugged since Sidelight found its Wi-Fi setting on (above).
+  While none is missing, nothing is asked. After Sidelight is closed and opened again, only the first reason remembers a
+  phone.
 - **What:** a phone that answers and takes a connection, but isn't on the list, is one the service let go of. Bonjour on
   this Mac is told that the phone's offer has ended, as the phone itself says when it leaves the Wi-Fi, and 2 seconds
   later is given the answer the phone has just sent. That is news, so Bonjour tells the service, which lists the phone.

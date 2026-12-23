@@ -37,12 +37,17 @@ type Listed = Vec<(String, String)>;
 type Tried = HashMap<Answer, (u32, Instant)>;
 
 /// Has Apple's device service list again each phone it let go of while on this Wi-Fi, for as long as it's polled.
-/// The network is asked only while a phone is missing: one listed over Wi-Fi before, or among those `expected` gives.
-pub async fn keep_listed(service: UsbmuxdAddr, expected: impl Fn() -> BTreeSet<String>) {
+/// The network is asked only while a phone is missing: one listed over Wi-Fi before, among those `expected` gives, or
+/// off the cable and among those `ready` gives (their Wi-Fi setting is on).
+pub async fn keep_listed(
+    service: UsbmuxdAddr,
+    expected: impl Fn() -> BTreeSet<String>,
+    ready: impl Fn() -> BTreeSet<String>,
+) {
     let (mut missing, mut tried) = (Missing::default(), Tried::new());
     loop {
-        if let Ok((name, listed)) = over_wifi(&service).await
-            && missing.any(&listed, expected())
+        if let Ok((name, listed, cabled)) = on_the_list(&service).await
+            && missing.any(&listed, expected(), &ready() - &cabled)
         {
             tell_afresh(&name, &listed, &mut tried).await;
         }
@@ -52,7 +57,7 @@ pub async fn keep_listed(service: UsbmuxdAddr, expected: impl Fn() -> BTreeSet<S
 
 /// The same once, for sidelight-cli: whether a phone the service had let go of is listed again.
 pub async fn listed_again(service: UsbmuxdAddr) -> bool {
-    let Ok((name, listed)) = over_wifi(&service).await else {
+    let Ok((name, listed, _)) = on_the_list(&service).await else {
         return false;
     };
     if tell_afresh(&name, &listed, &mut Tried::new()).await == 0 {
@@ -61,9 +66,9 @@ pub async fn listed_again(service: UsbmuxdAddr) -> bool {
     let until = Instant::now() + LISTING;
     while Instant::now() < until {
         sleep(Duration::from_millis(250)).await;
-        if over_wifi(&service)
+        if on_the_list(&service)
             .await
-            .is_ok_and(|(_, now)| now.iter().any(|d| !listed.contains(d)))
+            .is_ok_and(|(_, now, _)| now.iter().any(|d| !listed.contains(d)))
         {
             return true;
         }
@@ -76,10 +81,16 @@ pub async fn listed_again(service: UsbmuxdAddr) -> bool {
 struct Missing(BTreeSet<String>);
 
 impl Missing {
-    fn any(&mut self, listed: &Listed, expected: BTreeSet<String>) -> bool {
+    /// `unplugged`: those whose Wi-Fi setting is on, and that aren't on the cable.
+    fn any(
+        &mut self,
+        listed: &Listed,
+        expected: BTreeSet<String>,
+        unplugged: BTreeSet<String>,
+    ) -> bool {
         self.0.extend(listed.iter().map(|(udid, _)| udid.clone()));
         let here = |udid: &String| listed.iter().any(|(u, _)| u == udid);
-        !self.0.union(&expected).all(here)
+        !self.0.iter().chain(&expected).chain(&unplugged).all(here)
     }
 }
 
@@ -131,11 +142,12 @@ fn let_go(mut offers: Vec<Offer>, known: &[Answer], tried: &Tried) -> Vec<Offer>
     offers
 }
 
-/// The name this Mac's phones offer Wi-Fi sync under, and those the service lists over Wi-Fi.
-async fn over_wifi(service: &UsbmuxdAddr) -> Result<(String, Listed), Error> {
+/// The name this Mac's phones offer Wi-Fi sync under, those the service lists over Wi-Fi, and the UDIDs on the cable.
+async fn on_the_list(service: &UsbmuxdAddr) -> Result<(String, Listed, BTreeSet<String>), Error> {
     let asked = async {
         let buid = service.connect(0).await?.get_buid().await?;
-        Ok((offered_to(&buid), listed_in(&device_list(service).await?)))
+        let list = device_list(service).await?;
+        Ok((offered_to(&buid), listed_in(&list), cabled_in(&list)))
     };
     timeout(ANSWERS, asked)
         .await
@@ -167,16 +179,29 @@ async fn device_list(service: &UsbmuxdAddr) -> Result<Dictionary, Error> {
 }
 
 fn listed_in(list: &Dictionary) -> Listed {
-    let entries = list.get("DeviceList").and_then(Value::as_array);
-    let one = |entry: &Value| {
-        let about = entry.as_dictionary()?.get("Properties")?.as_dictionary()?;
+    let one = |about: &Dictionary| {
         let text = |key| about.get(key).and_then(Value::as_string);
         let (udid, offer) = (text("SerialNumber")?, text("EscapedFullServiceName")?);
         // An Apple TV on its pairing page is listed under its address.
         let phone = text("ConnectionType")? == "Network" && !udid.contains(':');
         phone.then(|| (udid.to_owned(), offer.to_owned()))
     };
-    entries.into_iter().flatten().filter_map(one).collect()
+    entries(list).filter_map(one).collect()
+}
+
+fn cabled_in(list: &Dictionary) -> BTreeSet<String> {
+    let text = |about: &Dictionary, key| about.get(key)?.as_string().map(str::to_owned);
+    entries(list)
+        .filter(|about| text(about, "ConnectionType").as_deref() == Some("USB"))
+        .filter_map(|about| text(about, "SerialNumber"))
+        .collect()
+}
+
+/// What the list says of each device.
+fn entries(list: &Dictionary) -> impl Iterator<Item = &Dictionary> {
+    let entries = list.get("DeviceList").and_then(Value::as_array);
+    let entries = entries.into_iter().flatten();
+    entries.filter_map(|entry| entry.as_dictionary()?.get("Properties")?.as_dictionary())
 }
 
 #[cfg(test)]
@@ -206,11 +231,41 @@ mod tests {
     #[test]
     fn the_network_is_asked_only_while_a_phone_is_missing() {
         let mut missing = Missing::default();
-        assert!(!missing.any(&vec![], expected(&[])), "no phone known");
-        assert!(missing.any(&vec![], expected(&["A"])), "on Auto Refresh");
-        assert!(!missing.any(&vec![phone("A")], expected(&["A"])));
-        assert!(!missing.any(&vec![phone("A"), phone("B")], expected(&[])));
-        assert!(missing.any(&vec![phone("A")], expected(&[])), "B was here");
+        let none = || expected(&[]);
+        assert!(!missing.any(&vec![], none(), none()), "no phone known");
+        assert!(
+            missing.any(&vec![], expected(&["A"]), none()),
+            "on Auto Refresh"
+        );
+        assert!(!missing.any(&vec![phone("A")], expected(&["A"]), none()));
+        assert!(!missing.any(&vec![phone("A"), phone("B")], none(), none()));
+        assert!(missing.any(&vec![phone("A")], none(), none()), "B was here");
+    }
+
+    /// It has had no Wi-Fi entry since Sidelight opened, and no app on Auto Refresh.
+    #[test]
+    fn a_phone_seen_only_on_the_cable_is_looked_for_once_unplugged() {
+        let mut missing = Missing::default();
+        let ready = expected(&["A"]);
+        let (on, off) = (expected(&["A"]), expected(&[]));
+        let mut any = |listed: &Listed, cabled: &BTreeSet<String>| {
+            missing.any(listed, expected(&[]), &ready - cabled)
+        };
+        assert!(!any(&vec![], &on), "nothing is asked while it's plugged in");
+        assert!(any(&vec![], &off), "unplugged");
+        assert!(!any(&vec![phone("A")], &off), "listed again");
+    }
+
+    /// Each for its own reason: one back leaves the other still looked for.
+    #[test]
+    fn two_phones_missing_for_different_reasons_are_both_looked_for() {
+        let mut missing = Missing::default();
+        let refreshed = || expected(&["A"]);
+        let unplugged = || expected(&["B"]);
+        assert!(missing.any(&vec![phone("A")], refreshed(), unplugged()));
+        assert!(!missing.any(&vec![phone("A"), phone("B")], refreshed(), unplugged()));
+        let mut missing = Missing::default();
+        assert!(missing.any(&vec![phone("B")], refreshed(), unplugged()));
     }
 
     #[test]
@@ -251,6 +306,7 @@ mod tests {
         ];
         let list = Dictionary::from_iter([("DeviceList", Value::from(list))]);
         assert_eq!(listed_in(&list), [phone("A")]);
+        assert_eq!(cabled_in(&list), expected(&["A"]));
         assert!(listed_in(&Dictionary::new()).is_empty());
     }
 
@@ -261,14 +317,14 @@ mod tests {
         let service = crate::device::usbmuxd();
         println!(
             "listed over Wi-Fi: {:?}",
-            over_wifi(&service).await.unwrap().1
+            on_the_list(&service).await.unwrap().1
         );
         let began = Instant::now();
         let back = listed_again(service.clone()).await;
         println!("one brought back: {back}, {:?}", began.elapsed());
         println!(
             "listed over Wi-Fi: {:?}",
-            over_wifi(&service).await.unwrap().1
+            on_the_list(&service).await.unwrap().1
         );
     }
 }

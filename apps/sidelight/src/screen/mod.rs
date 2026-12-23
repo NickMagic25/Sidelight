@@ -50,7 +50,7 @@ mod tv_pairing;
 mod update;
 mod update_reminder;
 mod utilities;
-mod wifi;
+pub(crate) mod wifi;
 mod windows;
 
 /// Auto Refresh's list of the devices in reach, which the window keeps up to date as they come and go.

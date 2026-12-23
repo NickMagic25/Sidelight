@@ -121,7 +121,11 @@ pub(crate) fn devices() -> Subscription<Message> {
             }
             let service = sidelight_utils::usbmuxd();
             #[cfg(target_os = "macos")]
-            let on_wifi = sidelight_utils::wifi::keep_listed(service.clone(), phones_refreshed);
+            let on_wifi = sidelight_utils::wifi::keep_listed(
+                service.clone(),
+                phones_refreshed,
+                crate::screen::wifi::phones_ready,
+            );
             let followed = sidelight_utils::follow_devices(
                 service.clone(),
                 Duration::from_secs(2),
