@@ -109,11 +109,14 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
             log::info!("Reaching {} over the network...", tv.shown_name());
             return Ok(apple_tv::reach(&dir, tv).await?);
         }
-        let mut found = get_device_for_id(&number).await;
+        let found = get_device_for_id(&number).await;
         #[cfg(target_os = "macos")]
-        if found.is_err() && sidelight_utils::wifi::listed_again(sidelight_utils::usbmuxd()).await {
-            found = get_device_for_id(&number).await;
-        }
+        let found = match found {
+            Err(_) if sidelight_utils::wifi::listed_again(sidelight_utils::usbmuxd()).await => {
+                get_device_for_id(&number).await
+            }
+            found => found,
+        };
         #[cfg(any(windows, target_os = "linux"))]
         if found.is_err()
             && let Some(phone) = sidelight_utils::wifi::on_wifi_named(&number).await
