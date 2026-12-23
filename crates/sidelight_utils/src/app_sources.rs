@@ -138,7 +138,7 @@ pub(crate) fn on_this_computer(url: &str) -> bool {
 }
 
 /// Sorts a pasted link: a GitHub page (`github.com/<owner>/<name>`, or `<owner>/<name>` alone), or any other
-/// address, which is read as a source.
+/// address, which is read as a source: a `.json` kept in a project or its releases on github.com too.
 pub fn link_kind(typed: &str) -> Result<Link, BadLink> {
     let typed = typed.trim();
     if typed.is_empty() || typed.contains(char::is_whitespace) {
@@ -158,7 +158,10 @@ pub fn link_kind(typed: &str) -> Result<Link, BadLink> {
         .unwrap_or_default()
         .to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
-    if host == "github.com" || (bare.is_none() && !host.contains('.')) {
+    let path = rest.split(['?', '#']).next().unwrap_or_default();
+    let kept_in = path.split('/').nth(3).filter(|_| path.ends_with(".json"));
+    let page = host == "github.com" && !matches!(kept_in, Some("raw" | "releases"));
+    if page || (bare.is_none() && !host.contains('.')) {
         return page_from_link(typed)
             .map(Link::GitHub)
             .ok_or(BadLink::NotALink);
@@ -648,6 +651,29 @@ mod tests {
             source.apps[0].newest(None, false, false),
             Err(Unfit::NoDownload)
         );
+    }
+
+    #[test]
+    fn a_source_kept_on_github_isn_t_its_project_s_page() {
+        let on_github = |path: &str| link_kind(&format!("https://github.com/o/{path}"));
+        for source in [
+            "n/raw/main/apps.json",
+            "n/raw/refs/heads/main/a/apps.json?raw=true",
+            "n/releases/latest/download/apps.json",
+        ] {
+            let read = on_github(source);
+            assert!(
+                matches!(read, Ok(Link::Source(url)) if url.ends_with(source)),
+                "{source}"
+            );
+        }
+        for page in [
+            "apps.json",
+            "n/blob/main/apps.json",
+            "n/releases/download/1.0/A.ipa",
+        ] {
+            assert!(matches!(on_github(page), Ok(Link::GitHub(_))), "{page}");
+        }
     }
 
     #[test]
