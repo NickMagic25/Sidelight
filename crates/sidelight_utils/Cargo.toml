@@ -30,6 +30,7 @@ env_logger.workspace = true
 thiserror.workspace = true
 gethostname = "1.1" # the computer's name, to keep it out of the log
 mdns-sd = { version = "0.22", default-features = false, features = ["async"] } # finding Apple TVs on the network
+socket2 = { version = "0.6", features = ["all"] } # a connection that notices when the device has gone
 serde.workspace = true
 pem = "3.0" # keeping your own certificate and key as files
 
@@ -45,7 +46,6 @@ core-foundation-sys = "0.8" # the free space macOS would make room for
 # their hardware address (windows-sys' IpHelper, with Ndis and WinSock for the record's rows), and on Linux the same
 # way with a ping socket and the kernel's record read over netlink (socket2, libc).
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-socket2 = { version = "0.6", features = ["all"] }
 if-addrs = "0.15"
 tokio = { workspace = true, features = ["net"] }
 
