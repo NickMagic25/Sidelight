@@ -38,12 +38,14 @@ pub(crate) fn set_auto_start_enabled(enabled: bool) -> Result<(), String> {
 /// deleted) or still has the program's old name, or, on a Mac, when this one is in an
 /// Applications folder. Any other copy (a test build) leaves it alone, as does one macOS runs
 /// from a temporary place.
+/// A Mac's entry that can't be read is written again.
 pub(crate) fn keep_auto_start_current() {
-    let (Ok(this), Some(named)) = (this_program(), entry_target()) else {
+    let Ok(this) = this_program() else {
         return;
     };
-    let claim =
-        named != this && (!named.exists() || in_applications(&this) || has_old_name(&named));
+    let claim = entry_target().map_or(cfg!(target_os = "macos"), |named| {
+        named != this && (!named.exists() || in_applications(&this) || has_old_name(&named))
+    });
     if claim && !translocated() && auto_start_enabled() {
         let result = launcher().and_then(|entry| entry.enable().map_err(|e| e.to_string()));
         if let Err(e) = result {
@@ -297,6 +299,13 @@ mod tests {
         set_auto_start_enabled(true).unwrap();
         assert!(agent.is_file() && auto_start_enabled());
         assert_eq!(entry_target(), Some(this_program().unwrap()));
+        // One nothing can read, for a folder with an "&"
+        #[cfg(target_os = "macos")]
+        {
+            std::fs::write(&agent, "<plist><string>/A & B</string></plist>").unwrap();
+            keep_auto_start_current();
+            assert_eq!(entry_target(), Some(this_program().unwrap()));
+        }
         set_auto_start_enabled(false).unwrap();
         assert!(!agent.exists() && !auto_start_enabled());
         // Linux: under $XDG_CONFIG_HOME when set, where the desktop reads autostart entries.

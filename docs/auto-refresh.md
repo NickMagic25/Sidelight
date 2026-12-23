@@ -105,7 +105,7 @@ Launch on Startup (`apps/sidelight/src/startup.rs`, through the `auto-launcher` 
 
 An entry names one copy of the app. If that copy is moved or replaced by a copy in another folder, or the box was ticked while macOS ran the app from a temporary place (App Translocation, for a downloaded app not yet moved), the entry starts nothing. So:
 
-- At every launch, `keep_auto_start_current()` reads the program the entry names and points it at the running copy when that program is gone, or, on a Mac, when the running copy is in an Applications folder. Any other copy, such as a development build run from elsewhere, leaves the entry alone.
+- At every launch, `keep_auto_start_current()` reads the program the entry names and points it at the running copy when that program is gone, or, on a Mac, when the running copy is in an Applications folder. Any other copy, such as a development build run from elsewhere, leaves the entry alone. A Mac's entry that can't be read, such as one written for a folder with an "&" in its name before that was escaped, is written again.
 - The first app kept for Auto Refresh switches it on (`switch_on_for_auto_refresh()`, called where the app is saved for
   refreshing), once: a mark file in the data folder, `startup-switched-on-for-auto-refresh`, stops it happening again,
   so if it is switched off by hand it stays off. If switching on fails (a translocated copy), no mark is left and the next app
