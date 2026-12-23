@@ -52,7 +52,8 @@ one that already has settings keeps them.
 - **A sign-in Apple accepts.** To sign in, SideStore has to describe itself to Apple as a Mac. Its own way of doing that on
   the device is refused by Apple at the moment, with error -45063 among others
   ([SideStore #1745](https://github.com/SideStore/SideStore/issues/1745)). So On-Device Anisette is off, and SideStore uses
-  `mac-ani.jkcoxson.com`, a server from SideStore's own list, run by one of its developers. You can change it in SideStore's Settings. Apple can
+  `mac-ani.jkcoxson.com`, a server from SideStore's own list, run by one of its developers. It also says it is the same Mac as
+  Sidelight does, as Apple refuses the one SideStore uses, with error -20970. You can change both in SideStore's Settings. Apple can
   still refuse a new device by chance, with -29004: see [If it doesn't work](#if-it-doesnt-work).
 
 ## When it's already on the device
@@ -94,7 +95,10 @@ before it runs out, as it does every app.
   customizations ticked, and sign in again. Each try has an even chance, so it can take a few.
 - **SideStore won't sign in, with error -45063:** a SideStore that has been opened before keeps its old settings. In its
   Settings › User Customizations, turn On-Device Anisette off, then use Reset adi.pb, close it, open it again and sign in.
-  If it then says 503, open Anisette Client Configuration on the same page, change `macOS;` to `Mac OS X;` in Client
-  Info and tap Save Overrides.
+  If it then says 503, or -20970 as below, change the Mac it says it is.
+- **SideStore won't sign in, with error -20970** ("Your account information was entered incorrectly"), though the email and
+  password are right: Apple gives this answer to a Mac on version 26.6, the one SideStore says it is unless told otherwise. In its
+  Settings › User Customizations, open Anisette Client Configuration, put this line in Client Info, tap Save Overrides and
+  sign in again: `<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>`
 - **LiveContainer asks for a certificate:** sign in to the SideStore inside it and refresh there first, then import the
   certificate in LiveContainer's Settings.

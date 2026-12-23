@@ -23,7 +23,7 @@ use idevice::{
     utils::installation,
 };
 use plist::{Dictionary, Value};
-use sidelight_core::{DeviceName, MobileProvision, developer::Platform};
+use sidelight_core::{CURRENT_MAC_CLIENT_INFO, DeviceName, MobileProvision, developer::Platform};
 use std::{
     collections::HashMap,
     fmt,
@@ -710,11 +710,7 @@ fn sidestore_settings() -> Result<Vec<u8>, Error> {
         ("enableEMPforWireguard", Value::from(true)),
         ("useOnDeviceAnisette", false.into()),
         ("menuAnisetteURL", "https://mac-ani.jkcoxson.com".into()),
-        (
-            "customAnisetteClientInfo",
-            "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
-                .into(),
-        ),
+        ("customAnisetteClientInfo", CURRENT_MAC_CLIENT_INFO.into()),
     ]);
     let mut bytes = Vec::new();
     Value::Dictionary(settings).to_writer_binary(&mut bytes)?;
@@ -967,9 +963,10 @@ pub async fn install_app_mac(_app_path: &PathBuf) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Device, Dictionary, StoreApps, Value, folders_above, sidestore_settings};
+    use super::{CURRENT_MAC_CLIENT_INFO, Device, Dictionary, StoreApps, Value};
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     use super::{InstalledCopy, Path, PathBuf, mac_apps};
+    use super::{folders_above, sidestore_settings};
 
     #[test]
     fn sidestore_and_livecontainer_are_told_apart_on_the_device() {
@@ -1127,8 +1124,8 @@ mod tests {
         let on = |key: &str| settings[key].as_boolean();
         assert_eq!(on("enableEMPforWireguard"), Some(true));
         assert_eq!(on("useOnDeviceAnisette"), Some(false));
-        // Apple refuses `macOS;` here (SideStore #1745).
-        let client = settings["customAnisetteClientInfo"].as_string().unwrap();
-        assert!(client.contains("<Mac OS X;"), "{client}");
+        // The Mac Sidelight signs in as: Apple refuses SideStore's own (docs/sign-in.md).
+        let client = settings["customAnisetteClientInfo"].as_string();
+        assert_eq!(client, Some(CURRENT_MAC_CLIENT_INFO));
     }
 }

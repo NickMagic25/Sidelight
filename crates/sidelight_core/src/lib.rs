@@ -14,7 +14,7 @@ use std::time::Duration;
 
 pub use apple_codesign::cryptography::count_digested_bytes;
 pub use apple_codesign::{AppleCodesignError, SettingsScope, SigningSettings, UnifiedSigner};
-pub use omnisette::AnisetteConfiguration;
+pub use omnisette::{AnisetteConfiguration, CURRENT_MAC_CLIENT_INFO};
 pub use utils::{
     AtTheLimit, CertKind, CertSummary, CertificateIdentity, MachO, MachOExt, MobileProvision, P12,
     Saved, read_or_set_aside, read_p12, read_saved, read_whole, replace_file, summary,

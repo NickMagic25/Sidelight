@@ -79,12 +79,16 @@ account, the `mac-ani.jkcoxson.com` server and the user agent above:
 | `<MacBookPro13,2> <macOS;13.1;22C65>` | 503 |
 | `<MacBookPro18,3> <macOS;26.6;25F84>` | 503 |
 | `<MacBookPro17,1> <macOS;27.2.1;26B131>` | 503 |
-| `<MacBookPro17,1> <Mac OS X;26.6;25F84>` | 200, -20970 |
+| `<MacBookPro17,1> <Mac OS X;26.6;25F84>` | 200, -20970, for a real account too |
 | `<MacBookPro17,1> <Mac OS X;27.2.1;26B131>` | 200, -20970 |
 | `<MacBookPro13,3> <Mac OS X;10.12.6;16G29>` | 200, -20970 |
 
 -20970 is "Your account information was entered incorrectly": Apple accepted the request and rejected the fake
 account's details. The old Mac gets through this step too and only fails later, at the code endpoints.
+
+Version 26.6 is the exception: on 23 December 2026 Apple gave it that same answer for a real account's address, which it
+knew at once from a Mac on 27.2.1. A made-up address can't tell the two apart, but a machine identity Apple refuses can: it gets
+-29004 from an accepted Mac, and still -20970 from one on 26.6. The model made no difference, nor did the user agent.
 
 The user agent travels with the anisette data. `AnisetteData::with_route`
 (`crates/sidelight_core/src/auth/anisette_data.rs`) takes it out of the provider's headers into
