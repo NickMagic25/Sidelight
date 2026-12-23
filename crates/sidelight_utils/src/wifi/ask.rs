@@ -42,7 +42,27 @@ pub(crate) struct Answer {
 }
 
 impl Answer {
+    /// The answer offering `offer` under `asked`, each a name in full.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn new(asked: &str, offer: &str) -> Self {
+        let labels = |name: &str| {
+            let labels = name.split('.').filter(|l| !l.is_empty());
+            labels.map(str::to_owned).collect()
+        };
+        Self {
+            asked: labels(asked),
+            offer: labels(offer),
+        }
+    }
+
+    /// Whether both are the same phone's offer, spelt in capitals or not.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn same_offer(&self, other: &Self) -> bool {
+        key(&self.offer) == key(&other.offer)
+    }
+
     /// Whether this answers the question for `name` (as `offered_to` makes it).
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn to(&self, name: &str) -> bool {
         self.asked.join(".").eq_ignore_ascii_case(name)
     }
@@ -66,7 +86,7 @@ fn adler_from_zero(bytes: &[u8]) -> u32 {
 }
 
 /// Asks for `names` on every network this computer is on, quoting the `known` answers, and gathers the offers
-/// answered within `wait`, or until each Wi-Fi address in `wanted` has answered.
+/// answered within `wait`, or until each Wi-Fi address in `wanted` (if any) has answered.
 pub(crate) async fn ask(
     names: &[String],
     wanted: &[&str],
@@ -93,9 +113,10 @@ pub(crate) async fn ask(
                 offers.push(offer);
             }
         }
-        if wanted
-            .iter()
-            .all(|mac| offers.iter().any(|o| o.mac == *mac))
+        if !wanted.is_empty()
+            && wanted
+                .iter()
+                .all(|mac| offers.iter().any(|o| o.mac == *mac))
         {
             break;
         }
@@ -172,15 +193,7 @@ fn question(id: u16, names: &[String], known: &[Answer]) -> Vec<u8> {
         .iter()
         .filter_map(|name| wire_name(name.split('.').filter(|l| !l.is_empty())))
         .collect();
-    let quoted: Vec<(Vec<u8>, Vec<u8>)> = known
-        .iter()
-        .filter_map(|a| {
-            Some((
-                wire_name(a.asked.iter().map(String::as_str))?,
-                wire_name(a.offer.iter().map(String::as_str))?,
-            ))
-        })
-        .collect();
+    let quoted: Vec<Vec<u8>> = known.iter().filter_map(|a| record(a, OFFER_LIFE)).collect();
     let mut message = Vec::new();
     for part in [id, 0, asked.len() as u16, quoted.len() as u16, 0, 0] {
         message.extend(part.to_be_bytes());
@@ -190,15 +203,50 @@ fn question(id: u16, names: &[String], known: &[Answer]) -> Vec<u8> {
         message.extend(PTR.to_be_bytes());
         message.extend(1u16.to_be_bytes());
     }
-    for (owner, offer) in quoted {
-        message.extend(owner);
-        message.extend(PTR.to_be_bytes());
-        message.extend(1u16.to_be_bytes());
-        message.extend(OFFER_LIFE.to_be_bytes());
-        message.extend((offer.len() as u16).to_be_bytes());
-        message.extend(offer);
-    }
+    message.extend(quoted.concat());
     message
+}
+
+/// `answer` as the PTR record a phone gives, good for `life` seconds; None if it can't be written as names.
+fn record(answer: &Answer, life: u32) -> Option<Vec<u8>> {
+    let mut record = wire_name(answer.asked.iter().map(String::as_str))?;
+    let offer = wire_name(answer.offer.iter().map(String::as_str))?;
+    record.extend(PTR.to_be_bytes());
+    record.extend(1u16.to_be_bytes());
+    record.extend(life.to_be_bytes());
+    record.extend((offer.len() as u16).to_be_bytes());
+    record.extend(offer);
+    Some(record)
+}
+
+/// What a phone tells the group of its offer (RFC 6762), good for `life` seconds: 0 is its goodbye as it leaves.
+#[cfg(any(target_os = "macos", test))]
+fn told(answer: &Answer, life: u32) -> Option<Vec<u8>> {
+    let mut message = vec![0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+    message.extend(record(answer, life)?);
+    Some(message)
+}
+
+/// Tells Bonjour on this Mac, and nothing else (no hop is allowed, so it never leaves the computer), that a phone gave
+/// this `answer`, or that its offer has `ended`, on each network this Mac is on. Bonjour hears only what comes from
+/// mDNS's own port.
+#[cfg(target_os = "macos")]
+pub(crate) async fn tell_here(answer: &Answer, ended: bool) -> io::Result<()> {
+    use socket2::{Domain, Socket, Type};
+    let life = if ended { 0 } else { OFFER_LIFE };
+    let told = told(answer, life).ok_or(io::ErrorKind::InvalidInput)?;
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, None)?;
+    socket.set_reuse_address(true)?;
+    socket.set_reuse_port(true)?;
+    socket.bind(&std::net::SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, GROUP.1).into())?;
+    socket.set_multicast_ttl_v4(0)?;
+    socket.set_nonblocking(true)?;
+    let socket = UdpSocket::from_std(socket.into())?;
+    for own in own_addresses() {
+        socket2::SockRef::from(&socket).set_multicast_if_v4(&own)?;
+        socket.send_to(&told, GROUP).await?;
+    }
+    Ok(())
 }
 
 /// `labels` as a name in a DNS message; None if one is empty or longer than a label may be.
@@ -352,7 +400,7 @@ mod tests {
         out
     }
 
-    fn record(owner: &[u8], kind: u16, data: &[u8]) -> Vec<u8> {
+    fn a_record(owner: &[u8], kind: u16, data: &[u8]) -> Vec<u8> {
         let mut out = owner.to_vec();
         out.extend(kind.to_be_bytes());
         out.extend([0, 1, 0, 0, 0, 10]);
@@ -374,12 +422,12 @@ mod tests {
         }
         out.extend(name(asked));
         out.extend([0, 12, 0, 1]);
-        out.extend(record(&[0xC0, 12], PTR, &name(instance)));
+        out.extend(a_record(&[0xC0, 12], PTR, &name(instance)));
         let mut srv = vec![0, 0, 0, 0, 0xF0, 0x0A];
         srv.extend(name("Phone.local"));
-        out.extend(record(&name(instance), SRV, &srv));
-        out.extend(record(&name(instance), 16, b"\x0bsupportsRP=1"));
-        out.extend(record(&name("phone.local"), A, &address));
+        out.extend(a_record(&name(instance), SRV, &srv));
+        out.extend(a_record(&name(instance), 16, b"\x0bsupportsRP=1"));
+        out.extend(a_record(&name("phone.local"), A, &address));
         out
     }
 
@@ -390,7 +438,7 @@ mod tests {
         let offers = offers_in(&answer(7, &asked, [192, 168, 1, 20]), 7, from);
         assert_eq!(offers.len(), 1);
         assert_eq!((offers[0].mac.as_str(), offers[0].address), (MAC, from));
-        assert_eq!(offers[0].answer, Answer::of(&asked, INSTANCE));
+        assert_eq!(offers[0].answer, Answer::new(&asked, INSTANCE));
     }
 
     /// A group answer: numbered 0, with no question in it.
@@ -399,8 +447,8 @@ mod tests {
         for part in [0u16, 0x8400, 0, 1, 0, 1] {
             out.extend(part.to_be_bytes());
         }
-        out.extend(record(&name(asked), PTR, &name(INSTANCE)));
-        out.extend(record(&name("phone.local"), A, &address));
+        out.extend(a_record(&name(asked), PTR, &name(INSTANCE)));
+        out.extend(a_record(&name("phone.local"), A, &address));
         out
     }
 
@@ -411,7 +459,7 @@ mod tests {
         let offers = offers_in(&group_answer(&asked, [192, 168, 1, 20]), 0x125d, from);
         assert_eq!(offers.len(), 1);
         assert_eq!((offers[0].mac.as_str(), offers[0].address), (MAC, from));
-        assert_eq!(offers[0].answer, Answer::of(&asked, INSTANCE));
+        assert_eq!(offers[0].answer, Answer::new(&asked, INSTANCE));
     }
 
     /// Linux: mDNS's port is shared with Avahi holding it.
@@ -503,7 +551,7 @@ mod tests {
         let known = offers_in(&answer(7, &names[0], [192, 168, 1, 20]), 7, from)[0]
             .answer
             .clone();
-        let too_long = Answer::of(
+        let too_long = Answer::new(
             &names[0],
             &format!("{}._apple-mobdev2._tcp.local", "x".repeat(64)),
         );
@@ -516,16 +564,16 @@ mod tests {
         assert_eq!(&asked[data - 6..data - 2], &OFFER_LIFE.to_be_bytes());
         assert_eq!(read_name(&asked, *data).unwrap().0.join("."), INSTANCE);
     }
-}
 
-#[cfg(test)]
-impl Answer {
-    /// The answer offering `offer` under `asked`.
-    pub(crate) fn of(asked: &str, offer: &str) -> Self {
-        let labels = |name: &str| name.split('.').map(str::to_owned).collect();
-        Self {
-            asked: labels(asked),
-            offer: labels(offer),
+    #[test]
+    fn bonjour_is_told_a_phones_own_answer_or_its_goodbye() {
+        let answer = Answer::new(&offered_to("BUID"), INSTANCE);
+        for life in [OFFER_LIFE, 0] {
+            let told = told(&answer, life).unwrap();
+            let offers = offers_in(&told, 0, IpAddr::from([192, 168, 1, 20]));
+            assert_eq!(offers[0].answer, answer);
+            let data = records(&told).unwrap()[0].2;
+            assert_eq!(told[data - 6..data - 2], life.to_be_bytes());
         }
     }
 }

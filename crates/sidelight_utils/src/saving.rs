@@ -240,7 +240,8 @@ fn is_fat(dir: &Path) -> bool {
 }
 
 /// Copies `file` to `to`, telling `going` the bytes copied so far; when that says false, it stops with
-/// `Interrupted`. A disk that can share a file's blocks makes the copy at once.
+/// `Interrupted`. The copy is ours to change, whatever the original's marks. A disk that can share a file's blocks
+/// makes the copy at once.
 pub(crate) fn copy_told(
     file: &Path,
     to: &Path,
@@ -250,7 +251,8 @@ pub(crate) fn copy_told(
     const PIECE: u64 = 4 << 20;
     // A Mac shares them for a whole file only; Linux does a piece at a time, inside `io::copy`.
     if (to.parent()).is_some_and(|folder| room_to_copy(file, folder, 1) == 0) {
-        return fs::copy(file, to).map(drop);
+        fs::copy(file, to)?;
+        return crate::make_ours(to); // it has the original's marks
     }
     let (from, to) = (fs::File::open(file)?, fs::File::create(to)?);
     let mut to = io::BufWriter::with_capacity(1 << 20, to);

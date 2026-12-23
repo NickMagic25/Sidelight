@@ -120,7 +120,9 @@ pub(crate) fn devices() -> Subscription<Message> {
                 return; // a test build: no device, and no word that the service is down
             }
             let service = sidelight_utils::usbmuxd();
-            sidelight_utils::follow_devices(
+            #[cfg(target_os = "macos")]
+            let on_wifi = sidelight_utils::wifi::keep_listed(service.clone(), phones_refreshed);
+            let followed = sidelight_utils::follow_devices(
                 service.clone(),
                 Duration::from_secs(2),
                 Duration::from_secs(10),
@@ -151,11 +153,26 @@ pub(crate) fn devices() -> Subscription<Message> {
                         send.unbounded_send(message).is_ok()
                     }
                 },
-            )
-            .await;
+            );
+            #[cfg(target_os = "macos")]
+            tokio::select! { () = followed => {}, () = on_wifi => {} }
+            #[cfg(not(target_os = "macos"))]
+            followed.await;
         });
         received
     })
+}
+
+/// The phones with an app on Auto Refresh, so expected on the Wi-Fi.
+#[cfg(target_os = "macos")]
+fn phones_refreshed() -> std::collections::BTreeSet<String> {
+    let store = sidelight_store::AccountStore::load_sync(&Some(crate::remote::store_path()));
+    let store = store.unwrap_or_default();
+    let phones = store.refreshes().values();
+    phones
+        .filter(|d| !d.is_mac && !d.apple_tv && !d.apps.is_empty())
+        .map(|d| d.udid.clone())
+        .collect()
 }
 
 /// Phones paired with this computer on the same Wi-Fi, found by Sidelight itself (`sidelight_utils::wifi`), but on

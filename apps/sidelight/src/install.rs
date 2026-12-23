@@ -495,7 +495,7 @@ async fn leave_auto_refresh(store: &mut AccountStore, device: &Device, bundle_id
     #[cfg(target_os = "macos")]
     crate::reminders::remove_reminders(device.shown_name(), std::slice::from_ref(&gone)).await;
     if gone.path.starts_with(get_data_path().join("refresh_store")) {
-        tokio::fs::remove_dir_all(&gone.path).await.ok();
+        remove_copy(gone.path).await;
     }
 }
 
@@ -853,7 +853,7 @@ async fn keep_for_auto_refresh(
     let earlier = match earlier {
         Ok(earlier) => earlier,
         Err(e) => {
-            let _ = tokio::fs::remove_dir_all(&copy).await;
+            remove_copy(copy).await;
             return crate::screen::not_saved(&e);
         }
     };
@@ -861,8 +861,13 @@ async fn keep_for_auto_refresh(
     crate::startup::switch_on_for_auto_refresh(data);
 
     if let Some(earlier) = earlier.filter(|old| *old != copy && old.starts_with(&kept_apps)) {
-        tokio::fs::remove_dir_all(earlier).await.ok();
+        remove_copy(earlier).await;
     }
+}
+
+/// Removes an app's kept copy, off the async threads: it can be gigabytes.
+async fn remove_copy(copy: PathBuf) {
+    let _ = tokio::task::spawn_blocking(move || sidelight_utils::remove_all(&copy)).await;
 }
 
 /// The app folder's name with a new UUID before its extension: `Game-<uuid>.app`.

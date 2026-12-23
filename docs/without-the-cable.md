@@ -50,6 +50,29 @@ computer (on Linux, Sidelight lists it when it offers Wi-Fi sync and a pairing i
 
 Nothing is changed on a phone that already has the setting on, and nothing is ever switched off.
 
+### A phone Apple's service lets go of on the Mac
+On the Mac, Apple's device service (usbmuxd) lists the phones on Wi-Fi. It can drop one that is still there and never
+take it back. It lists a phone when Bonjour tells it of the phone's offer of Wi-Fi sync, and files it under the offer's
+name alone. A phone on the cable makes the same offer, under the same name, over the cable's own network link as well;
+when that one ends, the service drops the Wi-Fi entry with it. It also drops a phone that stops answering, and its
+request that Bonjour check the offer again fails. Either way Bonjour still holds the offer from the Wi-Fi, so it has
+nothing new to tell, and the phone stays off the list for as long as Bonjour remembers it: 75 minutes, and longer while
+the phone keeps answering.
+
+So Sidelight has the service list it again (`listed_again.rs`):
+
+- **When:** every 5 seconds it reads the service's list. If a phone with an app on Auto Refresh isn't on it over Wi-Fi,
+  or one that was since Sidelight opened, it asks the network which phones offer Wi-Fi sync to this computer, as on
+  Windows (below). While none is missing, nothing is asked.
+- **What:** a phone that answers and takes a connection, but isn't on the list, is one the service let go of. Bonjour on
+  this Mac is told that the phone's offer has ended, as the phone itself says when it leaves the Wi-Fi, and 2 seconds
+  later is given the answer the phone has just sent. That is news, so Bonjour tells the service, which lists the phone.
+  Both messages stay inside the Mac (they are sent with no network hop allowed), and nothing on the phone changes. One
+  that still isn't listed is tried again after 5 seconds, three times, then after longer each time, up to a minute.
+- **macOS asks once** whether Sidelight may find devices on the local network, the first time it asks for a phone. If
+  that is refused, the phones are listed as Apple's service lists them, and nothing else changes.
+- **sidelight-cli** does the same once, when the phone named isn't listed or before it shows the phones to choose from.
+
 ### Finding phones on Wi-Fi on Windows and Linux
 On the Mac, Apple's device service finds a phone on Wi-Fi and Sidelight lists what it lists. On Windows that never
 worked: the service finds phones on Wi-Fi only through Bonjour, which Set up doesn't install (it comes with iTunes);
@@ -177,6 +200,7 @@ says "Ready without the cable". Release builds ignore it.
 
 - A phone is found over Wi-Fi only while both are on the same network. A guest network that keeps its devices apart
   hides them from each other.
+- Mac: a phone Apple's service let go of is looked for on IPv4 networks only, and comes back once it's awake.
 - Windows: only IPv4 networks are asked; a network with IPv6 alone finds no phone over Wi-Fi.
 - Windows: an install or Auto Refresh over Wi-Fi to a locked phone that is dozing waits for it to wake, up to 10
   minutes (a locked iPad dozed up to 9); unlocking it, or the cable, is quicker.
@@ -278,8 +302,9 @@ says "Ready without the cable". Release builds ignore it.
 
 ## Code map
 - `crates/sidelight_utils/src/wifi.rs`: `Device::show_on_wifi`, `is_on`, and their tests; `KeptPairing`.
-- `crates/sidelight_utils/src/wifi/ask.rs` (Windows and Linux): the mDNS question, with known answers, and reading the
-  answers (`ask`, `offered_to`, `Answer`).
+- `crates/sidelight_utils/src/wifi/ask.rs`: the mDNS question, with known answers, and reading the answers (`ask`,
+  `offered_to`, `Answer`); on the Mac, telling Bonjour (`tell_here`).
+- `crates/sidelight_utils/src/wifi/listed_again.rs` (Mac): `keep_listed` (the app), `listed_again` (sidelight-cli).
 - `crates/sidelight_utils/src/wifi/reach.rs` (Windows and Linux):
   `OnWifi` (lockdown straight at the phone's address), `keep_beating` (the heartbeat, and noticing the phone leave:
   `beat_and_watch`, `beat_while_there`, `beat_until_gone`, `knock`; `Doze`, what the heartbeat and the watch tell each
@@ -292,7 +317,7 @@ says "Ready without the cable". Release builds ignore it.
   (sidelight-cli), `app_running`, `lockdown_folder`, `Paired`.
 - `crates/sidelight_utils/src/device.rs`: `Device::lockdown` (the kept pairing over Wi-Fi, else Apple's service),
   `Device::pair_record`. `device_watch.rs`: `left_out`.
-- `apps/sidelight/src/subscriptions.rs`: `wifi_phones`.
+- `apps/sidelight/src/subscriptions.rs`: `wifi_phones`; `devices`, which keeps `keep_listed` going on the Mac.
 - `apps/sidelight/src/screen/wifi.rs`: `Wifi`, `check` (after Trust), the row (`view`), `preview`.
 - `apps/sidelight/src/screen/mod.rs`: `Message::Trust` starts the check, `Message::Wifi`, the `wifi` list.
 - `apps/sidelight/src/screen/settings.rs`: `this_device` (the row), `pairing_files` (the switch).

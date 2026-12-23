@@ -54,6 +54,8 @@
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Second Light</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Sidelight finds your iPhone and iPad on the same Wi-Fi, to refresh their apps without the cable.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Sidelight puts a reminder on your iPhone or iPad when an app is about to stop opening.</string>
 </dict>

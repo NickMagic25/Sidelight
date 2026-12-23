@@ -34,8 +34,7 @@ sidelight-cli sign --package App.ipa --apple-id --register-and-install --update
 and the app keep their records in the same data folder, so either can update an app the other installed. sidelight-cli
 logs at debug level by default, which includes each update's commands file.
 
-`--udid` takes usbmuxd's number for the device, not its UDID. Leave it out to choose the device from a list. On Linux,
-a phone Sidelight finds over Wi-Fi can also be given by its UDID ([without the cable](without-the-cable.md)).
+`--udid` takes the device's UDID, or the device service's number for it. Leave it out to choose the device from a list.
 
 ## How it works
 
@@ -53,6 +52,16 @@ The first line holds the device's own markers for that install, read from `insta
 `SequenceNumber` and `Path`. Both change with every install and stay the same when the app is only opened. Each
 further line describes one file of the signed app: its SHA-256, its size and its path inside the bundle. Symbolic links
 are left out, as in the normal install.
+
+### A connection lost as the app installs
+
+Once a device has been told to install, it goes on by itself, so a cable that drops then doesn't stop it: on an iPhone,
+the app arrived each time the connection was cut from a third of a second in to just before the end. So Sidelight doesn't
+call that a failure before asking (`run_install`, `turns_up`). It reads the app's markers just before the install; if the
+connection is lost, it waits up to 30 seconds for the device to come back, on the cable or on the Wi-Fi, and compares
+them. New ones mean the app is there, and the install goes on as usual: the record is kept, and the app goes on Auto
+Refresh. A device that's back is given 30 seconds to finish, and a second more for each 50 MB of the app. Otherwise the
+connection is reported as lost. One lost while the app is still being sent has nothing to install, and ends there.
 
 ### Update or full install
 
@@ -159,6 +168,8 @@ Wi-Fi. See [auto-refresh.md](auto-refresh.md) and [refresh-from-anywhere.md](ref
 
 ## Limits and known issues
 
+- A connection lost as the app installs: an Apple TV, a phone reached through Tailscale, and on Windows or Linux one that
+  moves from the cable to Wi-Fi, can't be asked again, so it's reported as lost though the app may have arrived.
 - Records belong to one computer. An install from another computer or tool in between changes the device's markers,
   and the next install is a full one.
 - Unpacking, signing and hashing take as long as for a full install (1 min 37 s for the 7.1 GB game below). The update
@@ -172,6 +183,10 @@ Wi-Fi. See [auto-refresh.md](auto-refresh.md) and [refresh-from-anywhere.md](ref
 
 - Unit test: `update::tests::only_what_changed_counts_towards_the_limit` (only new and changed files, plus
   `Info.plist`, count towards a refresh's size limit).
+- A connection lost as the app installs: the unit test `an_app_that_arrived_as_the_link_dropped_is_installed`, and on an
+  iPhone 17 (iOS 27.3.1) over Wi-Fi with sidelight-cli, its connections cut and refused for 5 seconds: at 0.35, 0.6 and
+  0.8 seconds after the sending and at 90% of the installing, each reported as installed about 6 seconds later, with a new
+  folder on the phone; cut before the sending ended, reported as failed at once, the copy there untouched.
 - On an iPad Air (iOS 27.2.1), with a test app under its own bundle ID: files added, changed and removed at the top
   level and inside folders, and whole folders removed, each installed as a delta. Also the fall-back after another tool
   reinstalled the app, and after a damaged record.
@@ -195,7 +210,7 @@ an app that was already signed.
 ## Code map
 
 - `crates/sidelight_utils/src/update.rs`: the record, the scan, the commands file, the sparse package, the streamed full
-  install, the unit test.
+  install, a connection lost as it installs (`run_install`, `turns_up`, `now_on`), the unit tests.
 - `crates/sidelight_utils/src/device.rs`: `Device::install_app_update`.
 - `apps/sidelight/src/install.rs`: `run_installation` installs every app through the update path.
 - `apps/sidelight/src/defaults.rs`: `get_update_records_path`.

@@ -93,6 +93,24 @@ Newest first. Most entries link to the document that explains how the change wor
 - **A double press no longer answers a question box.** Its Continue button can open right under the pointer; a yes now
   counts only once the box has been up for a moment. Cancel works at once.
 - **A locked device now says to unlock it**, in every language, where Sidelight showed "Idevice error: device is locked".
+- **An app that arrived is no longer reported as failed when the cable drops at the end.** The phone finishes installing
+  by itself, so Sidelight now waits for it to come back and asks before saying anything failed. The app goes on Auto
+  Refresh as usual. ([fast-update.md](docs/fast-update.md#a-connection-lost-as-the-app-installs))
+- **Mac: a phone or iPad on the same Wi-Fi no longer goes missing after the cable.** Plugging it in and out could make
+  Apple's device service drop its Wi-Fi entry and not take it back for an hour or more. Sidelight now notices and has it
+  listed again within seconds. macOS asks once whether Sidelight may find devices on your local network.
+  ([without-the-cable.md](docs/without-the-cable.md#a-phone-apples-service-lets-go-of-on-the-mac))
+- **Apps with read-only files can be signed.** An app file, tweak or app folder whose Info.plist or other files are marked
+  read-only stopped with "Permission denied", and a read-only tweak could go in without its load path rewritten.
+  ([work-folders.md](docs/work-folders.md#files-made-ours))
+- **An app file Locked in the Finder no longer leaves a copy of itself behind** in the Mac's temporary folder. Copies left
+  by earlier versions are removed too.
+- **Mac: an app followed for updates can be installed again when its tweak, icon or entitlements file was read-only or
+  Locked.** The copy kept from the first install couldn't be replaced, and could be lost.
+- **Linux: the temporary copy of an app can be read by you alone,** not by the computer's other users.
+- **Windows: the pairing Sidelight makes with a phone is now made as Apple's own are**, with certificates good for ten
+  years rather than thousands. ([trust.md](docs/trust.md))
+- **sidelight-cli's `--udid` takes a phone's UDID** on every system, as its help says.
 
 ## [1.4.2] - 2026-12-23
 

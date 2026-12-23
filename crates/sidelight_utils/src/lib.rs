@@ -16,6 +16,7 @@ pub mod installs;
 pub mod link;
 pub mod log_mask;
 mod options;
+mod ours;
 pub mod own_certificate;
 mod package;
 pub mod remote;
@@ -47,12 +48,13 @@ pub use options::{
     SignerApp, SignerAppReal, SignerEmbedding, SignerFeatures, SignerInstallMode, SignerMode,
     SignerOptions,
 };
+pub use ours::make_ours;
 pub use package::{Package, app_info, app_info_plist, folder_bytes};
 use saving::Copies;
 pub use saving::{copy_file, save_file, stop_copies};
 pub use signer::{Signer, picture_in};
 pub use stage::{
-    Stage, ensure_room, free_space, free_space_at, remove_left_stages, room_to_copy,
+    Stage, ensure_room, free_space, free_space_at, remove_all, remove_left_stages, room_to_copy,
     room_to_download, work_dir,
 };
 pub use tweak::Tweak;
@@ -193,7 +195,8 @@ impl PlistInfoTrait for plist::Dictionary {
 
 /// Copies the folder `src` to `dst`, everything inside it included, in the order each folder lists. A link
 /// becomes what it points at in `src`, as when an app is unpacked; one leading anywhere else is left out.
-/// Nothing is begun that doesn't all fit, and a `dst` made here goes if the copy fails or Sidelight quits.
+/// The copy is ours to change (`make_ours`). Nothing is begun that doesn't all fit, and a `dst` made here goes if
+/// the copy fails or Sidelight quits.
 pub async fn copy_dir_recursively(src: &Path, dst: &Path) -> Result<(), Error> {
     copy_dir_with(saving::copies(), src, dst).await
 }
@@ -241,7 +244,8 @@ async fn copy_what_is_in(
         } else if kind.is_file() {
             let copied = tokio::task::spawn_blocking(move || {
                 copies.copy(&from, &to, |_| true)?;
-                std::fs::set_permissions(&to, std::fs::metadata(&from)?.permissions())
+                std::fs::set_permissions(&to, std::fs::metadata(&from)?.permissions())?;
+                make_ours(&to)
             });
             copied.await.map_err(std::io::Error::other)??;
         }

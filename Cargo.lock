@@ -7264,6 +7264,7 @@ dependencies = [
  "rcgen",
  "regex",
  "reqwest 0.13.3",
+ "rsa",
  "rustls",
  "serde",
  "serde_json",
@@ -7278,6 +7279,7 @@ dependencies = [
  "uuid",
  "windows-registry 0.5.3",
  "windows-sys 0.59.0",
+ "x509-cert",
  "zip 8.6.0",
  "zstd",
 ]

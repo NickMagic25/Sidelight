@@ -327,10 +327,11 @@ Apple doesn't publish these numbers; they are what sideloading tools consistentl
   (installed another way or from another computer, or reinstalled). Sidelight then falls back to a full install
   and remembers it for next time ([fast-update.md](fast-update.md)).
 
-### sidelight-cli: "Device ID ... not found" with `--udid`
-- Cause: `--udid` takes the device service's number for the phone, not its UDID. With no phone connected, the hint
-  says to give that number with `--udid`.
-- What to do: leave `--udid` out and choose the phone from the list sidelight-cli shows.
+### sidelight-cli: "Device ... not found" with `--udid`
+- Cause: no phone with that UDID is connected. (Up to 1.4.2 `--udid` took only the device service's number for the
+  phone, not its UDID.)
+- What to do: check the phone is unlocked, on the cable or on this Wi-Fi, or leave `--udid` out and choose it from the
+  list sidelight-cli shows.
 
 ## Opening the app on the phone
 
@@ -502,7 +503,6 @@ Every message the page shows, and what to do about it, is in
 ## Known gaps
 
 ### Not fixed yet
-- sidelight-cli's `--udid` takes the device service's number, not a UDID (see above).
 - Old profiles are never removed from the phone: each renewal adds one and removes none. A phone refreshed weekly
   accumulates about 50 a year for each app. No failure from it has been seen.
 - A remote pairing the phone refuses once is moved to the Bin (the Recycle Bin on Windows), so even a temporary

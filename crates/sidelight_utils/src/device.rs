@@ -16,7 +16,6 @@ use idevice::{
     rsd::RsdHandshake,
     tcp::handle::{AdapterHandle, StreamHandle},
     usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice},
-    utils::installation,
 };
 use plist::{Dictionary, Value};
 use sidelight_core::{DeviceName, MobileProvision, developer::Platform};
@@ -549,17 +548,8 @@ impl Device {
         Fut: Future<Output = ()> + Send,
     {
         let _awake = self.kept_awake().await?;
-        if let Some(tunnel) = &self.tunnel {
-            let link = DeviceLink::Tunnel(tunnel.clone());
-            return crate::update::install_whole(&link, app_path, progress_callback).await;
-        }
-        let provider = self.lockdown(INSTALLATION_LABEL, NOT_ON_USB)?;
-        let report = move |(percent, ()): (u64, ())| {
-            let mut report = progress_callback.clone();
-            async move { report(percent as i32).await }
-        };
-        installation::install_package_with_callback(&*provider, app_path, None, report, ()).await?;
-        Ok(())
+        let link = self.link(INSTALLATION_LABEL)?;
+        crate::update::install_whole(&link, &self.udid, app_path, progress_callback).await
     }
 
     /// Like `install_app`, but keeps a record of what was sent in `records`, and with `try_changes` sends only
@@ -751,14 +741,21 @@ pub(crate) async fn name_of(
     Some(found)
 }
 
-/// The device usbmuxd knows by this number.
-pub async fn get_device_for_id(device_id: &str) -> Result<Device, Error> {
+/// The device with this UDID, or that usbmuxd knows by this number.
+pub async fn get_device_for_id(named: &str) -> Result<Device, Error> {
     let devices = usbmuxd().connect(0).await?.get_devices().await?;
+    let found = the_one_named(devices, named);
+    let found = found.ok_or_else(|| Error::Other(format!("Device {named} not found")))?;
+    Ok(Device::new(found).await)
+}
+
+/// The cable's entry first: a phone on both is listed twice.
+fn the_one_named(devices: Vec<UsbmuxdDevice>, named: &str) -> Option<UsbmuxdDevice> {
+    let is_named = |d: &UsbmuxdDevice| d.udid == named || d.device_id.to_string() == named;
     let found = devices
         .into_iter()
-        .find(|d| !crate::left_out(d) && d.device_id.to_string() == device_id);
-    let found = found.ok_or_else(|| Error::Other(format!("Device ID {device_id} not found")))?;
-    Ok(Device::new(found).await)
+        .filter(|d| !crate::left_out(d) && is_named(d));
+    found.min_by_key(|d| !matches!(d.connection_type, Connection::Usb))
 }
 
 /// Where this Mac keeps the iPhone apps installed on it.
@@ -879,7 +876,8 @@ pub(crate) async fn put_on_mac(root: &Path, app_path: &Path) -> Result<(), Error
     fs::create_dir_all(root).await?;
     let info: Dictionary = plist::from_file(app_path.join("Info.plist"))?;
     let installed = mac_place(root, name, id_of(&info))?;
-    fs::remove_dir_all(&installed).await.ok();
+    let old = installed.clone();
+    let _ = tokio::task::spawn_blocking(move || crate::remove_all(&old)).await;
     let failed = |_| Error::BundleFailedToCopy(installed.to_string_lossy().into_owned());
     fs::rename(&wrapped, &installed).await.map_err(failed)?;
     Ok(())
@@ -912,9 +910,28 @@ pub async fn install_app_mac(_app_path: &PathBuf) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Device, folders_above};
+    use super::{Connection, Device, UsbmuxdDevice, folders_above, the_one_named};
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     use super::{Dictionary, InstalledCopy, Path, PathBuf, mac_apps};
+
+    #[test]
+    fn a_device_is_named_by_its_udid_or_number_the_cable_first() {
+        let wifi = Connection::Network("192.168.1.20".parse().unwrap());
+        let phone = |device_id, udid: &str, connection_type| UsbmuxdDevice {
+            connection_type,
+            udid: udid.into(),
+            device_id,
+        };
+        let listed = vec![
+            phone(3, "00008112-A", Connection::Usb),
+            phone(4, "00008150-B", wifi),
+            phone(5, "00008150-B", Connection::Usb),
+        ];
+        let on_wifi = cfg!(target_os = "macos").then_some(4); // elsewhere Sidelight finds those itself
+        let number = |named| the_one_named(listed.clone(), named).map(|d| d.device_id);
+        let found = ["00008150-B", "4", "00008112-A", "00008150"].map(number);
+        assert_eq!(found, [Some(5), on_wifi, Some(3), None]);
+    }
 
     #[test]
     fn a_device_with_no_name_is_shown_as_its_kind() {
@@ -960,6 +977,8 @@ mod tests {
         };
         put("Runner.app", "com.example.one", "1").await;
         put("Runner.app", "com.example.two", "1").await;
+        // One a tweak Locked in the Finder went into, up to 1.4.2.
+        crate::ours::tests::lock(&root.join("Runner.app/Wrapper/Runner.app/Info.plist"), true);
         put("Runner-kept.app", "com.example.one", "2").await;
         let mut there: Vec<_> = mac_apps(&root)
             .unwrap()

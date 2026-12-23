@@ -194,8 +194,11 @@ fn remove_noted(data: &Path, note: &Path) -> io::Result<()> {
 
 fn remove(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path)?.is_dir() {
-        true => fs::remove_dir_all(path),
-        false => fs::remove_file(path),
+        true => crate::remove_all(path),
+        false => fs::remove_file(path).or_else(|_| {
+            crate::make_ours(path)?; // a copy keeps the original's locks until it's whole
+            fs::remove_file(path)
+        }),
     }
 }
 
