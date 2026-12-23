@@ -6,6 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use idevice::remote_pairing::errors::RemotePairingError;
 use idevice::remote_pairing::{
     RemotePairingClient, RpPairingFile, RpPairingSocket, RpPairingSocketProvider,
     connect_tls_psk_tunnel_native,
@@ -29,7 +30,7 @@ pub const DOOR_LAST: u16 = 49215;
 
 /// The name Sidelight gives itself in RemotePairing messages (the pairing file holds its identity). Kept
 /// from before the rename, so the pairings already made aren't put at risk.
-const HOST: &str = "impactor";
+pub(crate) const HOST: &str = "impactor";
 
 /// The order to try the door in: the one that answered last time first, then 49152 upwards.
 pub fn door_ports(stored: Option<u16>) -> Vec<u16> {
@@ -82,6 +83,30 @@ where
         .await
         .ok()
         .flatten()
+}
+
+/// Shows the device the pairing `rpc` has, which asks nothing on it: `PairingRefused` when it says it doesn't know it.
+pub(crate) async fn verify<R: RpPairingSocketProvider>(
+    rpc: &mut RemotePairingClient<'_, R>,
+) -> Result<(), Error> {
+    rpc.attempt_pair_verify().await?;
+    rpc.validate_pairing().await.map_err(|e| match e {
+        IdeviceError::RemotePairing(RemotePairingError::PairVerifyFailed) => Error::PairingRefused,
+        e => e.into(),
+    })
+}
+
+/// Whether the device itself said no to its pairing (`verify`), as one erased since does. One that's locked, busy or
+/// gone hasn't said so.
+pub(crate) async fn refused(asked: impl Future<Output = Result<(), Error>>) -> bool {
+    match timeout(Duration::from_secs(10), asked).await {
+        Ok(Err(Error::PairingRefused)) => true,
+        Ok(Err(e)) => {
+            log::info!("The pairing couldn't be checked, so it's kept: {e}");
+            false
+        }
+        Ok(Ok(())) | Err(_) => false,
+    }
 }
 
 /// The device's pairing service over XPC. The library's own reading of it panics when the device goes, closing
@@ -148,13 +173,7 @@ where
     let open = async {
         let stream = connect(door).await?;
         let mut rpc = RemotePairingClient::new(RpPairingSocket::new(stream), HOST, pairing);
-        rpc.attempt_pair_verify().await?;
-        rpc.validate_pairing().await.map_err(|e| match e {
-            idevice::IdeviceError::RemotePairing(
-                idevice::remote_pairing::errors::RemotePairingError::PairVerifyFailed,
-            ) => Error::PairingRefused,
-            e => e.into(),
-        })?;
+        verify(&mut rpc).await?;
         let port = rpc.create_tcp_listener().await?;
         let tunnel =
             connect_tls_psk_tunnel_native(connect(port).await?, rpc.encryption_key()).await?;
@@ -215,6 +234,40 @@ mod tests {
             });
             std::future::ready(Ok(Box::new(client) as Box<dyn idevice::ReadWrite>))
         }
+    }
+
+    /// A phone that answers the hello, then the pairing shown to it with `answer` (nothing: the connection ends).
+    async fn shown(answer: Option<&'static str>) -> bool {
+        let (door, mut phone) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let mut asked = [0u8; 4096];
+            let _ = phone.read(&mut asked).await;
+            phone.write_all(HELLO_REPLY).await.unwrap();
+            let _ = phone.read(&mut asked).await;
+            let Some(answer) = answer else { return };
+            let answer = format!(
+                r#"{{"message":{{"plain":{{"_0":{{"event":{{"_0":{{"pairingData":{{"_0":{{"data":"{answer}"}}}}}}}}}}}}}}}}"#
+            );
+            phone.write_all(b"RPPairing").await.unwrap();
+            let length = (answer.len() as u16).to_be_bytes();
+            phone.write_all(&length).await.unwrap();
+            phone.write_all(answer.as_bytes()).await.unwrap();
+            let _ = tokio::time::sleep(Duration::from_secs(3600)).await;
+        });
+        let mut pairing = RpPairingFile::generate("saved");
+        let mut rpc = RemotePairingClient::new(RpPairingSocket::new(door), HOST, &mut pairing);
+        refused(verify(&mut rpc)).await
+    }
+
+    /// The saved pairing was handed out for good, so a phone erased since was never paired again.
+    #[tokio::test(start_paused = true)]
+    async fn only_the_phone_s_own_no_counts_as_a_refusal() {
+        assert!(shown(Some("BgECBwEC")).await, "step 2, error 2: not known");
+        assert!(!shown(Some("BgEC")).await, "an answer that makes no sense");
+        assert!(!shown(None).await, "gone");
+        assert!(!refused(std::future::pending()).await, "silent");
+        let away = std::io::Error::from(std::io::ErrorKind::NotConnected);
+        assert!(!refused(std::future::ready(Err(away.into()))).await);
     }
 
     /// Unplugging a phone with Trust on its screen closed Sidelight.

@@ -294,7 +294,7 @@ pub async fn pair_phone(device: &Device) {
         return;
     };
 
-    if !pairing_path(&udid).exists() {
+    let asking = || {
         let text = t!("remote_trust_notice", phone = device.shown_name()).to_string();
         super::notice(&text);
         hub()
@@ -302,8 +302,9 @@ pub async fn pair_phone(device: &Device) {
             .unwrap_or_else(|e| e.into_inner())
             .phones
             .insert(udid.clone(), PhoneState::NeedsTrust);
-    }
-    match tokio::time::timeout(TRUST_WAIT, device.ensure_remote_pairing(get_data_path())).await {
+    };
+    let pairing = device.ensure_remote_pairing(get_data_path(), asking);
+    match tokio::time::timeout(TRUST_WAIT, pairing).await {
         Ok(Ok(_)) => {
             make_private(&pairing_path(&udid));
             log::info!("Refresh from anywhere: {} is paired", device.shown_name());

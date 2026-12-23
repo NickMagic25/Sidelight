@@ -408,15 +408,20 @@ impl Device {
         path_to_store: PathBuf,
     ) -> Result<(), Error> {
         let provider = self.lockdown(HOUSE_ARREST_LABEL, NOT_ON_USB)?;
-        let pairing = self.remote_pairing(&*provider, path_to_store).await?;
+        let pairing = self.remote_pairing(&*provider, path_to_store, || ());
+        let pairing = pairing.await?;
         write_into_app(&*provider, identifier, path, &pairing.to_bytes()).await
     }
 
     /// The phone's remote pairing (refresh from anywhere): `<dir>/plume_<udid>.plist`, made if there isn't one
-    /// (the phone asks to Trust this computer), readable only by this user either way.
-    pub async fn ensure_remote_pairing(&self, dir: PathBuf) -> Result<RpPairingFile, Error> {
+    /// or the phone refuses it (the phone asks to Trust this computer: `asking`), readable only by this user either way.
+    pub async fn ensure_remote_pairing(
+        &self,
+        dir: PathBuf,
+        asking: impl FnOnce(),
+    ) -> Result<RpPairingFile, Error> {
         let provider = self.lockdown(INSTALLATION_LABEL, NOT_CONNECTED)?;
-        let pairing = self.remote_pairing(&*provider, dir.clone()).await?;
+        let pairing = self.remote_pairing(&*provider, dir.clone(), asking).await?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -427,29 +432,38 @@ impl Device {
     }
 
     /// Reads the saved remote pairing, or pairs again through the phone's untrusted tunnel service and saves
-    /// it. The service is reached twice: the first exchange sets up the pairing, the second confirms it.
+    /// it. The service is reached twice: the first exchange sets up the pairing, the second confirms it. A saved one
+    /// the phone refuses (it was erased since) stays until the new one takes its place.
     async fn remote_pairing(
         &self,
         provider: &dyn IdeviceProvider,
         dir: PathBuf,
+        asking: impl FnOnce(),
     ) -> Result<RpPairingFile, Error> {
         let saved = dir.join(format!("plume_{}.plist", self.udid));
         if saved.exists() {
-            return Ok(RpPairingFile::read_from_file(saved).await?);
+            use crate::remote;
+            let mut pairing = RpPairingFile::read_from_file(&saved).await?;
+            // An Apple TV is paired by its code, never here.
+            let refused = !self.apple_tv
+                && remote::refused(async {
+                    let (mut tunnel, port) = pairing_service(provider).await?;
+                    let service = xpc_to(&mut tunnel, port).await?;
+                    let mut rpc = RemotePairingClient::new(service, remote::HOST, &mut pairing);
+                    remote::verify(&mut rpc).await
+                })
+                .await;
+            if !refused {
+                return Ok(pairing);
+            }
+            log::warn!(
+                "{} refuses its saved pairing: pairing again",
+                self.shown_name()
+            );
         }
 
-        let proxy = CoreDeviceProxy::connect(provider).await?;
-        let rsd_port = proxy.tunnel_info().server_rsd_port;
-        let mut tunnel = proxy.create_software_tunnel()?;
-        tunnel.set_mss(crate::remote::TUNNEL_MSS);
-        let mut tunnel = tunnel.to_async_handle();
-        let services = RsdHandshake::new(tunnel.connect(rsd_port).await?)
-            .await?
-            .services;
-        let service = services
-            .get("com.apple.internal.dt.coredevice.untrusted.tunnelservice")
-            .ok_or_else(|| Error::Other("Tunnel service not found".into()))?;
-
+        asking();
+        let (mut tunnel, port) = pairing_service(provider).await?;
         let id: String = uuid::Uuid::new_v4()
             .simple()
             .to_string()
@@ -459,17 +473,11 @@ impl Device {
         let host = format!("plume-{id}");
         let mut pairing = RpPairingFile::generate(&host);
         // Both connections stay open until the pairing is saved: the service sees the first one still there.
-        let mut first = RemotePairingClient::new(
-            xpc_to(&mut tunnel, service.port).await?,
-            &host,
-            &mut pairing,
-        );
+        let mut first =
+            RemotePairingClient::new(xpc_to(&mut tunnel, port).await?, &host, &mut pairing);
         first.connect(async |_| "000000".to_owned(), ()).await?;
-        let mut second = RemotePairingClient::new(
-            xpc_to(&mut tunnel, service.port).await?,
-            &host,
-            &mut pairing,
-        );
+        let mut second =
+            RemotePairingClient::new(xpc_to(&mut tunnel, port).await?, &host, &mut pairing);
         second.connect(async |_| "000000".to_owned(), ()).await?;
         sidelight_core::replace_file(&saved, &pairing.to_bytes())?;
         Ok(pairing)
@@ -589,6 +597,22 @@ impl fmt::Display for Device {
         };
         write!(f, "[{how}] {}", self.shown_name())
     }
+}
+
+/// A tunnel to the phone, over the cable or this Wi-Fi, and the port in it of the service that pairs.
+async fn pairing_service(provider: &dyn IdeviceProvider) -> Result<(AdapterHandle, u16), Error> {
+    let proxy = CoreDeviceProxy::connect(provider).await?;
+    let rsd_port = proxy.tunnel_info().server_rsd_port;
+    let mut tunnel = proxy.create_software_tunnel()?;
+    tunnel.set_mss(crate::remote::TUNNEL_MSS);
+    let mut tunnel = tunnel.to_async_handle();
+    let services = RsdHandshake::new(tunnel.connect(rsd_port).await?)
+        .await?
+        .services;
+    let service = services
+        .get("com.apple.internal.dt.coredevice.untrusted.tunnelservice")
+        .ok_or_else(|| Error::Other("Tunnel service not found".into()))?;
+    Ok((tunnel, service.port))
 }
 
 /// The name an app shows under its icon.
