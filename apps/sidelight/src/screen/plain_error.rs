@@ -65,6 +65,11 @@ pub fn notice_error(raw: &str) -> String {
     }
 }
 
+/// The same without its last full stop, for a sentence that goes on after it.
+pub fn notice_reason(raw: &str) -> String {
+    notice_error(raw).trim_end_matches(['.', '。']).to_string()
+}
+
 /// An install's failure in plain words; Apple's signing block keeps its own words for your own certificate.
 pub fn failure(raw: &str, apple_id_signed: bool, apple_tv: bool) -> PlainError {
     let mut failure = device_error(raw, apple_tv);
@@ -291,6 +296,28 @@ mod tests {
         let fat = package_error(&sidelight_utils::Error::TooBigForDrive);
         assert!(fat.contains("FAT32"), "{fat}");
         assert_eq!(plain_error(&format!("Error: {fat}")).body, fat);
+    }
+
+    #[test]
+    fn a_reason_inside_a_notice_ends_with_one_full_stop() {
+        for lang in rust_i18n::available_locales!() {
+            let gone = t!(
+                "error_account_gone",
+                locale = lang,
+                account = "a@example.com"
+            );
+            let said = t!(
+                "notice_refresh_failed_again",
+                locale = lang,
+                app = "Tune Box",
+                phone = "iPad",
+                error = notice_reason(&gone),
+                time = "2 h"
+            );
+            assert!(said.contains("a@example.com"), "{lang}: {said}");
+            let doubled = ["..", "。。", "。.", ".。"];
+            assert!(!doubled.iter().any(|d| said.contains(d)), "{lang}: {said}");
+        }
     }
 
     #[test]

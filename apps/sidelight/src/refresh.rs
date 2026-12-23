@@ -292,7 +292,7 @@ impl Refresher {
             "notice_refresh_failed_again",
             app = app_name(app),
             phone = phone.shown_name(),
-            error = plain_error::notice_error(error).trim_end_matches('.'),
+            error = plain_error::notice_reason(error),
             time = time
         );
         self.notice(&app.path, &text);
@@ -758,7 +758,7 @@ fn team_that_renews<'a>(
 ) -> Result<&'a String, String> {
     match &app.team {
         Some(team) if !teams.is_empty() && !teams.iter().any(|t| t.team_id == *team) => {
-            Err(t!("other_id_title").to_string())
+            Err(t!("error_app_team_gone").to_string())
         }
         team => crate::install::team_to_use(teams, team.as_ref().unwrap_or(chosen)),
     }
@@ -1258,7 +1258,7 @@ mod tests {
         assert_eq!(team(None, "SECOND", &teams).unwrap(), "SECOND");
         assert_eq!(team(None, "", &teams).unwrap(), "FIRST");
         let said = team(Some("GONE"), "FIRST", &teams).unwrap_err();
-        assert_eq!(said, "Installed with another Apple ID");
+        assert_eq!(said, t!("error_app_team_gone"));
         let none = team(Some("GONE"), "", &[]).unwrap_err();
         assert_eq!(none, t!("error_no_teams"));
     }

@@ -18,6 +18,8 @@ Newest first. Most entries link to the document that explains how the change wor
 ### Changed
 - **A tidier More options.** "Support older versions" is now "Install on older iOS (may not open)", "Only Register Main
   Bundle" is now "Use one App ID (add-ons may not work)", and "Replace Substrate with ElleKit" sits with the tweaks.
+- **Auto Refresh says what to do about an app it can't sign.** When the Apple ID that installed it is signed out, or no
+  longer has the team that signed it, the message now says how to put it right.
 - **Switches slide.** Press one and its knob moves over smoothly instead of jumping across.
 - **Less to set up in SideStore.** A new SideStore, on its own or inside LiveContainer, is ready to use WireGuard and to
   sign in when it first opens, and the finished page has a second QR code that gives WireGuard its settings.

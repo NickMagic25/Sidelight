@@ -455,7 +455,8 @@ reason_cert_not_chosen = "aucun certificat n'a été choisi pour être révoqué
 
 error_no_teams = "Cet identifiant Apple n'a aucune équipe pour signer des apps."
 error_team_gone = "L'équipe choisie pour cet identifiant Apple (%{team}) n'est plus disponible. Choisissez-en une autre dans les Réglages."
-error_account_gone = "%{account} n'est plus connecté à Sidelight."
+error_app_team_gone = "L'équipe qui l'a signée n'est plus associée à cet identifiant Apple. Réinstallez l'app."
+error_account_gone = "%{account} n'est plus connecté à Sidelight. Reconnectez-vous avec cet identifiant dans les Réglages, ou réinstallez l'app avec un autre identifiant Apple."
 error_sign_in_first = "Connectez-vous d'abord avec votre identifiant Apple, dans les Réglages."
 phone_install_title = "Installer depuis votre téléphone"
 phone_install_help = "Envoyez une app depuis votre iPhone ou iPad, où que vous soyez, et Sidelight l'installe."

@@ -872,7 +872,7 @@ async fn install<W: World>(
                 "notice_update_failed",
                 app = app.name,
                 device = app.shown_device(),
-                reason = crate::screen::plain_error::notice_error(&e).trim_end_matches('.'),
+                reason = crate::screen::plain_error::notice_reason(&e),
                 time =
                     crate::refresh::time_left(chrono::Duration::from_std(next).unwrap_or_default())
             ));
