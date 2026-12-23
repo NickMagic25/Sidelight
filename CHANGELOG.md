@@ -18,6 +18,9 @@ Newest first. Most entries link to the document that explains how the change wor
   the hours it was asleep, which could be days.
 - **A device that goes silent no longer holds everything up.** An Apple TV that stopped answering ended Auto Refresh for
   every device, and an install could sit there for good. Both are now given up, and tried again or explained.
+- **Refresh from anywhere says when a phone's iOS is too old for it.** It needs iOS 17.4 or later. An older iPhone or
+  iPad was asked to be plugged in once for ever, and told to tap a Trust that never came. Settings and the page for
+  installing from your phone now say so, and notices no longer tell its owner to switch Tailscale on.
 - **A phone you've erased is paired again** the next time it's plugged in, so Refresh from anywhere and SideStore work
   with it.
 - **Signing that was cut short**, by quitting or a full disk, no longer leaves a kept app that can't be refreshed.

@@ -7,7 +7,7 @@ use std::net::IpAddr;
 use rust_i18n::t;
 use sidelight_store::{AccountStore, RefreshDevice, RemoteLink};
 
-use crate::remote::setup;
+use crate::remote::{self, setup};
 
 /// The phones the page can send an app to: those `away` gives, less any Apple TV, which can't open the page.
 pub fn set_up(store: &AccountStore) -> Vec<RefreshDevice> {
@@ -76,6 +76,30 @@ where
             None
         }
     }
+}
+
+/// The page's words for a caller Sidelight doesn't recognise, which may be too old to be set up.
+pub fn unknown(none_set_up: bool, agent: &str) -> String {
+    match none_set_up {
+        _ if system_of(agent).is_some_and(|system| remote::old_ios(&system)) => {
+            t!("phone_page_too_old", version = remote::OLDEST_IOS)
+        }
+        true => t!("phone_page_no_phones"),
+        false => t!("phone_page_not_recognised"),
+    }
+    .into()
+}
+
+/// The iOS a browser says it runs on ("iPhone OS 16_7_10"). An iPad's Safari says it's a Mac, but its own version is
+/// its system's ("Version/16.6").
+fn system_of(agent: &str) -> Option<String> {
+    let after = |mark| {
+        let mut said = agent.split(mark).skip(1);
+        said.find(|said| said.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    let said = after(" OS ").or_else(|| after("Version/"))?;
+    let number = said.split(|c: char| !c.is_ascii_digit() && c != '_' && c != '.');
+    Some(number.take(1).collect::<String>().replace('_', "."))
 }
 
 /// How an app goes to one phone.
@@ -185,6 +209,49 @@ pub(crate) mod tests {
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    /// One on iOS 16 was told to set itself up at the computer, which it never could.
+    #[test]
+    fn a_caller_too_old_for_the_page_is_told_so() {
+        let safari = |system: &str, version: &str| {
+            format!(
+                "Mozilla/5.0 ({system}) AppleWebKit/605.1.15 (KHTML, like Gecko) {version} Safari/604.1"
+            )
+        };
+        let mac = "Macintosh; Intel Mac OS X 10_15_7"; // what an iPad's Safari says
+        let iphone = |system: &str| format!("iPhone; CPU iPhone OS {system} like Mac OS X");
+        for old in [
+            safari(&iphone("16_7_10"), "Version/16.6.2 Mobile/15E148"),
+            safari(&iphone("17_3_1"), "Mobile/15E148"), // from the Home Screen
+            safari(
+                "iPad; CPU OS 16_6 like Mac OS X",
+                "Version/16.6 Mobile/15E148",
+            ),
+            safari(mac, "Version/16.6.1"),
+        ] {
+            for none_set_up in [true, false] {
+                let said = unknown(none_set_up, &old);
+                assert!(
+                    said.contains("too old") && said.contains("17.4"),
+                    "{old}: {said}"
+                );
+            }
+        }
+        for other in [
+            safari(&iphone("17_4"), "Version/17.4 Mobile/15E148"),
+            safari(&iphone("18_7"), "Version/26.2 Mobile/15E148"),
+            safari(mac, "Version/26.2"),
+            safari(mac, ""),
+            String::new(),
+        ] {
+            assert_eq!(unknown(true, &other), t!("phone_page_no_phones"), "{other}");
+            assert_eq!(
+                unknown(false, &other),
+                t!("phone_page_not_recognised"),
+                "{other}"
+            );
+        }
     }
 
     #[test]

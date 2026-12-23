@@ -34,8 +34,9 @@ Install Pairing puts into apps that take a pairing file (SideStore, LiveContaine
 It is remembered between launches (`newer_pairing_files` in the settings file), and the pairing file sent
 automatically after an app is installed follows it too. With it on, that file is sent on a thread of its own, so an
 install never waits for a Trust tap. It waits for any pairing that refresh from anywhere is making for the same phone,
-so the phone is asked to trust the computer only once. If the newer file can't be made (iOS before 17.4, Don't Trust,
-or no answer within 3 minutes), the app gets the computer's own pairing record instead; both outcomes are logged.
+so the phone is asked to trust the computer only once. An iPhone or iPad on iOS before 17.4 always gets the computer's
+own record, as the newer file can't be made for it. If it can't be made for another reason (Don't Trust, or no answer
+within 3 minutes), the app gets the computer's own pairing record instead; both outcomes are logged.
 
 ## How it works
 

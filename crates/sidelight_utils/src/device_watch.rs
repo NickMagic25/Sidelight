@@ -345,6 +345,7 @@ mod tests {
             let mut values = plist::Dictionary::new();
             values.insert("DeviceName".into(), "Test".into());
             values.insert("ProductType".into(), model.into());
+            values.insert("ProductVersion".into(), "17.3.1".into());
             let mut answer = plist::Dictionary::new();
             answer.insert("Request".into(), "GetValue".into());
             answer.insert("Value".into(), values.into());
@@ -372,6 +373,7 @@ mod tests {
                 };
                 let device = Device::listed_by(UsbmuxdAddr::TcpSocket(at), dev).await;
                 assert_eq!(device.shown_name(), "Test", "{model}");
+                assert_eq!(device.system.as_deref(), Some("17.3.1"), "{model}");
                 assert_eq!(device.tablet, model.starts_with("iPad"), "{model}");
                 assert_eq!(device.apple_tv, model.starts_with("AppleTV"), "{model}");
             }
@@ -659,6 +661,7 @@ mod tests {
             is_mac: false,
             tablet: false,
             apple_tv: false,
+            system: None,
             wifi_pairing: None,
         }
     }
@@ -673,6 +676,7 @@ mod tests {
             is_mac: true,
             tablet: false,
             apple_tv: false,
+            system: None,
             wifi_pairing: None,
         }
     }

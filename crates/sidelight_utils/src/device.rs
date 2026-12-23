@@ -52,6 +52,8 @@ pub struct Device {
     pub tablet: bool,
     /// An Apple TV, whichever way it's reached (`paired_tv`).
     pub apple_tv: bool,
+    /// Its system's version, if it said it with its name.
+    pub system: Option<String>,
     /// For a phone Sidelight found on Wi-Fi itself (Windows and Linux): this computer's pairing with it, to reach it
     /// there.
     pub wifi_pairing: Option<KeptPairing>,
@@ -109,6 +111,7 @@ impl Device {
             is_mac: false,
             tablet: said.tablet,
             apple_tv: said.apple_tv,
+            system: said.system,
             wifi_pairing,
         }
     }
@@ -124,6 +127,7 @@ impl Device {
             is_mac,
             tablet: false,
             apple_tv,
+            system: None,
             wifi_pairing: None,
         }
     }
@@ -149,6 +153,7 @@ impl Device {
             is_mac: true,
             tablet: false,
             apple_tv: false,
+            system: None,
             wifi_pairing: None,
         }
     }
@@ -166,6 +171,7 @@ impl Device {
             is_mac: false,
             tablet: false,
             apple_tv: true,
+            system: None,
             wifi_pairing: None,
         }
     }
@@ -685,6 +691,7 @@ pub(crate) struct Said {
     pub name: String,
     pub tablet: bool,
     pub apple_tv: bool,
+    pub system: Option<String>,
 }
 
 impl Said {
@@ -695,6 +702,7 @@ impl Said {
             name: name.into(),
             tablet: is("iPad"),
             apple_tv: is("AppleTV"),
+            system: None,
         }
     }
 }
@@ -712,7 +720,8 @@ pub(crate) async fn name_of(
         let value = |key| values.as_dictionary()?.get(key)?.as_string();
         // Over Wi-Fi a phone gives no DeviceClass outside a session, but always a ProductType ("iPad13,4").
         let kind = value("DeviceClass").or(value("ProductType"));
-        let said = Said::new(value("DeviceName").unwrap_or_default(), kind);
+        let mut said = Said::new(value("DeviceName").unwrap_or_default(), kind);
+        said.system = value("ProductVersion").map(str::to_owned);
         // Over Wi-Fi it gives its UDID only in a session (with a pairing it holds). Asked for alone: all its values
         // hold its phone number and IMEI, and the library logs every answer.
         let right = match is {

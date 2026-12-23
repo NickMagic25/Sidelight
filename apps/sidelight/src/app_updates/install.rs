@@ -361,7 +361,7 @@ pub(super) fn lowers_system(app: &FollowedApp) -> bool {
     app.options["features"]["support_minimum_os_version"].as_bool() == Some(true)
 }
 
-fn older(system: &str, than: &str) -> bool {
+pub(crate) fn older(system: &str, than: &str) -> bool {
     let version = |v: &str| AppVersion {
         short: v.into(),
         build: String::new(),

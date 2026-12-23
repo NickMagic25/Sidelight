@@ -285,7 +285,8 @@ impl PackageScreen {
             .as_ref()
             .and_then(|p| p.get_bundle_identifier());
         let on_list = device.zip(id).and_then(|(d, id)| d.on_list(&id));
-        self.last_on = device.filter(|_| on_list == Some(true)).map(|d| LastOn {
+        let set_up = |d: &&RefreshDevice| on_list == Some(true) && !crate::remote::too_old(d);
+        self.last_on = device.filter(set_up).map(|d| LastOn {
             name: d.shown_name().to_string(),
             apple_tv: d.apple_tv,
         });
@@ -1615,6 +1616,10 @@ mod tests {
             s.last_app_warning()
                 .is_some_and(|w| w.contains("Test iPad"))
         );
+        let mut old = one.clone(); // on an iOS too old for what the warning says would end
+        old.remote.system = Some("16.7.10".into());
+        s.follow(Some(&old));
+        assert!(s.last_app_warning().is_none());
         s.follow(Some(&two)); // switched by hand: it stays as set
         assert!(!s.options.refresh && s.last_app_warning().is_none());
     }

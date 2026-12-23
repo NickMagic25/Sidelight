@@ -687,7 +687,7 @@ impl Refresher {
                 return Ok(Ok(None));
             };
             #[cfg(target_os = "macos")]
-            let shown = phone.shown_name().to_string();
+            let reminded = phone.clone();
             let Some(kept) = phone.apps.iter_mut().find(|a| a.path == app.path) else {
                 return Ok(Ok(None));
             };
@@ -704,7 +704,7 @@ impl Refresher {
             #[cfg(target_os = "macos")]
             let moved = (step != ReminderStep::Nothing).then(|| {
                 let set = step == ReminderStep::Set;
-                (kept.clone(), shown, phone.apple_tv, set)
+                (kept.clone(), reminded, set)
             });
             #[cfg(not(target_os = "macos"))]
             let moved = None::<()>;
@@ -716,8 +716,8 @@ impl Refresher {
         // The reminder on the phone moves with the schedule (reminders.rs); never asks for
         // access here, where nobody may be at the computer.
         #[cfg(target_os = "macos")]
-        if let Some((moved, phone, tv, create)) = moved {
-            let set = crate::reminders::set_reminder(&moved, &phone, tv, create, false);
+        if let Some((moved, phone, create)) = moved {
+            let set = crate::reminders::set_reminder(&moved, &phone, create, false);
             match tokio::time::timeout(REMINDER_LIMIT, set).await {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => log::warn!("Reminder not moved: {e}"),

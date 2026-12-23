@@ -8,7 +8,7 @@ Sidelight reaches the phone through Apple's RemotePairing tunnel, the network se
 
 ## What it needs
 
-- Your phone needs iOS 17 or later.
+- Your iPhone or iPad needs iOS 17.4 or later, the first that can be paired for this. On an older one, Auto Refresh still works by cable and on the computer's own Wi-Fi, and Settings says its iOS is too old.
 - A Mac, Windows PC or Linux computer that stays switched on, with Sidelight running; Launch on Startup keeps Sidelight in the menu bar or tray. On Windows, use the installer or the portable zip and keep `sidelight-tailnet.exe` in the same folder as `Sidelight.exe`. On Linux, use the AppImage, or keep `sidelight-tailnet` in the same folder as a Sidelight you built yourself.
 - Apps installed with Auto Refresh ticked.
 - On each iPhone, iPad or Apple TV, the free Tailscale app from the App Store, signed in to the same Tailscale account as Sidelight.
@@ -48,6 +48,7 @@ The section has the switch, the line "Refreshes your apps from anywhere, as long
 - "Plug it in once to set it up": there is no pairing yet, or the phone refused the saved one;
 - "Pair it again from the device menu", for an Apple TV: its pairing is gone, or the TV refused it;
 - "Unlock it and tap Trust": a pairing is waiting for the Trust tap;
+- "Its iOS is too old: needs 17.4 or later": it can't be paired for this, so it isn't asked for the cable or Trust. The version is read again whenever the device is in reach, so one updated since is set up the next time it's plugged in;
 - "Not found on your Tailscale": no device on the account answered with this phone's pairing (the name box appears), or for an Apple TV, no Apple TV on the account;
 - "Can't reach it right now": on mobile data, Tailscale off, or the phone switched off;
 - "Not reached yet": paired, not tried yet;
@@ -95,7 +96,7 @@ For an app that is due, the checker tries the cable, then the same Wi-Fi, as Aut
 
 Auto Refresh's Wi-Fi route goes through usbmuxd, Apple's device service on the computer (on Windows and Linux, Sidelight's own finder, which works the same way: [without-the-cable.md](without-the-cable.md#finding-phones-on-wi-fi-on-windows-and-linux)). Phones are found with Bonjour, which works only on the local network and doesn't cross Tailscale, and reached at the phone's lockdownd on port 62078. Through Tailscale, lockdownd accepts a connection and closes it at once.
 
-iOS 17 and later have a second way in, meant for network use: the RemotePairing service, usually on port 49152. It works through Tailscale, and with a saved pairing it opens Apple's encrypted tunnel to the phone's services. Inside it are the three a renewal needs: misagent (profiles), installation_proxy (installs) and AFC (files). The service refuses new pairings from the network (it offers neither pair setup nor PIN-less pairing), so the pairing is made once while the phone is plugged in or on the same Wi-Fi.
+iOS 17 and later have a second way in, meant for network use: the RemotePairing service, usually on port 49152. It works through Tailscale, and with a saved pairing it opens Apple's encrypted tunnel to the phone's services. Inside it are the three a renewal needs: misagent (profiles), installation_proxy (installs) and AFC (files). The service refuses new pairings from the network (it offers neither pair setup nor PIN-less pairing), so the pairing is made once while the phone is plugged in or on the same Wi-Fi, through a service that came with iOS 17.4 (`com.apple.internal.devicecompute.CoreDeviceProxy`).
 
 ### Why Tailscale
 

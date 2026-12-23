@@ -290,10 +290,11 @@ pub(super) fn recognised(caller: Option<IpAddr>) -> bool {
 
 /// The phones for the page (`GET /phones`): those an app can go to, which is calling (by its saved address, else
 /// confirmed by trying each pairing at the caller's address, which is then saved), and how the app waiting, if any,
-/// would go to each.
+/// would go to each. `agent`: what the caller's browser says it is.
 pub(super) async fn phones_for(
     caller: Option<IpAddr>,
     original_id: Option<String>,
+    agent: &str,
 ) -> serde_json::Value {
     let store_path = remote::store_path();
     let store = AccountStore::load_sync(&Some(store_path.clone())).unwrap_or_default();
@@ -316,13 +317,9 @@ pub(super) async fn phones_for(
     let calling = calling.map(|(udid, _)| udid);
     let certificates =
         sidelight_utils::own_certificate::load_all(&crate::defaults::get_data_path());
-    let problem = if set_up.is_empty() {
-        Some(t!("phone_page_no_phones").to_string())
-    } else if calling.is_none() {
-        Some(t!("phone_page_not_recognised").to_string())
-    } else {
-        None
-    };
+    let problem = calling
+        .is_none()
+        .then(|| phones::unknown(set_up.is_empty(), agent));
     let phones: Vec<serde_json::Value> = set_up
         .iter()
         .filter(|_| calling.is_some()) // nothing offered to a caller not recognised

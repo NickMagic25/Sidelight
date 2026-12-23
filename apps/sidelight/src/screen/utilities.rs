@@ -125,7 +125,7 @@ impl UtilitiesScreen {
                 let place = app.app.pairing_file_path().unwrap_or_default();
                 answer(move || async move {
                     let _sending = crate::busy::sending_when_open(); // a quit waits for it
-                    if crate::remote::setup::newer_pairing_files() {
+                    if crate::remote::setup::newer_pairing_files(&device) {
                         let sent =
                             crate::remote::setup::newer_pairing_file(&device, &bundle_id, place);
                         sent.await

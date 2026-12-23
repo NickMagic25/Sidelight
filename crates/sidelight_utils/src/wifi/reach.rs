@@ -896,7 +896,11 @@ pub(crate) mod tests {
             let way = OnWifi::new(at(address), ours.clone(), "test");
             name_of(&way, Duration::from_secs(5), None).await
         };
-        let is = |name, kind| Some(device::Said::new(name, Some(kind)));
+        let is = |name, kind| {
+            let mut said = device::Said::new(name, Some(kind));
+            said.system = Some("26.2".into());
+            Some(said)
+        };
         assert_eq!(named("127.0.0.6").await, is("Test iPad", "iPad"));
         assert_eq!(named("127.0.0.7").await, is("Test iPhone", "iPhone"));
         let tv = ("Test TV", "AppleTV14,1", UDID);
@@ -905,6 +909,7 @@ pub(crate) mod tests {
             .await
             .expect("the Apple TV gave its name");
         assert!(tv.apple_tv && !tv.tablet && !tv.paired_tv());
+        assert_eq!(tv.system.as_deref(), Some("26.2"));
     }
 
     /// A listed phone's heartbeat is answered, as Apple's device service answers it, until the listing is dropped (an

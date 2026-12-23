@@ -71,6 +71,9 @@ pub struct RemoteLink {
     pub port: Option<u16>,
     pub last_reached: Option<DateTime<Utc>>,
     pub typed_name: Option<String>, // for a phone not found
+    /// The version of its system, as it last said: an older iOS can't be paired for this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -302,7 +302,12 @@ async fn answer(req: Request<Incoming>, shared: Arc<Shared>) -> Response<Body> {
                 .unwrap()
                 .as_ref()
                 .and_then(|u| u.ready()?.get_bundle_identifier());
-            json(StatusCode::OK, super::phones_for(caller, waiting).await)
+            let agent = parts
+                .headers
+                .get("user-agent")
+                .and_then(|v| v.to_str().ok());
+            let phones = super::phones_for(caller, waiting, agent.unwrap_or_default());
+            json(StatusCode::OK, phones.await)
         }
         (&Method::POST, "/reach") => {
             let size = shared.upload.lock().unwrap().as_ref().map_or(0, |u| u.size);

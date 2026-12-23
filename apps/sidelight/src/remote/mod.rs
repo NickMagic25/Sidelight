@@ -17,6 +17,18 @@ use sidelight_utils::Device;
 use crate::defaults::get_data_path;
 use tailnet::{TailnetHandle, TailnetProcess, TailnetStatus};
 
+/// The first iOS with the service an iPhone or iPad is paired through (`CoreDeviceProxy`).
+pub const OLDEST_IOS: &str = "17.4";
+
+pub fn old_ios(version: &str) -> bool {
+    crate::app_updates::install::older(version, OLDEST_IOS)
+}
+
+/// Whether it's an iPhone or iPad on an iOS too old to be paired for this, going by the version it last said.
+pub fn too_old(device: &RefreshDevice) -> bool {
+    !device.apple_tv && device.remote.system.as_deref().is_some_and(old_ios)
+}
+
 /// How refresh from anywhere stands with one phone, shown in Settings.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PhoneState {
@@ -26,12 +38,14 @@ pub enum PhoneState {
     NeedsTrust,
     NoTailscale,
     NotReachable,
+    TooOld,
 }
 
 impl PhoneState {
     pub fn unpaired(device: &RefreshDevice) -> Self {
         match device.apple_tv {
             true => PhoneState::NeedsCode,
+            false if too_old(device) => PhoneState::TooOld,
             false => PhoneState::NeedsCable,
         }
     }
@@ -57,6 +71,7 @@ impl PhoneState {
             PhoneState::NeedsTrust => t!("remote_phone_needs_trust").to_string(),
             PhoneState::NoTailscale => t!("remote_phone_no_tailscale").to_string(),
             PhoneState::NotReachable => t!("remote_phone_not_reachable").to_string(),
+            PhoneState::TooOld => t!("remote_phone_too_old", version = OLDEST_IOS).to_string(),
         }
     }
 }
@@ -733,17 +748,21 @@ fn known_kind_in(store: &Path, device: &Device) -> Option<(RefreshDevice, Refres
     })
 }
 
-/// What `device` says it is and its name, on its saved entry: true when that's news. One that hasn't answered says
-/// nothing.
+/// What `device` says of itself (its name, its kind, its system), on its saved entry: true when that's news. One that
+/// hasn't answered says nothing.
 pub(crate) fn note_kind(listed: &mut RefreshDevice, device: &Device) -> bool {
     let renamed = device.name.given().is_some() && listed.name != device.name;
     if renamed {
         listed.name = device.name.clone();
     }
+    let updated = device.system.is_some() && listed.remote.system != device.system;
+    if updated {
+        listed.remote.system = device.system.clone();
+    }
     let before = (listed.apple_tv, listed.tablet);
     listed.apple_tv |= device.apple_tv;
     listed.tablet |= device.tablet;
-    renamed || before != (listed.apple_tv, listed.tablet)
+    renamed || updated || before != (listed.apple_tv, listed.tablet)
 }
 
 #[cfg(test)]
@@ -789,6 +808,36 @@ mod tests {
             ["TV", "IPAD", "IPHONE"].map(|u| saved.get_refresh_device(u).unwrap().shown_name());
         assert_eq!(shown, ["Apple TV", "iPad", "Work phone"]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Read again whenever it's in reach, so one updated since is offered it.
+    #[test]
+    fn a_devices_system_is_kept_as_it_last_said() {
+        let file = std::env::temp_dir().join(format!("sidelight-system-{}", std::process::id()));
+        let mut store = AccountStore::load_sync(&Some(file.clone())).unwrap();
+        let mut device = Device::saved("My iPhone", "IPHONE", false, false);
+        let listed = RefreshDevice {
+            udid: "IPHONE".into(),
+            name: "My iPhone".into(),
+            account: "someone@example.com".into(),
+            apps: Vec::new(),
+            is_mac: false,
+            remote: Default::default(),
+            apple_tv: false,
+            tablet: false,
+        };
+        store.add_or_update_refresh_device_sync(listed).unwrap();
+        for system in ["17.3.1", "17.4"] {
+            device.system = Some(system.into());
+            assert!(known_kind_in(&file, &device).is_some(), "{system}");
+            assert!(known_kind_in(&file, &device).is_none(), "once");
+            device.system = None; // not said this time
+            assert!(known_kind_in(&file, &device).is_none());
+            let saved = AccountStore::load_sync(&Some(file.clone())).unwrap();
+            let kept = saved.get_refresh_device("IPHONE").unwrap();
+            assert_eq!(kept.remote.system.as_deref(), Some(system));
+        }
+        std::fs::remove_file(file).unwrap();
     }
 
     /// Waiting for the helper (a start takes up to 40 s, the hub's lock up to 10 s) never stops the caller's other

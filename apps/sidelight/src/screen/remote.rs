@@ -437,7 +437,7 @@ pub enum Tone {
     Good,
     /// Needs the user (plug in, Trust, a name, a sign-in).
     Action,
-    /// Nothing to do now (away, or not reached yet).
+    /// Nothing to do now (away, not reached yet, or too old for it).
     Quiet,
     /// Failed (the device-service line).
     Bad,
@@ -453,7 +453,7 @@ pub fn tone(state: Option<&PhoneState>) -> Tone {
             | PhoneState::NeedsTrust
             | PhoneState::NoTailscale,
         ) => Tone::Action,
-        Some(PhoneState::NotReachable) | None => Tone::Quiet,
+        Some(PhoneState::NotReachable | PhoneState::TooOld) | None => Tone::Quiet,
     }
 }
 
@@ -674,13 +674,13 @@ pub fn phone_rows(
     phones
         .into_iter()
         .map(|d| {
-            let state = states.get(&d.udid).cloned().or_else(|| {
-                if !has_pairing(&d.udid) {
-                    Some(PhoneState::unpaired(d))
-                } else {
-                    d.remote.last_reached.map(PhoneState::Ready)
-                }
-            });
+            let state = match states.get(&d.udid) {
+                // The last check may have come before it said its system, or before that was updated.
+                Some(PhoneState::NeedsCable | PhoneState::TooOld) => Some(PhoneState::unpaired(d)),
+                Some(state) => Some(state.clone()),
+                None if !has_pairing(&d.udid) => Some(PhoneState::unpaired(d)),
+                None => d.remote.last_reached.map(PhoneState::Ready),
+            };
             let key_line = status
                 .and_then(|s| peer_for(d, s))
                 .and_then(|p| expiring(p.key_expiry, now))
@@ -1133,6 +1133,30 @@ mod tests {
             rows[2].key_line.as_deref(),
             Some("Open Tailscale on it by 8 December")
         );
+    }
+
+    /// An iPhone 8 Plus on iOS 16 was asked for its cable for ever, whatever was plugged in.
+    #[test]
+    fn a_phone_too_old_for_it_is_told_so() {
+        let row = |system: &str, last: Option<PhoneState>| {
+            let remote = RemoteLink {
+                system: Some(system.into()),
+                ..Default::default()
+            };
+            let devices = HashMap::from([("u".into(), device("u", "My iPhone", false, remote))]);
+            let states = last.map(|state| ("u".into(), state)).into_iter().collect();
+            phone_rows(&devices, &states, |_| false, None, now()).remove(0)
+        };
+        // The last check may have come before it said its system.
+        for last in [None, Some(PhoneState::NeedsCable), Some(PhoneState::TooOld)] {
+            assert_eq!(
+                row("17.4", last.clone()).line,
+                "Plug it in once to set it up"
+            );
+            let old = row("16.7.10", last);
+            assert_eq!(old.line, "Its iOS is too old: needs 17.4 or later");
+            assert_eq!((old.tone, old.name_box), (Tone::Quiet, false));
+        }
     }
 
     #[test]

@@ -673,6 +673,7 @@ mod tests {
             port: Some(49170),
             last_reached: Some(Utc.with_ymd_and_hms(2026, 12, 5, 6, 0, 0).unwrap()),
             typed_name: Some("Home-iPad".into()),
+            system: Some("26.2".into()),
         };
         store.set_remote_refresh_sync(true).unwrap();
         store.set_phone_install_sync(true).unwrap();

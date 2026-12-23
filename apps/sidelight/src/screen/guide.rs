@@ -44,6 +44,7 @@ impl Guide {
                     t!("guide_need"),
                     vec![
                         t!("guide_remote_need_computer"),
+                        t!("guide_remote_need_ios", version = crate::remote::OLDEST_IOS),
                         t!("guide_remote_need_tailscale"),
                         t!("guide_remote_need_apps"),
                     ],
