@@ -179,6 +179,18 @@ pub(crate) fn group(look: Look) -> container::Style {
     }
 }
 
+/// One of a few to pick from, each in a box of its own: the picked one's edge gold, as its radio.
+pub(crate) fn choice(look: Look, on: bool) -> container::Style {
+    let line = if on { look.gold } else { look.line };
+    container::Style {
+        border: Border {
+            width: if on { 1.5 } else { 1.0 },
+            ..edge(line, RADIUS_GROUP)
+        },
+        ..group(look)
+    }
+}
+
 /// A box drawn like a field without being one (the failed screen's words).
 pub(crate) fn field_box(look: Look) -> container::Style {
     container::Style {

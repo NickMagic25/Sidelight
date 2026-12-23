@@ -17,7 +17,7 @@ use crate::remote::tailnet::{BackendState, Peer, TailnetStatus};
 use crate::remote::{PhoneState, Snapshot};
 
 /// The QR code: dark modules on its paper (see-through, so the box's paper shows), in a 92-point box with a line round
-/// it; drawn at whole pixels a module on Retina screens, as large as fits inside the line.
+/// it.
 const QR_INK: [u8; 4] = [0x0f, 0x17, 0x26, 0xff];
 pub(super) const QR_BOX: f32 = 92.0;
 const QR_PAPER_DARK: Color = Color::from_rgb8(0xe9, 0xee, 0xf7);
@@ -186,7 +186,7 @@ impl RemoteSection {
                 ]
                 .spacing(4)
                 .width(Fill);
-                items = items.push(row![qr_box(look, qr), words].spacing(12));
+                items = items.push(row![qr_box(look, qr).0, words].spacing(12));
             }
             _ => {
                 items = items.push(parts::help(
@@ -209,7 +209,7 @@ impl RemoteSection {
             TailscaleLine::Qr(_) => {
                 let mut items = column![].spacing(10);
                 if let Some(qr) = &self.qr {
-                    items = items.push(qr_box(look, qr));
+                    items = items.push(qr_box(look, qr).0);
                 }
                 items
                     .push(parts::words(t!("remote_scan"), appearance::TEXT, look.text))
@@ -736,20 +736,26 @@ pub fn page_address(status: &TailnetStatus) -> Option<String> {
     Some(format!("http://{ipv4}/"))
 }
 
-/// The QR picture of `data`, at whole pixels a module on Retina screens, as large as fits in its box.
+/// The QR picture of `data`, a pixel a module, and its modules a side.
 pub(super) fn qr_picture(data: String) -> Option<(String, image::Handle, u32)> {
-    let (modules, _) = qr_pixels(&data, 1, QR_INK, [0; 4])?;
-    let scale = ((QR_BOX as u32 - 2) * 2 / modules).max(1);
-    qr_pixels(&data, scale, QR_INK, [0; 4])
-        .map(|(side, px)| (data, image::Handle::from_rgba(side, side, px), side))
+    let (modules, px) = qr_pixels(&data, 1, QR_INK, [0; 4])?;
+    let picture = image::Handle::from_rgba(modules, modules, px);
+    Some((data, picture, modules))
 }
 
-/// A QR picture on its paper, with a line round it.
+/// The side of a QR code in points, each module whole `pixels` of the screen: uneven ones can't be read.
+fn qr_side(modules: u32, pixels: f32) -> f32 {
+    let points = ((QR_BOX as u32 - 2) * 2 / modules).max(4) as f32 / 2.0;
+    modules as f32 * (points * pixels).round().max(2.0) / pixels
+}
+
+/// A QR picture on its paper, and the paper's side.
 pub(super) fn qr_box<'a, M: 'a>(
     look: Look,
-    (_, handle, side): &(String, image::Handle, u32),
-) -> Element<'a, M> {
-    let shown = *side as f32 / 2.0;
+    (_, handle, modules): &(String, image::Handle, u32),
+) -> (Element<'a, M>, f32) {
+    let shown = qr_side(*modules, appearance::pixels());
+    let side = QR_BOX.max(shown + 2.0);
     let code = image(handle.clone())
         .width(shown)
         .height(shown)
@@ -759,8 +765,8 @@ pub(super) fn qr_box<'a, M: 'a>(
     } else {
         QR_PAPER_LIGHT
     };
-    container(code)
-        .center(QR_BOX)
+    let paper = container(code)
+        .center(side)
         .style(move |_| container::Style {
             background: Some(paper.into()),
             border: iced::Border {
@@ -769,13 +775,18 @@ pub(super) fn qr_box<'a, M: 'a>(
                 radius: 8.0.into(),
             },
             ..container::Style::default()
-        })
-        .into()
+        });
+    (paper.into(), side)
 }
 
 pub fn qr_pixels(data: &str, scale: u32, dark: [u8; 4], light: [u8; 4]) -> Option<(u32, Vec<u8>)> {
     const MARGIN: u32 = 2;
-    let code = qrcode::QrCode::new(data.as_bytes()).ok()?;
+    // A long one's modules: fewer and larger, for a camera.
+    let spare = match data.len() {
+        ..100 => qrcode::EcLevel::M,
+        _ => qrcode::EcLevel::L,
+    };
+    let code = qrcode::QrCode::with_error_correction_level(data.as_bytes(), spare).ok()?;
     let modules = code.width() as u32;
     let colors = code.to_colors();
     let side = (modules + 2 * MARGIN) * scale;
@@ -1291,6 +1302,30 @@ mod tests {
         );
         s.key_expiry = None;
         assert_eq!(key_warnings(&s, &devices, now()).len(), 1);
+    }
+
+    #[test]
+    fn a_qr_code_has_whole_even_modules_on_any_screen() {
+        for modules in [29, 33, 37, 41, 61] {
+            for screen in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0] {
+                for zoom in [
+                    0.85,
+                    0.9,
+                    1.0,
+                    1.07,
+                    appearance::SCALE,
+                    1.6,
+                    appearance::MOST,
+                ] {
+                    let pixels = screen * zoom;
+                    let side = qr_side(modules, pixels);
+                    let module = side * pixels / modules as f32;
+                    let case = format!("{modules} modules at {screen} x {zoom}: {module} pixels");
+                    assert!((module - module.round()).abs() < 0.001, "{case}");
+                    assert!(module > 1.99, "{case}");
+                }
+            }
+        }
     }
 
     #[test]

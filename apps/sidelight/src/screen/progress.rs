@@ -97,7 +97,7 @@ pub struct ProgressScreen {
     /// Lines for the finished page.
     notes: Vec<String>,
     /// What's left on the phone after SideStore's first install, with WireGuard's QR code.
-    phone_steps: Option<(PhoneSteps, Option<Qr>)>,
+    phone_steps: Option<(PhoneSteps, Vec<Qr>)>,
 }
 
 type Qr = (String, image::Handle, u32);
@@ -152,16 +152,22 @@ impl ProgressScreen {
             }
             Message::Back => Task::none(),
             Message::Guide => {
-                super::general::open_page(super::sidestore::GUIDE);
+                if let Some((steps, _)) = &self.phone_steps {
+                    super::general::open_page(steps.store.guide());
+                }
                 Task::none()
             }
         }
     }
 
-    /// The finished page lists what's left on the phone (SideStore's first install).
+    /// The finished page lists what's left on the phone (a store's first install).
     pub fn with_phone_steps(mut self, steps: Option<PhoneSteps>) -> Self {
-        let qr = || super::remote::qr_picture(super::sidestore::WIREGUARD.into());
-        self.phone_steps = steps.map(|steps| (steps, qr()));
+        self.phone_steps = steps.map(|steps| {
+            let codes = steps.steps().into_iter().filter_map(|(_, code)| code);
+            let codes = codes.filter_map(|code| super::remote::qr_picture(code.into()));
+            let codes = codes.collect();
+            (steps, codes)
+        });
         self
     }
 
@@ -205,8 +211,8 @@ impl ProgressScreen {
         let device = self.device_name();
         let centre = match (&self.failure, self.progress >= 100) {
             (Some(failure), _) => self.failed(look, failure),
-            (None, true) if let Some((steps, qr)) = &self.phone_steps => {
-                self.finish_on_phone(look, steps, qr.as_ref())
+            (None, true) if let Some((steps, codes)) = self.on_phone() => {
+                self.finish_on_phone(look, steps, codes)
             }
             (None, true) => column![
                 well(look.green, Symbol::Check),
@@ -232,6 +238,11 @@ impl ProgressScreen {
             .into()
     }
 
+    /// What's left on the phone, for a store installed there (not saved to a file).
+    fn on_phone(&self) -> Option<&(PhoneSteps, Vec<Qr>)> {
+        self.phone_steps.as_ref().filter(|_| !self.to_file)
+    }
+
     /// The finished page's line: where the app is now.
     fn done(&self, device: &str) -> String {
         match self.to_file {
@@ -252,14 +263,9 @@ impl ProgressScreen {
         (doing, Some([on, keep]))
     }
 
-    /// SideStore installed (big, with its tick), a line, then the steps left on the phone, numbered, the WireGuard one
+    /// Its name installed (big, with its tick), a line, then the steps left on the phone, numbered, the WireGuard one
     /// with its QR code; a note (a pairing file that didn't go in) above the steps.
-    fn finish_on_phone(
-        &self,
-        look: Look,
-        steps: &PhoneSteps,
-        qr: Option<&Qr>,
-    ) -> Column<'_, Message> {
+    fn finish_on_phone(&self, look: Look, steps: &PhoneSteps, codes: &[Qr]) -> Column<'_, Message> {
         let number = |n: usize| {
             container(words(n.to_string(), 11.5, look.accent).font(INTER_SEMIBOLD))
                 .center(20)
@@ -267,14 +273,14 @@ impl ProgressScreen {
         };
         let guide = super::parts::small(
             look,
-            t!("sidestore_guide").into(),
+            steps.store.guide_label(),
             Some(Symbol::Share),
             Some(Message::Guide),
         );
         let tick = container(symbol_stroke(Symbol::Check, 16.0, 1.6, look.green))
             .center(32)
             .style(move |_| style::well(look.green.scale_alpha(0.14)));
-        let installed = words(t!("sidestore_installed"), 22.0, look.text).font(INTER_SEMIBOLD);
+        let installed = words(steps.store.installed_label(), 22.0, look.text).font(INTER_SEMIBOLD);
         let head = container(row![tick, installed].spacing(12).align_y(Center))
             .center_x(Fill)
             .padding(padding::bottom(4));
@@ -289,43 +295,28 @@ impl ProgressScreen {
                     .map(|note| warning(look, note, STEPS_W - 32.0).into()),
             )
             .push(row![title.width(Fill), guide].spacing(10).align_y(Center));
+        // The QR codes stand at the top beside the steps, each with its step's number, so both are in view at once
+        // (at the smallest window size the second can need a short scroll: smaller, it couldn't be read).
+        let (mut shown, mut widest) = (column![].spacing(10), 0.0);
         let said = steps.steps();
-        // Each step in even lines for its own room (the list's, less its number, and the QR code beside its step and the
-        // next), so none ends on a lone word.
-        let at = said
-            .iter()
-            .position(|(_, with_qr)| *with_qr)
-            .filter(|_| qr.is_some());
-        let room = |n: usize| {
-            let beside = at.is_some_and(|q| n == q || n == q + 1);
-            STEPS_W
-                - 32.0
-                - 30.0
-                - if beside {
-                    super::remote::QR_BOX + 12.0
-                } else {
-                    0.0
-                }
-        };
-        let mut rows = said.into_iter().enumerate().map(|(n, (said, with_qr))| {
-            let said = balance(&said, room(n), appearance::TEXT_HELP, INTER);
-            let said = words(said, appearance::TEXT_HELP, look.text).width(Fill);
-            (
-                with_qr,
-                Element::from(row![number(n + 1), said].spacing(10)),
-            )
-        });
-        // The QR code beside its step and the next, so it leaves no gap under a short step.
-        while let Some((with_qr, step)) = rows.next() {
-            list = match qr.filter(|_| with_qr) {
-                Some(qr) => {
-                    let next = rows.next().map(|(_, step)| step);
-                    let beside = column![step].push(next).spacing(10).width(Fill);
-                    list.push(row![beside, super::remote::qr_box(look, qr)].spacing(12))
-                }
-                None => list.push(step),
-            };
+        for (n, (_, code)) in (1..).zip(&said) {
+            let code = code.and_then(|code| codes.iter().find(|(data, ..)| data == code));
+            if let Some(code) = code {
+                let (code, side) = super::remote::qr_box(look, code);
+                shown = shown.push(row![number(n), code].spacing(8));
+                widest = side.max(widest);
+            }
         }
+        // Each step in even lines for its room (a little less, as a small window's letters are wider), so none ends on
+        // a lone word.
+        let room = STEPS_W - 32.0 - 30.0 - (widest + 20.0 + 8.0 + 12.0) - 8.0;
+        let mut beside = column![].spacing(10).width(Fill);
+        for (n, (step, _)) in (1..).zip(&said) {
+            let step = balance(step, room, appearance::TEXT_HELP, INTER);
+            let step = words(step, appearance::TEXT_HELP, look.text).width(Fill);
+            beside = beside.push(row![number(n), step].spacing(10));
+        }
+        list = list.push(row![beside, shown].spacing(12));
         column![
             container(list)
                 .width(STEPS_W)
@@ -491,6 +482,19 @@ mod tests {
         assert_eq!(page.done(""), "Tiny is saved.");
         let _ = page.update(Message::Step("Error: no room".into(), -1));
         assert_eq!(page.failure.unwrap().title, "Export Failed");
+        // Back from a store's install that failed, then saved to a file instead: nothing is on the phone.
+        let steps = PhoneSteps {
+            store: crate::screen::sidestore::Store::SideStore,
+            tablet: false,
+            developer_mode: None,
+            asks_trust: false,
+            tunnel: None,
+            udid: String::new(),
+        };
+        let mut page = export().with_phone_steps(Some(steps));
+        assert!(page.on_phone().is_none());
+        page.to_file = false;
+        assert!(page.on_phone().is_some());
     }
 
     #[test]

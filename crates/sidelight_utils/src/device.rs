@@ -1,11 +1,15 @@
 //! A phone or iPad: its name, the apps on it, and putting apps, profiles and pairing files onto it.
 
 use crate::{
-    Error, link::DeviceLink, options::SignerAppReal, remote::TunnelLink, wifi::KeptPairing,
+    Error,
+    link::DeviceLink,
+    options::{SignerApp, SignerAppReal},
+    remote::TunnelLink,
+    wifi::KeptPairing,
 };
 use idevice::{
-    IdeviceService, RemoteXpcClient,
-    afc::opcode::AfcFopenMode,
+    IdeviceError, IdeviceService, RemoteXpcClient,
+    afc::{AfcClient, errors::AfcError, opcode::AfcFopenMode},
     core_device_proxy::CoreDeviceProxy,
     house_arrest::HouseArrestClient,
     installation_proxy::InstallationProxyClient,
@@ -405,17 +409,39 @@ impl Device {
     }
 
     /// Like `install_pairing_record`, with the phone's remote pairing (iOS 17 and later) made or read from
-    /// `path_to_store`.
+    /// `path_to_store`; `asking` is called as the phone is about to ask for Trust, and says whether it may.
     pub async fn install_remote_pairing_record(
         &self,
-        identifier: &String,
+        identifier: &str,
         path: &str,
         path_to_store: PathBuf,
+        asking: impl FnOnce() -> bool,
     ) -> Result<(), Error> {
+        let _awake = self.kept_awake().await?;
         let provider = self.lockdown(HOUSE_ARREST_LABEL, NOT_ON_USB)?;
-        let pairing = self.remote_pairing(&*provider, path_to_store, || ());
+        let pairing = self.remote_pairing(&*provider, path_to_store, asking);
         let pairing = pairing.await?;
         write_into_app(&*provider, identifier, path, &pairing.to_bytes()).await
+    }
+
+    /// SideStore's settings, put in before it first opens so nobody has to find them in it: WireGuard as its VPN, and a
+    /// sign-in Apple accepts (SideStore #1745). One that has settings keeps them.
+    pub async fn set_up_sidestore(&self, id: &String, app: SignerApp) -> Result<(), Error> {
+        let Some(path) = app.sidestore_settings_path(id) else {
+            return Ok(());
+        };
+        let provider = self.lockdown(HOUSE_ARREST_LABEL, NOT_ON_USB)?;
+        let house = HouseArrestClient::connect(&*provider).await?;
+        let mut files = match path.starts_with("/Documents/") {
+            true => house.vend_documents(id.clone()).await?,
+            false => house.vend_container(id.clone()).await?,
+        };
+        match files.get_file_info(&path).await {
+            Ok(_) => return Ok(()),
+            Err(IdeviceError::Afc(AfcError::ObjectNotFound)) => {}
+            Err(e) => return Err(e.into()),
+        }
+        write_file(&mut files, &path, &sidestore_settings()?).await
     }
 
     /// The phone's remote pairing (refresh from anywhere): `<dir>/plume_<udid>.plist`, made if there isn't one
@@ -426,6 +452,10 @@ impl Device {
         asking: impl FnOnce(),
     ) -> Result<RpPairingFile, Error> {
         let provider = self.lockdown(INSTALLATION_LABEL, NOT_CONNECTED)?;
+        let asking = || {
+            asking();
+            true
+        };
         let pairing = self.remote_pairing(&*provider, dir.clone(), asking).await?;
         #[cfg(unix)]
         {
@@ -443,7 +473,7 @@ impl Device {
         &self,
         provider: &dyn IdeviceProvider,
         dir: PathBuf,
-        asking: impl FnOnce(),
+        asking: impl FnOnce() -> bool,
     ) -> Result<RpPairingFile, Error> {
         let saved = dir.join(format!("plume_{}.plist", self.udid));
         if saved.exists() {
@@ -467,8 +497,10 @@ impl Device {
             }
         }
 
-        asking();
         let (mut tunnel, port) = pairing_service(provider).await?;
+        if !asking() {
+            return Err(Error::Other("Nobody is there to tap Trust".into()));
+        }
         let id: String = uuid::Uuid::new_v4()
             .simple()
             .to_string()
@@ -493,18 +525,9 @@ impl Device {
         self.text_value("ProductType").await
     }
 
-    /// SideStore on the device, on its own (not inside LiveContainer): its bundle ID and version.
-    pub async fn sidestore(&self) -> Result<Option<(String, String)>, Error> {
-        use crate::options::SignerApp;
-        let apps = self.user_apps().await?;
-        Ok(apps.into_iter().find_map(|(id, info)| {
-            let app = SignerApp::from_bundle_identifier_or_name(Some(&id), shown_name(&info));
-            let version = info
-                .as_dictionary()?
-                .get("CFBundleShortVersionString")?
-                .as_string()?;
-            (app == SignerApp::SideStore).then(|| (id.clone(), version.to_owned()))
-        }))
+    /// SideStore and LiveContainer, where they're on the device.
+    pub async fn store_apps(&self) -> Result<StoreApps, Error> {
+        Ok(StoreApps::among(&self.user_apps().await?))
     }
 
     /// Developer Mode, on systems that have it (iOS 16 and later); None when the device doesn't say.
@@ -622,6 +645,53 @@ async fn xpc_to(
     Ok(crate::remote::PairingXpc(xpc))
 }
 
+/// The device's copies of SideStore and LiveContainer, each its bundle ID and version.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StoreApps {
+    pub sidestore: Option<(String, String)>,
+    pub livecontainer: Option<(String, String)>,
+    /// That LiveContainer has SideStore inside.
+    pub sidestore_inside: bool,
+}
+
+impl StoreApps {
+    fn among(apps: &HashMap<String, Value>) -> Self {
+        let mut found = Self::default();
+        for (id, info) in apps {
+            let Some(keys) = info.as_dictionary() else {
+                continue;
+            };
+            let version = keys
+                .get("CFBundleShortVersionString")
+                .and_then(Value::as_string);
+            let Some(version) = version else { continue };
+            let copy = Some((id.clone(), version.to_owned()));
+            // By its own ID only: the extra copies it makes of itself (`com.kdt.LiveContainer2`) are other apps.
+            let after = id.strip_prefix("com.kdt.livecontainer");
+            if after.is_some_and(|team| team.is_empty() || team.starts_with('.')) {
+                found.livecontainer = copy;
+                // Its makers have only the one with SideStore inside open `sidestore` links.
+                found.sidestore_inside = opens(keys, "sidestore");
+            } else if SignerApp::from_bundle_identifier_or_name(Some(id), shown_name(info))
+                == SignerApp::SideStore
+            {
+                found.sidestore = copy;
+            }
+        }
+        found
+    }
+}
+
+/// Whether an app opens links that start with `scheme`.
+fn opens(info: &Dictionary, scheme: &str) -> bool {
+    let kinds = info.get("CFBundleURLTypes").and_then(Value::as_array);
+    let schemes = kinds
+        .into_iter()
+        .flatten()
+        .filter_map(|kind| kind.as_dictionary()?.get("CFBundleURLSchemes")?.as_array());
+    schemes.flatten().any(|s| s.as_string() == Some(scheme))
+}
+
 /// The name an app shows under its icon.
 pub(crate) fn shown_name(info: &Value) -> Option<String> {
     let info = info.as_dictionary()?;
@@ -634,7 +704,7 @@ pub(crate) fn shown_name(info: &Value) -> Option<String> {
 /// Writes `bytes` to `path` in the Documents folder of the app `identifier`, making the folders above it.
 async fn write_into_app(
     provider: &dyn IdeviceProvider,
-    identifier: &String,
+    identifier: &str,
     path: &str,
     bytes: &[u8],
 ) -> Result<(), Error> {
@@ -642,15 +712,36 @@ async fn write_into_app(
         .await?
         .vend_documents(identifier.clone())
         .await?;
+    write_file(&mut documents, path, bytes).await
+}
+
+async fn write_file(files: &mut AfcClient, path: &str, bytes: &[u8]) -> Result<(), Error> {
     for folder in folders_above(path) {
-        documents.mk_dir(&folder).await?;
+        files.mk_dir(&folder).await?;
     }
-    documents
+    files
         .open(path, AfcFopenMode::Wr)
         .await?
         .write_entire(bytes)
         .await?;
     Ok(())
+}
+
+/// By the names SideStore 0.7 reads them under (its `UserDefaults+AltStore.swift`).
+fn sidestore_settings() -> Result<Vec<u8>, Error> {
+    let settings = Dictionary::from_iter([
+        ("enableEMPforWireguard", Value::from(true)),
+        ("useOnDeviceAnisette", false.into()),
+        ("menuAnisetteURL", "https://mac-ani.jkcoxson.com".into()),
+        (
+            "customAnisetteClientInfo",
+            "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+                .into(),
+        ),
+    ]);
+    let mut bytes = Vec::new();
+    Value::Dictionary(settings).to_writer_binary(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Each folder `path` is in, outermost first, as the phone names them.
@@ -910,9 +1001,56 @@ pub async fn install_app_mac(_app_path: &PathBuf) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Connection, Device, UsbmuxdDevice, folders_above, the_one_named};
+    use super::{
+        Connection, Device, Dictionary, StoreApps, UsbmuxdDevice, Value, folders_above,
+        sidestore_settings, the_one_named,
+    };
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    use super::{Dictionary, InstalledCopy, Path, PathBuf, mac_apps};
+    use super::{InstalledCopy, Path, PathBuf, mac_apps};
+
+    #[test]
+    fn sidestore_and_livecontainer_are_told_apart_on_the_device() {
+        // SideStore and AltStore write `ALTAppGroups` and a link of their own into every app they install.
+        let app = |id: &str, name: &str, links: &[&str]| {
+            let links = links.iter().map(|link| {
+                let schemes = Value::Array(vec![(*link).into()]);
+                Value::Dictionary(Dictionary::from_iter([("CFBundleURLSchemes", schemes)]))
+            });
+            let keys = Dictionary::from_iter([
+                ("CFBundleDisplayName", name.into()),
+                ("CFBundleShortVersionString", "3.8.0".into()),
+                ("ALTAppGroups", Value::Array(Vec::new())),
+                ("CFBundleURLTypes", Value::Array(links.collect())),
+            ]);
+            (id.to_string(), Value::Dictionary(keys))
+        };
+        let id = |copy: Option<(String, String)>| copy.map(|(id, _)| id);
+        let side = "com.SideStore.SideStore.ABCDE12345";
+        let live = "com.kdt.livecontainer.ABCDE12345";
+
+        let both = [
+            app(side, "SideStore", &["sidestore"]),
+            app(live, "LiveContainer", &["livecontainer", "sidestore"]),
+        ];
+        let found = StoreApps::among(&both.into());
+        assert_eq!(id(found.sidestore).as_deref(), Some(side));
+        assert_eq!(id(found.livecontainer).as_deref(), Some(live));
+        assert!(found.sidestore_inside);
+
+        let second = "com.kdt.LiveContainer2.ABCDE12345";
+        let plain = [
+            app(
+                live,
+                "LiveContainer",
+                &["livecontainer", "sidestore-com.kdt.livecontainer"],
+            ),
+            app(second, "LiveContainer2", &["sidestore"]),
+            app("com.example.game", "Game", &[]),
+        ];
+        let found = StoreApps::among(&plain.into());
+        assert_eq!(id(found.livecontainer).as_deref(), Some(live));
+        assert!(found.sidestore.is_none() && !found.sidestore_inside);
+    }
 
     #[test]
     fn a_device_is_named_by_its_udid_or_number_the_cable_first() {
@@ -1039,5 +1177,16 @@ mod tests {
         }
         #[cfg(unix)] // Windows reads a leading "//" as a network share.
         assert_eq!(folders_above("//a//b/c"), ["/a", "/a/b"]);
+    }
+
+    #[test]
+    fn sidestore_starts_with_wireguard_on_and_a_sign_in_apple_accepts() {
+        let settings: Dictionary = plist::from_bytes(&sidestore_settings().unwrap()).unwrap();
+        let on = |key: &str| settings[key].as_boolean();
+        assert_eq!(on("enableEMPforWireguard"), Some(true));
+        assert_eq!(on("useOnDeviceAnisette"), Some(false));
+        // Apple refuses `macOS;` here (SideStore #1745).
+        let client = settings["customAnisetteClientInfo"].as_string().unwrap();
+        assert!(client.contains("<Mac OS X;"), "{client}");
     }
 }

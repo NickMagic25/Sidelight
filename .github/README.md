@@ -33,7 +33,7 @@ Big updates in seconds, no certificate to buy, and no iTunes on Windows.
 | **[Auto Refresh you can leave alone](#auto-refresh-you-can-leave-alone)** | Renews your apps before the 7 days are up, over cable or Wi-Fi, and tells you if it can't. |
 | **[Apps and Profiles](#apps-and-profiles)** | See every app you've sideloaded on a device and the days each has left, renew one now, and clear out old profiles. |
 | **[App Updates](#app-updates)** | Paste an app's GitHub page, or an AltStore, SideStore or Feather source, once. Sidelight installs the app, then keeps it up to date by itself, and your app data stays as it was. |
-| **[Install SideStore](#install-sidestore)** | One button gets the newest SideStore, installs it on your phone and gives it its pairing file. Then it shows what's left to do on the phone. |
+| **[Install SideStore or LiveContainer](#install-sidestore-or-livecontainer)** | Pick one, and Sidelight gets it, installs it on your phone and gives it its pairing file. Then it shows what's left to do on the phone. |
 | **[Updates in seconds](#updates-in-seconds)** | Only what changed gets sent. A 7.1 GB game update went across and installed in 2 seconds. |
 | **[Choose an app's add-ons](#choose-an-apps-add-ons)** | Leave out the widgets, share buttons and keyboards you don't need, so a free Apple ID's 10 App IDs a week go further. |
 | **[Sign-in that works](#sign-in-that-works)** | Verification codes actually turn up, even on accounts that only get them by text. If sign-in breaks, it fixes itself. |
@@ -93,16 +93,19 @@ against GitHub's or the source's checksum, and Sidelight never puts an older ver
 <img src="images/github-dark.png" width="880" alt="Installing from a GitHub page: picking the app's file, then the install page with Updates from GitHub switched on">
 </div>
 
-### Install SideStore
+### Install SideStore or LiveContainer
 
-SideStore lets your phone sideload and refresh apps by itself, with no computer. Setting it up usually takes
-a few tools: one to download it, one to install it, and another to make its pairing file and copy it across. In
-Sidelight it's one button. Pick your phone and press **Install SideStore** under the drop area. Sidelight
-gets the newest stable SideStore from its GitHub page, checks it against GitHub's checksum, installs it and puts its
-pairing file in place. The finished page then lists the steps left on the phone, with a QR code that opens WireGuard
-(the VPN SideStore needs) in the App Store. App Updates keeps SideStore up to date after that. If SideStore ever says
-its pairing file is missing or has stopped working, press the button again and choose **Just send a new pairing
-file**.
+SideStore lets your phone sideload and refresh apps by itself, with no computer. LiveContainer runs other apps inside
+itself, so a free Apple ID's limit of 3 apps doesn't count them, and it comes with SideStore inside to keep it
+refreshed. Setting either up usually takes a few tools: one to download it, one to install it, and another to make its
+pairing file and copy it across.
+
+In Sidelight it's one button. Pick your phone, press **Install SideStore or LiveContainer** under the drop area and
+choose which one you want. Sidelight gets it from its GitHub page, checks it against GitHub's checksum, installs it, puts
+the pairing file in place and sets SideStore up to use WireGuard, the VPN it needs. The finished page then lists the
+steps left on the phone, with two QR codes: one opens WireGuard in the App Store, the other gives WireGuard its settings.
+App Updates keeps it up to date after that. If SideStore ever says its pairing file is missing or has stopped working,
+press the button again and choose **Just send a new pairing file**.
 
 <a href="../docs/sidestore.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
@@ -187,7 +190,7 @@ Sidelight reconnects to your phone by itself, with no restart needed.
 ### Linux too
 
 Sidelight runs on Linux as a single AppImage, with everything the Mac and Windows versions have: Auto Refresh, App
-Updates, Install SideStore, Refresh from anywhere, Install from your phone, Apple TV and the rest. It sits in the tray,
+Updates, Install SideStore or LiveContainer, Refresh from anywhere, Install from your phone, Apple TV and the rest. It sits in the tray,
 starts with your computer if you want it to, follows your desktop's light or dark mode and updates itself.
 
 On Linux, Sidelight talks to your phone through `usbmuxd`, the open-source stand-in for Apple's device service. Most

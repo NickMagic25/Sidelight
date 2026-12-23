@@ -51,6 +51,8 @@ pub(crate) fn kept_least(kept: iced::Size, fit: f32) -> iced::Size {
 static ZOOM: AtomicU32 = AtomicU32::new(0);
 // Under 1 on a screen too small for `LEAST`, which draws everything smaller.
 static FIT: AtomicU32 = AtomicU32::new(0);
+// The main window's screen: its pixels per point before the zoom.
+static SCREEN: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) fn screen_fit() -> f32 {
     match FIT.load(Relaxed) {
@@ -79,6 +81,19 @@ pub(crate) fn zoom() -> f32 {
 
 pub(crate) fn set_zoom(zoom: f32) {
     ZOOM.store(zoom.to_bits(), Relaxed);
+}
+
+/// The screen's pixels in one of the page's points.
+pub(crate) fn pixels() -> f32 {
+    let screen = match SCREEN.load(Relaxed) {
+        0 => 2.0,
+        bits => f32::from_bits(bits),
+    };
+    screen * zoom()
+}
+
+pub(crate) fn set_pixels(screen: f32) {
+    SCREEN.store(screen.to_bits(), Relaxed);
 }
 
 /// The size a window should take on its screen, if not its own.

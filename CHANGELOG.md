@@ -10,11 +10,18 @@ Newest first. Most entries link to the document that explains how the change wor
   ([apple-changes.md](docs/apple-changes.md#what-sidelight-contacts))
 - **Uninstall in Apps and Profiles.** Every sideloaded app now has a "…" menu with Uninstall, which removes the app and
   its data from the device once you say yes. ([apps-and-profiles.md](docs/apps-and-profiles.md#uninstalling-an-app))
+- **Install LiveContainer.** LiveContainer runs other apps inside itself, past a free Apple ID's limit of 3. The Install
+  SideStore button is now Install SideStore or LiveContainer: pick one, and Sidelight gets it from GitHub, checks it,
+  installs it and gives it its pairing file, then shows the steps left on the phone. LiveContainer comes with SideStore
+  inside, and App Updates keeps it on the newest build. ([sidestore.md](docs/sidestore.md))
 
 ### Changed
 - **A tidier More options.** "Support older versions" is now "Install on older iOS (may not open)", "Only Register Main
   Bundle" is now "Use one App ID (add-ons may not work)", and "Replace Substrate with ElleKit" sits with the tweaks.
 - **Switches slide.** Press one and its knob moves over smoothly instead of jumping across.
+- **Less to set up in SideStore.** A new SideStore, on its own or inside LiveContainer, is ready to use WireGuard and to
+  sign in when it first opens, and the finished page has a second QR code that gives WireGuard its settings.
+  ([sidestore.md](docs/sidestore.md#what-sidelight-sets-up-for-you))
 
 ### Removed
 - **Force Liquid Glass, Force iPad Fullscreen and Force Pro Motion**, which did little or nothing for most apps. An app
@@ -111,6 +118,16 @@ Newest first. Most entries link to the document that explains how the change wor
 - **Windows: the pairing Sidelight makes with a phone is now made as Apple's own are**, with certificates good for ten
   years rather than thousands. ([trust.md](docs/trust.md))
 - **sidelight-cli's `--udid` takes a phone's UDID** on every system, as its help says.
+- **SideStore couldn't reach the phone on iOS 26.4 and later**, because the pairing file it was given is one it can't use
+  there any more. SideStore, LiveContainer, StikDebug, ByeTunes and AutoCapture now get the newer kind where they need it.
+  Already have SideStore? Press Just send a new pairing file.
+  ([without-the-cable.md](docs/without-the-cable.md#the-pairing-file-switch))
+- **A cancelled SideStore download that had stalled** no longer ends the next one with its own late error.
+- **An app updated from anywhere** no longer says each time that its pairing file didn't go in. It keeps the one it has.
+- **SideStore saved to a file after its install had failed** no longer shows the steps left on the phone, as if it were
+  installed there.
+- **QR codes on ordinary screens**, above all in a small window, were drawn with some squares wider than others, which
+  can stop a camera reading them. Every square is now the same size, on every screen and in every window.
 
 ## [1.4.2] - 2026-12-23
 

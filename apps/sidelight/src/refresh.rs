@@ -116,7 +116,7 @@ impl Refresher {
     }
 
     fn run(self, mut said: Option<String>) -> thread::JoinHandle<()> {
-        thread::spawn(move || {
+        crate::background::thread(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()

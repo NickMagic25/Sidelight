@@ -15,6 +15,16 @@ use sidelight_utils::Device;
 
 use super::{Message, Screen, Sidelight, general, package, progress, settings};
 
+/// As long as SideStore's own, so its QR code is as large.
+const TUNNEL: &str = "[Interface]
+PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+Address = 10.7.0.10/24
+[Peer]
+PublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+AllowedIPs = 10.7.0.1/32
+Endpoint = 127.0.0.1:51820
+PersistentKeepalive = 25";
+
 pub fn board() -> Option<u8> {
     option_env!("SIDELIGHT_TEST_SWITCHES")?;
     std::env::var("SIDELIGHT_PREVIEW_BOARD").ok()?.parse().ok()
@@ -164,15 +174,19 @@ impl Sidelight {
             }
         }
         // `SIDELIGHT_PREVIEW_STEPS=iphone|ipad|ipad-dev` (Developer Mode on): board 12 finishes SideStore's first
-        // install on that device, its steps listed.
-        let steps =
-            std::env::var("SIDELIGHT_PREVIEW_STEPS")
-                .ok()
-                .map(|on| super::sidestore::PhoneSteps {
-                    tablet: on.starts_with("ipad"),
-                    developer_mode: Some(on.ends_with("-dev")),
-                    udid: String::new(),
-                });
+        // install on that device, its steps listed; LiveContainer's with `live-` in front.
+        let steps = std::env::var("SIDELIGHT_PREVIEW_STEPS").ok().map(|on| {
+            use super::sidestore::{PhoneSteps, Store};
+            let live = on.strip_prefix("live-");
+            PhoneSteps {
+                store: live.map_or(Store::SideStore, |_| Store::LiveContainer),
+                tablet: live.unwrap_or(&on).starts_with("ipad"),
+                developer_mode: Some(on.ends_with("-dev")),
+                asks_trust: !on.ends_with("-dev"),
+                tunnel: Some(TUNNEL.into()),
+                udid: String::new(),
+            }
+        });
         if steps.as_ref().is_some_and(|s| s.tablet) {
             self.selected_device = self.devices.get(1).cloned();
         }

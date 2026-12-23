@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use rust_i18n::t;
 use sidelight_store::{AccountStore, RefreshDevice, RemoteLink};
-use sidelight_utils::Device;
 use sidelight_utils::remote::{TunnelLink, find_door, open_tunnel};
+use sidelight_utils::{Device, SignerApp};
 
 use super::tailnet::{Peer, TailnetHandle, TailnetStatus};
 use super::{PhoneState, hub, store_path};
+use crate::certificate_reset;
 use crate::defaults::get_data_path;
 
 /// How long the phone's owner has to tap Trust.
@@ -148,28 +149,65 @@ fn pairing_ended(udid: &str) {
     }
 }
 
-/// Whether `device` takes the newer pairing file: Settings' "Give apps the newer pairing file", if it's not too old.
-pub fn newer_pairing_files(device: &Device) -> bool {
-    !device.system.as_deref().is_some_and(super::old_ios)
-        && AccountStore::load_sync(&Some(store_path())).is_ok_and(|s| s.newer_pairing_files())
+/// Settings' "Give apps the newer pairing file".
+fn newer_pairing_files() -> bool {
+    AccountStore::load_sync(&Some(store_path())).is_ok_and(|s| s.newer_pairing_files())
 }
 
-/// The pairing file sent to `app` after it's installed: this computer's record, or with the switch on the newer kind,
-/// on its own thread (Trust may be asked; failing, the record goes instead, and the finished page's note comes as a
-/// notice). False if the record didn't go in.
-pub async fn send_pairing_file(device: &Device, app: String, path: String) -> bool {
-    if !newer_pairing_files(device) {
-        return match device.install_pairing_record(&app, &path).await {
-            Ok(()) => true,
-            Err(e) => {
-                log::warn!("Pairing file: this computer's record for {app} failed: {e}");
-                false
-            }
-        };
+/// Which pairing file an app gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// This computer's own record.
+    Record,
+    /// The newer kind, the record if it can't be made: Settings' switch.
+    Newer,
+    /// The newer kind or none: the record wouldn't work in this app.
+    NewerOnly,
+}
+
+fn kind(app: SignerApp, system: Option<&str>, switch: bool) -> Kind {
+    match system.is_some_and(|system| app.needs_newer_pairing(system)) {
+        true => Kind::NewerOnly,
+        false if switch && !system.is_some_and(super::old_ios) => Kind::Newer,
+        false => Kind::Record,
+    }
+}
+
+/// The kind `app` gets on this device.
+pub async fn kind_for(device: &Device, app: SignerApp) -> Kind {
+    let system = device.os_version().await;
+    let system = system.inspect_err(|e| log::warn!("Pairing file: {e}")).ok();
+    kind(app, system.as_deref(), newer_pairing_files())
+}
+
+/// Whether an automatic update leaves an app the pairing file it has: nobody's there to tap Trust, or the device is
+/// away, where none can be sent.
+fn leaves(kind: Kind, paired: bool, near: bool) -> bool {
+    !near || (kind != Kind::Record && !paired)
+}
+
+/// The pairing file sent to `app` after it's installed as `id`: this computer's record, or the newer kind on its own
+/// thread (Trust may be asked; if none goes in, the finished page's note comes as a notice). False if the record didn't
+/// go in.
+pub async fn send_pairing_file(device: &Device, id: String, app: SignerApp) -> bool {
+    let kind = kind_for(device, app).await;
+    let near = device.usbmuxd_device.is_some();
+    let nobody = certificate_reset::is_unattended();
+    if nobody && leaves(kind, paired(&device.udid), near) {
+        return true;
     }
     let note = t!("progress_no_pairing", device = device.shown_name()).to_string();
     let device = device.clone();
-    let work = async move { pairing_file(&device, &app, &path).await };
+    let work = async move { send(&device, &id, app, kind).await };
+    if kind == Kind::Record {
+        return work.await.is_ok();
+    }
+    let work = async move {
+        match nobody {
+            true => certificate_reset::unattended(work).await.0,
+            false => work.await,
+        }
+    };
     in_background(work, move || super::notice(&note));
     true
 }
@@ -181,7 +219,7 @@ fn in_background(
     failed: impl FnOnce() + Send + 'static,
 ) {
     let sending = crate::busy::sending();
-    std::thread::spawn(move || {
+    crate::background::thread(move || {
         let _sending = sending;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -196,20 +234,28 @@ fn in_background(
     });
 }
 
-/// `send_pairing_file`'s work, waited for: what failed last, if no pairing file went in.
-pub async fn pairing_file(device: &Device, app: &String, path: &str) -> Result<(), String> {
-    if newer_pairing_files(device) && newer_pairing_file(device, app, path).await.is_ok() {
-        return Ok(());
+/// A pairing file sent to the installed `app`, waited for: what failed last, if none went in.
+pub async fn pairing_file(device: &Device, id: &String, app: SignerApp) -> Result<(), String> {
+    send(device, id, app, kind_for(device, app).await).await
+}
+
+pub async fn send(device: &Device, id: &String, app: SignerApp, kind: Kind) -> Result<(), String> {
+    let path = app.pairing_file_path().unwrap_or_default();
+    if kind != Kind::Record {
+        let newer = newer_pairing_file(device, id, path).await;
+        if newer.is_ok() || kind == Kind::NewerOnly {
+            return newer;
+        }
     }
-    device.install_pairing_record(app, path).await.map_err(|e| {
-        log::warn!("Pairing file: this computer's record for {app} failed: {e}");
+    device.install_pairing_record(id, path).await.map_err(|e| {
+        log::warn!("Pairing file: this computer's record for {id} failed: {e}");
         e.to_string()
     })
 }
 
 /// The newer kind of pairing file, after any pairing already running for this phone (so Trust is asked once), with
 /// 3 minutes to tap Trust.
-pub async fn newer_pairing_file(device: &Device, app: &String, path: &str) -> Result<(), String> {
+async fn newer_pairing_file(device: &Device, app: &String, path: &str) -> Result<(), String> {
     let newer = tokio::time::timeout(TRUST_WAIT, async {
         let _held = loop {
             if let Some(held) = hold(&device.udid) {
@@ -217,8 +263,16 @@ pub async fn newer_pairing_file(device: &Device, app: &String, path: &str) -> Re
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         };
+        let asking = || {
+            if certificate_reset::is_unattended() {
+                return false; // the device refused the pairing it had, and nobody's there to tap Trust
+            }
+            let device = if device.tablet { "iPad" } else { "iPhone" };
+            super::notice(&t!("sidestore_step_pair", device = device));
+            true
+        };
         device
-            .install_remote_pairing_record(app, path, get_data_path())
+            .install_remote_pairing_record(app, path, get_data_path(), asking)
             .await
             .map_err(|e| e.to_string())
     });
@@ -376,7 +430,7 @@ pub fn pair_in_background(device: Device) {
     if !AccountStore::load_sync(&Some(store_path())).is_ok_and(|s| wanted(&s, &device.udid)) {
         return;
     }
-    std::thread::spawn(move || {
+    crate::background::thread(move || {
         match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -522,6 +576,43 @@ pub async fn is_at(
 mod tests {
     use super::*;
     use crate::remote::tailnet::{BackendState, Peer, TailnetStatus};
+
+    #[test]
+    fn an_app_that_needs_the_newer_pairing_file_never_gets_the_record() {
+        use SignerApp::*;
+        for app in [SideStore, LiveContainer, LiveContainerAndSideStore] {
+            for (system, want) in [("26.3.1", Kind::Record), ("26.4", Kind::NewerOnly)] {
+                assert_eq!(kind(app, Some(system), false), want, "{app:?} {system}");
+            }
+            assert_eq!(kind(app, Some("27.2.1"), true), Kind::NewerOnly);
+            assert_eq!(kind(app, Some("18.6"), true), Kind::Newer);
+            assert_eq!(kind(app, Some("17.3.1"), true), Kind::Record, "too old");
+        }
+        for app in [StikDebug, ByeTunes, AutoCapture] {
+            assert_eq!(kind(app, Some("17.4"), false), Kind::NewerOnly, "{app:?}");
+            assert_eq!(kind(app, Some("17.3"), false), Kind::Record, "{app:?}");
+        }
+        // Another app, or a device that didn't say its version, follows the switch.
+        for (app, system) in [(Feather, Some("27.2.1")), (SideStore, None)] {
+            assert_eq!(kind(app, system, false), Kind::Record);
+            assert_eq!(kind(app, system, true), Kind::Newer);
+        }
+    }
+
+    #[test]
+    fn an_automatic_update_never_asks_for_trust() {
+        for (kind, paired, near, left) in [
+            (Kind::NewerOnly, false, true, true),
+            (Kind::Newer, false, true, true),
+            (Kind::NewerOnly, true, true, false),
+            (Kind::Record, false, true, false),
+            (Kind::Record, true, false, true),
+            (Kind::NewerOnly, true, false, true),
+        ] {
+            let case = format!("{kind:?}, paired {paired}, near {near}");
+            assert_eq!(leaves(kind, paired, near), left, "{case}");
+        }
+    }
 
     #[test]
     fn a_pairing_file_sent_after_its_install_is_waited_for_and_its_failure_told() {
