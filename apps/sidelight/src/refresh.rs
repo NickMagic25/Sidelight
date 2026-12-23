@@ -228,7 +228,7 @@ impl Refresher {
                     continue;
                 };
 
-                let refreshed = self.refresh_app(&store, phone, app, &device, remote);
+                let refreshed = self.refresh_app(&app.path, &device, remote);
                 let result = match remote {
                     None => refreshed.await,
                     Some(_) => tokio::time::timeout(REMOTE_RESIGN_LIMIT, refreshed)
@@ -411,28 +411,11 @@ impl Refresher {
         notice(text);
     }
 
-    /// Renews one app on `device`, found already; `remote` is Some(direct) when it was reached through Tailscale.
-    /// Apple's block on the Apple ID's signing stops Auto Refresh for all its apps.
+    /// Renews the app kept at `app` on `device`, found already; `remote` is Some(direct) when it was reached through
+    /// Tailscale. Apple's block on the Apple ID's signing stops Auto Refresh for all its apps.
     pub async fn refresh_app(
         &self,
-        store: &AccountStore,
-        phone: &RefreshDevice,
-        app: &RefreshApp,
-        device: &Device,
-        remote: Option<bool>,
-    ) -> Result<(), String> {
-        let renewed = self.renew(store, phone, app, device, remote).await;
-        if let Err(e) = &renewed {
-            note_signing(&self.store_path, &phone.account, Err(e));
-        }
-        renewed
-    }
-
-    async fn renew(
-        &self,
-        store: &AccountStore,
-        phone: &RefreshDevice,
-        app: &RefreshApp,
+        app: &Path,
         device: &Device,
         remote: Option<bool>,
     ) -> Result<(), String> {
@@ -450,6 +433,32 @@ impl Refresher {
                 }
             }
         };
+        // As the list is now: since it was looked at, the app may have been installed again, forgotten or renewed.
+        let store = &self.saved()?;
+        let phone = store.get_refresh_device(&device.udid);
+        let listed = phone.and_then(|p| Some((p, p.apps.iter().find(|a| a.path == app)?)));
+        let Some((phone, app)) = listed else {
+            log::info!("{app:?} isn't on the list any more");
+            return Ok(());
+        };
+        if self.who == Holder::Pass && app.scheduled_refresh > Utc::now() {
+            return Ok(());
+        }
+        let renewed = self.renew(store, phone, app, device, remote).await;
+        if let Err(e) = &renewed {
+            note_signing(&self.store_path, &phone.account, Err(e));
+        }
+        renewed
+    }
+
+    async fn renew(
+        &self,
+        store: &AccountStore,
+        phone: &RefreshDevice,
+        app: &RefreshApp,
+        device: &Device,
+        remote: Option<bool>,
+    ) -> Result<(), String> {
         let device = &crate::install::reach_apple_tv(device).await?;
         log::info!("Refreshing {:?}", app.path);
         // A retry after a failure starts quietly; its outcome still shows.
@@ -1054,6 +1063,55 @@ mod tests {
 
     use super::*;
     use chrono::TimeZone;
+
+    /// An app forgotten, replaced or renewed while a pass went through the others was renewed again from the old list.
+    #[tokio::test]
+    async fn an_app_is_renewed_by_the_list_as_it_is_now() {
+        let dir = std::env::temp_dir().join(format!("sidelight-list-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("accounts.json");
+        let device = Device::saved("Test iPhone", "LIST-1", false, false);
+        let entry = |account: &str, apps: Vec<RefreshApp>| RefreshDevice {
+            udid: "LIST-1".into(),
+            name: "Test iPhone".into(),
+            account: account.into(),
+            apps,
+            is_mac: false,
+            remote: Default::default(),
+            apple_tv: false,
+            tablet: false,
+        };
+        let app = |path: &str, days: i64| RefreshApp {
+            path: path.into(),
+            name: Some("App".into()),
+            bundle_id: None,
+            scheduled_refresh: Utc::now() + chrono::Duration::days(days),
+            resign_owed: false,
+            original_bundle_id: None,
+        };
+        let old = PathBuf::from("kept/Old.app"); // as the pass read it: due
+        let renewed = async |who, now: RefreshDevice| {
+            let mut store = AccountStore::load_sync(&Some(file.clone())).unwrap();
+            store.add_or_update_refresh_device_sync(now).unwrap();
+            let refresher = Refresher {
+                store_path: file.clone(),
+                who,
+                ..Refresher::new()
+            };
+            let done = refresher.refresh_app(&old, &device, None).await;
+            (done, crate::notices::shown().len())
+        };
+        let replaced = || entry("new@example.com", vec![app("kept/New.app", 4)]);
+        assert_eq!(renewed(Holder::Pass, replaced()).await, (Ok(()), 0));
+        assert_eq!(renewed(Holder::RefreshNow, replaced()).await, (Ok(()), 0));
+        let just_renewed = || entry("new@example.com", vec![app("kept/Old.app", 4)]);
+        assert_eq!(renewed(Holder::Pass, just_renewed()).await, (Ok(()), 0));
+        // Refresh Now renews one that isn't due, with the Apple ID it has now
+        let (asked, notices) = renewed(Holder::RefreshNow, just_renewed()).await;
+        assert!(asked.unwrap_err().contains("new@example.com"));
+        assert_eq!(notices, 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn new_profiles_only_when_the_installed_copy_has_todays_certificate() {

@@ -89,9 +89,7 @@ impl Sidelight {
                     return;
                 };
                 let refresher = Refresher::for_refresh_now();
-                let refreshed = refresher
-                    .refresh_app(&store, phone, kept, &device, None)
-                    .await;
+                let refreshed = refresher.refresh_app(&kept.path, &device, None).await;
                 // An ended sign-in was told of where it was marked (install::signed_in).
                 if let Err(e) = refreshed
                     && !sidelight_core::sign_in_ended(&e)
