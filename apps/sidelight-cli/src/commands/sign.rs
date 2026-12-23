@@ -49,7 +49,7 @@ pub struct SignArgs {
     /// Custom bundle version to set
     #[arg(long = "custom-version", value_name = "VERSION")]
     version: Option<String>,
-    /// Perform ad-hoc signing (no certificate required)
+    /// Tweaks to put in the app (.deb, .dylib, .framework, .bundle or .appex)
     #[arg(long, short, num_args = 1..)]
     tweaks: Option<Vec<PathBuf>>,
     /// Leave an add-on out of the install: an extension in the app's PlugIns, such as Widget or Widget.appex, or an App

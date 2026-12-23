@@ -10,7 +10,7 @@ Newest first. Most entries link to the document that explains how the change wor
 - **Settings opened during an install no longer loses the install's page.** Back returns to it, with how it is going or
   what went wrong.
 - **More tweaks go in.** A `.deb` packed the newer way (zstd) used to go in as nothing at all, while the install said it
-  worked. One with nothing in it for an app now says so, and links inside one no longer put an empty library in the app.
+  worked. One that can't be unpacked now says so, and links inside one no longer put an empty library in the app.
 - **Apps with links inside them** (some frameworks have them) reach the device whole from a Mac or Linux, as they
   already did from Windows.
 - **A new name shows in every language.** Apps with a translated name kept their old one on the Home Screen.
