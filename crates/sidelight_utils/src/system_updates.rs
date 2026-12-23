@@ -87,11 +87,11 @@ impl Running {
 impl Device {
     /// What it runs, if it says; an Apple TV once reached.
     pub async fn running(&self) -> Option<Running> {
-        let (model, version, build) = self.facts().await;
+        let (model, version) = self.facts().await;
         Some(Running {
             model: model?,
             version: version?,
-            build: build?,
+            build: self.build().await?,
         })
     }
 }

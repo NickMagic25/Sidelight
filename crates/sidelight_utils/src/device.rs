@@ -494,12 +494,18 @@ impl Device {
         }))
     }
 
-    /// Developer Mode, on systems that have it (iOS 16 and later); None when the device doesn't say.
-    pub async fn developer_mode(&self) -> Option<bool> {
+    /// Lockdown in a session, for what a device tells only a computer it trusts.
+    pub(crate) async fn trusted(&self) -> Option<LockdownClient> {
         let provider = self.lockdown(CONNECTION_LABEL, NOT_CONNECTED).ok()?;
         let record = self.pair_record().await.ok()?;
         let mut lockdown = LockdownClient::connect(&*provider).await.ok()?;
         lockdown.start_session(&record).await.ok()?;
+        Some(lockdown)
+    }
+
+    /// Developer Mode, on systems that have it (iOS 16 and later); None when the device doesn't say.
+    pub async fn developer_mode(&self) -> Option<bool> {
+        let mut lockdown = self.trusted().await?;
         let answer = lockdown
             .get_value(
                 Some("DeveloperModeStatus"),
@@ -511,7 +517,7 @@ impl Device {
 
     /// The system's version, such as `26.2`; an Apple TV's once reached.
     pub async fn os_version(&self) -> Result<String, Error> {
-        let (_, version, _) = self.facts().await;
+        let (_, version) = self.facts().await;
         version.ok_or_else(|| Error::Other("the device didn't give its system version".into()))
     }
 
