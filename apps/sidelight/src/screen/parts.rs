@@ -411,14 +411,14 @@ pub(super) fn menu_item<'a, M: Clone + 'a>(
     look: Look,
     chosen: bool,
     content: impl Into<Element<'a, M>>,
-    message: M,
+    message: impl Into<Option<M>>,
 ) -> Element<'a, M> {
     button(container(content).center_y(Fill))
         .width(Fill)
         .height(appearance::SQUARE)
         .padding([0, 9])
         .style(move |_, status| style::menu_row(look, chosen, status))
-        .on_press(message)
+        .on_press_maybe(message.into())
         .into()
 }
 
@@ -496,21 +496,34 @@ pub(super) fn item_then_remove<M: Clone + 'static>(
     (mark, label, message): (Symbol, String, M),
     (remove, removing): (String, M),
 ) -> Element<'static, M> {
-    let item = |mark: Symbol, label: String, ink: Color, message: M| {
+    let item = (mark, label, Some(message));
+    let removal = (Symbol::Minus, remove, Some(removing));
+    items_then_removals(look, width, [item], [removal])
+}
+
+/// A choice in a "…" menu: greyed without a message.
+type Choice<M> = (Symbol, String, Option<M>);
+
+/// A "…" menu: its choices, then a line (if there were any), then the removals in red.
+pub(super) fn items_then_removals<M: Clone + 'static>(
+    look: Look,
+    width: f32,
+    items: impl IntoIterator<Item = Choice<M>>,
+    removals: impl IntoIterator<Item = Choice<M>>,
+) -> Element<'static, M> {
+    let item = |(mark, label, message): Choice<M>, ink: Color| {
+        let ink = if message.is_some() { ink } else { look.dim };
         let inside = row![symbol(mark, 14.0, ink), words(label, appearance::TEXT, ink)]
             .spacing(8)
             .align_y(Center);
         menu_item(look, false, inside, message)
     };
-    menu(
-        look,
-        width,
-        [
-            item(mark, label, look.text, message),
-            container(line(look)).padding([2, 6]).into(),
-            item(Symbol::Minus, remove, look.red, removing),
-        ],
-    )
+    let mut rows = Vec::from_iter(items.into_iter().map(|i| item(i, look.text)));
+    if !rows.is_empty() {
+        rows.push(container(line(look)).padding([2, 6]).into());
+    }
+    rows.extend(removals.into_iter().map(|r| item(r, look.red)));
+    menu(look, width, rows)
 }
 
 /// A menu's box round its rows.

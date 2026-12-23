@@ -11,13 +11,15 @@ use rust_i18n::t;
 use sidelight_utils::{Device, contents};
 
 use super::parts::{
-    gutter, headed, item_then_remove, line, middle, page_list, setting, setting_with, small, words,
+    gutter, headed, items_then_removals, line, middle, page_list, setting, setting_with, small,
+    words,
 };
 use crate::appearance::{
     self, Align, HACK, INTER_MEDIUM, INTER_SEMIBOLD, Look, MENU_GAP_NEAR, Symbol, popover, ringed,
     style,
 };
 use crate::install::long_date;
+use crate::uninstall::Outcome;
 
 /// The page's scroll area.
 pub const SCROLL: &str = "device-view";
@@ -44,10 +46,12 @@ pub enum Message {
     Refresh(String),
     /// Take an app off Auto Refresh, by its kept copy's folder (the tray's Stop Auto Refresh).
     Stop(String),
-    /// An Auto Refresh app's "…" menu opened, by its kept copy's folder, or closed.
+    /// An app's "…" menu opened, by its bundle ID, or closed.
     Menu(Option<String>),
     /// Check Now for an app that updates from GitHub or a source, by its entry's id.
     CheckUpdate(String),
+    /// Uninstall an app, by its bundle ID, once asked.
+    Uninstall(String),
     /// Remove every profile no app needs: run out, or replaced by a newer one for the same app.
     RemoveOld,
     /// Read the device again.
@@ -58,15 +62,18 @@ pub enum Message {
     Removed(String, Result<(), String>),
     /// A Refresh ended (done, failed or not started) for a device and an app, by UDID and kept copy's folder.
     Refreshed(String, String),
+    /// How an uninstall ended, for a device and an app, by UDID and bundle ID.
+    Uninstalled(String, String, Outcome),
 }
 
 impl Message {
     /// The device a reply is for: one for another is left out (the device menu moved on while it was read).
     pub fn device(&self) -> Option<&str> {
         match self {
-            Message::Read(udid, _) | Message::Removed(udid, _) | Message::Refreshed(udid, _) => {
-                Some(udid)
-            }
+            Message::Read(udid, _)
+            | Message::Removed(udid, _)
+            | Message::Refreshed(udid, _)
+            | Message::Uninstalled(udid, ..) => Some(udid),
             _ => None,
         }
     }
@@ -162,7 +169,11 @@ pub struct DeviceScreen {
     pub removing: bool,
     /// Kept apps sent to Refresh Now from here, by folder.
     pub refreshing: Vec<String>,
-    /// The app whose "…" menu is open, by folder.
+    /// Apps being uninstalled, or asked about, by bundle ID.
+    pub uninstalling: Vec<String>,
+    /// What an uninstall that failed says, until the next press.
+    pub failed: Option<String>,
+    /// The app whose "…" menu is open, by bundle ID.
     pub menu: Option<String>,
     /// Its device dropped off (a phone on Wi-Fi, as it locks): what shows is from the last read.
     pub away: bool,
@@ -180,6 +191,8 @@ impl DeviceScreen {
             problem: None,
             removing: false,
             refreshing: Vec::new(),
+            uninstalling: Vec::new(),
+            failed: None,
             menu: None,
             away: false,
         }
@@ -216,10 +229,10 @@ impl DeviceScreen {
                 let pressed = self.updating.iter_mut().filter(|u| u.id == id);
                 pressed.for_each(|u| u.busy = true);
             }
-            Message::Tab(tab) => self.tab = tab,
+            Message::Tab(tab) => (self.tab, self.failed) = (tab, None),
             Message::Menu(open) => self.menu = open,
             Message::Refresh(folder) => {
-                self.menu = None;
+                (self.menu, self.failed) = (None, None);
                 self.refreshing.push(folder);
             }
             Message::Stop(folder) => {
@@ -228,8 +241,10 @@ impl DeviceScreen {
                 kept.filter(|k| k.as_ref() == Some(&folder))
                     .for_each(|k| *k = None);
             }
-            Message::RemoveOld => (self.removing, self.problem) = (true, None),
-            Message::Reload => self.problem = None,
+            Message::RemoveOld => {
+                (self.removing, self.problem, self.failed) = (true, None, None);
+            }
+            Message::Reload => (self.problem, self.failed) = (None, None),
             Message::Read(_, Ok(read)) => {
                 self.about = Some(read.about);
                 self.apps = Some(read.apps);
@@ -237,11 +252,34 @@ impl DeviceScreen {
             }
             Message::Read(_, Err(problem)) => self.problem = Some(problem),
             Message::Refreshed(_, folder) => self.refreshing.retain(|f| *f != folder),
+            Message::Uninstall(id) => {
+                (self.menu, self.failed) = (None, None);
+                self.uninstalling.push(id);
+            }
+            Message::Uninstalled(_, id, outcome) => {
+                self.uninstalling.retain(|u| *u != id);
+                if let Outcome::Failed(said) = outcome {
+                    self.failed = Some(said);
+                }
+            }
             Message::Removed(_, done) => {
                 self.removing = false;
                 self.problem = done.err();
             }
         }
+    }
+
+    /// The app `bundle_id`, if it may be uninstalled now.
+    pub fn uninstallable(&self, bundle_id: &str) -> Option<&App> {
+        let mut apps = self.apps.iter().flatten();
+        let app = apps.find(|a| a.bundle_id == bundle_id)?;
+        (!self.away && !self.busy(app)).then_some(app)
+    }
+
+    /// Being uninstalled, or in a Refresh sent from here.
+    fn busy(&self, app: &App) -> bool {
+        let refreshing = |folder| self.refreshing.contains(folder);
+        self.uninstalling.contains(&app.bundle_id) || app.kept.as_ref().is_some_and(refreshing)
     }
 
     /// The profiles no app needs, by UUID.
@@ -271,6 +309,11 @@ impl DeviceScreen {
         }
         if let Some(problem) = &self.problem {
             page = page.push(self.trouble(look, problem));
+        }
+        if let Some(failed) = &self.failed {
+            let said = words(failed.clone(), appearance::TEXT_HELP, look.red);
+            let said = container(said).padding([10, 12]).width(Fill);
+            page = page.push(said.style(move |_| style::group(look)));
         }
         let page = container(page.push(body)).padding(iced::padding::bottom(8));
         column![
@@ -409,7 +452,7 @@ impl DeviceScreen {
             let count = words(apps.len().to_string(), appearance::TEXT_HELP, look.dim);
             let rows = apps
                 .into_iter()
-                .map(|app| app_row(look, app, now, &self.refreshing, self.menu.as_deref()))
+                .map(|app| self.app_row(look, app, now))
                 .collect();
             boxed(look, title, Some(count.into()), rows)
         };
@@ -609,61 +652,68 @@ fn left_words(ends: SystemTime, now: SystemTime, look: Look) -> (String, Color) 
     (said.into(), ink)
 }
 
-/// An Auto Refresh app's menu: wide enough for the longest wording (German's) on one line.
-const APP_MENU_W: f32 = 290.0;
+/// The "…" menus, each wide enough for its longest wording on one line: an Auto Refresh app's, and any other's.
+const KEPT_MENU_W: f32 = 290.0;
+const APP_MENU_W: f32 = 210.0;
 
-/// Its name (and Sidelight's mark), bundle ID and version; on the right, how long it has and, for an Auto
-/// Refresh app, its "…" menu: Refresh, then Stop Auto Refresh.
-fn app_row<'a>(
-    look: Look,
-    app: &'a App,
-    now: SystemTime,
-    refreshing: &[String],
-    menu: Option<&str>,
-) -> Element<'a, Message> {
-    let name = words(app.name.clone(), appearance::TEXT, look.text);
-    let below = format!("{} · {}", app.bundle_id, app.version);
-    let mut names = column![name, words(below, appearance::TEXT_HELP, look.dim)]
-        .spacing(2)
-        .width(Fill);
-    if app.addons_removed > 0 {
-        let said = match app.addons_removed {
-            1 => t!("device_view_addon_removed"),
-            n => t!("device_view_addons_removed", count = n),
-        };
-        names = names.push(words(said, appearance::TEXT_HELP, look.dim));
-    }
-    let icon = super::package::icon_picture(look, app.icon.clone(), ICON, 1.0);
-    let mut parts = row![icon, names].spacing(12).align_y(Center);
-    if let Some(ends) = app.ends {
-        let (said, ink) = left_words(ends, now, look);
-        parts = parts.push(words(said, appearance::TEXT_HELP, ink));
-    }
-    if let Some(folder) = &app.kept {
-        let open = menu == Some(folder.as_str());
-        // Greyed while a Refresh sent from here runs.
-        let toggle =
-            (!refreshing.contains(folder)).then(|| Message::Menu((!open).then(|| folder.clone())));
+impl DeviceScreen {
+    /// Its name, bundle ID and version; on the right, how long it has and its "…" menu: Uninstall, after Refresh and
+    /// Stop Auto Refresh for an Auto Refresh app.
+    fn app_row<'a>(&'a self, look: Look, app: &'a App, now: SystemTime) -> Element<'a, Message> {
+        let name = words(app.name.clone(), appearance::TEXT, look.text);
+        let below = format!("{} · {}", app.bundle_id, app.version);
+        let mut names = column![name, words(below, appearance::TEXT_HELP, look.dim)]
+            .spacing(2)
+            .width(Fill);
+        if app.addons_removed > 0 {
+            let said = match app.addons_removed {
+                1 => t!("device_view_addon_removed"),
+                n => t!("device_view_addons_removed", count = n),
+            };
+            names = names.push(words(said, appearance::TEXT_HELP, look.dim));
+        }
+        let icon = super::package::icon_picture(look, app.icon.clone(), ICON, 1.0);
+        let mut parts = row![icon, names].spacing(12).align_y(Center);
+        if let Some(ends) = app.ends {
+            let (said, ink) = left_words(ends, now, look);
+            parts = parts.push(words(said, appearance::TEXT_HELP, ink));
+        }
+        let id = &app.bundle_id;
+        let open = self.menu.as_ref() == Some(id);
+        // Greyed while a Refresh or Uninstall sent from here runs, or with nothing in it to press.
+        let usable = !self.busy(app) && (app.kept.is_some() || !self.away);
+        let toggle = usable.then(|| Message::Menu((!open).then(|| id.clone())));
         let more = small(look, String::new(), Some(Symbol::More), toggle);
-        let choices = item_then_remove(
-            look,
-            APP_MENU_W,
-            (
-                Symbol::Refresh,
-                t!("device_view_refresh").into(),
-                Message::Refresh(folder.clone()),
-            ),
-            (t!("tray_forget").into(), Message::Stop(folder.clone())),
-        );
         parts = parts.push(popover(
             ringed(open, look, appearance::RADIUS_SMALL, more),
-            open.then_some(choices),
+            open.then(|| self.app_menu(look, app)),
             Align::Right,
             MENU_GAP_NEAR,
             Message::Menu(None),
         ));
+        container(parts).padding([8, 12]).into()
     }
-    container(parts).padding([8, 12]).into()
+
+    fn app_menu(&self, look: Look, app: &App) -> Element<'static, Message> {
+        let uninstall = self
+            .uninstallable(&app.bundle_id)
+            .map(|a| Message::Uninstall(a.bundle_id.clone()));
+        let uninstall = (Symbol::Trash, t!("device_view_uninstall").into(), uninstall);
+        let Some(folder) = &app.kept else {
+            return items_then_removals(look, APP_MENU_W, [], [uninstall]);
+        };
+        let refresh = (
+            Symbol::Refresh,
+            t!("device_view_refresh").into(),
+            Some(Message::Refresh(folder.clone())),
+        );
+        let stop = (
+            Symbol::Minus,
+            t!("tray_forget").into(),
+            Some(Message::Stop(folder.clone())),
+        );
+        items_then_removals(look, KEPT_MENU_W, [refresh], [stop, uninstall])
+    }
 }
 
 /// Its name, app ID and team; on the right, the date it runs out and how long that is, or Replaced.
@@ -875,10 +925,13 @@ pub fn preview(device: Device, tab: Tab) -> DeviceScreen {
             })
             .collect();
     }
-    // `SIDELIGHT_PREVIEW_MENU`: the first Auto Refresh app's "…" menu open.
-    if std::env::var_os("SIDELIGHT_PREVIEW_MENU").is_some() {
-        page.menu = page.apps.iter().flatten().find_map(|a| a.kept.clone());
+    // `SIDELIGHT_PREVIEW_MENU`: an app's "…" menu open, by bundle ID, or the first Auto Refresh app's.
+    if let Ok(which) = std::env::var("SIDELIGHT_PREVIEW_MENU") {
+        let named = |a: &&App| a.bundle_id == which || which == "1" && a.kept.is_some();
+        let app = page.apps.iter().flatten().find(named);
+        page.menu = app.map(|a| a.bundle_id.clone());
     }
+    page.failed = std::env::var("SIDELIGHT_PREVIEW_FAILED").ok();
     page
 }
 
@@ -999,6 +1052,60 @@ mod tests {
         saved.apps[0].installed.short = "2.0".into();
         assert!(page.note_updates(&saved));
         assert!(!page.note_updates(&saved));
+    }
+
+    fn page_with(app: App) -> DeviceScreen {
+        let mut page = DeviceScreen::new(Device::apple_tv("TV".into(), "UDID".into(), None));
+        page.apps = Some(vec![app]);
+        page
+    }
+
+    #[test]
+    fn an_uninstall_is_asked_for_once_at_a_time() {
+        let mut page = page_with(app("a", None));
+        page.menu = Some("a".into());
+        assert!(page.uninstallable("a").is_some() && page.uninstallable("b").is_none());
+        page.update(Message::Uninstall("a".into()));
+        assert!(page.uninstallable("a").is_none() && page.menu.is_none());
+        let kept = Message::Uninstalled("UDID".into(), "a".into(), Outcome::Kept);
+        assert_eq!(kept.device(), Some("UDID"));
+        page.update(kept);
+        assert!(page.uninstallable("a").is_some());
+    }
+
+    #[test]
+    fn no_uninstall_while_its_device_is_away_or_it_refreshes() {
+        let mut page = page_with(App {
+            kept: Some("kept/a".into()),
+            ..app("a", None)
+        });
+        page.away = true;
+        assert!(page.uninstallable("a").is_none());
+        page.away = false;
+        page.update(Message::Refresh("kept/a".into()));
+        assert!(page.uninstallable("a").is_none());
+        page.update(Message::Refreshed("UDID".into(), "kept/a".into()));
+        assert!(page.uninstallable("a").is_some());
+    }
+
+    /// The device is read again straight after: that mustn't take the words away.
+    #[test]
+    fn a_failed_uninstall_is_told_of_until_the_next_press() {
+        let mut page = page_with(app("a", None));
+        let failed = Outcome::Failed("words".into());
+        page.update(Message::Uninstalled("UDID".into(), "a".into(), failed));
+        let read = preview(page.device.clone(), Tab::Apps);
+        page.update(Message::Read(
+            "UDID".into(),
+            Ok(Read {
+                about: read.about.unwrap(),
+                apps: vec![app("a", None)],
+                profiles: Vec::new(),
+            }),
+        ));
+        assert_eq!(page.failed.as_deref(), Some("words"));
+        page.update(Message::Uninstall("a".into()));
+        assert_eq!(page.failed, None);
     }
 
     #[test]

@@ -17,6 +17,8 @@ pub struct ConfirmationRequest {
     pub choices: Vec<(String, String)>,
     /// The row picked so far.
     pub chosen: Option<usize>,
+    /// What its yes button says, when not Continue.
+    pub yes: Option<String>,
     answer: mpsc::Sender<Option<usize>>,
 }
 
@@ -36,6 +38,7 @@ impl ConfirmationRequest {
             message: message.to_string(),
             choices,
             chosen: None,
+            yes: None,
             answer,
         };
         (request, answered)
@@ -73,8 +76,22 @@ pub fn ask(title: &str, message: &str) -> bool {
     choose(title, message, Vec::new()).is_some()
 }
 
+/// `ask`, with `yes` on the button in place of Continue.
+pub fn ask_to(title: &str, message: &str, yes: &str) -> bool {
+    put(title, message, Vec::new(), Some(yes.into())).is_some()
+}
+
 /// Asks for one of `choices` and waits; Cancel, or no answer, gives none.
 pub fn choose(title: &str, message: &str, choices: Vec<(String, String)>) -> Option<usize> {
+    put(title, message, choices, None)
+}
+
+fn put(
+    title: &str,
+    message: &str,
+    choices: Vec<(String, String)>,
+    yes: Option<String>,
+) -> Option<usize> {
     if let Ok(met) = NOBODY.try_with(Arc::clone) {
         met.store(true, Ordering::Relaxed);
         return None;
@@ -82,7 +99,8 @@ pub fn choose(title: &str, message: &str, choices: Vec<(String, String)>) -> Opt
     if let Ok(page) = PAGE.try_with(Arc::clone) {
         return page.ask(title, message, !choices.is_empty());
     }
-    let (request, answered) = ConfirmationRequest::with_choices(title, message, choices);
+    let (mut request, answered) = ConfirmationRequest::with_choices(title, message, choices);
+    request.yes = yes;
     questions().ask.send(request).ok()?;
     answered.recv().ok().flatten()
 }

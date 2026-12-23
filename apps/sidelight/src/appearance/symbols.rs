@@ -28,6 +28,7 @@ pub(crate) enum Symbol {
     Share,
     Star,
     Tablet,
+    Trash,
     Tv,
     X,
     /// The X site's mark, for the link to it: filled, unlike the line symbols.
@@ -36,7 +37,7 @@ pub(crate) enum Symbol {
 
 impl Symbol {
     #[cfg(test)]
-    pub const ALL: [Symbol; 24] = [
+    pub const ALL: [Symbol; 25] = [
         Symbol::Alert,
         Symbol::Back,
         Symbol::Check,
@@ -58,6 +59,7 @@ impl Symbol {
         Symbol::Share,
         Symbol::Star,
         Symbol::Tablet,
+        Symbol::Trash,
         Symbol::Tv,
         Symbol::X,
         Symbol::XLogo,
@@ -86,6 +88,7 @@ impl Symbol {
             Symbol::Share => include_bytes!("symbols/share.svg"),
             Symbol::Star => include_bytes!("symbols/star.svg"),
             Symbol::Tablet => include_bytes!("symbols/tablet.svg"),
+            Symbol::Trash => include_bytes!("symbols/trash.svg"),
             Symbol::Tv => include_bytes!("symbols/tv.svg"),
             Symbol::X => include_bytes!("symbols/x.svg"),
             Symbol::XLogo => include_bytes!("symbols/x_logo.svg"),

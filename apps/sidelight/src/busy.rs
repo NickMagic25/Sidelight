@@ -1,10 +1,11 @@
 //! One guard for the whole app: one install or refresh at a time on each device, and one install at a time in all.
-//! Held by Auto Refresh's passes, Refresh Now, installs from the computer and the phone, and apps updating from GitHub.
+//! Held by Auto Refresh's passes, Refresh Now, installs from the computer and the phone, apps updating from GitHub, and
+//! uninstalls.
 
 use rust_i18n::t;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What holds a device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +16,8 @@ pub(crate) enum Holder {
     PhoneInstall,
     /// An app updated from its GitHub page.
     AppUpdate,
+    /// An app being uninstalled.
+    Uninstall,
 }
 
 impl Holder {
@@ -84,6 +87,15 @@ pub(crate) fn any() -> bool {
     !held().is_empty() || SENDING.load(Ordering::SeqCst) > 0
 }
 
+/// Before a quit that waits for nothing else: lets an uninstall end, up to `limit`, so what it took off the device
+/// comes off Auto Refresh too.
+pub(crate) fn let_uninstalls_end(limit: Duration) {
+    let since = Instant::now();
+    while held().iter().any(|(_, h)| *h == Holder::Uninstall) && since.elapsed() < limit {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// A pairing file being sent, or a file being saved, until dropped: `close` waits for it; it waits for nothing (`close` may be waiting for
 /// the install sending it).
 #[must_use]
@@ -144,6 +156,7 @@ pub(crate) fn refused(holder: Holder) -> String {
         Holder::ComputerInstall => t!("busy_computer_installing").to_string(),
         Holder::PhoneInstall => t!("busy_phone_installing").to_string(),
         Holder::AppUpdate => t!("busy_updating_app").to_string(),
+        Holder::Uninstall => t!("busy_uninstalling").to_string(),
     }
 }
 
@@ -306,6 +319,38 @@ mod tests {
         heard.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(later.join().unwrap());
         assert!(still_closed, "a refresh started while the quit stood");
+    }
+
+    #[test]
+    fn an_uninstall_has_its_device_to_itself_and_no_other() {
+        let _turn = installs_in_turn();
+        let install = hold("t10-phone", Holder::ComputerInstall).unwrap();
+        assert!(hold("t10-phone", Holder::Uninstall).is_err());
+        let _uninstall = hold("t10-pad", Holder::Uninstall).unwrap();
+        assert_eq!(blocked("t10-pad", Holder::Pass), Some(Holder::Uninstall));
+        drop(install);
+        assert!(hold("t10-phone", Holder::ComputerInstall).is_ok());
+        assert_eq!(refused(Holder::Uninstall), t!("busy_uninstalling"));
+    }
+
+    #[test]
+    fn a_quit_lets_an_uninstall_end_but_not_for_ever() {
+        let _turn = installs_in_turn();
+        let long = Duration::from_secs(20);
+        let _pass = hold("t11-pad", Holder::Pass).unwrap();
+        let from = Instant::now();
+        let_uninstalls_end(long);
+        assert!(from.elapsed() < Duration::from_secs(5), "waited for a pass");
+        let uninstall = hold("t11-phone", Holder::Uninstall).unwrap();
+        let_uninstalls_end(Duration::from_millis(300));
+        assert!(from.elapsed() >= Duration::from_millis(300));
+        let ending = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            drop(uninstall);
+        });
+        let_uninstalls_end(long);
+        assert_eq!(holder("t11-phone"), None);
+        ending.join().unwrap();
     }
 
     #[test]

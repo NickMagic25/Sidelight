@@ -2,6 +2,16 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
+## [Unreleased]
+
+### Added
+- **Uninstall in Apps and Profiles.** Every sideloaded app now has a "…" menu with Uninstall, which removes the app and
+  its data from the device once you say yes. ([apps-and-profiles.md](docs/apps-and-profiles.md#uninstalling-an-app))
+
+### Fixed
+- **Stop Auto Refresh holds while a refresh is waiting.** An app taken off Auto Refresh just before its turn is no
+  longer refreshed once more.
+
 ## [1.4.2] - 2026-12-23
 
 ### Added

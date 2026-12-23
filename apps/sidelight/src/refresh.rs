@@ -450,6 +450,15 @@ impl Refresher {
                 }
             }
         };
+        // Stopped or uninstalled since this list was read: refreshing it would put it back.
+        let listed = |saved: AccountStore| {
+            let phone = saved.get_refresh_device(&phone.udid);
+            phone.is_some_and(|p| p.apps.iter().any(|a| a.path == app.path))
+        };
+        if self.saved().is_ok_and(|saved| !listed(saved)) {
+            log::info!("{:?} is off Auto Refresh now: left alone", app.path);
+            return Ok(());
+        }
         let device = &crate::install::reach_apple_tv(device).await?;
         log::info!("Refreshing {:?}", app.path);
         // A retry after a failure starts quietly; its outcome still shows.
@@ -1009,6 +1018,45 @@ mod tests {
         assert_eq!(start(), (0, None), "missing");
         std::fs::create_dir(&file).unwrap(); // there, and not to be read
         assert_eq!(start(), (1, None), "unreadable");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Stopped or uninstalled while its refresh waited for the device: it mustn't be put back.
+    #[test]
+    fn an_app_taken_off_the_list_meanwhile_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("off-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let refresher = super::Refresher {
+            store_path: dir.join("accounts.json"),
+            ..super::Refresher::for_refresh_now()
+        };
+        let app = |name: &str| RefreshApp {
+            path: dir.join(name),
+            name: Some(name.into()),
+            bundle_id: Some(name.into()),
+            scheduled_refresh: Utc::now(),
+            resign_owed: false,
+            original_bundle_id: None,
+        };
+        let mut phone = RefreshDevice {
+            udid: "off-the-list".into(),
+            name: "Test iPad".into(),
+            account: "a@example.com".into(),
+            apps: vec![app("still"), app("taken")],
+            is_mac: false,
+            remote: Default::default(),
+            apple_tv: false,
+            tablet: false,
+        };
+        let before = phone.clone();
+        phone.apps.pop();
+        let mut store = AccountStore::empty_at(&refresher.store_path);
+        store.add_or_update_refresh_device_sync(phone).unwrap();
+        let device = Device::saved("Test iPad", "off-the-list", false, false);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let renew = |app| runtime.block_on(refresher.renew(&store, &before, app, &device, None));
+        assert!(renew(&before.apps[0]).is_err(), "goes on, to no account");
+        assert_eq!(renew(&before.apps[1]), Ok(()));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

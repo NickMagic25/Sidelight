@@ -27,6 +27,7 @@ mod stage;
 mod test_web;
 pub mod trust;
 mod tweak;
+mod uninstall;
 mod update;
 pub mod wifi;
 
@@ -53,6 +54,7 @@ pub use stage::{
     room_to_download, work_dir,
 };
 pub use tweak::Tweak;
+pub use uninstall::Uninstalled;
 
 /// `Error::PackageNotAsDescribed`'s words, for the app to find.
 pub const PACKAGE_NOT_AS_DESCRIBED: &str = "app file not as described";
