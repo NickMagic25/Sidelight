@@ -235,7 +235,8 @@ pub(crate) fn copy_told(
     to: &Path,
     mut going: impl FnMut(u64) -> bool,
 ) -> io::Result<()> {
-    const PIECE: u64 = 16 << 20;
+    /// Under a second for a slow USB stick: a log-out ends whatever hasn't stopped within a few.
+    const PIECE: u64 = 4 << 20;
     // A Mac shares them for a whole file only; Linux does a piece at a time, inside `io::copy`.
     if (to.parent()).is_some_and(|folder| room_to_copy(file, folder, 1) == 0) {
         return fs::copy(file, to).map(drop);
@@ -505,12 +506,12 @@ mod tests {
     fn a_save_tells_how_far_it_is() {
         let dir = Stage::new("test").unwrap();
         let (file, chosen) = (dir.path().join("new"), dir.path().join("Game.ipa"));
-        let size = 40 << 20;
+        let size = 10 << 20;
         fs::File::create(&file).unwrap().set_len(size).unwrap();
         let _disk = Room::only(u64::MAX);
         let mut told = Vec::new();
         save_file(&file, &chosen, |saved| told.push(saved)).unwrap();
-        assert_eq!(told, [16 << 20, 32 << 20, size]);
+        assert_eq!(told, [4 << 20, 8 << 20, size]);
     }
 
     #[test]
@@ -528,7 +529,7 @@ mod tests {
     fn a_copy_tells_how_far_it_is_and_stops_when_told() {
         let dir = Stage::new("test").unwrap();
         let (file, to) = (dir.path().join("a"), dir.path().join("b"));
-        let bytes: Vec<u8> = (0..40u32 << 18).flat_map(u32::to_le_bytes).collect();
+        let bytes: Vec<u8> = (0..10u32 << 18).flat_map(u32::to_le_bytes).collect();
         fs::write(&file, &bytes).unwrap();
         let mut told = Vec::new();
         copy_told(&file, &to, |copied| {
@@ -538,7 +539,7 @@ mod tests {
         .unwrap();
         assert!(fs::read(&to).unwrap() == bytes, "the copy is the same");
         if !cfg!(target_os = "macos") {
-            assert_eq!(told, [16 << 20, 32 << 20, 40 << 20]);
+            assert_eq!(told, [4 << 20, 8 << 20, 10 << 20]);
             let stopped = copy_told(&file, &to, |_| false).unwrap_err();
             assert_eq!(stopped.kind(), io::ErrorKind::Interrupted);
         }
