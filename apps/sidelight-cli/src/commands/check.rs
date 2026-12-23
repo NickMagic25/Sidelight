@@ -9,7 +9,7 @@ use clap::{Args, Subcommand};
 
 use sidelight_core::auth::{Account, anisette_data::AnisetteData};
 use sidelight_core::developer::Platform;
-use sidelight_core::routes::{Identity, Route, Routes};
+use sidelight_core::routes::{Identity, Route, Routes, forget};
 use sidelight_core::{AnisetteConfiguration, Error, MobileProvision, results};
 use sidelight_utils::Device;
 
@@ -92,6 +92,9 @@ pub async fn execute(args: CheckArgs) -> Result<()> {
     }
 }
 
+/// How many new identities a route gets, as Apple refuses about half with -29004 (docs/apple-changes.md).
+const IDENTITIES: u32 = 10;
+
 /// One line per route: server, Mac, verdict (accepted, refused, server failed, apple <code>, other), detail.
 async fn sign_in(args: SignInArgs) -> Result<()> {
     let config = AnisetteConfiguration::default().set_configuration_path(args.data.clone());
@@ -119,11 +122,21 @@ async fn sign_in(args: SignInArgs) -> Result<()> {
         }
     };
     for route in routes {
-        let email = args
-            .email
-            .clone()
-            .unwrap_or_else(|| format!("sidelight-check-{}@gmail.com", random()));
-        let (verdict, detail) = first_step(&config, &route, &email).await;
+        let (mut verdict, mut detail) = (String::new(), String::new());
+        for refused in 0..IDENTITIES {
+            let email = args
+                .email
+                .clone()
+                .unwrap_or_else(|| format!("sidelight-check-{}@gmail.com", random()));
+            (verdict, detail) = first_step(&config, &route, &email).await;
+            if verdict != "apple -29004" {
+                if refused > 0 {
+                    detail = format!("{detail} (after {refused} refused with -29004)");
+                }
+                break;
+            }
+            forget(&config, &route);
+        }
         let detail = detail.replace(['\t', '\n'], " ");
         println!("{}\t{}\t{verdict}\t{detail}", route.server, route.mac());
     }

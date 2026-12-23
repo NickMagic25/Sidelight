@@ -21,6 +21,22 @@ Newest first. Most entries link to the document that explains how the change wor
   Already have SideStore? Press Just send a new pairing file.
   ([without-the-cable.md](docs/without-the-cable.md#the-pairing-file-switch))
 
+## [1.4.2] - 2026-12-23
+
+### Added
+- **Follow on X.** A link under the drop area, beside Star on GitHub and Support Sidelight.
+
+### Fixed
+- **Signing in no longer stops at Apple's -29004** ("possible environment mismatch"). Since 22 December Apple refuses
+  about half of all newly set-up computers, always the same ones; Sidelight now sets the computer up again, up to ten
+  times, until Apple accepts it. ([apple-changes.md](docs/apple-changes.md#a-refused-machine-identity--29004))
+
+## [1.4.1] - 2026-12-23
+
+### Fixed
+- **Sign-in gets another try when Apple answers -29004** ("possible environment mismatch"): Sidelight tries once more
+  through another anisette server. ([apple-changes.md](docs/apple-changes.md))
+
 ## [1.4.0] - 2026-12-22
 
 ### Added

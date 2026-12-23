@@ -617,7 +617,9 @@ fn sign_in(
                 .recv()
                 .unwrap_or_else(|_| Err("Two-factor authentication cancelled".to_string()))
         };
-        let end = match Account::login(details, ask, anisette(), ready).await {
+        let accounts = crate::defaults::get_data_path().join("accounts.json");
+        let saved = AccountStore::accounts_saved(&accounts);
+        let end = match Account::login(details, ask, anisette(), ready, saved).await {
             Ok(session) => {
                 match sidelight_store::account_from_session(email.clone(), session).await {
                     Ok((account, route)) => Message::SignedIn(account, route),
@@ -631,7 +633,7 @@ fn sign_in(
     told
 }
 
-/// The window closed, which drops the answers' other end (none has come before the code step).
+/// The window closed, which drops the answers' other end (no answer waits when this is asked).
 fn closed(answers: &mpsc::Receiver<Answer>) -> bool {
     matches!(answers.try_recv(), Err(mpsc::TryRecvError::Disconnected))
 }

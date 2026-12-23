@@ -173,6 +173,7 @@ file_refused = "Sidelight не может использовать здесь %{
 drop_let_go = "Отпустите, чтобы открыть"
 drop_let_go_help = "Сначала его параметры, пока ничего не устанавливается"
 star_on_github = "Звезда на GitHub"
+follow_on_x = "Подписаться в X"
 support = "Поддержать Sidelight"
 continue = "Продолжить"
 options_app = "Приложение"

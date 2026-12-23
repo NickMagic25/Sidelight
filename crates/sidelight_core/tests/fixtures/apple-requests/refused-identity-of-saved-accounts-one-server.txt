@@ -1,0 +1,7 @@
+asked for the Apple ID and password
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+= AuthSrpWithMessage(-29004, "This action could not be completed due to possible environment mismatch.")
+server 1's identity now: Some(1)
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
