@@ -256,6 +256,8 @@ impl Panel {
         unsafe { panel.setCanChooseDirectories(true) };
         unsafe { panel.setCanChooseFiles(false) };
         unsafe { panel.setAllowsMultipleSelection(true) };
+        // Sidelight: a .bundle or .appex is a folder too, which the Finder shows as one file.
+        unsafe { panel.setTreatsFilePackagesAsDirectories(true) };
 
         Self::new(Retained::into_super(panel), opt.parent.as_ref())
     }
