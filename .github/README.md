@@ -18,6 +18,7 @@ Big updates in seconds, no certificate to buy, and no iTunes on Windows.
 [![Downloads](https://img.shields.io/github/downloads/second-light/sidelight/total?style=flat&labelColor=2d333b&color=2c60d6)](https://github.com/second-light/sidelight/releases)
 [![Licence: GPL-3.0](https://img.shields.io/github/license/second-light/sidelight?style=flat&labelColor=2d333b&color=2c60d6&label=licence)](../LICENSE)
 [![Support on Ko-fi](images/support-badge.svg)](https://ko-fi.com/secondlight)
+[![Follow on X](images/x-badge.svg)](https://x.com/SecondLight98)
 
 <img src="images/hero-dark.png" width="880" alt="Sidelight's main page, install page and Settings, in light and dark">
 
