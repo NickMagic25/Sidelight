@@ -72,6 +72,7 @@ windows-sys = { version = "0.59", features = [
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "io-util", "net"] }
 tar = "0.4" # fake tweaks in the tests
+zstd = "0.13" # one packed the newer way
 sidelight_core = { path = "../sidelight_core", features = ["tweaks", "test-helpers"] }
 
 # A stand-in phone on Wi-Fi in the tests, with certificates and TLS of its own as a real one has.

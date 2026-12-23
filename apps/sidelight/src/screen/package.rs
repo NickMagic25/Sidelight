@@ -542,7 +542,8 @@ impl PackageScreen {
         .into()
     }
 
-    /// The options the app is installed with: a field left empty keeps the app's own name, bundle ID or version.
+    /// The options the app is installed with: a field left empty keeps the app's own name, bundle ID or version, and a
+    /// space pasted along with one isn't part of it.
     pub fn install_options(&self) -> SignerOptions {
         let mut options = self.options.clone();
         for field in [
@@ -550,9 +551,8 @@ impl PackageScreen {
             &mut options.custom_identifier,
             &mut options.custom_version,
         ] {
-            if field.as_deref().is_some_and(|v| v.trim().is_empty()) {
-                *field = None;
-            }
+            let typed = field.take().map(|typed| typed.trim().to_owned());
+            *field = typed.filter(|typed| !typed.is_empty());
         }
         options
     }
@@ -1492,7 +1492,7 @@ pub(crate) fn icon_png(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn icon_from_file(file: &std::path::Path) -> Option<image::Handle> {
-    in_icon_shape(::image::open(file).ok()?).map(handle)
+    in_icon_shape(sidelight_utils::picture_in(file).ok()?).map(handle)
 }
 
 fn handle(rgba: ::image::RgbaImage) -> image::Handle {

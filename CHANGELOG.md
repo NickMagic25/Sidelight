@@ -2,6 +2,23 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
+## Unreleased
+
+### Fixed
+- **An install you had to sign in for goes to the device it was meant for.** Picking another device, or going back,
+  while Sidelight waited for the sign-in no longer sends the app to the wrong one, or starts it after you left.
+- **Settings opened during an install no longer loses the install's page.** Back returns to it, with how it is going or
+  what went wrong.
+- **More tweaks go in.** A `.deb` packed the newer way (zstd) used to go in as nothing at all, while the install said it
+  worked. One with nothing in it for an app now says so, and links inside one no longer put an empty library in the app.
+- **Apps with links inside them** (some frameworks have them) reach the device whole from a Mac or Linux, as they
+  already did from Windows.
+- **A new name shows in every language.** Apps with a translated name kept their old one on the Home Screen.
+- **A JPEG named .png can be an app's icon.**
+- **On a Mac, "Add bundle" can pick a .bundle or .appex**, which were greyed out.
+- **App files whose names inside begin with `./` open.** They were refused with "Info.plist not found".
+- **A space after a pasted bundle ID, name or version** no longer stops the install.
+
 ## [1.4.2] - 2026-12-23
 
 ### Added

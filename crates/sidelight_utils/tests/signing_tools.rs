@@ -1073,10 +1073,11 @@ async fn copying_and_private_files() {
     let mut lines = tree(&dir.join("to"));
     lines.retain(|l| !l.starts_with("nested/link"));
     #[cfg(unix)]
-    assert_eq!(
-        std::fs::read_link(dir.join("to/nested/link")).unwrap(),
-        Path::new("a.txt")
-    );
+    {
+        let link = dir.join("to/nested/link");
+        assert!(!link.is_symlink());
+        assert_eq!(std::fs::read(link).unwrap(), b"a");
+    }
     check("copying", &lines.join("\n"));
     let err = sidelight_utils::copy_dir_recursively(&dir.join("nothing"), &dir.join("to2")).await;
     assert!(err.is_err());
@@ -1608,6 +1609,99 @@ async fn tweak_links_are_skipped() {
         "tweak-links",
         &format!("{}\n{}", result(r), app_state(&app)),
     );
+}
+
+/// Applies the .deb `named`, holding `data` as `data_name`, to a new app: how it went, and the app.
+async fn with_deb(dir: &Path, named: &str, data_name: &str, data: &[u8]) -> (String, PathBuf) {
+    let path = dir.join(named);
+    std::fs::write(&path, deb(data_name, data)).unwrap();
+    let app = test_app(&dir.join(format!("app-{named}")));
+    let options = SignerOptions {
+        tweaks: Some(vec![path]),
+        ..Default::default()
+    };
+    let put = Signer::new(None, options)
+        .modify_bundle(&Bundle::new(&app).unwrap(), &None)
+        .await;
+    (result(put), app)
+}
+
+/// The newer way of packing one (zstd) goes in; one packed a way Sidelight can't read is refused, never said to be
+/// installed. One with nothing for an app (a package its tweak asks for) goes by.
+#[tokio::test]
+async fn a_deb_goes_in_or_says_why() {
+    let dir = scratch();
+    let library = std::fs::read(signing_fixture("Tweak.dylib")).unwrap();
+    let holding = |name: &str| tar_of(&[(name, Some(library.as_slice()))]);
+    let tweak = holding("./Library/MobileSubstrate/DynamicLibraries/T.dylib");
+    let (_, plain) = with_deb(&dir, "plain.deb", "data.tar", &tweak).await;
+    let zst = zstd::encode_all(tweak.as_slice(), 0).unwrap();
+    let (put, app) = with_deb(&dir, "zst.deb", "data.tar.zst", &zst).await;
+    assert_eq!(put, "ok");
+    let [plain, zst] = [plain, app].map(|app| std::fs::read(app.join("Frameworks/T.dylib")));
+    assert!(plain.unwrap() == zst.unwrap());
+    let (put, _) = with_deb(&dir, "lz4.deb", "data.tar.lz4", &tweak).await;
+    assert!(put.starts_with("error: "), "{put}");
+    let other = holding("./usr/bin/tool.dylib");
+    let (put, _) = with_deb(&dir, "nothing.deb", "data.tar", &other).await;
+    assert_eq!(put, "ok");
+}
+
+/// A library's other names in a .deb: a link never puts an empty file over the library, and a hard link is the library.
+#[tokio::test]
+async fn a_debs_links_never_empty_a_library() {
+    let dir = scratch();
+    let plain = std::fs::read(signing_fixture("Tweak.dylib")).unwrap();
+    let mut tar = tar::Builder::new(Vec::new());
+    let header = |kind, size| {
+        let mut h = tar::Header::new_gnu();
+        h.set_mtime(0);
+        h.set_mode(0o644);
+        h.set_size(size);
+        h.set_entry_type(kind);
+        h
+    };
+    let real = "./Library/MobileSubstrate/DynamicLibraries/T.dylib";
+    let mut h = header(tar::EntryType::Regular, plain.len() as u64);
+    tar.append_data(&mut h, real, plain.as_slice()).unwrap();
+    let mut h = header(tar::EntryType::Symlink, 0);
+    tar.append_link(&mut h, "./usr/lib/T.dylib", format!("../..{}", &real[1..]))
+        .unwrap();
+    let mut h = header(tar::EntryType::Link, 0);
+    tar.append_link(&mut h, "./usr/lib/Same.dylib", real)
+        .unwrap();
+    let (put, app) = with_deb(&dir, "links.deb", "data.tar", &tar.into_inner().unwrap()).await;
+    assert_eq!(put, "ok");
+    let [real, same] = ["T.dylib", "Same.dylib"].map(|name| {
+        let library = std::fs::read(app.join("Frameworks").join(name)).unwrap();
+        assert!(
+            library.len() >= plain.len(),
+            "{name}: {} bytes",
+            library.len()
+        );
+        library
+    });
+    assert!(real == same);
+}
+
+/// A picture is read by what it holds: many saved from the web are a JPEG named .png.
+#[tokio::test]
+async fn a_jpeg_named_png_is_an_icon() {
+    let dir = scratch();
+    let icon = dir.join("icon.png");
+    image::RgbImage::from_pixel(64, 64, image::Rgb([200, 30, 30]))
+        .save_with_format(&icon, image::ImageFormat::Jpeg)
+        .unwrap();
+    let app = test_app(&dir.join("app"));
+    let options = SignerOptions {
+        custom_icon: Some(icon),
+        ..Default::default()
+    };
+    Signer::new(None, options)
+        .modify_bundle(&Bundle::new(&app).unwrap(), &None)
+        .await
+        .unwrap();
+    assert!(app.join(["FRIcon60x60", "@2x.png"].concat()).exists());
 }
 
 /// A .deb whose files are named to land outside its work folder: none may be written there.
