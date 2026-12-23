@@ -126,7 +126,30 @@ pub enum Message {
     Downloaded(Result<PathBuf, String>),
     Opened(Result<Package, String>),
     Sent(Result<(), String>),
+    /// What a box's own work answered, by the box's ID: it may have closed since, and another opened.
+    Answer(uuid::Uuid, Box<Message>),
     Cancel,
+}
+
+/// The box `message` is for, if it's still open: what's clicked, the one open; an answer, the one that asked for it.
+/// A download that finished as its box closed is let go.
+pub fn taken(
+    open: &mut Option<SideStoreBox>,
+    message: Message,
+) -> Option<(&mut SideStoreBox, Message)> {
+    let (asked, message) = match message {
+        Message::Answer(id, message) => (Some(id), *message),
+        clicked => (None, clicked),
+    };
+    match open {
+        Some(open) if asked.is_none_or(|id| id == open.id) => Some((open, message)),
+        _ => {
+            if let Message::Downloaded(Ok(file)) = message {
+                crate::app_updates::let_go(&file);
+            }
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -174,6 +197,7 @@ struct Offered {
 
 #[derive(Debug, Clone)]
 pub struct SideStoreBox {
+    pub id: uuid::Uuid,
     pub stage: Stage,
     /// The device as the device menu names it, whether it's an iPad, and its ID: everything goes to that device.
     device: String,
@@ -242,6 +266,7 @@ impl SideStoreBox {
     /// The box, reading both apps' releases and the device: `pages()` is what to read.
     pub fn new(device: String, tablet: bool, udid: String) -> Self {
         Self {
+            id: uuid::Uuid::new_v4(),
             stage: Stage::Reading,
             device,
             tablet,
@@ -374,12 +399,12 @@ impl SideStoreBox {
                 }
             }
             Message::Install | Message::SendPairing => {}
+            Message::Answer(..) => {} // unwrapped by `taken`
             Message::Done(now) => {
                 if let Stage::Downloading { done, .. } = &mut self.stage {
                     *done = now;
                 }
             }
-            // Only the download this box started can still be running (a new box needs its own Read first).
             Message::Downloaded(got) => match got {
                 Ok(file) => return Action::OpenFile(file),
                 Err(why) => (self.stage, self.refusal) = (Stage::Ready, Some(why)),
@@ -1004,6 +1029,21 @@ mod tests {
             b.update(Message::SendPairing, |_| None),
             Action::SendPairing(..)
         ));
+    }
+
+    /// A stalled download, cancelled, can fail long after: not in the next box's download.
+    #[test]
+    fn an_answer_for_a_closed_box_is_let_go() {
+        let new = || SideStoreBox::new("iPhone".into(), false, "UDID".into());
+        let first = new().id;
+        let mut open = Some(new());
+        let second = open.as_ref().unwrap().id;
+        let failed = |by| Message::Answer(by, Message::Downloaded(Err("stalled".into())).into());
+        assert!(taken(&mut open, failed(first)).is_none());
+        let (b, answer) = taken(&mut open, failed(second)).unwrap();
+        assert!(b.id == second && matches!(answer, Message::Downloaded(Err(_))));
+        assert!(taken(&mut open, Message::Install).is_some());
+        assert!(taken(&mut None, failed(second)).is_none());
     }
 
     #[test]

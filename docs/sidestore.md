@@ -52,7 +52,8 @@ one that already has settings keeps them.
 - **A sign-in Apple accepts.** To sign in, SideStore has to describe itself to Apple as a Mac. Its own way of doing that on
   the device is refused by Apple at the moment, with error -45063 among others
   ([SideStore #1745](https://github.com/SideStore/SideStore/issues/1745)). So On-Device Anisette is off, and SideStore uses
-  `mac-ani.jkcoxson.com`, a server from SideStore's own list, run by one of its developers. You can change it in SideStore's Settings.
+  `mac-ani.jkcoxson.com`, a server from SideStore's own list, run by one of its developers. You can change it in SideStore's Settings. Apple can
+  still refuse a new device by chance, with -29004: see [If it doesn't work](#if-it-doesnt-work).
 
 ## When it's already on the device
 
@@ -87,7 +88,13 @@ before it runs out, as it does every app.
 - **SideStore can't refresh on the device:** check WireGuard is on, and that EMProxy (WireGuard) Server is on in SideStore's
   Settings › User Customizations. If SideStore was put on by an older Sidelight, press Just send a new pairing file: from
   iOS 26.4 it needs a newer kind.
+- **SideStore won't sign in, with error -29004** ("possible environment mismatch"): since 22 December 2026 Apple refuses about
+  half of all newly set-up devices ([apple-changes.md](apple-changes.md#a-refused-machine-identity--29004)), and SideStore
+  keeps trying with the refused one. In its Settings › User Customizations tap Reset adi.pb, leave Keep header
+  customizations ticked, and sign in again. Each try has an even chance, so it can take a few.
 - **SideStore won't sign in, with error -45063:** a SideStore that has been opened before keeps its old settings. In its
   Settings › User Customizations, turn On-Device Anisette off, then use Reset adi.pb, close it, open it again and sign in.
+  If it then says 503, open Anisette Client Configuration on the same page, change `macOS;` to `Mac OS X;` in Client
+  Info and tap Save Overrides.
 - **LiveContainer asks for a certificate:** sign in to the SideStore inside it and refresh there first, then import the
   certificate in LiveContainer's Settings.

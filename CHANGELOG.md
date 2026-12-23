@@ -20,6 +20,7 @@ Newest first. Most entries link to the document that explains how the change wor
   there any more. SideStore, LiveContainer, StikDebug, ByeTunes and AutoCapture now get the newer kind where they need it.
   Already have SideStore? Press Just send a new pairing file.
   ([without-the-cable.md](docs/without-the-cable.md#the-pairing-file-switch))
+- **A cancelled SideStore download that had stalled** no longer ends the next one with its own late error.
 
 ## [1.4.2] - 2026-12-23
 

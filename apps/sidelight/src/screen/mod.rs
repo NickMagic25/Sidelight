@@ -1531,19 +1531,16 @@ impl Sidelight {
         use crate::background::{Threads, task};
         use sidestore::{Action, Message as Box};
         let chosen = self.selected_device.as_ref().map(|d| d.udid.as_str());
-        let (open, message) = match &mut self.sidestore {
-            // Everything goes to the device the box was opened for: another chosen since closes it.
-            Some(open) if chosen != Some(open.udid.as_str()) => (open, Box::Cancel),
-            Some(open) => (open, message),
-            None => {
-                // A download's last word after Cancel.
-                if let Box::Downloaded(Ok(file)) = message {
-                    crate::app_updates::let_go(&file);
-                }
-                return Task::none();
-            }
+        let Some((open, message)) = sidestore::taken(&mut self.sidestore, message) else {
+            return Task::none(); // an answer after Cancel
         };
-        match open.update(message, crate::app_updates::no_room) {
+        // Everything goes to the device the box was opened for: another chosen since closes it.
+        let message = match chosen == Some(open.udid.as_str()) {
+            true => message,
+            false => Box::Cancel,
+        };
+        let asked = open.id;
+        let next = match open.update(message, crate::app_updates::no_room) {
             Action::Nothing => Task::none(),
             Action::Download { file, going } => github_download(
                 file,
@@ -1589,7 +1586,11 @@ impl Sidelight {
                 self.sidestore = None;
                 Task::none()
             }
-        }
+        };
+        next.map(move |answer| match answer {
+            Message::SideStore(answer) => Message::SideStore(Box::Answer(asked, answer.into())),
+            other => other,
+        })
     }
 
     /// The sign-in window's own steps; at its end (signed in, or cancelled) it closes and the Apple IDs are read
