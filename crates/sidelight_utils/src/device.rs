@@ -1124,7 +1124,7 @@ mod tests {
         let on = |key: &str| settings[key].as_boolean();
         assert_eq!(on("enableEMPforWireguard"), Some(true));
         assert_eq!(on("useOnDeviceAnisette"), Some(false));
-        // The Mac Sidelight signs in as: Apple refuses SideStore's own (docs/sign-in.md).
+        // The Mac Sidelight signs in as: Apple has refused SideStore's own (docs/sign-in.md).
         let client = settings["customAnisetteClientInfo"].as_string();
         assert_eq!(client, Some(CURRENT_MAC_CLIENT_INFO));
     }
