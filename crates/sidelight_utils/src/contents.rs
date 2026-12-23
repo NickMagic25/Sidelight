@@ -162,7 +162,7 @@ impl Device {
             .filter_map(|data| MobileProvision::load_with_bytes(data).ok())
             .map(|p| Profile::from(&p))
             .collect();
-        let (product, version, _) = self.facts().await;
+        let (product, version) = self.facts().await;
         Ok(Contents {
             model: product.map(|p| model_name(&p).map_or(p.clone(), str::to_owned)),
             system: version.map(|v| format!("{} {v}", self.system_name())),
@@ -190,29 +190,40 @@ impl Device {
         }
     }
 
-    /// Its `ProductType`, system version and build: from the tunnel's handshake for an Apple TV, else from lockdown.
-    pub(crate) async fn facts(&self) -> (Option<String>, Option<String>, Option<String>) {
+    /// Its `ProductType` and system version: from the tunnel's handshake for an Apple TV, else from lockdown.
+    pub(crate) async fn facts(&self) -> (Option<String>, Option<String>) {
         if let Some(tunnel) = &self.tunnel {
             let open = tunnel.0.lock().await;
             let properties = &open.1.properties;
             let text = |key: &str| properties.get(key)?.as_string().map(str::to_owned);
-            return (text("ProductType"), text("OSVersion"), text("BuildVersion"));
+            return (text("ProductType"), text("OSVersion"));
         }
         let Ok(provider) = self.lockdown(CONNECTION_LABEL, NOT_CONNECTED) else {
-            return (None, None, None);
+            return (None, None);
         };
         let Ok(mut lockdown) = LockdownClient::connect(&*provider).await else {
-            return (None, None, None);
+            return (None, None);
         };
         let mut value = async |key| match lockdown.get_value(Some(key), None).await {
             Ok(Value::String(text)) => Some(text),
             _ => None,
         };
-        (
-            value("ProductType").await,
-            value("ProductVersion").await,
-            value("BuildVersion").await,
-        )
+        (value("ProductType").await, value("ProductVersion").await)
+    }
+
+    /// The system's build, such as `24D72`: a phone tells it only to a computer it trusts, an Apple TV once reached.
+    pub(crate) async fn build(&self) -> Option<String> {
+        let build = match &self.tunnel {
+            Some(tunnel) => {
+                let open = tunnel.0.lock().await;
+                open.1.properties.get("BuildVersion").cloned()
+            }
+            None => {
+                let mut lockdown = self.trusted().await?;
+                lockdown.get_value(Some("BuildVersion"), None).await.ok()
+            }
+        };
+        build?.into_string()
     }
 }
 

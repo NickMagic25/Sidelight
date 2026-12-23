@@ -571,7 +571,7 @@ pub(crate) mod tests {
     }
 
     /// Starts a stand-in phone at `address`, with this name, model and UDID, acting as an iPhone 17 did on Wi-Fi:
-    /// outside a session its lockdown gives only 8 values, no UDID or class among them; a session
+    /// outside a session its lockdown gives only 8 values, no UDID, class or build among them; a session
     /// needs this computer's HostID, then TLS 1.2 with this computer's certificate; services start only in one, each
     /// on a port of its own with TLS; and it closes them while no heartbeat is answered. It asks its heartbeat every
     /// second (saying it'll ask again after the longest time there is: nothing stops a phone saying so), the first
@@ -627,7 +627,7 @@ pub(crate) mod tests {
     }
 
     impl FakePhone {
-        /// Its values: only the iPhone's 8 outside a session, its UDID and class too in one.
+        /// Its values: only the iPhone's 8 outside a session, its UDID, class and build too in one.
         fn values(&self, session: bool) -> Dictionary {
             let mut values = dict([
                 ("CPUArchitecture", "arm64e".into()),
@@ -645,6 +645,7 @@ pub(crate) mod tests {
                     .trim_end_matches(|c: char| !c.is_alphabetic());
                 values.insert("UniqueDeviceID".into(), self.udid.into());
                 values.insert("DeviceClass".into(), class.into());
+                values.insert("BuildVersion".into(), "23C55".into());
             }
             values
         }
@@ -877,6 +878,8 @@ pub(crate) mod tests {
             phone.link("test"),
             Ok(crate::link::DeviceLink::Lockdown(_))
         ));
+        let runs = phone.running().await.expect("its build, told in a session");
+        assert_eq!((&*runs.version, &*runs.build), ("26.2", "23C55"));
         // Neither the phone nor its way in prints the pairing (its private key).
         let key = keys.host_key.lines().nth(1).unwrap();
         assert!(!format!("{phone:?}").contains(HOST_ID));
