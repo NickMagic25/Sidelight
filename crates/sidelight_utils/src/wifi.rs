@@ -6,30 +6,48 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use idevice::lockdown::LockdownClient;
 use idevice::pairing_file::PairingFile;
 use idevice::{IdeviceError, IdeviceService};
 use plist::Value;
+use tokio::time::Instant;
 
 use crate::device::{INSTALLATION_LABEL, NOT_CONNECTED};
 use crate::{Device, Error};
 
 #[cfg(any(windows, target_os = "linux"))]
 mod arp;
-#[cfg(any(windows, target_os = "linux"))]
 mod ask;
 #[cfg(any(windows, target_os = "linux"))]
 mod awake;
 #[cfg(any(windows, target_os = "linux"))]
 mod follow;
+#[cfg(target_os = "macos")]
+mod listed_again;
 #[cfg(any(windows, target_os = "linux"))]
 mod reach;
 
 #[cfg(any(windows, target_os = "linux"))]
 pub use follow::{WifiEvent, app_lock_name, follow_wifi_phones, on_wifi_named, on_wifi_now};
+#[cfg(target_os = "macos")]
+pub use listed_again::{keep_listed, listed_again};
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) use reach::OnWifi;
+
+/// Tries before a phone is left longer: one just back can answer a second or two before it's in reach.
+const AT_ONCE: u32 = 3;
+const LONGEST: Duration = Duration::from_secs(60);
+
+/// The tries after one more, and when to try again: after a `look`, then twice as long each time.
+fn rested(tried: Option<&(u32, Instant)>, look: Duration) -> (u32, Instant) {
+    let tries = tried.map_or(0, |(tries, _)| *tries);
+    let rest = look
+        .saturating_mul(1 << tries.saturating_sub(AT_ONCE - 1).min(6))
+        .min(LONGEST);
+    (tries + 1, Instant::now() + rest)
+}
 
 const DOMAIN: &str = "com.apple.mobile.wireless_lockdown";
 const KEY: &str = "EnableWifiConnections";

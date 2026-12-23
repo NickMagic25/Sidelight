@@ -5,6 +5,10 @@ Newest first. Most entries link to the document that explains how the change wor
 ## [Unreleased]
 
 ### Fixed
+- **Mac: a phone or iPad on the same Wi-Fi no longer goes missing after the cable.** Plugging it in and out could make
+  Apple's device service drop its Wi-Fi entry and not take it back for an hour or more. Sidelight now notices and has it
+  listed again within seconds. macOS asks once whether Sidelight may find devices on your local network.
+  ([without-the-cable.md](docs/without-the-cable.md#a-phone-apples-service-lets-go-of-on-the-mac))
 - **Apps with read-only files can be signed.** An app file, tweak or app folder whose Info.plist or other files are marked
   read-only stopped with "Permission denied", and a read-only tweak could go in without its load path rewritten.
   ([work-folders.md](docs/work-folders.md#files-made-ours))

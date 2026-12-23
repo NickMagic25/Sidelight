@@ -42,12 +42,13 @@ libc = "0.2" # the free space on the temp folder's disk
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation-sys = "0.8" # the free space macOS would make room for
 
-# Phones on the same Wi-Fi, on Windows and Linux, whose device services don't list them: found by asking the network
-# on each of this computer's addresses (if-addrs), reached straight at their address by a connection that notices when
+# Phones on the same Wi-Fi: on the Mac, one Apple's service let go of is asked for on the network and brought back to
+# its list (if-addrs, socket2, tokio's net). On Windows and Linux, whose device services don't list them: found by asking
+# the network on each of this computer's addresses (if-addrs), reached straight at their address by a connection that notices when
 # one has gone (socket2, tokio's net), and on Windows watched by pinging them and through the computer's record of
 # their hardware address (windows-sys' IpHelper, with Ndis and WinSock for the record's rows), and on Linux the same
 # way with a ping socket and the kernel's record read over netlink (socket2, libc).
-[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+[target.'cfg(any(windows, unix))'.dependencies]
 socket2 = { version = "0.6", features = ["all"] }
 if-addrs = "0.15"
 tokio = { workspace = true, features = ["net"] }

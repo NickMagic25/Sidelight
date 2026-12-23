@@ -17,6 +17,7 @@ use tokio::time::Instant;
 use super::ask::{Answer, Offer, ask, offered_to, own_addresses};
 use super::awake::WAKE_WAIT;
 use super::reach::wifi_number;
+use super::{LONGEST, rested};
 use crate::Device;
 use crate::device::usbmuxd;
 
@@ -24,11 +25,6 @@ use crate::device::usbmuxd;
 const LOOK: Duration = Duration::from_secs(1);
 /// How long the answers to one question are waited for (the phones answered in about 0.1 s).
 const ANSWERS: Duration = Duration::from_secs(1);
-/// How many times in a row a phone that answers but can't be reached is tried again at once (one just back on the Wi-Fi
-/// can answer a second or two before it takes connections), before it's left longer each time.
-const AT_ONCE: u32 = 3;
-/// The longest a phone that answers but can't be reached is left before it's tried again.
-const LONGEST: Duration = Duration::from_secs(60);
 /// How many questions in a row with no answer at all before the log says so.
 const QUIET_FOR: u32 = 30;
 /// How many times `on_wifi_now` asks for the phones that haven't answered (and `on_wifi_named` before it waits): a phone
@@ -332,10 +328,10 @@ where
                         ..
                     }) => {
                         let tried = (udid, answer);
-                        guessed.insert(tried.clone(), rested(guessed.get(&tried)));
+                        guessed.insert(tried.clone(), rested(guessed.get(&tried), LOOK));
                     }
                     _ => {
-                        resting.insert(udid.clone(), rested(resting.get(&udid)));
+                        resting.insert(udid.clone(), rested(resting.get(&udid), LOOK));
                     }
                 }
                 continue;
@@ -460,16 +456,6 @@ fn start(
         told_to,
         tell.clone(),
     ));
-}
-
-/// The tries after one more that didn't reach a phone, and when to try again: at once `AT_ONCE` times, then twice as
-/// long each time, up to `LONGEST`.
-fn rested(tried: Option<&(u32, Instant)>) -> (u32, Instant) {
-    let tries = tried.map_or(0, |(tries, _)| *tries);
-    let rest = LOOK
-        .saturating_mul(1 << tries.saturating_sub(AT_ONCE - 1).min(6))
-        .min(LONGEST);
-    (tries + 1, Instant::now() + rest)
 }
 
 /// Lets go of each phone in `busy` whose pairing isn't among `paired` any more (trusted again, with new keys, or not at
@@ -737,7 +723,7 @@ mod tests {
         Offer {
             mac: mac.into(),
             address,
-            answer: Answer::of(&offered_to("BUID"), &offer),
+            answer: Answer::new(&offered_to("BUID"), &offer),
         }
     }
 

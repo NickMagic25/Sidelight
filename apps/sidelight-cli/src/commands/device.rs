@@ -109,7 +109,11 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
             log::info!("Reaching {} over the network...", tv.shown_name());
             return Ok(apple_tv::reach(&dir, tv).await?);
         }
-        let found = get_device_for_id(&number).await;
+        let mut found = get_device_for_id(&number).await;
+        #[cfg(target_os = "macos")]
+        if found.is_err() && sidelight_utils::wifi::listed_again(sidelight_utils::usbmuxd()).await {
+            found = get_device_for_id(&number).await;
+        }
         #[cfg(any(windows, target_os = "linux"))]
         if found.is_err()
             && let Some(phone) = sidelight_utils::wifi::on_wifi_named(&number).await
@@ -127,6 +131,8 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
         .filter(|tv| here.contains(&tv.udid))
         .collect();
     let usbmuxd = sidelight_utils::usbmuxd();
+    #[cfg(target_os = "macos")]
+    sidelight_utils::wifi::listed_again(usbmuxd.clone()).await;
     let mut connected = match usbmuxd.connect(0).await {
         Ok(mut usbmuxd) => usbmuxd.get_devices().await?,
         // Linux's usbmuxd runs only while a phone is plugged in.
