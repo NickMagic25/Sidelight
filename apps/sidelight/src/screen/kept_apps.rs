@@ -137,9 +137,10 @@ impl Sidelight {
             gone = crate::refresh::take_off(store, udid, ours)?;
             Ok(())
         });
-        let _ = crate::background::run(Threads::One, move || async move {
+        // Its thread does the work: only the answer, which nobody waits for, is dropped.
+        drop(crate::background::run(Threads::One, move || async move {
             clear_away(&name, &gone).await
-        });
+        }));
         Task::done(Message::UpdateTray)
     }
 

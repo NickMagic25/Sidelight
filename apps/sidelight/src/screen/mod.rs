@@ -1134,7 +1134,8 @@ impl Sidelight {
             }
             Message::SignIn(id, message) => self.sign_in(id, message),
             Message::Asked(question) => {
-                self.questions.push_back(question);
+                let now = std::time::Instant::now();
+                crate::certificate_reset::asked(&mut self.questions, question, now);
                 self.show_if_hidden()
             }
             Message::PhoneInstall(heard) => self.phone_install(heard),
@@ -1152,9 +1153,8 @@ impl Sidelight {
             }
             Message::SignInAgain(go) => self.on_sign_in_again(go),
             Message::Answered(yes) => {
-                if let Some(question) = self.questions.pop_front() {
-                    question.respond(yes);
-                }
+                let now = std::time::Instant::now();
+                crate::certificate_reset::answered(&mut self.questions, yes, now);
                 Task::none()
             }
             Message::TestScrollEnd => iced::widget::operation::snap_to_end(match self.screen {

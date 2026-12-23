@@ -11,6 +11,8 @@ Newest first. Most entries link to the document that explains how the change wor
 ### Fixed
 - **Stop Auto Refresh holds while a refresh is waiting.** An app taken off Auto Refresh just before its turn is no
   longer refreshed once more.
+- **A double press no longer answers a question box.** Its Continue button can open right under the pointer; a yes now
+  counts only once the box has been up for a moment. Cancel works at once.
 
 ## [1.4.2] - 2026-12-23
 
