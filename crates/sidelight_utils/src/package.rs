@@ -17,6 +17,13 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 /// A file this big or bigger needs the zip's large-file form; its packed size can pass 4 GiB too.
 const LARGE_FILE: u64 = 4_000_000_000;
 
+/// How a program or library for Apple's systems begins: 64-bit, 32-bit, or for several processors.
+const PROGRAMS: [[u8; 4]; 3] = [
+    *b"\xcf\xfa\xed\xfe",
+    *b"\xce\xfa\xed\xfe",
+    *b"\xca\xfe\xba\xbe",
+];
+
 #[derive(Debug, Clone)]
 pub struct Package {
     package_file: PathBuf,
@@ -467,11 +474,13 @@ fn unpack(
             continue;
         }
         let (mut file, mut written) = (fs::File::create(&path)?, 0);
+        let mut program = false;
         loop {
             let read = capped.read(&mut buffer)?;
             if read == 0 {
                 break;
             }
+            program |= written == 0 && PROGRAMS.iter().any(|p| buffer[..read].starts_with(p));
             file.write_all(&buffer[..read])?;
             written += read as u64;
             done += read as u64;
@@ -481,12 +490,14 @@ fn unpack(
             return Err(Error::PackageNotAsDescribed);
         }
         #[cfg(unix)]
-        if let Some(mode) = mode {
+        if let Some(mode) = mode.or(program.then_some(0o644)) {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(mode & 0o777))?;
+            // A Mac starts no program without this mark, which app files made on Windows or saved by Sidelight lack.
+            let mark = if program { 0o111 } else { 0 };
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode & 0o777 | mark))?;
         }
         #[cfg(not(unix))]
-        let _ = mode;
+        let _ = (mode, program);
     }
     make_links(&into, links)
 }
@@ -965,6 +976,28 @@ mod tests {
                 |name: &str| fs::metadata(app.join(name)).unwrap().permissions().mode() & 0o777;
             assert_eq!((mode("A"), mode("Info.plist")), (0o755, 0o644));
         }
+    }
+
+    /// As one made on Windows is, and one Sidelight saved: it opens on a Mac all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_without_its_mark_gets_it_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let program = [&PROGRAMS[0][..], b"the rest"].concat();
+        let (_stage, path) = zip_of(
+            &[
+                ("Payload/A.app/A", &program, 0o664),
+                ("Payload/A.app/Info.plist", PLIST, 0o664),
+            ],
+            &[],
+        );
+        let (into, result) = unpacked(&path);
+        result.unwrap();
+        let mode = |name| {
+            let file = into.path().join("Payload/A.app").join(name);
+            fs::metadata(file).unwrap().permissions().mode() & 0o777
+        };
+        assert_eq!((mode("A"), mode("Info.plist")), (0o775, 0o664));
     }
 
     #[test]
