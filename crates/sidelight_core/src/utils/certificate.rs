@@ -190,18 +190,20 @@ impl CertificateIdentity {
             (Some(cert), Some(key)) => (cert, key),
             _ => {
                 let key = new_key()?;
-                let cert = identity
+                let made = identity
                     .request_certificate(service, team_id, machine_name, &certs, &key, at_limit)
                     .await?;
-                (cert, key)
+                // Before anything else can fail: Apple has made it, and without its key it's no use to anyone.
+                replace_file(&key_path, key.to_pkcs8_pem(Default::default())?.as_bytes())?;
+                // Expected to be in the team's list straight away.
+                let certs = service.list(team_id).await?;
+                let cert = certs.into_iter().find(|c| c.certificate_id == made);
+                (cert.ok_or(Error::CertificatePemMissing)?, key)
             }
         };
 
         let cert_der = cert.cert_content.ok_or(Error::CertificatePemMissing)?;
         let key_der = key.to_pkcs8_der()?;
-        if identity.new {
-            replace_file(&key_path, key.to_pkcs8_pem(Default::default())?.as_bytes())?;
-        }
         let password = match is_export {
             true => "",
             false => identity.machine_id.as_deref().unwrap_or(""),
@@ -248,6 +250,7 @@ impl CertificateIdentity {
     /// Asks Apple for a certificate for `key`. Error 7460 means the team has as many as it may: one of Sidelight's own
     /// (under `machine_name`), the oldest first, is revoked to make room once `at_limit` agrees, and the request made
     /// again; with none of those left, the one of other tools' `at_limit` picks (none stops there). Each is tried once.
+    /// Gives the new certificate's ID.
     async fn request_certificate(
         &mut self,
         service: &impl CertificateService,
@@ -256,7 +259,7 @@ impl CertificateIdentity {
         certs: &[Cert],
         key: &RsaPrivateKey,
         at_limit: &mut dyn AtTheLimit,
-    ) -> Result<Cert, Error> {
+    ) -> Result<String, Error> {
         let csr = signing_request(key)?;
         let (mut own, mut others): (Vec<&Cert>, Vec<&Cert>) = certs
             .iter()
@@ -334,13 +337,7 @@ impl CertificateIdentity {
         }
         self.serial_number = Some(request.serial_num.clone());
         self.new = true;
-        // Expected to be in the team's list straight away.
-        service
-            .list(team_id)
-            .await?
-            .into_iter()
-            .find(|c| c.certificate_id == request.certificate_id)
-            .ok_or(Error::CertificatePemMissing)
+        Ok(request.certificate_id)
     }
 
     /// Hands the certificate and key to the signer, with Apple's chain and the team ID the certificate names.
@@ -815,6 +812,22 @@ mod tests {
         }
     }
 
+    /// Apple has made it by then: with its key lost, the next try asks for another, and a free team may have one.
+    #[test]
+    fn a_new_certificate_is_kept_though_the_team_list_fails() {
+        let apple = Apple {
+            lists: RefCell::new([vec![], vec![]].into()),
+            submits: RefCell::new([csr("C9", "S9")].into()),
+            ..Default::default()
+        };
+        let run = run(&apple, None, None, false);
+        assert!(matches!(run.identity, Err(Error::CertificatePemMissing)));
+        assert_eq!(calls(&apple), ["list", "submit AltStore", "list"]);
+        let made = key().to_pkcs8_pem(Default::default()).unwrap().to_string();
+        assert_eq!(run.key_file, Some(made));
+        assert_eq!(run.told, ["TEAM"]);
+    }
+
     /// Every install and refresh of the team stopped on it for good. Its certificate can't be used either, so at Apple's
     /// limit the usual question comes first.
     #[test]
@@ -1183,19 +1196,6 @@ mod tests {
             ran.identity.err().map(|e| e.to_string()).as_deref(),
             Some("Certificate error: Too many certificates, yet Apple listed none")
         );
-
-        // The new certificate missing from the team's list just after
-        let missing = Apple {
-            lists: RefCell::new([vec![], vec![]].into()),
-            submits: RefCell::new([csr("C9", "S9")].into()),
-            ..Default::default()
-        };
-        let ran = run(&missing, None, None, false);
-        assert_eq!(
-            ran.identity.err().map(|e| e.to_string()).as_deref(),
-            Some("Missing certificate PEM data")
-        );
-        assert_eq!(calls(&missing), ["list", "submit AltStore", "list"]);
     }
 }
 
