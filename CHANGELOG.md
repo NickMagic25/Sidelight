@@ -23,6 +23,9 @@ Newest first. Most entries link to the document that explains how the change wor
 - **If Sidelight can't reach GitHub when it starts, it looks for its own update again within the hour**, not a day later.
 - **On Linux, quitting Sidelight no longer leaves a dead folder in /tmp** ("Transport endpoint is not connected"),
   which happened mostly on older systems such as Ubuntu 22.04. Ones left by earlier versions are cleared.
+- **Logging out in the middle of saving an app no longer leaves a hidden, half-saved file** beside the place it was
+  going, on Linux or Windows. After a crash or a power cut, Sidelight removes it the next time it starts. On Linux it
+  also no longer crashes as you log out mid-save.
 
 ## [1.4.0] - 2026-12-22
 
