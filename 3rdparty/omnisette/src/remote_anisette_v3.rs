@@ -42,6 +42,15 @@ fn plist_to_buf<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, plist::Error>
     Ok(buf)
 }
 
+/// The identity in `file`: none when there's no file, or no whole identity in it. One that can't be read just now is
+/// the error: a new identity in its place would end the sign-ins made under it.
+fn saved_state(file: &Path) -> Result<Option<AnisetteState>, AnisetteError> {
+    match fs::read(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        read => Ok(plist::from_bytes(&read?).ok()),
+    }
+}
+
 /// Saved whole: half a file reads as none, and the new identity made then can end the sign-ins made under this one.
 /// Where the file can't be replaced (Windows, while another program has it open), it's written over.
 fn save_state(file: &Path, state: &AnisetteState) -> Result<(), AnisetteError> {
@@ -728,7 +737,7 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
         // Read before the server is asked, so it's the state the caller found there
         let config_path = self.configuration_path.join("state.plist");
         if self.state.is_none() {
-            self.state = plist::from_file(&config_path).ok();
+            self.state = saved_state(&config_path)?;
         }
         if self.client.is_none() {
             self.client =
@@ -738,9 +747,10 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
 
         fs::create_dir_all(&self.configuration_path)?;
         // Another program may have made one meanwhile
-        let state = self.state.get_or_insert_with(|| {
-            plist::from_file(&config_path).unwrap_or_else(|_| AnisetteState::new())
-        });
+        if self.state.is_none() {
+            self.state = saved_state(&config_path)?;
+        }
+        let state = self.state.get_or_insert_with(AnisetteState::new);
         if !state.is_provisioned() {
             client.provision(state).await?;
             save_state(&config_path, state)?;
@@ -811,6 +821,26 @@ mod tests {
             std::fs::read_dir(&dir).unwrap().count(),
             2,
             "a copy was left"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A new one made over an identity that couldn't be read just now ends the sign-ins made under it.
+    #[tokio::test]
+    async fn an_identity_that_cant_be_read_is_never_replaced() {
+        let dir = std::env::temp_dir().join(format!("anisette-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("state.plist")).unwrap(); // there, and not to be read
+        let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", nobody.local_addr().unwrap());
+        drop(nobody);
+        let identity = Some(("info".to_string(), "agent".to_string()));
+        let mut provider =
+            RemoteAnisetteProviderV3::new(url, dir.clone(), "0".to_string(), identity);
+        let headers = provider.get_anisette_headers(false).await;
+        assert!(
+            matches!(headers, Err(AnisetteError::IOError(_))),
+            "{headers:?}"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

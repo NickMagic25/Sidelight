@@ -209,8 +209,9 @@ One case is easy to hit: anisette data is fetched again when it is over a minute
 than a minute on the code screen fetches it again, and a panic there would quit the app whenever the anisette server
 failed at that moment. `AnisetteData::current` refreshes the data for both the account and the developer
 service, and a failure is an ordinary error. A `state.plist` whose identifier is damaged reads as no state, so the
-computer is set up again from scratch. If the system clock has gone backwards, the data is treated as needing a
-refresh.
+computer is set up again from scratch. One that can't be read just now is an ordinary error too and stays as it is: a
+new identity in its place would end every sign-in made under it. If the system clock has gone backwards, the data is
+treated as needing a refresh.
 
 ### No endless "Logging in..."
 
