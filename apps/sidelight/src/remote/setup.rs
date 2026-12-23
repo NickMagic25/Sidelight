@@ -211,7 +211,7 @@ fn in_background(
     failed: impl FnOnce() + Send + 'static,
 ) {
     let sending = crate::busy::sending();
-    std::thread::spawn(move || {
+    crate::background::thread(move || {
         let _sending = sending;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -414,7 +414,7 @@ pub fn pair_in_background(device: Device) {
     if !wanted {
         return;
     }
-    std::thread::spawn(move || {
+    crate::background::thread(move || {
         match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

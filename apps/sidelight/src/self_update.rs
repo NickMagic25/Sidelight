@@ -129,7 +129,7 @@ pub(crate) fn run(release: Option<Release>, cancel: Arc<AtomicBool>) -> iced::Ta
     use iced::futures::{StreamExt, channel::mpsc};
     let messages = iced::stream::channel(100, |output: mpsc::Sender<Message>| async move {
         let (tx, rx) = mpsc::unbounded::<Message>();
-        std::thread::spawn(move || {
+        crate::background::thread(move || {
             let steps = tx.clone();
             let ended = update(release, &cancel, |step| {
                 let _ = steps.unbounded_send(Message::UpdateStep(step));

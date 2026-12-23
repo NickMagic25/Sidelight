@@ -9,6 +9,18 @@ pub(crate) enum Threads {
     Many,
 }
 
+/// What a thread's stack may grow to. The usual 2 MB overflowed in a test build, first with an install nested in a look
+/// for updates, then with a pairing file sent after an install.
+const ROOM: usize = 16 * 1024 * 1024;
+
+/// A thread for work that has a runtime.
+pub(crate) fn thread(work: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
+        .stack_size(ROOM)
+        .spawn(work)
+        .expect("Background work needs a thread")
+}
+
 /// Starts `work` on a new thread; its answer arrives on the receiver (nothing, if the runtime couldn't start).
 pub(crate) fn run<F>(
     threads: Threads,
@@ -19,12 +31,15 @@ where
     F::Output: Send + 'static,
 {
     let (answer, answered) = futures::channel::oneshot::channel();
-    std::thread::spawn(move || {
+    thread(move || {
         let runtime = match threads {
             Threads::One => tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build(),
-            Threads::Many => tokio::runtime::Runtime::new(),
+            Threads::Many => tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(ROOM)
+                .build(),
         };
         match runtime {
             Ok(runtime) => {
@@ -55,6 +70,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     /// A timer can only be made inside a runtime, so the work must be started in one, not just waited for.
     #[test]
@@ -63,5 +79,49 @@ mod tests {
             tokio::time::sleep(std::time::Duration::ZERO)
         });
         assert_eq!(futures::executor::block_on(waited), Ok(()));
+    }
+
+    /// 6.4 MB of nested calls.
+    fn deep(n: u32) -> u64 {
+        let room = std::hint::black_box([n as u8; 64 * 1024]);
+        match n {
+            0 => room[0] as u64,
+            _ => deep(n - 1) + room[1] as u64,
+        }
+    }
+
+    #[test]
+    fn every_job_has_room_for_an_install() {
+        for threads in [Threads::One, Threads::Many] {
+            let went = run(threads, || async {
+                let handed_on = tokio::spawn(async { deep(100) });
+                deep(100) + handed_on.await.unwrap()
+            });
+            assert!(futures::executor::block_on(went).is_ok());
+        }
+    }
+
+    /// Read from the code itself: a thread with a runtime comes from `thread`, never straight from the system.
+    #[test]
+    fn no_runtime_on_a_small_thread() {
+        let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut small = Vec::new();
+        while let Some(folder) = folders.pop() {
+            for file in std::fs::read_dir(folder).unwrap() {
+                let path = file.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let code = std::fs::read_to_string(&path).unwrap();
+                    let code = code.split("\nmod tests").next().unwrap();
+                    let runtime =
+                        code.contains("runtime::Builder") || code.contains("Runtime::new");
+                    if runtime && code.contains("thread::spawn(") {
+                        small.push(path);
+                    }
+                }
+            }
+        }
+        assert!(small.is_empty(), "{small:?}");
     }
 }

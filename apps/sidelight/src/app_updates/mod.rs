@@ -306,15 +306,6 @@ impl check::World for Updater {
     }
 }
 
-/// The updater's own thread, with room for an install nested in a look (a usual thread's 2 MB isn't enough).
-fn on_own_thread(work: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
-    std::thread::Builder::new()
-        .name("app updates".into())
-        .stack_size(16 * 1024 * 1024)
-        .spawn(work)
-        .expect("App updates need a thread")
-}
-
 /// Says that the followed apps are gone, when their list was damaged.
 fn say_if_lost() {
     if AppUpdates::was_set_aside() {
@@ -324,7 +315,7 @@ fn say_if_lost() {
 
 /// Starts the looks on a thread of their own, after downloads cut off last time are cleared away.
 pub(crate) fn start() -> std::thread::JoinHandle<()> {
-    on_own_thread(|| {
+    crate::background::thread(|| {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -706,22 +697,6 @@ mod tests {
             1
         );
         assert_eq!(std::fs::read(&list).unwrap(), before);
-    }
-
-    /// An install inside a look goes far deeper than a window's install: a 2 MB thread overflowed (a test build).
-    #[test]
-    fn the_updater_thread_has_room_for_an_install() {
-        fn deep(n: u32) -> u64 {
-            let room = std::hint::black_box([n as u8; 64 * 1024]);
-            match n {
-                0 => room[0] as u64,
-                _ => deep(n - 1) + room[1] as u64,
-            }
-        }
-        let went = on_own_thread(|| {
-            std::hint::black_box(deep(100));
-        });
-        assert!(went.join().is_ok());
     }
 
     /// Read from the files themselves: a missing phrase would fall back to English unseen.
