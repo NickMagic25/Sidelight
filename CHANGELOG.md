@@ -13,6 +13,7 @@ Newest first. Most entries link to the document that explains how the change wor
   longer refreshed once more.
 - **A double press no longer answers a question box.** Its Continue button can open right under the pointer; a yes now
   counts only once the box has been up for a moment. Cancel works at once.
+- **A locked device now says to unlock it**, in every language, where Sidelight showed "Idevice error: device is locked".
 
 ## [1.4.2] - 2026-12-23
 

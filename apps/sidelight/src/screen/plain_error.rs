@@ -40,6 +40,9 @@ const SYSTEM_TOO_OLD: &str = "DeviceOSVersionTooLow";
 /// The app is there already under another App ID, as the device words it.
 const SIGNED_OTHERWISE: &str = "MismatchedApplicationIdentifierEntitlement";
 
+/// The device is locked, as pairing and the device itself word it.
+const LOCKED: [&str; 2] = ["device is locked", "device locked"];
+
 /// A failure inside a notice's sentence, in plain words where Sidelight has short ones.
 pub fn notice_error(raw: &str) -> String {
     if connection_lost(raw) {
@@ -47,6 +50,9 @@ pub fn notice_error(raw: &str) -> String {
     }
     if raw.contains(SYSTEM_TOO_OLD) {
         return t!("notice_system_too_old").to_string();
+    }
+    if LOCKED.iter().any(|words| raw.contains(words)) {
+        return t!("device_view_no_answer").to_string();
     }
     match raw.contains(SIGNED_OTHERWISE) || raw == t!("progress_signed_otherwise") {
         true => t!("notice_signed_otherwise").to_string(),
@@ -317,6 +323,17 @@ mod tests {
             plain_error(between_steps).body,
             t!("progress_connection_lost")
         );
+    }
+
+    /// Both ways the device says it.
+    #[test]
+    fn a_locked_device_says_to_unlock_it() {
+        for raw in [
+            "Idevice error: device is locked",
+            "Idevice error: device locked",
+        ] {
+            assert_eq!(notice_error(raw), t!("device_view_no_answer"));
+        }
     }
 
     #[test]
