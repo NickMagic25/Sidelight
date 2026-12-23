@@ -644,10 +644,10 @@ mod windows_place {
     };
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindowPlacement, GetWindowRect, IsZoomed, SIZE_MINIMIZED, SW_HIDE,
-        SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-        SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT, WM_ENDSESSION, WM_ENTERSIZEMOVE,
-        WM_EXITSIZEMOVE, WM_NCDESTROY, WM_SIZE, WPF_RESTORETOMAXIMIZED,
+        ENDSESSION_CLOSEAPP, GetClientRect, GetWindowPlacement, GetWindowRect, IsZoomed,
+        SIZE_MINIMIZED, SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SWP_NOACTIVATE, SWP_NOSIZE,
+        SWP_NOZORDER, SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT, WM_ENDSESSION,
+        WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCDESTROY, WM_SIZE, WPF_RESTORETOMAXIMIZED,
     };
 
     /// The open main window, for `keep`; 0 while there's none.
@@ -828,7 +828,10 @@ mod windows_place {
             WM_SIZE if wparam != SIZE_MINIMIZED as usize && !DRAGGED.load(Relaxed) => save(hwnd),
             WM_ENDSESSION if wparam != 0 => {
                 save(hwnd);
-                sidelight_utils::stop_copies(); // Windows ends the program without running any more of it
+                // Nothing more of it runs then. An installer only asking it to close sends it to the tray.
+                if lparam & ENDSESSION_CLOSEAPP as LPARAM == 0 {
+                    sidelight_utils::stop_copies();
+                }
             }
             WM_NCDESTROY => {
                 unsafe { RemoveWindowSubclass(hwnd, Some(watch), 0) };
@@ -910,6 +913,8 @@ mod windows_place {
                         title.cast(),
                     );
                     SetWindowSubclass(hwnd, Some(watch), 0, 0);
+                    // An installer asking: saves still work after.
+                    SendMessageW(hwnd, WM_ENDSESSION, 1, ENDSESSION_CLOSEAPP as LPARAM);
                     hwnd
                 };
                 std::thread::spawn(move || sidelight_utils::save_file(&file, &chosen, |_| ()));

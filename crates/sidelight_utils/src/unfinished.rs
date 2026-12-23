@@ -22,6 +22,8 @@ pub fn note_unfinished_in(data: &Path) {
 /// a program told to end waits for that.
 pub struct Unfinished {
     path: PathBuf,
+    /// The disk it's on, if that can be read.
+    disk: Option<u64>,
     whole: bool,
     note: Option<(PathBuf, fs::File)>,
     /// Let go last: the program may end there.
@@ -36,10 +38,15 @@ impl Unfinished {
 
     /// One made under the name it keeps, which has an ID of its own.
     pub fn at(path: &Path) -> Self {
+        Self::noted_in(DATA.get().map(PathBuf::as_path), path)
+    }
+
+    fn noted_in(data: Option<&Path>, path: &Path) -> Self {
         let _copying = copies().begin();
-        let note = DATA.get().map(|data| note(data, path)).transpose();
+        let note = data.map(|data| note(data, path)).transpose();
         Self {
             path: path.into(),
+            disk: disk(path),
             whole: false,
             note: note.unwrap_or_else(|e| {
                 log::warn!("No note of what is being made: {e}");
@@ -68,10 +75,12 @@ impl Unfinished {
 
 impl Drop for Unfinished {
     fn drop(&mut self) {
-        let folder = || self.path.parent().is_some_and(Path::exists);
         let gone = self.whole
             || match remove(&self.path) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => folder(), // never begun; else its drive is out
+                // Never begun; else its drive is out, though the folder it goes on can still be there.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    self.disk.is_some() && disk(&self.path) == self.disk
+                }
                 removed => removed.is_ok(),
             };
         if let Some((note, file)) = self.note.take().filter(|_| gone) {
@@ -80,20 +89,33 @@ impl Drop for Unfinished {
     }
 }
 
+/// The disk now holding `path`'s folder. (On Windows a drive's folder doesn't open without it: any will do.)
+fn disk(path: &Path) -> Option<u64> {
+    let folder = fs::metadata(folder(path)).ok()?;
+    #[cfg(unix)]
+    return Some(std::os::unix::fs::MetadataExt::dev(&folder));
+    #[cfg(windows)]
+    return folder.is_dir().then_some(0);
+}
+
+fn folder(path: &Path) -> &Path {
+    let named = path.parent().filter(|p| !p.as_os_str().is_empty());
+    named.unwrap_or(Path::new("."))
+}
+
 /// Emptied before the lock goes: a sweep that already has it open would take what is whole by now for a leftover.
 fn forget(note: &Path, file: fs::File) {
     let emptied = file.set_len(0).and_then(|()| file.sync_all());
     drop(file);
-    if let Err(e) = emptied.and_then(|()| fs::remove_file(note)) {
-        log::warn!("The note of what was made is left: {e}");
+    if let Err(e) = fs::remove_file(note) {
+        log::warn!("The note of what was made is left, emptied {emptied:?}: {e}");
     }
 }
 
 /// Writes that `path` is being made, on the disk before it is begun, and locked until it is done.
 fn note(data: &Path, path: &Path) -> io::Result<(PathBuf, fs::File)> {
     use io::Write;
-    let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
-    let whole = fs::canonicalize(folder.unwrap_or(Path::new(".")))?;
+    let whole = fs::canonicalize(folder(path))?;
     let whole = whole.join(path.file_name().unwrap_or_default());
     let text = whole.to_str().filter(|text| !text.contains('\n'));
     let (Some(text), true) = (text, ours(data, &whole)) else {
@@ -249,6 +271,40 @@ mod tests {
         assert!(!part.exists() && run.notes().is_empty());
     }
 
+    /// A drive pulled out in the middle of a save, whose own folder stays (one of Linux's fstab, or not removed yet): here
+    /// `/dev`, another disk.
+    #[cfg(unix)]
+    #[test]
+    fn a_part_on_a_drive_that_went_is_still_noted_where_its_folder_stays() {
+        let run = Run::new();
+        let drive = run.stage.path().join("drive");
+        let put_in = |folder: &Path| {
+            let _ = fs::remove_file(&drive);
+            std::os::unix::fs::symlink(folder, &drive).unwrap();
+        };
+        put_in(&run.saves);
+        let whole = run.part();
+        let path = drive.join(whole.file_name().unwrap());
+        let part = Unfinished::noted_in(Some(&run.data), &path);
+        fs::write(part.path(), "bytes").unwrap();
+        put_in(Path::new("/dev"));
+        drop(part);
+        assert_eq!(run.notes().len(), 1, "nothing tells of the part on it");
+        run.sweep();
+        assert!(!whole.exists() && run.notes().is_empty());
+    }
+
+    /// A folder that can't be written in, say; the second is saved where the program was started, by its name alone.
+    #[test]
+    fn one_never_begun_leaves_no_note() {
+        let run = Run::new();
+        let part = run.part();
+        for path in [&part, Path::new(part.file_name().unwrap())] {
+            drop(Unfinished::noted_in(Some(&run.data), path));
+            assert!(run.notes().is_empty(), "{}", path.display());
+        }
+    }
+
     /// Whatever a note says: damaged ones too, as a power cut can leave them.
     #[test]
     fn only_sidelight_s_own_can_be_removed() {
@@ -291,6 +347,19 @@ mod tests {
         let mut text = String::new();
         looking.read_to_string(&mut text).unwrap();
         assert_eq!(text, "");
+        run.sweep();
+        assert!(app.exists() && run.notes().is_empty());
+    }
+
+    /// A full disk can refuse to empty it, and what a note names is removed at the next start.
+    #[test]
+    fn a_note_that_cant_be_emptied_goes_all_the_same() {
+        let run = Run::new();
+        let app = run.data.join("Game.app");
+        fs::create_dir(&app).unwrap();
+        let (path, file) = note(&run.data, &app).unwrap();
+        drop(file);
+        forget(&path, fs::File::open(&path).unwrap()); // one only for reading refuses too
         run.sweep();
         assert!(app.exists() && run.notes().is_empty());
     }

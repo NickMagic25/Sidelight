@@ -10,20 +10,22 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ### Removed
 - **Force Liquid Glass, Force iPad Fullscreen and Force Pro Motion**, which did little or nothing for most apps. An app
-  installed with one of them loses it the next time Sidelight signs it.
+  installed with one of them keeps it through Auto Refresh, and loses it when it's next updated or installed again.
 
 ### Fixed
 - **On a Mac, Sidelight opens again after updating itself** when Launch on Startup had started it. The update to this
   version can still leave it closed, once: open it yourself.
 - **On Linux, Sidelight opens again after updating itself on older systems too**, such as Ubuntu 22.04, when Launch on
-  Startup had started it. A browser it opened there no longer closes with it.
+  Startup had started it. There too, the update to this version can still leave it closed, once. A browser it opened
+  there no longer closes with it.
 - **On KDE, the tray icon comes as soon as the desktop is ready after you log in**, not half a minute later.
 - **If Sidelight can't reach GitHub when it starts, it looks for its own update again within the hour**, not a day later.
 - **On Linux, quitting Sidelight no longer leaves a dead folder in /tmp** ("Transport endpoint is not connected"),
   which happened mostly on older systems such as Ubuntu 22.04. Ones left by earlier versions are cleared.
 - **Logging out in the middle of saving an app no longer leaves a hidden, half-saved file** beside the place it was
-  going, on Linux or Windows. After a crash or a power cut, Sidelight removes it the next time it starts. On Linux it
-  also no longer crashes as you log out mid-save.
+  going, on Linux or Windows. After a crash, a power cut or a drive pulled out too soon, Sidelight removes it the next
+  time it starts with that drive in. On Linux it also no longer crashes as you log out mid-save.
+- **`sidelight-cli` clears what a run you stopped left in the temp folder**, as the app does when it starts.
 
 ## [1.4.2] - 2026-12-23
 

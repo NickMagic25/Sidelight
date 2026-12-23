@@ -139,6 +139,7 @@ pub async fn execute(args: SignArgs) -> Result<()> {
         }
         (Bundle::new(&args.package)?, None)
     } else {
+        sidelight_utils::remove_left_stages(); // a stopped run's
         let package = Package::new(args.package.clone())?;
         (package.get_package_bundle()?, Some(package))
     };

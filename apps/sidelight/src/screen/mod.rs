@@ -455,7 +455,7 @@ pub struct Sidelight {
     update: Option<update::UpdateBox>,
     /// The newest release GitHub has told of, while newer than this copy.
     update_found: Option<sidelight_utils::self_update::Release>,
-    /// When GitHub was last asked.
+    /// When GitHub last answered.
     update_checked: Option<std::time::Instant>,
     /// Set to stop the download.
     update_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,

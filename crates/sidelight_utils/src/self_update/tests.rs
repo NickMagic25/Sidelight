@@ -835,22 +835,15 @@ fn stop(mut stand_in: std::process::Child) {
 #[cfg(unix)]
 #[test]
 fn the_waiter_is_in_a_process_group_of_its_own() {
-    let mut old = std::process::Command::new("sleep")
-        .arg("30")
-        .spawn()
-        .unwrap();
+    let old = stand_in();
     let mut waiter = once_gone(old.id()).arg("true").spawn().unwrap();
     let ps = std::process::Command::new("ps")
         .args(["-o", "pgid=", "-p", &waiter.id().to_string()])
-        .output()
-        .unwrap();
-    let _ = old.kill();
-    let _ = old.wait();
-    let _ = waiter.wait();
-    assert_eq!(
-        String::from_utf8_lossy(&ps.stdout).trim(),
-        waiter.id().to_string()
-    );
+        .output();
+    stop(old);
+    waiter.wait().unwrap();
+    let group = String::from_utf8(ps.unwrap().stdout).unwrap();
+    assert_eq!(group.trim(), waiter.id().to_string());
 }
 
 #[cfg(unix)]

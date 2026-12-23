@@ -64,7 +64,7 @@ fn main() -> iced::Result {
     );
     #[cfg(target_os = "linux")]
     if let Err(e) = apart {
-        log::info!("The AppImage's mount stays in Sidelight's own systemd unit: {e}");
+        log::warn!("The AppImage's mount stays in Sidelight's own systemd unit: {e}");
     }
     rustls::crypto::ring::default_provider()
         .install_default()

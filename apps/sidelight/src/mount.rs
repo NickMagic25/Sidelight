@@ -114,7 +114,7 @@ pub(crate) fn clear_dead() {
         if down {
             fs::remove_dir(&mount).ok(); // only ever an empty folder
         }
-        log::info!("A dead mount of an earlier Sidelight's, taken down: {down}");
+        log::warn!("A dead mount of an earlier Sidelight's, taken down: {down}");
     }
 }
 
@@ -174,9 +174,10 @@ mod tests {
             fs::copy("/bin/sleep", &file).unwrap();
             let mut shell = Command::new("/bin/sh");
             shell.args(["-c", r#"exec 9<&0 "$0" 60"#]).arg(&file);
-            let started = Running(shell.stdin(held).spawn().unwrap(), file);
+            let mut started = Running(shell.stdin(held).spawn().unwrap(), file);
             let program = format!("/proc/{}/exe", started.0.id());
             while !fs::read_link(&program).is_ok_and(|exe| exe == started.1) {
+                assert!(!started.ended(), "it didn't start");
                 std::thread::sleep(Duration::from_millis(5));
             }
             started
@@ -225,9 +226,12 @@ mod tests {
         let its = fs::read_to_string(format!("/proc/{id}/cgroup")).unwrap();
         assert!(its.trim_end().ends_with(&unit), "{its}");
         systemctl(&["stop", "--no-block", &unit]).unwrap();
+        let asked = Instant::now();
+        while systemctl(&["is-active", &unit]).unwrap() != "deactivating" {
+            assert!(asked.elapsed() < Duration::from_secs(10), "never stopped");
+            std::thread::sleep(Duration::from_millis(50));
+        }
         std::thread::sleep(Duration::from_millis(500));
-        let state = systemctl(&["is-active", &unit]).unwrap();
-        assert_eq!(state, "deactivating", "it was stopped");
         assert!(!helper.ended(), "its unit ended it");
         drop(helper);
         let asked = Instant::now();

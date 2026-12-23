@@ -78,6 +78,7 @@ pub(crate) fn apply(
     root: &Path,
 ) -> Result<(), String> {
     let (mut failed, mut released, mut stopped) = (None, Vec::new(), Vec::new());
+    let mut begun = None;
     AppUpdates::change(list, |saved| {
         // Any other app that had this one's ID on the device is no longer there.
         let replaced = |a: &mut FollowedApp| {
@@ -119,7 +120,10 @@ pub(crate) fn apply(
                 });
                 let options = match kept_options(install.options, &root.join(&id)) {
                     Ok(options) => {
-                        new.into_iter().for_each(|folder| folder.whole());
+                        begun = new.map(|folder| {
+                            folder.whole();
+                            root.join(&id)
+                        });
                         options
                     }
                     Err(e) => {
@@ -156,7 +160,11 @@ pub(crate) fn apply(
             }
         }
     })
-    .map_err(|e| crate::screen::settings_trouble(&e))?;
+    .map_err(|e| {
+        // No list names it, so nothing would ever remove it.
+        begun.map(std::fs::remove_dir_all);
+        crate::screen::settings_trouble(&e)
+    })?;
     for folder in stopped {
         let _ = std::fs::remove_dir_all(folder);
     }
@@ -453,6 +461,26 @@ pub(crate) mod tests {
         let dir = scratch("stop");
         let (list, root) = (dir.join("app_updates.json"), dir.join("app_updates"));
         let options = SignerOptions::default();
+        let in_the_way = dir.join(format!("app_updates.{}.new", std::process::id()));
+        // A start that can't be saved leaves no folder of its own.
+        std::fs::create_dir(&in_the_way).unwrap();
+        let icon = dir.join("icon.png");
+        std::fs::write(&icon, b"icon").unwrap();
+        let with_icon = SignerOptions {
+            custom_icon: Some(icon),
+            ..Default::default()
+        };
+        assert!(
+            apply(
+                Following::Start(setup()),
+                &install(&with_icon),
+                &list,
+                &root
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        std::fs::remove_dir(&in_the_way).unwrap();
         apply(Following::Start(setup()), &install(&options), &list, &root).unwrap();
         let id = AppUpdates::load(&list).apps[0].id.clone();
         std::fs::create_dir_all(root.join(&id)).unwrap();
@@ -466,7 +494,6 @@ pub(crate) mod tests {
         })
         .unwrap();
         // A stop that can't be saved keeps the files: the app still updates.
-        let in_the_way = dir.join(format!("app_updates.{}.new", std::process::id()));
         std::fs::create_dir(&in_the_way).unwrap();
         assert!(apply(Following::Stop, &install(&options), &list, &root).is_err());
         assert!(root.join(&id).exists() && file.exists());

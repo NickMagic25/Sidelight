@@ -95,6 +95,7 @@ fn unpacked(path: PathBuf) -> Result<(Option<Package>, PathBuf)> {
     if path.is_dir() {
         return Ok((None, path));
     }
+    sidelight_utils::remove_left_stages(); // a stopped run's
     let package = Package::new(path)?;
     let app = package.get_package_bundle()?.bundle_dir().clone();
     Ok((Some(package), app))

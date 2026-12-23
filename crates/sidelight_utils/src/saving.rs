@@ -60,7 +60,7 @@ pub(crate) fn copies() -> &'static Copies {
 /// are stopped first, and the last to go ends it by that same signal. With none under way it ends at once.
 #[cfg(unix)]
 mod signals {
-    use super::{COPIES, SeqCst};
+    use super::{COPIES, LONGEST, SeqCst};
     use std::sync::atomic::AtomicI32;
 
     static TOLD: AtomicI32 = AtomicI32::new(0);
@@ -73,16 +73,22 @@ mod signals {
                 libc::sigaction(signal, std::ptr::null(), &mut now);
                 if now.sa_sigaction == libc::SIG_DFL {
                     now.sa_sigaction = told as extern "C" fn(libc::c_int) as usize;
-                    now.sa_flags = libc::SA_RESTART | libc::SA_RESETHAND; // a second one ends it at once
+                    now.sa_flags = libc::SA_RESTART;
+                    if signal == libc::SIGINT {
+                        now.sa_flags |= libc::SA_RESETHAND; // a second Ctrl+C ends it at once
+                    }
                     libc::sigaction(signal, &now, std::ptr::null_mut());
                 }
             }
         }
     }
 
-    /// Runs in the middle of anything: atomics and `raise` only.
+    /// Runs in the middle of anything: atomics, `alarm`, `signal` and `raise` only.
     extern "C" fn told(signal: libc::c_int) {
-        TOLD.store(signal, SeqCst);
+        if TOLD.swap(signal, SeqCst) == 0 {
+            // SAFETY: only a timer, whose own signal ends the program.
+            unsafe { libc::alarm(LONGEST.as_secs() as libc::c_uint) };
+        }
         COPIES.stopping.store(true, SeqCst);
         end_if_told();
     }
@@ -90,11 +96,16 @@ mod signals {
     pub(super) fn end_if_told() {
         let signal = TOLD.load(SeqCst);
         if signal != 0 && COPIES.under_way.load(SeqCst) == 0 {
-            // SAFETY: its handler is off by now, so it ends the program.
-            unsafe { libc::raise(signal) };
+            // SAFETY: with its handler off, it ends the program.
+            unsafe {
+                libc::signal(signal, libc::SIG_DFL);
+                libc::raise(signal);
+            }
         }
     }
 }
+
+const LONGEST: Duration = Duration::from_secs(10);
 
 /// Before the program ends: stops its big copies, and waits (10 seconds at most) until each has removed its part.
 pub fn stop_copies() {
@@ -138,7 +149,7 @@ impl Copies {
             return; // waited for already
         }
         let asked = Instant::now();
-        while self.under_way.load(SeqCst) > 0 && asked.elapsed() < Duration::from_secs(10) {
+        while self.under_way.load(SeqCst) > 0 && asked.elapsed() < LONGEST {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -346,6 +357,33 @@ mod tests {
         }
     }
 
+    /// zsh passes a closed terminal's signal on as well, so two come.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_signal_waits_too_and_neither_for_ever() {
+        use std::os::unix::process::ExitStatusExt;
+        const HOLDS: &str = "SIDELIGHT_TEST_HOLDS";
+        if std::env::var_os(HOLDS).is_some() {
+            // SAFETY: this program itself; a test run may ignore the signal (nohup).
+            unsafe { libc::signal(libc::SIGHUP, libc::SIG_DFL) };
+            let _never_ends = copies().begin();
+            unsafe { libc::raise(libc::SIGHUP) };
+            unsafe { libc::raise(libc::SIGHUP) };
+            std::thread::sleep(Duration::from_secs(30));
+            std::process::exit(0);
+        }
+        let asked = Instant::now();
+        let name = "saving::tests::a_second_signal_waits_too_and_neither_for_ever";
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env(HOLDS, "1")
+            .output()
+            .unwrap()
+            .status;
+        assert_eq!(ended.signal(), Some(libc::SIGALRM), "{ended}");
+        assert!(asked.elapsed() > Duration::from_secs(9), "not waited for");
+    }
+
     /// A log-out takes the screen as well, so the program ends by itself just after the signal.
     #[test]
     fn an_ending_just_after_the_signal_waits_too() {
@@ -397,6 +435,11 @@ mod tests {
         if let Some(dir) = std::env::var_os(SAVES_IN) {
             let dir = std::path::PathBuf::from(dir);
             let (file, chosen) = (dir.join("new"), dir.join("Game.ipa"));
+            #[cfg(unix)]
+            for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+                // SAFETY: this program itself; nohup may have it ignored.
+                unsafe { libc::signal(signal, libc::SIG_DFL) };
+            }
             fs::create_dir(dir.join("data")).unwrap();
             crate::note_unfinished_in(&dir.join("data"));
             std::thread::spawn(move || {

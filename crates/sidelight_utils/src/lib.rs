@@ -296,16 +296,16 @@ pub(crate) fn start_in_own_unit(
     [Some("--expand-environment=no"), None]
         .into_iter()
         .find_map(|as_they_are| {
-            let unique = uuid::Uuid::new_v4().simple();
+            let unit = format!("app-{name}-{}.scope", uuid::Uuid::new_v4().simple());
             let mut scope = std::process::Command::new("systemd-run");
             scope
                 .args(["--user", "--scope", "--collect", "--slice=app.slice"])
-                .arg(format!("--unit=app-{name}-{unique}.scope"))
+                .arg(format!("--unit={unit}"))
                 .args(as_they_are)
                 .arg(program.get_program())
                 .args(program.get_args());
             set_apart(&mut scope);
-            once_moved(scope, std::time::Duration::from_secs(2))
+            once_moved(scope, &unit, std::time::Duration::from_secs(2))
         })
 }
 
@@ -314,14 +314,17 @@ pub(crate) fn start_in_own_unit(
 #[cfg(target_os = "linux")]
 fn once_moved(
     mut scope: std::process::Command,
+    unit: &str,
     limit: std::time::Duration,
 ) -> Option<std::process::Child> {
-    let unit = |id: &str| std::fs::read(format!("/proc/{id}/cgroup")).ok();
-    let ours = unit("self")?;
     let mut started = scope.spawn().ok()?;
+    let its = format!("/proc/{}/cgroup", started.id());
+    // By name: cgroup v1 lists one that has ended elsewhere, moved or not.
+    let moved =
+        || std::fs::read(&its).is_ok_and(|its| String::from_utf8_lossy(&its).contains(unit));
     let since = std::time::Instant::now();
     while since.elapsed() < limit {
-        if unit(&started.id().to_string()).is_some_and(|its| its != ours) {
+        if moved() {
             return Some(started);
         }
         if let Ok(Some(ended)) = started.try_wait() {
@@ -465,7 +468,7 @@ mod tests {
         let run = |program: &str, args: &[&str]| {
             let mut command = std::process::Command::new(program);
             command.args(args);
-            super::once_moved(command, limit)
+            super::once_moved(command, "app-never-moved.scope", limit)
         };
         assert!(run("/nonexistent/systemd-run", &[]).is_none());
         assert!(run("/bin/sh", &["-c", "exit 1"]).is_none());

@@ -60,9 +60,14 @@ one disk (`room_to_download`). A download has no fixed limit.
 
 A write that runs out of room all the same, as something else filled the disk, removes what it had written. So does a
 copy under way when Sidelight quits, whether it opens an app, saves one to a file or keeps one for Auto Refresh:
-`stop_copies` (`saving.rs`) stops it and waits for that. On a Mac or Linux it also runs as the program ends, which is how
-macOS quits an app from the Dock. A crash, a program killed (Ctrl-C in `sidelight-cli` too) or a drive pulled out can
-still leave a hidden `.sidelight-<ID>.part` beside the file being saved, safe to delete.
+`stop_copies` (`saving.rs`) stops it and waits for that, 10 seconds at most. On a Mac or Linux it also runs as the program
+ends, which is how macOS quits an app from the Dock, and a log-out, a closed terminal or Ctrl-C waits for it in the same
+way; on Windows signing out does.
+
+A crash, a power cut or a drive pulled out runs nothing of Sidelight, and leaves the hidden `.sidelight-<ID>.part` beside
+the file being saved. So each part is noted in the data folder's `unfinished` before it is begun (`unfinished.rs`), and
+the next start of Sidelight, its hourly sweep or `sidelight-cli sign` removes what a note nobody holds the lock of
+names. Only a file Sidelight noted is ever removed; one on a drive that isn't plugged in waits until it is.
 
 ### The lock
 
@@ -131,8 +136,8 @@ over each time, so it outlives the folder. See [windows-device-service.md](windo
 
 - The macOS Quit command (Command-Q) and logging out end Sidelight without the "Quit Sidelight" step. The lock is released
   when the program ends, so the next sweep removes what is left.
-- Only the Sidelight app sweeps. A `sidelight-cli` run removes its own folders as it ends; one that is killed leaves its
-  folder until the app next starts or sweeps.
+- A `sidelight-cli` run removes its own folders as it ends; one that is killed leaves its folder until the app next
+  starts or sweeps, or `sidelight-cli` next signs or installs an app.
 - A folder without a lock file waits a day before the sweep removes it. That covers Impactor's leftover folders and
   folders on file systems without locks.
 - A folder held by another program on Windows stays until a sweep finds it free.
@@ -182,6 +187,8 @@ TMPDIR=/path/to/empty/folder/ cargo test --release -p sidelight_utils --lib stag
 - `crates/sidelight_utils/src/tweak.rs`: `Tweak::new`, `Tweak::install_ellekit`.
 - `crates/sidelight_utils/src/device.rs`: `install_app_mac`.
 - `crates/sidelight_utils/src/device_service_setup.rs`: `set_up` (Windows).
+- `crates/sidelight_utils/src/saving.rs`: `save_file`, `stop_copies`, the signals.
+- `crates/sidelight_utils/src/unfinished.rs`: `Unfinished`, the notes, `remove_unfinished`.
 - `apps/sidelight/src/main.rs`: the sweep's thread.
 - `apps/sidelight/src/screen/mod.rs`: `let_go_of_package`, `navigate_to_screen`, Quit, the sign-in window's close.
 - `apps/sidelight-cli/src/commands/device.rs`: the package kept until `device --install` ends.
