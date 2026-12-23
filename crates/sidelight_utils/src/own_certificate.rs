@@ -9,7 +9,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sidelight_core::{
     CertSummary, CertificateIdentity, MobileProvision, read_p12, read_saved, replace_file, summary,
-    write_private,
 };
 
 use crate::installs::{self, Same};
@@ -111,6 +110,11 @@ pub fn import(
     let Opened { cert, key_pkcs8 } = open(p12, password, profiles, now)?;
     let all = data.join("certificates");
     let folder = all.join(&cert.summary.fingerprint);
+    // One kept already is written again: adding it is the only way to mend a damaged one.
+    if folder.exists() {
+        write_new(&folder, &cert.cert_der, &key_pkcs8)
+            .map_err(|e| ImportRefusal::Unwritable(e.to_string()))?;
+    }
     if !folder.exists() {
         let adding = all.join(format!(".adding-{}", cert.summary.fingerprint));
         let written = write_new(&adding, &cert.cert_der, &key_pkcs8);
@@ -179,9 +183,9 @@ pub fn add_profiles(
 fn write_new(folder: &Path, cert: &[u8], key: &[u8]) -> io::Result<()> {
     fs::create_dir_all(folder.join(PROFILES))?;
     let cert = pem::encode(&pem::Pem::new("CERTIFICATE", cert));
-    write_private(&folder.join(CERT), cert.as_bytes())?;
+    replace_file(&folder.join(CERT), cert.as_bytes())?;
     let key = pem::encode(&pem::Pem::new("PRIVATE KEY", key));
-    write_private(&folder.join(KEY), key.as_bytes())
+    replace_file(&folder.join(KEY), key.as_bytes())
 }
 
 fn read_profiles(
@@ -707,6 +711,23 @@ mod tests {
             export: false,
             installed: &[],
         }
+    }
+
+    /// A damaged one isn't in Settings' list, so there's nothing to remove: adding it again is the only way back.
+    #[test]
+    fn a_damaged_certificate_added_again_is_whole() {
+        let folder = Folder::new("damaged");
+        let profiles = [folder.profile("any", &[])];
+        let cert = import_with(&folder, &profiles).unwrap();
+        for file in [CERT, KEY] {
+            let file = cert.folder.join(file);
+            let whole = fs::read(&file).unwrap();
+            fs::write(&file, &whole[..whole.len() / 2]).unwrap();
+            let again = import_with(&folder, &[]).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), whole, "{file:?}");
+            assert_eq!(again.profiles.len(), 1, "its profiles are kept");
+        }
+        assert_eq!(load_all(&folder.0).len(), 1);
     }
 
     #[test]

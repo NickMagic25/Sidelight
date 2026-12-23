@@ -11,9 +11,10 @@ use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use sha1::{Digest, Sha1};
 use x509_certificate::{CapturedX509Certificate, Sign, X509Certificate};
 
+use super::saved_file::{Saved, read_or_set_aside_as};
 use crate::developer::DeveloperSession;
 use crate::developer::qh::certs::{Cert, Csr};
-use crate::{Error, read_whole, replace_file};
+use crate::{Error, replace_file};
 
 /// The machine name development certificates are requested under unless another is given (AltStore's, which
 /// SideStore and AltStore look for).
@@ -168,15 +169,18 @@ impl CertificateIdentity {
 
         let mut identity = Self::empty();
         let certs = service.list(team_id).await?;
-        let saved = match key_path.exists() {
-            true => {
-                make_private(&key_path)?;
-                let pem = read_whole(&key_path)?;
-                Some(RsaPrivateKey::from_pkcs8_pem(&String::from_utf8_lossy(
-                    &pem,
-                ))?)
+        if key_path.exists() {
+            make_private(&key_path)?;
+        }
+        let read = |pem: &[u8]| RsaPrivateKey::from_pkcs8_pem(&String::from_utf8_lossy(pem)).ok();
+        let saved = match read_or_set_aside_as(&key_path, read)? {
+            Saved::Good(key) => Some(key),
+            Saved::Missing => None,
+            Saved::Damaged(kept) => {
+                kept?;
+                log::warn!("The saved signing key is damaged: kept aside, a new one made");
+                None
             }
-            false => None,
         };
         let found = match &saved {
             Some(key) => identity.find_certificate(&certs, key, machine_name)?,
@@ -621,6 +625,8 @@ mod tests {
     struct Run {
         identity: Result<CertificateIdentity, Error>,
         key_file: Option<String>,
+        /// A damaged key's file, kept under another name.
+        kept_aside: Option<String>,
         /// The teams `made_new` named.
         told: Vec<String>,
         /// Sidelight's own, by serial number, as each was asked about.
@@ -714,6 +720,7 @@ mod tests {
                     },
                 ));
         let key_file = fs::read_to_string(&key_path).ok();
+        let kept_aside = fs::read_to_string(key_path.with_extension("unreadable.pem")).ok();
         // A new key replaces the old file, never writes over it: half a key would stop every later signing.
         let old = fs::read_to_string(dir.join("old")).ok();
         assert_eq!(old.as_deref(), saved);
@@ -721,6 +728,7 @@ mod tests {
         Run {
             identity,
             key_file,
+            kept_aside,
             told: answers.told,
             asked: answers.asked,
             offered: answers.offered,
@@ -803,7 +811,27 @@ mod tests {
             assert_eq!(run.key_file.as_ref(), Some(&written));
             assert_eq!(run.new_keys, 1);
             assert!(opens_with(&id, "new-machine"));
-            assert_eq!(run.told, ["TEAM"]);
+            assert_eq!((run.told, run.kept_aside), (vec!["TEAM".into()], None));
+        }
+    }
+
+    /// Every install and refresh of the team stopped on it for good. Its certificate can't be used either, so at Apple's
+    /// limit the usual question comes first.
+    #[test]
+    fn a_damaged_key_is_kept_aside_for_a_new_one() {
+        let made = key().to_pkcs8_pem(Default::default()).unwrap().to_string();
+        for damaged in ["not a key", "", &saved_key()[..200]] {
+            let apple = scripted(vec![too_many(), csr("C3", "S3")], vec!["S2"]);
+            let ran = run(&apple, Some(damaged), Some(true), false);
+            assert!(ran.identity.unwrap().new, "{damaged}");
+            assert_eq!(ran.asked, ["S2"]);
+            assert_eq!(ran.kept_aside.as_deref(), Some(damaged));
+            assert_eq!(ran.key_file.as_ref(), Some(&made));
+
+            let apple = scripted(vec![too_many()], vec!["S2"]);
+            let ran = run(&apple, Some(damaged), Some(false), false);
+            assert!(ran.identity.is_err() && calls(&apple).len() == 2);
+            assert_eq!(ran.kept_aside.as_deref(), Some(damaged));
         }
     }
 
@@ -1168,14 +1196,6 @@ mod tests {
             Some("Missing certificate PEM data")
         );
         assert_eq!(calls(&missing), ["list", "submit AltStore", "list"]);
-
-        let apple = Apple {
-            lists: RefCell::new([vec![]].into()),
-            ..Default::default()
-        };
-        let broken = run(&apple, Some("not a key"), None, false);
-        assert!(matches!(broken.identity, Err(Error::PKCS8(_))));
-        assert_eq!(calls(&apple), ["list"]);
     }
 }
 
