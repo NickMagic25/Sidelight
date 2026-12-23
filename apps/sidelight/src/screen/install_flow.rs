@@ -488,6 +488,31 @@ mod tests {
         assert!(!window.waited_install_goes_on(true));
     }
 
+    fn offer_update(window: &mut Sidelight) {
+        let offered = crate::screen::update::Stage::Offered;
+        let offer = crate::screen::update::UpdateBox::new("9.9".into(), Vec::new(), offered);
+        window.update = Some(offer);
+    }
+
+    /// Updated then, Sidelight would restart as the install ends, its last page unseen.
+    #[test]
+    fn no_update_is_offered_over_settings_while_an_app_installs() {
+        let mut window = step_behind_settings("Installing", 40);
+        offer_update(&mut window);
+        assert!(window.view_box().is_none());
+        let _ = window.on_progress(progress::Message::Step("Done".into(), 100));
+        assert!(window.view_box().is_some(), "once it has ended");
+    }
+
+    #[test]
+    fn a_link_isnt_pasted_behind_an_open_box() {
+        let mut window = Sidelight::at_rest(Default::default());
+        let pastes = |window: &mut Sidelight| window.handle(Message::PasteKey).units() > 0;
+        assert!(pastes(&mut window));
+        offer_update(&mut window);
+        assert!(!pastes(&mut window));
+    }
+
     #[test]
     fn an_install_goes_on_showing_after_settings() {
         let mut window = step_behind_settings("Installing", 40);

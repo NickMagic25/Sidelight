@@ -116,13 +116,13 @@ impl Package {
 
     /// Removes what unpacking the zip makes, never the lock.
     fn clear_unpacked(&self) -> Result<(), Error> {
-        for top in self.entries.iter().filter_map(|e| e.split('/').next()) {
+        for entry in &self.entries {
+            let mut parts = Path::new(entry).components();
+            let Some(Component::Normal(top)) = parts.find(|part| *part != Component::CurDir) else {
+                continue;
+            };
             let path = self.stage.path().join(top);
-            let one_name = matches!(
-                Path::new(top).components().collect::<Vec<_>>()[..],
-                [Component::Normal(_)]
-            );
-            if !one_name || top.starts_with(".in-use") || path == self.package_file {
+            if top.to_string_lossy().starts_with(".in-use") || path == self.package_file {
                 continue;
             }
             match fs::symlink_metadata(&path) {
@@ -213,7 +213,7 @@ impl Package {
         let name = self
             .entries
             .iter()
-            .find(|e| e.starts_with("Payload/") && e.ends_with("/SideStore.conf"))?;
+            .find(|e| undotted(e).starts_with("Payload/") && e.ends_with("/SideStore.conf"))?;
         let mut zip = ZipArchive::new(fs::File::open(&self.package_file).ok()?).ok()?;
         let tunnel = String::from_utf8(read_entry(&mut zip, name).ok()?).ok()?;
         let lines = tunnel.lines().map(str::trim).filter(|l| !l.is_empty());
@@ -245,10 +245,15 @@ impl PlistInfoTrait for Package {
     }
 }
 
-/// The app's own Info.plist: `Payload/<app>/Info.plist`, the first listed if there are several (`./` before it or not).
+/// An entry's name without the `./` some programs put before every one.
+fn undotted(name: &str) -> &str {
+    name.strip_prefix("./").unwrap_or(name)
+}
+
+/// The app's own Info.plist: `Payload/<app>/Info.plist`, the first listed if there are several.
 pub fn app_info_plist(entries: &[String]) -> Option<&str> {
     entries.iter().map(String::as_str).find(|e| {
-        let e = e.strip_prefix("./").unwrap_or(e);
+        let e = undotted(e);
         e.starts_with("Payload/") && e.ends_with("/Info.plist") && e.matches('/').count() == 2
     })
 }
@@ -517,7 +522,7 @@ fn unpack(
 
 /// Makes each link (where it goes, what it points at) in the folder `into` as what it points at: a real one is signed but
 /// never sent to a device, and Windows seldom makes them. One pointing at nothing, or at a folder it is in, is left out.
-/// The first that leads out of `into` or can't be made is told once the rest are.
+/// One that can't be made is told once the rest are, else one that leads out of `into`.
 pub(crate) fn make_links(into: &Path, links: Vec<(PathBuf, String)>) -> Result<(), Error> {
     let (mut left, mut failed) = (Vec::new(), None);
     for (path, target) in links {
@@ -538,7 +543,7 @@ pub(crate) fn make_links(into: &Path, links: Vec<(PathBuf, String)>) -> Result<(
                 Ok(()) => false,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => true,
                 Err(e) => {
-                    failed.get_or_insert(e.into());
+                    failed = Some(e.into());
                     false
                 }
             }
@@ -928,9 +933,10 @@ mod tests {
 
     #[test]
     fn names_that_begin_with_a_dot_are_an_app_s_too() {
-        let files: [(&str, &[u8], u32); 2] = [
+        let files: [(&str, &[u8], u32); 3] = [
             ("./Payload/A.app/Info.plist", PLIST, 0o644),
             ("./Payload/A.app/PlugIns/B.appex/Info.plist", PLIST, 0o644),
+            ("./Payload/A.app/SideStore.conf", b"[Interface]", 0o644),
         ];
         let (_stage, path) = zip_of(&files, &[("./Payload/A.app/Same", "Info.plist")]);
         let package = Package::new(path.clone()).unwrap();
@@ -938,8 +944,30 @@ mod tests {
         for _ in 0..2 {
             let app = package.get_package_bundle().unwrap().bundle_dir().clone();
             assert_eq!(fs::read(app.join("Same")).unwrap(), PLIST);
+            let added = app.join("PlugIns/Added.appex");
+            assert!(!added.exists(), "left from the first try");
+            fs::create_dir(added).unwrap();
         }
         assert!(app_info(&path).is_ok());
+        assert_eq!(package.sidestore_tunnel().as_deref(), Some("[Interface]"));
+    }
+
+    /// A copy leaves out a link that leads out of it, so that one mustn't hide a file that couldn't be made.
+    #[test]
+    fn a_link_that_cant_be_made_is_told_before_one_that_leads_out() {
+        let stage = Stage::new("test").unwrap();
+        let into = stage.path();
+        fs::write(into.join("file"), b"").unwrap();
+        fs::create_dir(into.join("taken")).unwrap();
+        let out = (into.join("out"), "../../file".to_owned());
+        let taken = (into.join("taken"), "file".to_owned());
+        let told = make_links(into, vec![out.clone(), taken]);
+        assert!(matches!(told, Err(Error::Io(_))), "{told:?}");
+        let told = make_links(into, vec![out]);
+        assert!(
+            matches!(told, Err(Error::PackageNotAsDescribed)),
+            "{told:?}"
+        );
     }
 
     #[test]

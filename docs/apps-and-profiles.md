@@ -57,6 +57,8 @@ goes for [App Updates](app-updates.md). If it was the device's last app on Auto 
   try again once that's done.
 - If the device drops off part way, Sidelight asks it again whether the app is there. Still there: nothing else changes.
   No answer at all: it says it can't tell, and Auto Refresh stops for the app, as you asked for it to go.
+- Quit Sidelight, or log out, while the device is removing the app, and Sidelight waits up to 10 seconds for it to
+  finish, so the app is off Auto Refresh too.
 
 What stays on the device is up to iOS, not to Sidelight. A folder shared by several apps of one developer goes with the
 last of them. Passwords and keys an app put in the keychain stay, and the same app installed again can read them. Its

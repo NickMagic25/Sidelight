@@ -51,7 +51,7 @@ pub use options::{
 pub use ours::make_ours;
 pub use package::{Package, app_info, app_info_plist, folder_bytes};
 use saving::Copies;
-pub use saving::{copy_file, save_file, stop_copies};
+pub use saving::{copy_file, let_end, save_file, stop_copies};
 pub use signer::{Signer, picture_in};
 pub use stage::{
     Stage, ensure_room, free_space, free_space_at, remove_all, remove_left_stages, room_to_copy,

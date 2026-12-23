@@ -209,13 +209,12 @@ pub(crate) async fn install_waiting_with<R: Reach>(
         }
     };
     // Read again: Stop Updating or an install by hand may have come while an earlier update was installing.
-    let fresh = AppUpdates::load(list)
-        .apps
-        .into_iter()
-        .find(|a| a.id == app.id);
-    let Some(fresh) =
-        fresh.filter(|a| a.waiting.as_ref().map(|w| &w.sha256) == Some(&waiting.sha256))
-    else {
+    let listed = || {
+        let mut apps = AppUpdates::load(list).apps.into_iter();
+        let app = apps.find(|a| a.id == app.id);
+        app.filter(|a| a.waiting.as_ref().map(|w| &w.sha256) == Some(&waiting.sha256))
+    };
+    let Some(fresh) = listed() else {
         return Ok(Done::NotYet(Why::Reach));
     };
     let newest = match judge(&fresh.installed, &on_device, false) {
@@ -288,6 +287,10 @@ pub(crate) async fn install_waiting_with<R: Reach>(
     let Some(_held) = reach.hold(&app.udid) else {
         return Ok(Done::NotYet(Why::Turn));
     };
+    // Uninstalled while the log was read, perhaps.
+    if listed().is_none() {
+        return Ok(Done::NotYet(Why::Reach));
+    }
     // Once: a try that fails again the same way has no notice of its own to follow this one.
     if reach.once(format!("{}:updating:{version}", app.id)) {
         reach.notice(&t!(
@@ -719,6 +722,8 @@ mod tests {
         notices: RefCell<Vec<String>>,
         told: RefCell<HashSet<String>>,
         held: bool,
+        /// The list whose apps go while this device's log is read.
+        uninstalls: Option<PathBuf>,
     }
 
     fn device() -> Device {
@@ -752,6 +757,7 @@ mod tests {
                 notices: RefCell::default(),
                 told: RefCell::default(),
                 held: false,
+                uninstalls: None,
             }
         }
     }
@@ -772,6 +778,9 @@ mod tests {
         }
         async fn in_use(&self, device: &Device, _: &str) -> Result<Option<bool>, String> {
             self.seen.borrow_mut().push(device.shown_name().to_string());
+            if let Some(list) = &self.uninstalls {
+                AppUpdates::change(list, |l| l.apps.clear()).unwrap();
+            }
             self.in_use.clone()
         }
         async fn installed(
@@ -1074,6 +1083,17 @@ mod tests {
         assert_eq!(go(&fake, &app, false, &list), Ok(Done::NotYet(Why::InUse)));
         assert!(in_use_since(&list).unwrap() >= now, "started again");
         assert_eq!(fake.puts.get(), 0);
+    }
+
+    #[test]
+    fn an_app_uninstalled_while_its_log_is_read_isnt_put_back() {
+        let (app, list, _) = waiting("uninstalled");
+        let fake = Fake {
+            uninstalls: Some(list.clone()),
+            ..Default::default()
+        };
+        assert_eq!(go(&fake, &app, false, &list), Ok(Done::NotYet(Why::Reach)));
+        assert_eq!((fake.puts.get(), fake.notices.borrow().len()), (0, 0));
     }
 
     #[test]

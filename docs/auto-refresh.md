@@ -110,6 +110,9 @@ An entry names one copy of the app. If that copy is moved or replaced by a copy 
   refreshing), once: a mark file in the data folder, `startup-switched-on-for-auto-refresh`, stops it happening again,
   so if it is switched off by hand it stays off. If switching on fails (a translocated copy), no mark is left and the next app
   tries again.
+- Uninstalling on Windows takes the entry away, while the apps on Auto Refresh stay on its list. So the uninstaller leaves
+  an empty file, `startup-taken-away`, in the data folder, and the next copy started puts the entry back
+  (`put_back_after_uninstall()`). One switched off in Task Manager stays off.
 - Ticking the box in a translocated copy is refused with "Move Sidelight into the Applications folder first, then tick Launch on Startup again."
 - On Windows and Linux the path is written in quotes (`quoted()`). `auto-launcher` writes `<path> --tray` as it is, and a space in the path then makes Windows try each part in turn (`C:\Program.exe` first, for a path under `C:\Program Files`) and splits a Linux desktop entry. An unquoted entry, such as one Impactor wrote, is still read (`unquoted()`).
 

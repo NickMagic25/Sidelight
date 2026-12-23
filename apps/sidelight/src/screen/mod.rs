@@ -693,6 +693,8 @@ impl Sidelight {
         let task = self.handle(message);
         self.offer_sign_in_again();
         self.remind_at_opening();
+        let behind = self.github_link.is_some() || self.sidestore.is_some();
+        crate::certificate_reset::in_view(&mut self.questions, !behind, std::time::Instant::now());
         // The install page's Auto Refresh follows the chosen device, however it changed, until switched by hand.
         let phone = self
             .selected_device
@@ -890,7 +892,8 @@ impl Sidelight {
                     }
                     _ => Task::none(),
                 };
-                Task::batch([check, apps])
+                // The reminder's question needs that trust too.
+                Task::batch([check, apps, self.check_systems()])
             }
             // An answer from a plug-in that has gone (unplugged, or plugged in again since) is left out.
             Message::Wifi(id, state) => {
@@ -991,11 +994,8 @@ impl Sidelight {
             Message::GitHubLink(message) => self.on_github_link(message),
             Message::SideStore(message) => self.on_sidestore(message),
             Message::PasteKey => {
-                let free = matches!(&self.screen, Screen::Main(page) if !page.opening())
-                    && self.github_link.is_none()
-                    && self.sidestore.is_none()
-                    && self.add_certificate.is_none();
-                match free {
+                let main = matches!(&self.screen, Screen::Main(page) if !page.opening());
+                match main && self.view_box().is_none() {
                     true => paste().map(|text| Message::GitHubPaste(text, true)),
                     false => Task::none(),
                 }
@@ -1155,7 +1155,6 @@ impl Sidelight {
                 self.before_device = None;
                 self.screen = Screen::Main(Default::default());
                 sidelight_utils::stop_copies();
-                crate::busy::let_uninstalls_end(std::time::Duration::from_secs(10));
                 let _swap = crate::self_update::quitting();
                 std::process::exit(0);
             }
@@ -1634,11 +1633,12 @@ impl Sidelight {
                 // A device that doesn't answer (asleep on Wi-Fi) counts as not known.
                 let wait = std::time::Duration::from_secs(10);
                 let reader = crate::app_updates::reader();
-                let (sidestore, livecontainer, apps, developer_mode) = tokio::join!(
+                let (sidestore, livecontainer, apps, developer_mode, asks_trust) = tokio::join!(
                     reader.releases(&sidestore),
                     reader.releases(&livecontainer),
                     tokio::time::timeout(wait, device.store_apps()),
-                    tokio::time::timeout(wait, device.developer_mode())
+                    tokio::time::timeout(wait, device.developer_mode()),
+                    tokio::time::timeout(wait, crate::remote::setup::asks_trust(&device))
                 );
                 let apps = match apps {
                     Ok(Ok(apps)) => apps,
@@ -1651,6 +1651,7 @@ impl Sidelight {
                 let found = sidestore::Found {
                     apps,
                     developer_mode: developer_mode.ok().flatten(),
+                    asks_trust: asks_trust.unwrap_or(true),
                 };
                 ([sidestore, livecontainer], found, device.udid)
             },
@@ -1928,8 +1929,8 @@ impl Sidelight {
 
     /// The box open over the page, if any.
     fn view_box(&self) -> Option<Element<'_, Message>> {
-        // An install to a phone finishes first.
-        let installing = matches!(&self.screen, Screen::Progress(p) if p.installing);
+        // An install to a phone finishes first, behind Settings too.
+        let installing = self.progress().is_some_and(|p| p.installing);
         // It waits for any other box (a pairing code half typed) to close.
         let guide = matches!(&self.screen, Screen::Settings(page) if page.guide.is_some());
         let other_box = self.add_certificate.is_some()

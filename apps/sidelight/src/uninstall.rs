@@ -27,16 +27,19 @@ pub(crate) fn question(app: &str, device: &Device, refreshed: Option<&RefreshDev
         app = app,
         device = device_name
     );
-    let ends = match refreshed {
-        None => return goes.into(),
-        // On an iOS too old for it, there's no set-up to end.
-        Some(r) if r.apps.len() > 1 || crate::remote::too_old(r) => {
-            t!("device_view_uninstall_stops")
-        }
-        Some(_) if device.apple_tv => t!("auto_refresh_last_app_tv", device = device_name),
-        Some(_) => t!("auto_refresh_last_app", device = device_name),
+    let Some(refreshed) = refreshed else {
+        return goes.into();
     };
-    format!("{goes}\n\n{ends}")
+    let stops = t!("device_view_uninstall_stops");
+    // On an iOS too old for it, there's no set-up to end.
+    if refreshed.apps.len() > 1 || crate::remote::too_old(refreshed) {
+        return format!("{goes}\n\n{stops}");
+    }
+    let last = match device.apple_tv {
+        true => t!("auto_refresh_last_app_tv", device = device_name),
+        false => t!("auto_refresh_last_app", device = device_name),
+    };
+    format!("{goes}\n\n{stops}\n\n{last}")
 }
 
 /// Asks, then uninstalls. The device is held until Auto Refresh has let go of the app too.
@@ -58,6 +61,8 @@ pub(crate) async fn run(
         Ok(held) => held,
         Err(by) => return Outcome::Failed(busy::refused(by)),
     };
+    // Sidelight ended half-way would leave the app on Auto Refresh, which would put it back.
+    let _let_end = sidelight_utils::let_end();
     // As it's reached now: its cable may have come out while the question waited.
     let now = connected_devices().and_then(|c| c.lock().ok()?.get(&udid).cloned());
     let device = now.unwrap_or(device);
@@ -158,7 +163,7 @@ mod tests {
             format!("{plain}\n\n{}", t!("device_view_uninstall_stops"))
         );
         let set_up = t!("auto_refresh_last_app", device = "Test iPad");
-        assert_eq!(last, format!("{plain}\n\n{set_up}"));
+        assert_eq!(last, format!("{one_of_two}\n\n{set_up}"));
         let mut old = phone("here", vec![kept(Path::new("a"), None)]);
         old.remote.system = Some("16.7.10".into());
         assert_eq!(question("Tiny", &device, Some(&old)), one_of_two);

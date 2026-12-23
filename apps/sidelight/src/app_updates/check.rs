@@ -442,10 +442,13 @@ async fn read_source<W: World>(
         let found = source.apps.iter().find(|a| a.bundle_id == app.original_id);
         let newest = found.map(|a| a.newest(os, app.apple_tv, app.use_tests));
         // None fits the device's system: said, not "no app". An update waiting already fits it, so it stays, unless it
-        // was withdrawn: all that's offered is older.
+        // was withdrawn: all that's offered is older (builds aside, which few sources give).
         let withdrawn = |c: &Choice| {
-            let waiting = app.waiting.as_ref();
-            waiting.is_some_and(|w| tag_is_newer(&w.version.short, &c.version.version))
+            app.waiting.as_ref().is_some_and(|w| {
+                let mut offered = c.version.version.clone();
+                offered.build.clone_from(&w.version.build);
+                judge(&offered, &w.version, false) == Verdict::Install
+            })
         };
         if let (Some(a), Some(Err(Unfit::NeedsNewer(_)))) = (found, &newest)
             && let Ok(any) = a.newest(None, app.apple_tv, app.use_tests)
@@ -2269,10 +2272,15 @@ pub(crate) mod tests {
     /// left is older than it.
     #[test]
     fn a_waiting_update_outlives_a_version_for_a_newer_system() {
-        for (offered, stays) in [("1.4", true), ("1.3", true), ("1.2", false)] {
+        for (offered, waits_for, stays) in [
+            ("1.4", "1.3", true),
+            ("1.3", "1.3", true),
+            ("1.3", "1.3-beta2", true),
+            ("1.2", "1.3", false),
+        ] {
             let (mut app, fake) = from_source(&[(offered, Some(0xcc))]);
             app.os_version = "26.0".into();
-            app.waiting = Some(waiting_for("1.3", "b"));
+            app.waiting = Some(waiting_for(waits_for, "b"));
             if let Some(Ok(source)) = fake.source.borrow_mut().as_mut() {
                 source.apps[0].versions[0].min_os = Some("27.0".into());
             }
@@ -2283,7 +2291,7 @@ pub(crate) mod tests {
             let waits = AppUpdates::load(&list).apps[0].waiting.is_some();
             assert_eq!(waits, stays, "{offered} offered");
             let said =
-                matches!(&state.lines["s"], Line::Waiting { version, .. } if version == "1.3");
+                matches!(&state.lines["s"], Line::Waiting { version, .. } if version == waits_for);
             assert_eq!(said, stays, "{offered}: {:?}", state.lines["s"]);
         }
     }

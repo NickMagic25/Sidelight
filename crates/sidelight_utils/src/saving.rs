@@ -112,6 +112,11 @@ pub fn stop_copies() {
     copies().stop();
 }
 
+/// Held by work that can't stop half-way (an uninstall): the program waits for it too, however it's ended.
+pub fn let_end() -> impl Sized + Send {
+    copies().begin()
+}
+
 pub(crate) struct Copying<'a>(&'a Copies);
 
 impl Copies {
@@ -356,6 +361,47 @@ mod tests {
             assert_eq!(ended.signal(), Some(signal), "{ended}");
             assert!(!part(dir.path()), "a part is left by signal {signal}");
             assert!(!dir.path().join("Game.ipa").exists());
+        }
+    }
+
+    /// Quit in the Dock, and a log-out: run again as one that does such work and is ended in the middle of it.
+    #[test]
+    fn work_let_end_is_done_before_the_program_is() {
+        const WORKS_IN: &str = "SIDELIGHT_TEST_WORKS_IN";
+        let name = "saving::tests::work_let_end_is_done_before_the_program_is";
+        if let Some(done) = std::env::var_os(WORKS_IN) {
+            #[cfg(unix)]
+            // SAFETY: this program itself; a test run may ignore the signal (nohup).
+            unsafe {
+                libc::signal(libc::SIGTERM, libc::SIG_DFL)
+            };
+            let working = let_end();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(500));
+                fs::write(done, b"").unwrap();
+                drop(working);
+            });
+            if cfg!(windows) {
+                stop_copies(); // as Quit does: nothing is run there as a program ends
+            }
+            #[cfg(unix)]
+            if std::env::var(ENDED_BY).is_ok() {
+                // SAFETY: this program itself, as its desktop would.
+                unsafe { libc::raise(libc::SIGTERM) };
+                std::thread::sleep(Duration::from_secs(30)); // ended long before
+            }
+            std::process::exit(0);
+        }
+        for by_signal in [false, true] {
+            let dir = Stage::new("test").unwrap();
+            let done = dir.path().join("done");
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            again.args(["--exact", name]).env(WORKS_IN, &done);
+            if by_signal {
+                again.env(ENDED_BY, "1");
+            }
+            let ended = again.output().unwrap().status;
+            assert!(done.exists(), "not waited for: {ended}");
         }
     }
 

@@ -55,6 +55,8 @@ pub struct Refresher {
     noticed_at: Mutex<HashMap<PathBuf, SystemTime>>,
     /// Held while an app is due and not renewed, with refresh from anywhere on (awake.rs).
     awake: Mutex<Option<crate::awake::KeepAwake>>,
+    /// When each app that owes a new signature was first seen to.
+    owed_since: Mutex<HashMap<PathBuf, DateTime<Utc>>>,
     /// Apps too big to send through Tailscale: tried again only on the cable or the same Wi-Fi.
     local_only: Mutex<HashSet<PathBuf>>,
     /// Apple IDs whose question about revoking a certificate got a no, and when: not asked again for `RETRY_MAX`.
@@ -79,6 +81,7 @@ impl Refresher {
             retry_at: Mutex::new(HashMap::new()),
             noticed_at: Mutex::new(HashMap::new()),
             awake: Mutex::new(None),
+            owed_since: Mutex::new(HashMap::new()),
             local_only: Mutex::new(HashSet::new()),
             declined: Mutex::new(HashMap::new()),
         }
@@ -333,6 +336,18 @@ impl Refresher {
         }
     }
 
+    /// Since when each app of `store` that owes a new signature has, as far as this run of Sidelight has seen.
+    fn owed(&self, store: &AccountStore, now: DateTime<Utc>) -> HashMap<PathBuf, DateTime<Utc>> {
+        let mut since = self.owed_since.lock().unwrap();
+        let apps = store.refreshes().values().flat_map(|d| &d.apps);
+        let owing = apps.filter(|a| a.resign_owed);
+        let owed: HashMap<_, _> = owing
+            .map(|a| (a.path.clone(), *since.get(&a.path).unwrap_or(&now)))
+            .collect();
+        *since = owed.clone();
+        owed
+    }
+
     /// Keeps the computer awake between passes while an app on a phone is due and not renewed,
     /// with refresh from anywhere on and the computer on mains power; lets it sleep otherwise.
     fn hold_awake_if_due(&self) {
@@ -341,6 +356,7 @@ impl Refresher {
         let remote_on = store.as_ref().is_some_and(|s| s.remote_refresh());
         let local_only = self.local_only.lock().unwrap().clone();
         let due = store.as_ref().is_some_and(|s| {
+            let owed = self.owed(s, now);
             let renewable = |d, a| {
                 let signer = s.signer_of(d, a);
                 !s.signing_blocked(signer) && !s.sign_in_ended(signer)
@@ -348,7 +364,9 @@ impl Refresher {
             s.refreshes().values().filter(|d| !d.is_mac).any(|d| {
                 let paired = crate::remote::setup::paired(&d.udid);
                 d.apps.iter().any(|a| {
-                    renewable(d, a) && keeps_awake(a, now, paired, local_only.contains(&a.path))
+                    let owed = owed.get(&a.path).copied();
+                    let waits = local_only.contains(&a.path);
+                    renewable(d, a) && keeps_awake(a, now, paired, waits, owed)
                 })
             })
         });
@@ -966,15 +984,19 @@ pub(crate) fn signing_blocked_notice(account: &str) -> String {
     t!("notice_signing_blocked", account = account).to_string()
 }
 
-/// An app keeps the computer awake while it's due and hasn't run out, its phone is paired, and
-/// it isn't waiting for the cable or the same Wi-Fi.
+/// An app keeps the computer awake while it's due and hasn't run out, or for as long once it's seen to owe a new
+/// signature (`owed`; its phone may be away for months), if its phone is paired and it isn't waiting for the cable or the
+/// same Wi-Fi.
 pub(crate) fn keeps_awake(
     app: &RefreshApp,
     now: DateTime<Utc>,
     paired: bool,
     waits_for_local: bool,
+    owed: Option<DateTime<Utc>>,
 ) -> bool {
-    paired && !waits_for_local && due(app, now) && runs_out(app) > now
+    let lately = |from| from <= now && now < from + chrono::Duration::days(DAYS_EARLY);
+    let wanted = lately(app.scheduled_refresh) || owed.is_some_and(lately);
+    paired && !waits_for_local && wanted && runs_out(app) > now
 }
 
 /// "3 days", "20 hours" or "less than an hour", in the app's language.
@@ -1103,14 +1125,8 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
 
-    /// An app forgotten, replaced or renewed while a pass went through the others was renewed again from the old list.
-    #[tokio::test]
-    async fn an_app_is_renewed_by_the_list_as_it_is_now() {
-        let dir = std::env::temp_dir().join(format!("sidelight-list-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("accounts.json");
-        let device = Device::saved("Test iPhone", "LIST-1", false, false);
-        let entry = |account: &str, apps: Vec<RefreshApp>| RefreshDevice {
+    fn entry(account: &str, apps: Vec<RefreshApp>) -> RefreshDevice {
+        RefreshDevice {
             udid: "LIST-1".into(),
             name: "Test iPhone".into(),
             account: account.into(),
@@ -1119,7 +1135,16 @@ mod tests {
             remote: Default::default(),
             apple_tv: false,
             tablet: false,
-        };
+        }
+    }
+
+    /// An app forgotten, replaced or renewed while a pass went through the others was renewed again from the old list.
+    #[tokio::test]
+    async fn an_app_is_renewed_by_the_list_as_it_is_now() {
+        let dir = std::env::temp_dir().join(format!("sidelight-list-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("accounts.json");
+        let device = Device::saved("Test iPhone", "LIST-1", false, false);
         let app = |path: &str, days: i64| RefreshApp {
             path: path.into(),
             name: Some("App".into()),
@@ -1310,14 +1335,43 @@ mod tests {
             resign_owed: false,
             ..Default::default()
         };
-        // (app, now, paired, waiting for the cable or the same Wi-Fi)
-        assert!(keeps_awake(&app(1), now, true, false));
-        assert!(!keeps_awake(&app(-1), now, true, false)); // not due yet
-        let mut owed = app(-1);
-        owed.resign_owed = true;
-        assert!(keeps_awake(&owed, now, true, false));
-        assert!(!keeps_awake(&app(4), now, true, false)); // ran out a day ago
-        assert!(!keeps_awake(&app(1), now, false, false)); // no pairing for its phone
-        assert!(!keeps_awake(&app(1), now, true, true)); // waits for home
+        let days_ago = |days: i64| now - chrono::Duration::days(days);
+        // (app, now, paired, waiting for the cable or the same Wi-Fi, owing a new signature since)
+        assert!(keeps_awake(&app(1), now, true, false, None));
+        assert!(!keeps_awake(&app(-1), now, true, false, None)); // not due yet
+        assert!(!keeps_awake(&app(4), now, true, false, None)); // ran out a day ago
+        assert!(!keeps_awake(&app(1), now, false, false, None)); // no pairing for its phone
+        assert!(!keeps_awake(&app(1), now, true, true, None)); // waits for home
+        // Its certificate was replaced: 3 days, not the year it has left, then again when it's due.
+        for (due_days_ago, owed_days_ago, holds) in
+            [(-300, 2, true), (-300, 4, false), (1, 4, true)]
+        {
+            let owed = Some(days_ago(owed_days_ago));
+            assert_eq!(
+                keeps_awake(&app(due_days_ago), now, true, false, owed),
+                holds
+            );
+        }
+
+        let refresher = Refresher::new();
+        let store = |resign_owed| {
+            let mut store = AccountStore::default();
+            let owing = RefreshApp {
+                resign_owed,
+                ..app(-300)
+            };
+            let phone = entry("a@example.com", vec![owing]);
+            store.add_or_update_refresh_device_sync(phone).unwrap();
+            store
+        };
+        let since = |store: &AccountStore, now| refresher.owed(store, now).into_values().next();
+        assert_eq!(since(&store(true), days_ago(4)), Some(days_ago(4)));
+        assert_eq!(
+            since(&store(true), now),
+            Some(days_ago(4)),
+            "first seen then"
+        );
+        assert_eq!(since(&store(false), now), None);
+        assert_eq!(since(&store(true), now), Some(now), "another certificate");
     }
 }

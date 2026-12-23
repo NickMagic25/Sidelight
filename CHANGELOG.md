@@ -40,6 +40,8 @@ Newest first. Most entries link to the document that explains how the change wor
 - **Logging out in the middle of saving an app no longer leaves a hidden, half-saved file** beside the place it was
   going, on Linux or Windows. After a crash, a power cut or a drive pulled out too soon, Sidelight removes it the next
   time it starts with that drive in. On Linux it also no longer crashes as you log out mid-save.
+- **A box over the main page has it to itself.** Buttons still showed behind some boxes, and pasting a GitHub link opened
+  a second box over the first.
 - **`sidelight-cli` clears what a run you stopped left in the temp folder**, as the app does when it starts.
 - **Unplugging an iPhone while it asked "Trust This Computer?" no longer closes Sidelight.** It happened while Refresh
   from anywhere was being set up, or a pairing file made for SideStore.

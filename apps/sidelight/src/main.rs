@@ -92,6 +92,8 @@ fn main() -> iced::Result {
 
     // Before the single-instance check: a copy started while an older one (perhaps under the old
     // program name) waits in the tray still points the start-at-login entry here.
+    #[cfg(windows)]
+    startup::put_back_after_uninstall(&defaults::get_data_path());
     startup::keep_auto_start_current();
     #[cfg(target_os = "linux")]
     menu_entry::keep();

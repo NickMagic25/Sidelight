@@ -177,7 +177,13 @@ fn kind(app: SignerApp, system: Option<&str>, switch: bool) -> Kind {
 pub async fn kind_for(device: &Device, app: SignerApp) -> Kind {
     let system = device.os_version().await;
     let system = system.inspect_err(|e| log::warn!("Pairing file: {e}")).ok();
+    let system = system.or_else(|| device.system.clone());
     kind(app, system.as_deref(), newer_pairing_files())
+}
+
+/// Whether SideStore's pairing file needs a Trust.
+pub async fn asks_trust(device: &Device) -> bool {
+    kind_for(device, SignerApp::SideStore).await != Kind::Record && !paired(&device.udid)
 }
 
 /// Whether an automatic update leaves an app the pairing file it has: nobody's there to tap Trust, or the device is
@@ -417,9 +423,12 @@ pub async fn pair_phone(device: &Device) {
 }
 
 /// Whether the device is to be paired: the switch is on, and it's in the Auto Refresh list and not too old for it.
+/// Not in an automatic update, with maybe nobody there to tap Trust.
 fn wanted(store: &AccountStore, udid: &str) -> bool {
     let listed = store.get_refresh_device(udid);
-    store.remote_refresh() && listed.is_some_and(|d| !super::too_old(d))
+    store.remote_refresh()
+        && listed.is_some_and(|d| !super::too_old(d))
+        && !certificate_reset::is_unattended()
 }
 
 /// Triggers (a), (b) and (c): pairs `device` in the background if it's `wanted`.
@@ -854,6 +863,9 @@ mod tests {
             phone.remote.system = system.map(Into::into);
             store.add_or_update_refresh_device_sync(phone).unwrap();
             assert_eq!(wanted(&store, "u"), pairs, "{system:?}");
+            let update = certificate_reset::unattended(async { wanted(&store, "u") });
+            let (pairs, _) = futures::executor::block_on(update);
+            assert!(!pairs, "an automatic update, {system:?}");
         }
     }
 

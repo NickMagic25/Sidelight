@@ -24,7 +24,7 @@ use idevice::{
 use plist::{Dictionary, Value};
 use sidelight_core::{CURRENT_MAC_CLIENT_INFO, DeviceName, MobileProvision, developer::Platform};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fmt,
     future::Future,
     path::{Component, Path, PathBuf},
@@ -663,7 +663,8 @@ pub struct StoreApps {
 impl StoreApps {
     fn among(apps: &HashMap<String, Value>) -> Self {
         let mut found = Self::default();
-        for (id, info) in apps {
+        // In order, so that of two copies (each from its own Apple ID) it's always the same one.
+        for (id, info) in apps.iter().collect::<BTreeMap<_, _>>() {
             let Some(keys) = info.as_dictionary() else {
                 continue;
             };
@@ -1052,6 +1053,16 @@ mod tests {
         let found = StoreApps::among(&plain.into());
         assert_eq!(id(found.livecontainer).as_deref(), Some(live));
         assert!(found.sidestore.is_none() && !found.sidestore_inside);
+
+        for _ in 0..20 {
+            let copies = ["AAAAA11111", "ZZZZZ99999", "MMMMM55555"];
+            let copies = copies.map(|team| {
+                let id = format!("com.SideStore.SideStore.{team}");
+                app(&id, "SideStore", &["sidestore"])
+            });
+            let found = id(StoreApps::among(&copies.into()).sidestore);
+            assert_eq!(found.as_deref(), Some("com.SideStore.SideStore.ZZZZZ99999"));
+        }
     }
 
     #[test]

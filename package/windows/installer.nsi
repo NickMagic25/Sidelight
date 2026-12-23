@@ -265,6 +265,9 @@ Section "Uninstall"
     StrCpy $0 $0 $1
     ${If} $0 == '"$INSTDIR\${NAME}.exe"'
         DeleteRegValue HKCU "${RUN_KEY}" "${NAME}"
+        ; The apps it kept working stay on their lists: the next copy started puts it back (startup.rs).
+        FileOpen $1 "$APPDATA\${NAME}\startup-taken-away" w
+        FileClose $1
     ${EndIf}
     Delete "$DESKTOP\${NAME}.lnk"
     Delete "${START_MENU}\${NAME}.lnk"

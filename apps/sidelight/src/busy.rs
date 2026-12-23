@@ -87,15 +87,6 @@ pub(crate) fn any() -> bool {
     !held().is_empty() || SENDING.load(Ordering::SeqCst) > 0
 }
 
-/// Before a quit that waits for nothing else: lets an uninstall end, up to `limit`, so what it took off the device
-/// comes off Auto Refresh too.
-pub(crate) fn let_uninstalls_end(limit: Duration) {
-    let since = Instant::now();
-    while held().iter().any(|(_, h)| *h == Holder::Uninstall) && since.elapsed() < limit {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
 /// A pairing file being sent, or a file being saved, until dropped: `close` waits for it; it waits for nothing (`close` may be waiting for
 /// the install sending it).
 #[must_use]
@@ -331,26 +322,6 @@ mod tests {
         drop(install);
         assert!(hold("t10-phone", Holder::ComputerInstall).is_ok());
         assert_eq!(refused(Holder::Uninstall), t!("busy_uninstalling"));
-    }
-
-    #[test]
-    fn a_quit_lets_an_uninstall_end_but_not_for_ever() {
-        let _turn = installs_in_turn();
-        let long = Duration::from_secs(20);
-        let _pass = hold("t11-pad", Holder::Pass).unwrap();
-        let from = Instant::now();
-        let_uninstalls_end(long);
-        assert!(from.elapsed() < Duration::from_secs(5), "waited for a pass");
-        let uninstall = hold("t11-phone", Holder::Uninstall).unwrap();
-        let_uninstalls_end(Duration::from_millis(300));
-        assert!(from.elapsed() >= Duration::from_millis(300));
-        let ending = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(600));
-            drop(uninstall);
-        });
-        let_uninstalls_end(long);
-        assert_eq!(holder("t11-phone"), None);
-        ending.join().unwrap();
     }
 
     #[test]

@@ -111,6 +111,8 @@ pub struct Found {
     pub apps: StoreApps,
     /// Developer Mode, where the system has it (iOS 16 and later).
     pub developer_mode: Option<bool>,
+    /// Its pairing file is still to be made, for which it asks to trust this computer.
+    pub asks_trust: bool,
 }
 
 type Read = Result<Releases, ReadError>;
@@ -423,7 +425,7 @@ impl SideStoreBox {
                     store: self.picked,
                     tablet: self.tablet,
                     developer_mode: self.found.developer_mode,
-                    asks_trust: !crate::remote::setup::pairing_path(&self.udid).exists(),
+                    asks_trust: self.found.asks_trust,
                     tunnel: app.sidestore_tunnel(),
                     udid: self.udid.clone(),
                 });
@@ -527,6 +529,11 @@ impl SideStoreBox {
             }
             Stage::Sending => {
                 body = body.push(self.rows(look));
+                if self.found.asks_trust {
+                    let device = kind(self.tablet);
+                    let unlock = t!("sidestore_step_pair", device = device);
+                    body = body.push(lined(words(unlock, appearance::TEXT_HELP, look.text)));
+                }
                 (t!("sidestore_sending").to_string(), None)
             }
             Stage::Sent => {
@@ -702,6 +709,10 @@ impl SideStoreBox {
     }
 }
 
+fn kind(tablet: bool) -> &'static str {
+    if tablet { "iPad" } else { "iPhone" }
+}
+
 /// What's left on the phone after the first install, shown on the finished page.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PhoneSteps {
@@ -720,7 +731,7 @@ pub struct PhoneSteps {
 impl PhoneSteps {
     /// The steps' words in order, each with what its QR code says, if it has one.
     pub fn steps(&self) -> Vec<(String, Option<&str>)> {
-        let device = if self.tablet { "iPad" } else { "iPhone" };
+        let device = kind(self.tablet);
         let live = self.store == Store::LiveContainer;
         let scan = self.tunnel.as_deref();
         let steps = [
@@ -746,8 +757,7 @@ impl PhoneSteps {
     }
 
     pub fn title(&self) -> String {
-        let device = if self.tablet { "iPad" } else { "iPhone" };
-        t!("sidestore_finish", device = device).into()
+        t!("sidestore_finish", device = kind(self.tablet)).into()
     }
 }
 
@@ -792,6 +802,7 @@ mod tests {
                 ..Default::default()
             },
             developer_mode: Some(false),
+            asks_trust: false,
         };
         let pages = [releases(list), releases(Vec::new())];
         b.update(Message::Read(pages, found, "UDID".into()), |_| None);
@@ -819,6 +830,7 @@ mod tests {
                 ..Default::default()
             },
             developer_mode: None,
+            asks_trust: true,
         };
         let pages = [
             releases(vec![release("0.7.0-alpha", false)]),
@@ -1023,6 +1035,7 @@ mod tests {
                 ..Default::default()
             },
             developer_mode: None,
+            asks_trust: true,
         };
         let offline = || Err(ReadError::Unreachable("offline".into()));
         let pages = [offline(), offline()];

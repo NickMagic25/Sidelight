@@ -258,8 +258,13 @@ impl DeviceScreen {
             }
             Message::Uninstalled(_, id, outcome) => {
                 self.uninstalling.retain(|u| *u != id);
-                if let Outcome::Failed(said) = outcome {
-                    self.failed = Some(said);
+                match outcome {
+                    Outcome::Failed(said) => self.failed = Some(said),
+                    Outcome::Gone => self
+                        .apps
+                        .iter_mut()
+                        .for_each(|a| a.retain(|a| a.bundle_id != id)),
+                    Outcome::Kept => {}
                 }
             }
             Message::Removed(_, done) => {
@@ -307,21 +312,20 @@ impl DeviceScreen {
             let said = t!("device_view_away", device = self.device.shown_name());
             page = page.push(container(note(look, said.into())).style(move |_| style::group(look)));
         }
-        if let Some(problem) = &self.problem {
-            page = page.push(self.trouble(look, problem));
-        }
-        if let Some(failed) = &self.failed {
-            let said = words(failed.clone(), appearance::TEXT_HELP, look.red);
-            let said = container(said).padding([10, 12]).width(Fill);
-            page = page.push(said.style(move |_| style::group(look)));
-        }
         let page = container(page.push(body)).padding(iced::padding::bottom(8));
-        column![
-            gutter(middle(tabs(look, self.tab))),
-            page_list(look, SCROLL, middle(page), 1.0, handle())
-        ]
-        .spacing(14)
-        .into()
+        // Above the list, which may be scrolled far down.
+        let problem = self.problem.as_ref().map(|p| self.trouble(look, p));
+        let failed = self.failed.clone().map(|failed| {
+            let said = words(failed, appearance::TEXT_HELP, look.red);
+            let said = container(said).padding([10, 12]).width(Fill);
+            said.style(move |_| style::group(look))
+        });
+        column![gutter(middle(tabs(look, self.tab)))]
+            .push(problem.map(|p| gutter(middle(p))))
+            .push(failed.map(|f| gutter(middle(f))))
+            .push(page_list(look, SCROLL, middle(page), 1.0, handle()))
+            .spacing(14)
+            .into()
     }
 
     /// What went wrong, with Try Again.
@@ -1014,6 +1018,20 @@ mod tests {
         ];
         let names: Vec<_> = by_end(&apps).iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["ran out", "soon", "later", "none"]);
+    }
+
+    #[test]
+    fn an_app_uninstalled_leaves_the_list_at_once() {
+        let mut page = DeviceScreen::new(Device::saved("iPad", "UDID", false, false));
+        page.apps = Some(vec![app("stays", None), app("goes", None)]);
+        let mut ended = |id: &str, outcome| {
+            page.update(Message::Uninstalled("UDID".into(), id.into(), outcome));
+            page.apps.as_ref().unwrap().len()
+        };
+        assert_eq!(ended("stays", Outcome::Kept), 2);
+        assert_eq!(ended("stays", Outcome::Failed("asleep".into())), 2);
+        assert_eq!(ended("goes", Outcome::Gone), 1);
+        assert_eq!(page.apps.unwrap()[0].bundle_id, "stays");
     }
 
     /// Asleep, it couldn't be read; once it answers it's read again and the page no longer says so.

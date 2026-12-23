@@ -71,6 +71,13 @@ pub fn asked(
     waiting[0].shown.get_or_insert(now);
 }
 
+/// After every message: the first of `waiting` is in view, or (`seen` false) behind another box until that closes.
+pub fn in_view(waiting: &mut VecDeque<ConfirmationRequest>, seen: bool, now: Instant) {
+    if let Some(question) = waiting.front_mut() {
+        question.shown = seen.then(|| question.shown.unwrap_or(now));
+    }
+}
+
 /// A yes this soon after its question came into view is the end of a double press on what was there before.
 const TOO_SOON: Duration = Duration::from_millis(600);
 
@@ -365,6 +372,17 @@ mod tests {
         answered(&mut waiting, false, at(1250));
         assert_eq!(second_answer.try_recv(), Ok(None), "a no counts at once");
         assert!(waiting.is_empty());
+
+        // One asked behind another box comes into view as that closes.
+        let (third, third_answer) = ConfirmationRequest::new("Uninstall C?", "");
+        asked(&mut waiting, third, at(2000));
+        in_view(&mut waiting, false, at(2000));
+        in_view(&mut waiting, true, at(9000));
+        in_view(&mut waiting, true, at(9400));
+        answered(&mut waiting, true, at(9500));
+        assert!(third_answer.try_recv().is_err());
+        answered(&mut waiting, true, at(9700));
+        assert_eq!(third_answer.try_recv(), Ok(Some(0)));
     }
 
     /// Questions during a phone install go to its page: a yes or no waits for the page's answer and counts as no

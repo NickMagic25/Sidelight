@@ -64,6 +64,35 @@ pub(crate) fn switch_on_for_auto_refresh(data: &Path) {
     }
 }
 
+/// What Windows' uninstaller (package/windows/installer.nsi) leaves in the data folder when it takes the entry away.
+#[cfg_attr(not(windows), allow(dead_code))]
+const TAKEN_AWAY: &str = "startup-taken-away";
+
+/// The entry an uninstall took away, back for the copy started now: the apps on Auto Refresh stayed on its list. Only
+/// what was taken is written, so one switched off in Task Manager stays off.
+#[cfg(windows)]
+pub(crate) fn put_back_after_uninstall(data: &Path) {
+    let note = data.join(TAKEN_AWAY);
+    if !note.exists() {
+        return;
+    }
+    let put_back = || {
+        if entry_target().is_none() {
+            let this = this_program()?;
+            let line = format!("{} {TRAY_ONLY_ARG}", quoted(&this.to_string_lossy(), false));
+            let run = windows_registry::CURRENT_USER.create(RUN_KEY)?;
+            run.set_string(crate::APP_NAME, line)?;
+        }
+        std::fs::remove_file(&note)
+    };
+    if let Err(e) = put_back() {
+        log::warn!("Couldn't put Launch on Startup back: {e}");
+    }
+}
+
+#[cfg(windows)]
+const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+
 pub(crate) const AUTO_REFRESH_MARK: &str = "startup-switched-on-for-auto-refresh";
 
 fn switch_on_once(
@@ -111,9 +140,7 @@ fn entry_target() -> Option<PathBuf> {
     }
     #[cfg(target_os = "windows")]
     {
-        let run = windows_registry::CURRENT_USER
-            .open(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run")
-            .ok()?;
+        let run = windows_registry::CURRENT_USER.open(RUN_KEY).ok()?;
         unquoted(&run.get_string(crate::APP_NAME).ok()?, false)
     }
     #[cfg(target_os = "linux")]
@@ -240,6 +267,13 @@ mod tests {
     }
 
     #[test]
+    fn the_uninstaller_leaves_the_note_the_next_start_looks_for() {
+        let uninstaller = include_str!("../../../package/windows/installer.nsi");
+        let note = format!(r"$APPDATA\${{NAME}}\{TAKEN_AWAY}");
+        assert!(uninstaller.contains(&note), "{note}");
+    }
+
+    #[test]
     fn entry_paths_survive_quoting() {
         let paths = [
             r"C:\Program Files (x86)\Sidelight 1.0.0 (x64)\Sidelight.exe",
@@ -276,6 +310,48 @@ mod tests {
         assert!(home.join("Library/LaunchAgents").is_dir());
         agents_folder(&home).unwrap(); // already there
         std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// The whole switch in a registry of its own, for this whole program, so run it alone:
+    /// `cargo test -p sidelight startup_after_an_uninstall -- --ignored --test-threads=1`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn startup_after_an_uninstall() {
+        use windows_registry::{CURRENT_USER, Type};
+        use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegOverridePredefKey};
+        let test_key = format!("Software\\Sidelight test {}", std::process::id());
+        let made_up = CURRENT_USER.create(&test_key).unwrap();
+        // SAFETY: both keys stay open for the whole call; a null one puts the real one back.
+        let redirect = |to| unsafe { RegOverridePredefKey(HKEY_CURRENT_USER, to) };
+        assert_eq!(redirect(made_up.as_raw()), 0);
+        let data = std::env::temp_dir().join(format!("sidelight-put-back-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let note = data.join(TAKEN_AWAY);
+
+        put_back_after_uninstall(&data);
+        assert_eq!(entry_target(), None, "nothing was taken away");
+        std::fs::write(&note, "").unwrap();
+        put_back_after_uninstall(&data);
+        assert_eq!(entry_target(), Some(this_program().unwrap()));
+        assert!(auto_start_enabled() && !note.exists());
+
+        // Switched off in Task Manager before the uninstall, which leaves Windows' note of that.
+        let approved = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+        let off = [3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+        let approved = CURRENT_USER.create(approved).unwrap();
+        approved
+            .set_bytes(crate::APP_NAME, Type::Bytes, &off)
+            .unwrap();
+        let run = CURRENT_USER.create(RUN_KEY).unwrap();
+        run.remove_value(crate::APP_NAME).unwrap();
+        std::fs::write(&note, "").unwrap();
+        put_back_after_uninstall(&data);
+        assert!(entry_target().is_some() && !auto_start_enabled());
+
+        assert_eq!(redirect(std::ptr::null_mut()), 0);
+        CURRENT_USER.remove_tree(&test_key).unwrap();
+        std::fs::remove_dir_all(&data).ok();
     }
 
     /// The whole switch in a new, empty home. Sets `HOME`, so run it alone:

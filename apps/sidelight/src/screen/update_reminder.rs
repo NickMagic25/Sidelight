@@ -63,8 +63,11 @@ impl Sidelight {
         }))
     }
 
+    /// One that didn't answer (it's asleep, or doesn't trust this computer yet) can be asked again.
     pub(super) fn device_checked(&mut self, udid: String, answered: bool) -> Task<Message> {
-        if answered && self.reminder.asked.contains(&udid) {
+        if !answered {
+            self.reminder.asked.remove(&udid);
+        } else if self.reminder.asked.contains(&udid) {
             self.reminder.checked.insert(udid);
         }
         self.find_reminders();
@@ -161,6 +164,25 @@ fn preview() -> Option<Vec<Offer>> {
 mod tests {
     use super::*;
     use crate::appearance::INTER_SEMIBOLD;
+
+    /// A new phone was asked before Trust was tapped, couldn't say, and wasn't asked again while it stayed connected.
+    #[test]
+    fn a_device_that_could_not_answer_is_asked_again() {
+        let mut store = sidelight_store::AccountStore::default();
+        store.set_remind_updates_sync(true).unwrap();
+        let mut window = Sidelight::at_rest(store);
+        window.devices = vec![Device::saved("iPhone", "A", false, false)];
+        let id = window.devices[0].device_id;
+        let _ = window.check_systems();
+        let _ = window.device_checked("A".into(), false);
+        assert!(window.reminder.asked.is_empty());
+        let trusted = sidelight_utils::trust::Seen::Trusted;
+        let _ = window.update(Message::Trust(id, trusted));
+        assert!(window.reminder.asked.contains("A"));
+        let _ = window.device_checked("A".into(), true);
+        let _ = window.check_systems();
+        assert!(window.reminder.checked.contains("A"));
+    }
 
     /// In every language the title has one line and the words at most three, with 4 points spare for Windows' rendering.
     #[test]
