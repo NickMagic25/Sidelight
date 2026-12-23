@@ -180,7 +180,7 @@ Packet sizes from 1,220 to 8,000 bytes all worked. Sidelight pins `jktcp` at 0.1
 
 ### Setting up each phone: the pairing
 
-The remote pairing is the same file that Install Pairing makes in Settings' Pairing files section when "Give apps the newer pairing file" is on: `plume_<udid>.plist` in the data folder (`Device::ensure_remote_pairing()`, `get_rsd_pairing_file()` in `crates/sidelight_utils/src/device.rs`). Sidelight opens CoreDeviceProxy over usbmuxd, finds the untrusted tunnel service, and pairs with a new identity; the phone asks "Trust This Computer?". An existing file is reused, so a phone already paired there needs no new Trust.
+The remote pairing is the same file that Install Pairing makes in Settings' Pairing files section when "Give apps the newer pairing file" is on: `plume_<udid>.plist` in the data folder (`Device::ensure_remote_pairing()`, `get_rsd_pairing_file()` in `crates/sidelight_utils/src/device.rs`). Sidelight opens CoreDeviceProxy over usbmuxd, finds the untrusted tunnel service, and pairs with a new identity; the phone asks "Trust This Computer?". An existing file is shown to the phone first, which asks nothing on it, and reused, so a phone already paired there needs no new Trust. Only when the phone itself refuses it (one erased since does) does Sidelight pair again; the old file stays until the new one takes its place, and stays too when the phone doesn't answer.
 
 `pair_phone()` (`apps/sidelight/src/remote/setup.rs`) runs only with the switch on, only for a phone in the Auto Refresh list, and only when:
 
@@ -188,7 +188,7 @@ The remote pairing is the same file that Install Pairing makes in Settings' Pair
 - an install with Auto Refresh ticked finishes;
 - the phone is plugged in by cable.
 
-It never runs at launch (`Switched::AtLaunch`, whose `pairs_phones()` is false), nor because a phone joined the Wi-Fi: at those times nobody is likely to be holding the phone, and a Trust box nobody answers blocks the next attempt for a while. One attempt runs per phone at a time, with 3 minutes to answer. When the phone has no pairing file yet, the Trust notice is shown first; an existing file is reused without asking. On "Don't Trust", or no answer, it waits for the next of those events, and Settings stops showing "Unlock it and tap Trust".
+It never runs at launch (`Switched::AtLaunch`, whose `pairs_phones()` is false), nor because a phone joined the Wi-Fi: at those times nobody is likely to be holding the phone, and a Trust box nobody answers blocks the next attempt for a while. One attempt runs per phone at a time, with 3 minutes to answer. When the phone has no pairing file yet, or refuses the one there is, the Trust notice is shown first; otherwise the file is reused without asking. On "Don't Trust", or no answer, it waits for the next of those events, and Settings stops showing "Unlock it and tap Trust".
 
 Once paired, Sidelight reads the phone's model (`ProductType`, such as `iPad14,8`) and saves its Tailscale name.
 

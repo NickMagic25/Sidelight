@@ -131,7 +131,7 @@ where
 {
     let unique = uuid::Uuid::new_v4().simple().to_string();
     let mut pairing = RpPairingFile::generate(&format!("sidelight-{unique}"));
-    let stream = timeout(Duration::from_secs(10), TcpStream::connect(tv.address))
+    let stream = timeout(Duration::from_secs(10), connection(tv.address))
         .await
         .map_err(|_| Error::Other(format!("{} didn't answer", tv.name)))??;
     let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), HOST, &mut pairing);
@@ -253,6 +253,13 @@ async fn find(
         .ok_or_else(|| Error::Other("the Apple TV isn't answering on this network".into()))
 }
 
+/// A connection to a TV that ends when the TV goes quiet (asleep, switched off), not waited on for good.
+async fn connection(address: SocketAddr) -> std::io::Result<TcpStream> {
+    let stream = TcpStream::connect(address).await?;
+    crate::wifi::notice_when_gone(&stream, false)?;
+    Ok(stream)
+}
+
 /// Opens the tunnel through the door at `address`, and reads the TV's UDID from its service list.
 async fn open(
     address: SocketAddr,
@@ -260,7 +267,7 @@ async fn open(
 ) -> Result<(TunnelLink, String), Error> {
     let ip = address.ip();
     let connect = move |port: u16| async move {
-        let stream = TcpStream::connect(SocketAddr::new(ip, port)).await?;
+        let stream = connection(SocketAddr::new(ip, port)).await?;
         Ok(Box::new(stream) as Box<dyn ReadWrite>)
     };
     let tunnel = open_tunnel(connect, address.port(), pairing).await?;
@@ -355,6 +362,14 @@ mod tests {
             name: name.into(),
             model: "AppleTV14,1".into(),
         }
+    }
+
+    /// Without this a TV that fell asleep during a refresh was waited on for good, and Auto Refresh with it.
+    #[tokio::test]
+    async fn a_connection_to_a_tv_that_goes_quiet_ends() {
+        let tv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stream = connection(tv.local_addr().unwrap()).await.unwrap();
+        assert!(socket2::SockRef::from(&stream).keepalive().unwrap());
     }
 
     #[test]

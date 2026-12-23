@@ -7,7 +7,7 @@ pub mod tailnet;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
 use rust_i18n::t;
@@ -70,7 +70,7 @@ pub struct Hub {
     /// Phones whose last refresh pass reached them through Tailscale (the tray's " · away").
     pub away: HashSet<String>,
     /// When each key's "runs out" notice was last shown.
-    pub key_noticed: HashMap<String, Instant>,
+    pub key_noticed: HashMap<String, SystemTime>,
     /// The switch as last applied (`apply_switch`): the helper runs only while it's on.
     on: bool,
     /// A helper is being started on some thread, outside the lock.
@@ -501,15 +501,14 @@ pub const KEY_NOTICE_GAP: Duration = Duration::from_secs(24 * 60 * 60);
 /// The key warnings to show as notices now: those not shown in the last `KEY_NOTICE_GAP`.
 pub fn notices_due(
     warnings: Vec<(String, String)>,
-    shown: &HashMap<String, Instant>,
-    now: Instant,
+    shown: &HashMap<String, SystemTime>,
 ) -> Vec<(String, String)> {
     warnings
         .into_iter()
         .filter(|(key, _)| {
             shown
                 .get(key)
-                .is_none_or(|at| now.duration_since(*at) >= KEY_NOTICE_GAP)
+                .is_none_or(|at| crate::background::passed(*at, KEY_NOTICE_GAP))
         })
         .collect()
 }
@@ -528,10 +527,9 @@ pub async fn notice_keys(store: &AccountStore) {
     note_status(&status);
     let Ok(status) = status else { return };
     let warnings = crate::screen::remote::key_warnings(&status, store.refreshes(), Utc::now());
-    let now = Instant::now();
-    let due = notices_due(warnings, &hub_lock().key_noticed, now);
+    let due = notices_due(warnings, &hub_lock().key_noticed);
     for (key, text) in due {
-        hub_lock().key_noticed.insert(key, now);
+        hub_lock().key_noticed.insert(key, SystemTime::now());
         notice(&text);
     }
 }
@@ -691,8 +689,8 @@ fn node_name(computer: &str) -> String {
     out.trim_end_matches('-').to_string()
 }
 
-/// The device has said what it is: saved as another kind, it's put right for Auto Refresh (true if it was) and for the
-/// apps that update.
+/// The device has said what it is and its name: saved otherwise, it's put right for Auto Refresh (true if it was), its
+/// reminders too, and its kind for the apps that update.
 pub fn known_kind(device: &Device) -> bool {
     let list = crate::app_updates::list_path();
     if device.apple_tv {
@@ -701,32 +699,51 @@ pub fn known_kind(device: &Device) -> bool {
     if device.tablet {
         crate::app_updates::known_tablet(&list, &device.udid);
     }
-    (device.apple_tv || device.tablet) && known_kind_in(&store_path(), device)
+    let Some((before, now)) = known_kind_in(&store_path(), device) else {
+        return false;
+    };
+    #[cfg(target_os = "macos")]
+    if before.shown_name() != now.shown_name() {
+        use crate::background::{Threads, run};
+        let _ = run(Threads::One, move || async move {
+            crate::reminders::rename_phone(&before, now.shown_name()).await
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (before, now);
+    true
 }
 
-fn known_kind_in(store: &Path, device: &Device) -> bool {
+/// The device's saved entry before and after, if it was put right.
+fn known_kind_in(store: &Path, device: &Device) -> Option<(RefreshDevice, RefreshDevice)> {
     let put_right = AccountStore::change(store, |saved| {
-        let Some(mut listed) = saved.get_refresh_device(&device.udid).cloned() else {
-            return Ok(false);
+        let Some(before) = saved.get_refresh_device(&device.udid).cloned() else {
+            return Ok(None);
         };
-        let changed = note_kind(&mut listed, device);
-        if changed {
-            saved.add_or_update_refresh_device_sync(listed)?;
+        let mut now = before.clone();
+        if !note_kind(&mut now, device) {
+            return Ok(None);
         }
-        Ok(changed)
+        saved.add_or_update_refresh_device_sync(now.clone())?;
+        Ok(Some((before, now)))
     });
     put_right.unwrap_or_else(|e| {
         log::warn!("A device's Auto Refresh entry not put right: {e}"); // tried again when it's next listed
-        false
+        None
     })
 }
 
-/// What `device` says it is, on its saved entry: true when that's news. One that hasn't answered says nothing.
+/// What `device` says it is and its name, on its saved entry: true when that's news. One that hasn't answered says
+/// nothing.
 pub(crate) fn note_kind(listed: &mut RefreshDevice, device: &Device) -> bool {
+    let renamed = device.name.given().is_some() && listed.name != device.name;
+    if renamed {
+        listed.name = device.name.clone();
+    }
     let before = (listed.apple_tv, listed.tablet);
     listed.apple_tv |= device.apple_tv;
     listed.tablet |= device.tablet;
-    before != (listed.apple_tv, listed.tablet)
+    renamed || before != (listed.apple_tv, listed.tablet)
 }
 
 #[cfg(test)]
@@ -757,16 +774,20 @@ mod tests {
         let tv = Device::saved("", "TV", false, true);
         let mut ipad = Device::saved("", "IPAD", false, false);
         ipad.tablet = true;
-        for device in [&tv, &ipad] {
-            assert!(known_kind_in(&file, device));
-            assert!(!known_kind_in(&file, device), "once");
+        // One with a new name too: the menu and the notices kept its old one for good.
+        let renamed = Device::saved("Work phone", "IPHONE", false, false);
+        for device in [&tv, &ipad, &renamed] {
+            assert!(known_kind_in(&file, device).is_some());
+            assert!(known_kind_in(&file, device).is_none(), "once");
         }
+        let silent = Device::saved("", "IPHONE", false, false);
         let unlisted = Device::saved("", "NEVER LISTED", false, true);
-        assert!(!known_kind_in(&file, &unlisted));
+        assert!(known_kind_in(&file, &silent).is_none());
+        assert!(known_kind_in(&file, &unlisted).is_none());
         let saved = AccountStore::load_sync(&Some(file)).unwrap();
         let shown =
             ["TV", "IPAD", "IPHONE"].map(|u| saved.get_refresh_device(u).unwrap().shown_name());
-        assert_eq!(shown, ["Apple TV", "iPad", "iPhone"]);
+        assert_eq!(shown, ["Apple TV", "iPad", "Work phone"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -951,21 +972,23 @@ mod tests {
 
     #[test]
     fn notices_wait_a_day() {
-        let start = std::time::Instant::now();
         let warnings = vec![
             ("this computer".to_string(), "computer".to_string()),
             ("ipad".to_string(), "ipad".to_string()),
         ];
         let mut shown = HashMap::new();
-        assert_eq!(notices_due(warnings.clone(), &shown, start), warnings);
-        shown.insert("this computer".to_string(), start);
-        let an_hour = start + std::time::Duration::from_secs(3600);
+        assert_eq!(notices_due(warnings.clone(), &shown), warnings);
+        shown.insert(
+            "this computer".to_string(),
+            SystemTime::now() - KEY_NOTICE_GAP / 24,
+        );
         assert_eq!(
-            notices_due(warnings.clone(), &shown, an_hour),
+            notices_due(warnings.clone(), &shown),
             vec![warnings[1].clone()]
         );
-        let a_day = start + KEY_NOTICE_GAP;
-        assert_eq!(notices_due(warnings.clone(), &shown, a_day), warnings);
+        let a_day_ago = SystemTime::now() - KEY_NOTICE_GAP;
+        shown.insert("this computer".to_string(), a_day_ago);
+        assert_eq!(notices_due(warnings.clone(), &shown), warnings);
     }
 
     #[cfg(target_os = "macos")]

@@ -1132,6 +1132,12 @@ impl CodeResourcesBuilder {
                 .to_string_lossy()
                 .to_string();
 
+            // Left by a signing cut short: not one of the bundle's files.
+            if file_name.ends_with(crate::macho_signing::PART_ENDING) {
+                std::fs::remove_file(path)?;
+                continue;
+            }
+
             // We're excluding a parent directory. Do nothing.
             if skipping_rel_dirs.iter().any(|p| rel_path.starts_with(p)) {
                 debug!("{} ignored because marked as skipped", rel_path.display());

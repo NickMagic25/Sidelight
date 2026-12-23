@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use rust_i18n::t;
@@ -14,6 +14,7 @@ use sidelight_core::{CertificateIdentity, MobileProvision};
 use sidelight_store::{AccountStore, RefreshApp, RefreshDevice};
 use sidelight_utils::{Bundle, Device, Signer, SignerMode, SignerOptions};
 
+use crate::background::passed;
 use crate::busy::Holder;
 use crate::defaults::get_data_path;
 use crate::remote::notice;
@@ -47,16 +48,16 @@ pub struct Refresher {
     devices: ConnectedDevices,
     /// Who holds a device for this refresher's renewals (busy.rs): a pass, or Refresh Now, which waits its turn.
     who: Holder,
-    /// Apps whose last refresh failed: when to try again, and the wait that was set.
-    retry_at: Mutex<HashMap<PathBuf, (Instant, Duration)>>,
+    /// Apps whose last refresh failed: when, and the wait before the next try.
+    retry_at: Mutex<HashMap<PathBuf, (SystemTime, Duration)>>,
     /// When each app's last notice (failed, or about to run out) was shown.
-    noticed_at: Mutex<HashMap<PathBuf, Instant>>,
+    noticed_at: Mutex<HashMap<PathBuf, SystemTime>>,
     /// Held while an app is due and not renewed, with refresh from anywhere on (awake.rs).
     awake: Mutex<Option<crate::awake::KeepAwake>>,
     /// Apps too big to send through Tailscale: tried again only on the cable or the same Wi-Fi.
     local_only: Mutex<HashSet<PathBuf>>,
-    /// Apple IDs whose question about revoking a certificate got a no: not asked again until then.
-    declined: Mutex<HashMap<String, Instant>>,
+    /// Apple IDs whose question about revoking a certificate got a no, and when: not asked again for `RETRY_MAX`.
+    declined: Mutex<HashMap<String, SystemTime>>,
 }
 
 /// Starts the passes on a thread of their own; the window keeps the connected devices up to date.
@@ -91,8 +92,8 @@ impl Refresher {
     }
 
     fn declined(&self, account: &str) -> bool {
-        let until = self.declined.lock().unwrap().get(account).copied();
-        until.is_some_and(|until| until > Instant::now())
+        let said = self.declined.lock().unwrap().get(account).copied();
+        said.is_some_and(|at| !passed(at, RETRY_MAX))
     }
 
     /// The wait before an app's next try: twice the last, up to the longest; the longest straight after a no.
@@ -171,8 +172,8 @@ impl Refresher {
                     self.noticed_at.lock().unwrap().remove(&app.path);
                     continue;
                 }
-                let retry = self.retry_at.lock().unwrap().get(&app.path).map(|r| r.0);
-                if retry.is_some_and(|at| at > Instant::now()) {
+                let retry = self.retry_at.lock().unwrap().get(&app.path).copied();
+                if retry.is_some_and(|(failed, wait)| !passed(failed, wait)) {
                     continue;
                 }
                 // A refresh from the menu has the device: this app waits for the next pass.
@@ -227,7 +228,7 @@ impl Refresher {
                     continue;
                 };
 
-                let refreshed = self.refresh_app(&store, phone, app, &device, remote);
+                let refreshed = self.refresh_app(&app.path, &device, remote);
                 let result = match remote {
                     None => refreshed.await,
                     Some(_) => tokio::time::timeout(REMOTE_RESIGN_LIMIT, refreshed)
@@ -244,7 +245,7 @@ impl Refresher {
                         self.retry_at
                             .lock()
                             .unwrap()
-                            .insert(app.path.clone(), (Instant::now() + RETRY_MAX, RETRY_MAX));
+                            .insert(app.path.clone(), (SystemTime::now(), RETRY_MAX));
                         self.notice(&app.path, &signing_blocked_notice(&phone.account));
                     }
                     // Marked by `install::signed_in`: its other apps wait for the new sign-in too.
@@ -271,11 +272,10 @@ impl Refresher {
     fn failed(&self, phone: &RefreshDevice, app: &RefreshApp, error: &str) {
         log::error!("Error refreshing app: {error}");
         let wait = self.next_wait(&phone.account, &app.path);
-        let again = Instant::now() + wait;
         self.retry_at
             .lock()
             .unwrap()
-            .insert(app.path.clone(), (again, wait));
+            .insert(app.path.clone(), (SystemTime::now(), wait));
         let minutes = wait.as_secs() / 60;
         let time = if minutes < 60 {
             t!("time_minutes", count = minutes).to_string()
@@ -403,36 +403,19 @@ impl Refresher {
         let mut noticed = self.noticed_at.lock().unwrap();
         if noticed
             .get(app_path)
-            .is_some_and(|t| t.elapsed() < NOTICE_GAP)
+            .is_some_and(|at| !passed(*at, NOTICE_GAP))
         {
             return;
         }
-        noticed.insert(app_path.to_path_buf(), Instant::now());
+        noticed.insert(app_path.to_path_buf(), SystemTime::now());
         notice(text);
     }
 
-    /// Renews one app on `device`, found already; `remote` is Some(direct) when it was reached through Tailscale.
-    /// Apple's block on the Apple ID's signing stops Auto Refresh for all its apps.
+    /// Renews the app kept at `app` on `device`, found already; `remote` is Some(direct) when it was reached through
+    /// Tailscale. Apple's block on the Apple ID's signing stops Auto Refresh for all its apps.
     pub async fn refresh_app(
         &self,
-        store: &AccountStore,
-        phone: &RefreshDevice,
-        app: &RefreshApp,
-        device: &Device,
-        remote: Option<bool>,
-    ) -> Result<(), String> {
-        let renewed = self.renew(store, phone, app, device, remote).await;
-        if let Err(e) = &renewed {
-            note_signing(&self.store_path, &phone.account, Err(e));
-        }
-        renewed
-    }
-
-    async fn renew(
-        &self,
-        store: &AccountStore,
-        phone: &RefreshDevice,
-        app: &RefreshApp,
+        app: &Path,
         device: &Device,
         remote: Option<bool>,
     ) -> Result<(), String> {
@@ -450,6 +433,32 @@ impl Refresher {
                 }
             }
         };
+        // As the list is now: since it was looked at, the app may have been installed again, forgotten or renewed.
+        let store = &self.saved()?;
+        let phone = store.get_refresh_device(&device.udid);
+        let listed = phone.and_then(|p| Some((p, p.apps.iter().find(|a| a.path == app)?)));
+        let Some((phone, app)) = listed else {
+            log::info!("{app:?} isn't on the list any more");
+            return Ok(());
+        };
+        if self.who == Holder::Pass && app.scheduled_refresh > Utc::now() {
+            return Ok(());
+        }
+        let renewed = self.renew(store, phone, app, device, remote).await;
+        if let Err(e) = &renewed {
+            note_signing(&self.store_path, &phone.account, Err(e));
+        }
+        renewed
+    }
+
+    async fn renew(
+        &self,
+        store: &AccountStore,
+        phone: &RefreshDevice,
+        app: &RefreshApp,
+        device: &Device,
+        remote: Option<bool>,
+    ) -> Result<(), String> {
         let device = &crate::install::reach_apple_tv(device).await?;
         log::info!("Refreshing {:?}", app.path);
         // A retry after a failure starts quietly; its outcome still shows.
@@ -492,11 +501,11 @@ impl Refresher {
         .await;
         let identity = identity.map_err(|e| match asked.cancelled {
             true => {
-                let until = Instant::now() + RETRY_MAX;
+                let now = SystemTime::now();
                 self.declined
                     .lock()
                     .unwrap()
-                    .insert(phone.account.clone(), until);
+                    .insert(phone.account.clone(), now);
                 t!("reason_cert_not_chosen").to_string()
             }
             false => format!("Failed to create identity: {}", e),
@@ -1032,7 +1041,7 @@ mod tests {
             refresher.next_wait("a@example.com", app),
             super::RETRY_AFTER
         );
-        let now = std::time::Instant::now();
+        let now = std::time::SystemTime::now();
         let retry = (now, super::RETRY_AFTER * 2);
         refresher.retry_at.lock().unwrap().insert(app.into(), retry);
         assert_eq!(
@@ -1040,8 +1049,8 @@ mod tests {
             super::RETRY_AFTER * 4
         );
         let declined = [
-            ("a@example.com".into(), now + super::RETRY_MAX),
-            ("b@example.com".into(), now),
+            ("a@example.com".into(), now),
+            ("b@example.com".into(), now - super::RETRY_MAX),
         ];
         *refresher.declined.lock().unwrap() = declined.into();
         assert!(refresher.declined("a@example.com") && !refresher.declined("b@example.com"));
@@ -1054,6 +1063,55 @@ mod tests {
 
     use super::*;
     use chrono::TimeZone;
+
+    /// An app forgotten, replaced or renewed while a pass went through the others was renewed again from the old list.
+    #[tokio::test]
+    async fn an_app_is_renewed_by_the_list_as_it_is_now() {
+        let dir = std::env::temp_dir().join(format!("sidelight-list-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("accounts.json");
+        let device = Device::saved("Test iPhone", "LIST-1", false, false);
+        let entry = |account: &str, apps: Vec<RefreshApp>| RefreshDevice {
+            udid: "LIST-1".into(),
+            name: "Test iPhone".into(),
+            account: account.into(),
+            apps,
+            is_mac: false,
+            remote: Default::default(),
+            apple_tv: false,
+            tablet: false,
+        };
+        let app = |path: &str, days: i64| RefreshApp {
+            path: path.into(),
+            name: Some("App".into()),
+            bundle_id: None,
+            scheduled_refresh: Utc::now() + chrono::Duration::days(days),
+            resign_owed: false,
+            original_bundle_id: None,
+        };
+        let old = PathBuf::from("kept/Old.app"); // as the pass read it: due
+        let renewed = async |who, now: RefreshDevice| {
+            let mut store = AccountStore::load_sync(&Some(file.clone())).unwrap();
+            store.add_or_update_refresh_device_sync(now).unwrap();
+            let refresher = Refresher {
+                store_path: file.clone(),
+                who,
+                ..Refresher::new()
+            };
+            let done = refresher.refresh_app(&old, &device, None).await;
+            (done, crate::notices::shown().len())
+        };
+        let replaced = || entry("new@example.com", vec![app("kept/New.app", 4)]);
+        assert_eq!(renewed(Holder::Pass, replaced()).await, (Ok(()), 0));
+        assert_eq!(renewed(Holder::RefreshNow, replaced()).await, (Ok(()), 0));
+        let just_renewed = || entry("new@example.com", vec![app("kept/Old.app", 4)]);
+        assert_eq!(renewed(Holder::Pass, just_renewed()).await, (Ok(()), 0));
+        // Refresh Now renews one that isn't due, with the Apple ID it has now
+        let (asked, notices) = renewed(Holder::RefreshNow, just_renewed()).await;
+        assert!(asked.unwrap_err().contains("new@example.com"));
+        assert_eq!(notices, 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn new_profiles_only_when_the_installed_copy_has_todays_certificate() {
