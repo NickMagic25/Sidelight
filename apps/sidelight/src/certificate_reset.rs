@@ -1,5 +1,6 @@
 //! Questions the background work puts to the person at the window (revoking a certificate at Apple's limit, an app
 //! installed from another Apple ID). The work waits for the answer.
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, SystemTime};
@@ -7,6 +8,7 @@ use std::time::{Duration, SystemTime};
 use rust_i18n::t;
 use sidelight_core::AtTheLimit;
 use sidelight_core::developer::qh::certs::Cert;
+use sidelight_store::AccountStore;
 
 /// A question shown over the window, and where its answer goes: yes or no, or one of `choices` picked.
 #[derive(Debug, Clone)]
@@ -203,19 +205,24 @@ pub fn rows(certs: &[Cert], lang: &str) -> Vec<(String, String)> {
     certs.iter().map(row).collect()
 }
 
-/// The window's questions at Apple's limit on certificates.
-#[derive(Default)]
+/// The window's questions at Apple's limit on certificates, and the Auto Refresh list told of a new one.
 pub struct Asked<'a> {
+    /// The settings file with the Auto Refresh list.
+    settings: &'a Path,
+    /// The Apple ID the certificate is for.
+    account: &'a str,
     /// Also given each question's words, for the progress page while it waits.
-    show: Option<&'a dyn Fn(String)>,
+    pub show: Option<&'a dyn Fn(String)>,
     /// The person said no to one.
     pub cancelled: bool,
 }
 
 impl<'a> Asked<'a> {
-    pub fn showing(show: &'a dyn Fn(String)) -> Self {
+    pub fn new(settings: &'a Path, account: &'a str) -> Self {
         Self {
-            show: Some(show),
+            settings,
+            account,
+            show: None,
             cancelled: false,
         }
     }
@@ -228,6 +235,15 @@ impl<'a> Asked<'a> {
 }
 
 impl AtTheLimit for Asked<'_> {
+    fn made_new(&mut self, team_id: &str) {
+        let marked = AccountStore::change(self.settings, |s| {
+            s.mark_resign_owed_sync(self.account, team_id)
+        });
+        if let Err(e) = marked {
+            log::error!("Couldn't note that a team's apps need signing again: {e}");
+        }
+    }
+
     fn revoke_own(&mut self, cert: &Cert) -> bool {
         let message = message(cert.expiration_date.into());
         log::warn!("{message}");

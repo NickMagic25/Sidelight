@@ -9,7 +9,8 @@ What it does:
 - When the phone won't take a new profile, signs the app again and sends only the files that changed.
 - Never installs the kept copy over a different version of the app installed since.
 - Tries a failed refresh again after 30 minutes, then less often, up to every 6 hours.
-- After a new signing certificate is made, signs every app of that Apple ID again rather than sending profiles they can't use.
+- After a new signing certificate is made, signs every app of that team again rather than sending profiles they can't use.
+- Renews each app with the Apple ID that installed it, so a phone can have apps from several.
 - Keeps Launch on Startup pointing at the app when it is moved or replaced.
 - With "Refresh from anywhere" on, also reaches the phone when it is away from home ([refresh-from-anywhere.md](refresh-from-anywhere.md)).
 
@@ -68,7 +69,7 @@ When an install or refresh fails with iOS's `0xe8008024` ("The provisioning prof
 - `refresh_app()` notes the Apple ID in `accounts.json`'s `signing_blocked` (`note_signing()`), and the pass leaves every app of that Apple ID alone from then on: no retries, no running-out notices, and they no longer keep the computer awake. One notice says Auto Refresh has stopped and why; Settings shows "Auto Refresh stopped" under the Apple ID, and the tray menu beside each of its apps.
 - A refused profile with these codes isn't followed by signing the app again, and an install that sends only what changed doesn't fall back to sending the whole app: either would be refused the same way.
 - A successful install from the window to an iPhone or iPad with that Apple ID takes it off the list, and Auto Refresh starts again (an install to this Mac, an export or an install without signing doesn't count). One that fails the same way puts it back on the list. Refresh Now in the tray still tries when asked.
-- An install with another Apple ID to a phone kept under a blocked one moves that phone to the new Apple ID (`keep_for_auto_refresh()` in `install.rs`), so all its apps are renewed with it from then on.
+- Each app goes by the Apple ID that installed it (`AccountStore::signer_of()`), so another Apple ID's apps on the same phone are renewed as usual. An App ID belongs to one team, so no other team can renew the app: install it again with an Apple ID that can sign, and Auto Refresh ticked.
 - Only an app Sidelight signed with an Apple ID gets this message: an app installed without signing, whose own signature iOS refuses with `0xe8008018`, shows iOS's own words (the progress screen's `apple_id_signed`; in sidelight-cli, only `sign --apple-id`).
 - Settings changed from the window are read from the file again first (`as_saved()`), so an older copy never undoes a stop Auto Refresh has just saved.
 
@@ -78,7 +79,7 @@ Before signing an app again over a copy on the phone, `refresh_app()` compares t
 
 ### A new certificate
 
-When a refresh has to make a new signing certificate (the old one was revoked or reset), every app of that Apple ID, on every phone, is still signed with the old one. New profiles alone would not make them open, though the refresh would still report success. So the pass that makes the certificate calls `AccountStore::mark_resign_owed_sync()`, which sets `resign_owed` on each of those apps in `accounts.json`. `renewal()` takes the profiles-only route only when nothing is owed, and the mark is cleared only after a real re-sign. The mark is saved before the renewal continues, so it survives a refresh that stops part way.
+When Sidelight has to make a new signing certificate (the old one was revoked or reset), every app of that team, on every phone, is still signed with the old one. New profiles alone would not make them open, though the refresh would still report success. So whatever asked for the certificate, a refresh, an install, Export P12 or `sidelight-cli sign`, `AtTheLimit::made_new()` calls `AccountStore::mark_resign_owed_sync()` as soon as Apple has made it, which sets `resign_owed` on each of those apps in `accounts.json`. `renewal()` takes the profiles-only route only when nothing is owed, and the mark is cleared only after a real re-sign. The mark is saved before the work continues, so it survives a refresh or an install that stops part way.
 
 A certificate reset still asks first: the question opens Sidelight's window, and the checker waits for the answer.
 
@@ -116,7 +117,7 @@ An entry names one copy of the app. If that copy is moved or replaced by a copy 
 
 Sidelight's data folder is `Sidelight` in `~/.config` on macOS and Linux (or in `$XDG_CONFIG_HOME` when it is set) and in `%APPDATA%` on Windows.
 
-- `accounts.json`: under `refreshes`, one `RefreshDevice` per phone (UDID, name, Apple ID, `is_mac`, its apps and, for refresh from anywhere, `remote`), each app a `RefreshApp` (`path`, `name`, `bundle_id`, `scheduled_refresh`, `resign_owed`). The newer fields are optional, so a file brought over from Impactor loads.
+- `accounts.json`: under `refreshes`, one `RefreshDevice` per phone (UDID, name, the first Apple ID, `is_mac`, its apps and, for refresh from anywhere, `remote`), each app a `RefreshApp` (`path`, `name`, `bundle_id`, `scheduled_refresh`, `resign_owed`, and the `account` and `team` that signed it). The newer fields are optional, so a file brought over from Impactor loads; as Sidelight starts, `mend_refreshes_sync()` fills in an older entry's team from its kept copy's profile.
 - `accounts.json`'s `signing_blocked`: the Apple IDs Auto Refresh leaves alone after Apple's block, written only when there is one; removing the Apple ID removes it too.
 - `refresh_store/<name>-<uuid>.app`: the kept signed copy of each app. Installing the same app again with Auto Refresh replaces its entry and removes the old copy, only after the new list is saved and only inside `refresh_store`.
 - `updates/<udid>/<bundle id>.txt`: what the last install sent, so the next re-sign sends only what changed.
@@ -169,7 +170,7 @@ In a build made with `SIDELIGHT_TEST_SWITCHES` set at compile time (`SIDELIGHT_T
 - `apps/sidelight/src/startup.rs`: Launch on Startup.
 - `apps/sidelight/src/screen/mod.rs`: the checker's list of phones (`DeviceConnected`, `DeviceDisconnected`), Refresh Now, Stop Auto Refresh.
 - `apps/sidelight/src/install.rs`: keeping the copy and the entry after an install (`keep_for_auto_refresh`).
-- `crates/sidelight_store/src/refresh.rs`, `crates/sidelight_store/src/store.rs`: `RefreshDevice`, `RefreshApp`, `mark_resign_owed_sync()`.
+- `crates/sidelight_store/src/refresh.rs`, `crates/sidelight_store/src/store.rs`: `RefreshDevice`, `RefreshApp`, `signer_of()`, `mark_resign_owed_sync()`, `mend_refreshes_sync()`.
 - `crates/sidelight_utils/src/device.rs`: `install_profile()`, `installed_version()`, `install_app_update()`.
 - `crates/sidelight_utils/src/update.rs`: sending only the changed files.
 - `crates/sidelight_utils/src/signer.rs`: `keep_installed_keychain()`.

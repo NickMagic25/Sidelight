@@ -62,7 +62,7 @@ pub(crate) fn switch_on_for_auto_refresh(data: &Path) {
     }
 }
 
-const AUTO_REFRESH_MARK: &str = "startup-switched-on-for-auto-refresh";
+pub(crate) const AUTO_REFRESH_MARK: &str = "startup-switched-on-for-auto-refresh";
 
 fn switch_on_once(
     mark: &Path,

@@ -34,6 +34,9 @@ pub struct CertificateIdentity {
 
 /// What is asked before a certificate is revoked at Apple's limit (error 7460).
 pub trait AtTheLimit {
+    /// A new one is made: the team's apps must be signed again. No default, so nobody forgets them.
+    fn made_new(&mut self, team_id: &str);
+
     /// Before one of Sidelight's own (the oldest first) goes: yes, unless asked otherwise.
     fn revoke_own(&mut self, _cert: &Cert) -> bool {
         true
@@ -45,9 +48,6 @@ pub trait AtTheLimit {
         None
     }
 }
-
-/// Nobody to ask: Sidelight's own are revoked, other tools' left.
-impl AtTheLimit for () {}
 
 impl Cert {
     /// When the certificate was made (the start of its validity), if Apple sent its content.
@@ -324,6 +324,7 @@ impl CertificateIdentity {
             }
         };
 
+        at_limit.made_new(team_id);
         if let Some(id) = &request.machine_id {
             self.machine_id = Some(id.clone());
         }
@@ -620,11 +621,18 @@ mod tests {
     struct Run {
         identity: Result<CertificateIdentity, Error>,
         key_file: Option<String>,
+        /// The teams `made_new` named.
+        told: Vec<String>,
         /// Sidelight's own, by serial number, as each was asked about.
         asked: Vec<String>,
         /// Other tools', by serial number, as each list was offered.
         offered: Vec<Vec<String>>,
         new_keys: usize,
+    }
+
+    /// Nobody to ask.
+    impl AtTheLimit for () {
+        fn made_new(&mut self, _: &str) {}
     }
 
     /// Answers as scripted: `own` for each of Sidelight's own (none: not asked, as with `()`), `picks` in turn for
@@ -634,9 +642,14 @@ mod tests {
         picks: VecDeque<Option<usize>>,
         asked: Vec<String>,
         offered: Vec<Vec<String>>,
+        told: Vec<String>,
     }
 
     impl AtTheLimit for Answers {
+        fn made_new(&mut self, team_id: &str) {
+            self.told.push(team_id.into());
+        }
+
         fn revoke_own(&mut self, cert: &Cert) -> bool {
             let Some(answer) = self.own else {
                 return true;
@@ -683,6 +696,7 @@ mod tests {
             picks: picks.iter().copied().collect(),
             asked: Vec::new(),
             offered: Vec::new(),
+            told: Vec::new(),
         };
         let identity =
             tokio::runtime::Runtime::new()
@@ -707,6 +721,7 @@ mod tests {
         Run {
             identity,
             key_file,
+            told: answers.told,
             asked: answers.asked,
             offered: answers.offered,
             new_keys,
@@ -758,7 +773,7 @@ mod tests {
             assert_eq!(id.machine_id.as_deref(), Some("machine-of-S1"));
             let password = if export { "" } else { "machine-of-S1" };
             assert!(opens_with(&id, password) && !opens_with(&id, "wrong"));
-            assert!(run.asked.is_empty());
+            assert!(run.asked.is_empty() && run.told.is_empty());
         }
     }
 
@@ -788,6 +803,7 @@ mod tests {
             assert_eq!(run.key_file.as_ref(), Some(&written));
             assert_eq!(run.new_keys, 1);
             assert!(opens_with(&id, "new-machine"));
+            assert_eq!(run.told, ["TEAM"]);
         }
     }
 
