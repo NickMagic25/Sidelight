@@ -368,8 +368,9 @@ pub fn tag_is_installed(tag: &str, installed: &AppVersion) -> bool {
     !tag.is_empty() && compare(&tag, &numbers(&installed.short)).is_eq()
 }
 
-/// GitHub's answer for one page is under a megabyte; far more is not its answer.
-const LARGEST_ANSWER: usize = 5_000_000;
+/// GitHub's answer for one page is mostly under a megabyte, but every file adds 1.7 KB: 100 releases of 30 make 5 MB.
+/// The most a source may be; far more is not its answer.
+const LARGEST_ANSWER: usize = crate::app_sources::LARGEST_SOURCE;
 
 /// GitHub's own answer for a status, and its limit's headers.
 fn answer_state(
@@ -1026,18 +1027,20 @@ mod tests {
 
     /// Page `asked`'s releases from a made-up GitHub whose one app file is on page `files_on`.
     async fn read_locally(asked: &str, files_on: &str) -> Releases {
-        let body = serde_json::to_vec(&vec![json!({
+        let list = json!([{
             "tag_name": "1.0", "prerelease": false, "published_at": "2026-12-14T03:00:00Z",
             "assets": [{ "name": "A.ipa", "size": 2_000, "digest": format!("sha256:{}", "ab".repeat(32)),
-                         "browser_download_url": "PLACEHOLDER" }]
-        })]).unwrap();
-        // The file's address names the server, so the server's port is taken before the answer is made.
+                         "browser_download_url": format!("SERVER/{files_on}/releases/download/1.0/A.ipa") }]
+        }]);
+        read_answer(asked, &list).await.unwrap()
+    }
+
+    /// `list` as a made-up GitHub answers it, "SERVER" its own address.
+    async fn read_answer(asked: &str, list: &Value) -> Result<Releases, ReadError> {
+        // The files' addresses name the server, so the server's port is taken before the answer is made.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let body = String::from_utf8(body).unwrap().replace(
-            "PLACEHOLDER",
-            &format!("{base}/{files_on}/releases/download/1.0/A.ipa"),
-        );
+        let body = list.to_string().replace("SERVER", &base);
         let response = crate::test_web::answer("200 OK", Some(body.len()), body.as_bytes());
         tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1047,7 +1050,28 @@ mod tests {
             let _ = socket.write_all(&response).await;
         });
         let page = page_from_link(asked).unwrap();
-        Reader::local(&base).releases(&page).await.unwrap()
+        Reader::local(&base).releases(&page).await
+    }
+
+    /// 100 releases for five kinds of computer, each file with its installer's checksum and signature: over 5 MB.
+    #[tokio::test]
+    async fn a_page_with_many_files_is_read() {
+        let release = |n: usize| {
+            let file = |i: usize| {
+                let name = match i {
+                    0 => "A.ipa".into(),
+                    _ => format!("A-{i}.zip"),
+                };
+                json!({ "name": name, "size": 2_000, "digest": format!("sha256:{}", "ab".repeat(32)),
+                        "browser_download_url": format!("SERVER/o/n/releases/download/{n}/{name}"),
+                        "uploader": "u".repeat(1_500) })
+            };
+            json!({ "tag_name": n.to_string(), "prerelease": false, "published_at": "2026-12-14T03:00:00Z",
+                    "body": "n".repeat(2_000), "assets": (0..30).map(file).collect::<Vec<_>>() })
+        };
+        let list: Vec<Value> = (1..=100).rev().map(release).collect();
+        let read = read_answer("o/n", &json!(list)).await.unwrap();
+        assert_eq!(offer(&read.list, false).unwrap().release.tag, "100");
     }
 
     #[tokio::test]
