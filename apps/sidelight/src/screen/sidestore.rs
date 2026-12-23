@@ -637,7 +637,7 @@ impl SideStoreBox {
     }
 
     /// The box in one of its states, made up, for test builds' pictures: `reading`, `ready`, `update`, `same`,
-    /// `downloading`, `sent`, `failed`, each with LiveContainer picked when `-live` follows.
+    /// `downloading`, `sending`, `sent`, `failed`, each with LiveContainer picked when `-live` follows.
     pub fn preview(device: String, tablet: bool) -> Option<Self> {
         option_env!("SIDELIGHT_TEST_SWITCHES")?;
         let state = std::env::var("SIDELIGHT_PREVIEW_SIDESTORE").ok()?;
@@ -694,6 +694,11 @@ impl SideStoreBox {
                     done: 11_400_000,
                     total: b.release()?.apps[0].file.size,
                 }
+            }
+            "sending" => {
+                on("0.7.0");
+                b.found.asks_trust = true;
+                b.stage = Stage::Sending;
             }
             "sent" => {
                 on("0.7.0");
