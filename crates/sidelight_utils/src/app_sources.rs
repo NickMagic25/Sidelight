@@ -224,6 +224,7 @@ pub fn read_source(answer: &[u8]) -> Result<Source, SourceError> {
     if answer.len() > LARGEST_SOURCE {
         return Err(SourceError::TooBig);
     }
+    let answer = answer.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(answer); // some editors' UTF-8 mark
     let root: Value = serde_json::from_slice(answer).map_err(|_| SourceError::NotASource)?;
     let entries = root["apps"].as_array().ok_or(SourceError::NotASource)?;
     let mut apps: Vec<SourceApp> = Vec::new();
@@ -674,6 +675,14 @@ mod tests {
         ] {
             assert!(matches!(on_github(page), Ok(Link::GitHub(_))), "{page}");
         }
+    }
+
+    /// As some Windows editors save a file: three bytes in front that say it's UTF-8.
+    #[test]
+    fn a_source_saved_with_a_byte_order_mark_is_read() {
+        let source = br#"{ "name": "Marked", "apps": [] }"#;
+        let marked = [&b"\xEF\xBB\xBF"[..], source].concat();
+        assert_eq!(read_source(&marked).unwrap().name, "Marked");
     }
 
     #[test]
