@@ -11,6 +11,8 @@ use idevice::{IdeviceError, IdeviceService};
 use crate::device::INSTALLATION_LABEL;
 use crate::{Device, Error, on_cable};
 
+mod pairing;
+
 /// What a phone on the cable makes of this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trust {
@@ -79,7 +81,7 @@ impl Device {
             LockdownClient::connect(&cable.to_provider(addr, INSTALLATION_LABEL)).await?;
         let host_id = uuid::Uuid::new_v4().to_string().to_uppercase();
         let buid = usbmuxd.get_buid().await?;
-        let mut record = lockdown.pair(host_id, buid, None).await?;
+        let mut record = pairing::pair(&mut lockdown, host_id, buid).await?;
         record.udid = Some(self.udid.clone());
         usbmuxd
             .save_pair_record(&self.udid, record.serialize()?)

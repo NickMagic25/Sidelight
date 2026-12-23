@@ -47,7 +47,10 @@ trusts the computer, refuses, or is unplugged:
    - **Windows:** Sidelight raises the box itself (`Device::pair`): it asks the phone to pair, waits while the box is
      up, and saves the record the phone gives through the device service, so every tool using the service has it. A
      locked phone ("PasswordProtected") is asked again every 2 seconds: the box shows once it's unlocked. "Don't
-     Trust" ("UserDeniedPairing") ends the watch with the second line.
+     Trust" ("UserDeniedPairing") ends the watch with the second line. The pairing's certificates are made as Apple's
+     own are (`trust/pairing.rs`): a root for this pairing alone, one certificate each for the computer and the phone
+     issued by it, all good for ten years. The private keys stay on the computer. Up to 1.4.2 they came from the
+     idevice library: one certificate served as root and computer, and all lasted about 3,300 years.
    - **macOS and Linux:** the system raises the box itself (macOS's own device service, and Linux's usbmuxd), so
      Sidelight only checks again every 2 seconds, and never raises a second box over the system's.
 4. Once the phone trusts the computer, the line disappears, and the phone's setting for being found over Wi-Fi is
