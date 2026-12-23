@@ -295,7 +295,8 @@ impl ProgressScreen {
                     .map(|note| warning(look, note, STEPS_W - 32.0).into()),
             )
             .push(row![title.width(Fill), guide].spacing(10).align_y(Center));
-        // The QR codes stand at the top beside the steps, each with its step's number, so both are in view at once.
+        // The QR codes stand at the top beside the steps, each with its step's number, so both are in view at once
+        // (at the smallest window size the second can need a short scroll: smaller, it couldn't be read).
         let (mut shown, mut widest) = (column![].spacing(10), 0.0);
         let said = steps.steps();
         for (n, (_, code)) in (1..).zip(&said) {
