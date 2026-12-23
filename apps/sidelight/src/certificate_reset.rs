@@ -1,6 +1,7 @@
 //! Questions the background work puts to the person at the window (revoking a certificate at Apple's limit, an app
 //! installed from another Apple ID). The work waits for the answer.
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
@@ -20,6 +21,10 @@ pub struct ConfirmationRequest {
     pub choices: Vec<(String, String)>,
     /// The row picked so far.
     pub chosen: Option<usize>,
+    /// What its yes button says, when not Continue.
+    pub yes: Option<String>,
+    /// When it came into view.
+    shown: Option<Instant>,
     answer: mpsc::Sender<Option<usize>>,
 }
 
@@ -39,6 +44,8 @@ impl ConfirmationRequest {
             message: message.to_string(),
             choices,
             chosen: None,
+            yes: None,
+            shown: None,
             answer,
         };
         (request, answered)
@@ -51,6 +58,33 @@ impl ConfirmationRequest {
         let _ = self
             .answer
             .send(accepted.then_some(self.chosen.or(plain)).flatten());
+    }
+}
+
+/// Another question for the window; the first of `waiting` is the one in view.
+pub fn asked(
+    waiting: &mut VecDeque<ConfirmationRequest>,
+    question: ConfirmationRequest,
+    now: Instant,
+) {
+    waiting.push_back(question);
+    waiting[0].shown.get_or_insert(now);
+}
+
+/// A yes this soon after its question came into view is the end of a double press on what was there before.
+const TOO_SOON: Duration = Duration::from_millis(600);
+
+/// The question in view is answered, and the next comes into view.
+pub fn answered(waiting: &mut VecDeque<ConfirmationRequest>, yes: bool, now: Instant) {
+    let shown = waiting.front().and_then(|q| q.shown);
+    if yes && shown.is_some_and(|shown| now - shown < TOO_SOON) {
+        return;
+    }
+    if let Some(question) = waiting.pop_front() {
+        question.respond(yes);
+    }
+    if let Some(next) = waiting.front_mut() {
+        next.shown = Some(now);
     }
 }
 
@@ -76,8 +110,22 @@ pub fn ask(title: &str, message: &str) -> bool {
     choose(title, message, Vec::new()).is_some()
 }
 
+/// `ask`, with `yes` on the button in place of Continue.
+pub fn ask_to(title: &str, message: &str, yes: &str) -> bool {
+    put(title, message, Vec::new(), Some(yes.into())).is_some()
+}
+
 /// Asks for one of `choices` and waits; Cancel, or no answer, gives none.
 pub fn choose(title: &str, message: &str, choices: Vec<(String, String)>) -> Option<usize> {
+    put(title, message, choices, None)
+}
+
+fn put(
+    title: &str,
+    message: &str,
+    choices: Vec<(String, String)>,
+    yes: Option<String>,
+) -> Option<usize> {
     if let Ok(met) = NOBODY.try_with(Arc::clone) {
         met.store(true, Ordering::Relaxed);
         return None;
@@ -85,7 +133,8 @@ pub fn choose(title: &str, message: &str, choices: Vec<(String, String)>) -> Opt
     if let Ok(page) = PAGE.try_with(Arc::clone) {
         return page.ask(title, message, !choices.is_empty());
     }
-    let (request, answered) = ConfirmationRequest::with_choices(title, message, choices);
+    let (mut request, answered) = ConfirmationRequest::with_choices(title, message, choices);
+    request.yes = yes;
     questions().ask.send(request).ok()?;
     let asked = Instant::now();
     let answer = answered.recv().ok().flatten();
@@ -291,12 +340,32 @@ impl AtTheLimit for Asked<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::Ordering;
-
     use sidelight_core::developer::qh::certs::CertsResponse;
 
-    use super::{ConfirmationRequest, OnPage, ask, choose, limited, questions, unattended};
+    use super::*;
+
+    /// Its button can open under the pointer: the second press of a double press isn't a yes.
+    #[test]
+    fn a_yes_counts_only_once_the_question_has_been_seen() {
+        let (first, first_answer) = ConfirmationRequest::new("Uninstall A?", "");
+        let (second, second_answer) = ConfirmationRequest::new("Uninstall B?", "");
+        let (mut waiting, start) = (VecDeque::new(), Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        asked(&mut waiting, first, at(0));
+        asked(&mut waiting, second, at(0));
+
+        answered(&mut waiting, true, at(500));
+        assert!(first_answer.try_recv().is_err() && waiting.len() == 2);
+        answered(&mut waiting, true, at(700));
+        assert_eq!(first_answer.try_recv(), Ok(Some(0)));
+
+        // The next has only now come into view, however long it waited.
+        answered(&mut waiting, true, at(1200));
+        assert!(second_answer.try_recv().is_err());
+        answered(&mut waiting, false, at(1250));
+        assert_eq!(second_answer.try_recv(), Ok(None), "a no counts at once");
+        assert!(waiting.is_empty());
+    }
 
     /// Questions during a phone install go to its page: a yes or no waits for the page's answer and counts as no
     /// when none comes; a list is never asked anywhere; nothing reaches the window.

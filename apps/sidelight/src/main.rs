@@ -36,6 +36,7 @@ mod startup;
 mod subscriptions;
 mod takeover;
 mod tray;
+mod uninstall;
 mod update_reminder;
 #[cfg(target_os = "linux")]
 mod wayland_drop;

@@ -35,6 +35,15 @@ fn away(phone: &RefreshDevice, kept: &RefreshApp, paired: bool, remote_on: bool)
     format!("{said}{advice}")
 }
 
+/// Removes the copies and reminders of apps now off Auto Refresh on the device called `device`.
+pub(crate) async fn clear_away(device: &str, gone: &[RefreshApp]) {
+    gone.iter().for_each(|kept| remove_folder(&kept.path));
+    #[cfg(target_os = "macos")]
+    crate::reminders::remove_reminders(device, gone).await;
+    #[cfg(not(target_os = "macos"))]
+    let _ = device;
+}
+
 fn remove_folder(folder: &Path) {
     if !folder.exists() {
         return;
@@ -125,19 +134,10 @@ impl Sidelight {
             gone = crate::refresh::take_off(store, udid, ours)?;
             Ok(())
         });
-        for kept in gone {
-            let folder = kept.path.clone();
-            #[cfg(target_os = "macos")]
-            {
-                let name = name.clone();
-                let _ = crate::background::run(Threads::One, move || async move {
-                    crate::reminders::remove_reminders(&name, &[kept]).await
-                });
-            }
-            std::thread::spawn(move || remove_folder(&folder));
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = name;
+        // Nobody waits for its answer.
+        drop(crate::background::run(Threads::One, move || async move {
+            clear_away(&name, &gone).await
+        }));
         Task::done(Message::UpdateTray)
     }
 

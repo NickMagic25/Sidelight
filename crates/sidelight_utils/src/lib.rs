@@ -29,6 +29,7 @@ mod test_web;
 pub mod trust;
 mod tweak;
 mod unfinished;
+mod uninstall;
 mod update;
 pub mod wifi;
 
@@ -56,6 +57,7 @@ pub use stage::{
 };
 pub use tweak::Tweak;
 pub use unfinished::{Unfinished, note_unfinished_in, remove_unfinished};
+pub use uninstall::Uninstalled;
 
 /// `Error::PackageNotAsDescribed`'s words, for the app to find.
 pub const PACKAGE_NOT_AS_DESCRIBED: &str = "app file not as described";

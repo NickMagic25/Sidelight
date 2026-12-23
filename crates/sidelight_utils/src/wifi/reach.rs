@@ -553,6 +553,9 @@ pub(crate) mod tests {
         /// Set to make its assertion agent refuse, or say a 4 GB answer follows.
         pub(crate) refuses: AtomicBool,
         pub(crate) oversized: AtomicBool,
+        /// Set once its app has been uninstalled; `cuts_uninstall` makes it close the connection instead of saying so.
+        app_gone: AtomicBool,
+        cuts_uninstall: AtomicBool,
     }
 
     struct FakePhone {
@@ -750,9 +753,31 @@ pub(crate) mod tests {
                 if !self.heard.beating.load(SeqCst) {
                     return;
                 }
+                if request.get("Command") == Some(&"Uninstall".into()) {
+                    assert_eq!(request.get("ApplicationIdentifier"), Some(&APP.into()));
+                    self.heard.app_gone.store(true, SeqCst);
+                    if self.heard.cuts_uninstall.load(SeqCst) {
+                        return;
+                    }
+                    let step = dict([
+                        ("Status", "RemovingApplication".into()),
+                        ("PercentComplete", 50u64.into()),
+                    ]);
+                    write(&mut stream, step).await;
+                    write(&mut stream, dict([("Status", "Complete".into())])).await;
+                    continue;
+                }
                 assert_eq!(request.get("Command"), Some(&"Lookup".into()));
                 let app = dict([("CFBundleDisplayName", "Sidelight Test".into())]);
-                let found = dict([(APP, app.into())]);
+                let asked = request.get("ClientOptions").and_then(Value::as_dictionary);
+                let ids = asked
+                    .and_then(|o| o.get("BundleIDs"))
+                    .and_then(Value::as_array);
+                let wanted = ids.is_none_or(|ids| ids.contains(&APP.into()));
+                let found = match wanted && !self.heard.app_gone.load(SeqCst) {
+                    true => dict([(APP, app.into())]),
+                    false => Dictionary::new(),
+                };
                 let answer = dict([
                     ("LookupResult", found.into()),
                     ("Status", "Complete".into()),
@@ -944,6 +969,26 @@ pub(crate) mod tests {
         assert!(gone.await.is_err(), "and the listing hears it");
         tokio::time::sleep(AGAIN + Duration::from_secs(1)).await;
         assert_eq!(heard.heartbeats.load(SeqCst), 1, "for good");
+    }
+
+    /// Told so by the phone, or found out by asking again when the connection goes first.
+    #[tokio::test]
+    async fn an_app_is_uninstalled_even_if_the_phone_never_says_so() {
+        use crate::Uninstalled::Gone;
+        for (address, cuts) in [("127.0.0.46", false), ("127.0.0.47", true)] {
+            let keys = keys();
+            let phone = ("Test iPhone", "iPhone18,1", UDID);
+            let heard = fake_phone(address, phone, &keys, (usize::MAX, false)).await;
+            heard.cuts_uninstall.store(cuts, SeqCst);
+            let (phone, _gone) = Device::on_wifi(UDID, at(address), pairing(&keys, HOST_ID))
+                .await
+                .expect("listed");
+            assert!(matches!(phone.uninstall("another.app").await, Gone));
+            assert!(!heard.app_gone.load(SeqCst), "one that isn't there");
+            assert!(matches!(phone.uninstall(APP).await, Gone), "cut: {cuts}");
+            assert!(heard.app_gone.load(SeqCst));
+            assert_eq!(phone.app_names().await.unwrap().len(), 0);
+        }
     }
 
     /// The phone ends the heartbeat (it closed it, or the connection broke) while still there: it's answered again at

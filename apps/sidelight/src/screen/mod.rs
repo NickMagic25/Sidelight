@@ -31,7 +31,7 @@ pub(crate) mod general;
 pub(crate) mod github_link;
 mod guide;
 mod install_flow;
-mod kept_apps;
+pub(crate) mod kept_apps;
 pub(crate) mod link_source;
 mod package;
 pub(crate) use package::icon_png;
@@ -225,6 +225,10 @@ fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Mes
                         _ => device_view::Tab::Info,
                     })),
                     "remove-old" => Message::DeviceView(device_view::Message::RemoveOld),
+                    "uninstall" => {
+                        Message::DeviceView(device_view::Message::Uninstall(rest.into()))
+                    }
+                    "answer" => Message::Answered(rest == "yes"),
                     "on" => Message::Settings(settings::Message::ToggleRemote(true)),
                     "off" => Message::Settings(settings::Message::ToggleRemote(false)),
                     "check" => Message::Settings(settings::Message::CheckNow),
@@ -1152,12 +1156,14 @@ impl Sidelight {
                 self.before_device = None;
                 self.screen = Screen::Main(Default::default());
                 sidelight_utils::stop_copies();
+                crate::busy::let_uninstalls_end(std::time::Duration::from_secs(10));
                 let _swap = crate::self_update::quitting();
                 std::process::exit(0);
             }
             Message::SignIn(id, message) => self.sign_in(id, message),
             Message::Asked(question) => {
-                self.questions.push_back(question);
+                let now = std::time::Instant::now();
+                crate::certificate_reset::asked(&mut self.questions, question, now);
                 self.show_if_hidden()
             }
             Message::PhoneInstall(heard) => self.phone_install(heard),
@@ -1180,9 +1186,8 @@ impl Sidelight {
             Message::DeviceChecked(udid, answered) => self.device_checked(udid, answered),
             Message::ReminderSeen => self.reminder_seen(),
             Message::Answered(yes) => {
-                if let Some(question) = self.questions.pop_front() {
-                    question.respond(yes);
-                }
+                let now = std::time::Instant::now();
+                crate::certificate_reset::answered(&mut self.questions, yes, now);
                 Task::none()
             }
             Message::TestScrollEnd => iced::widget::operation::snap_to_end(match self.screen {
@@ -1301,8 +1306,8 @@ impl Sidelight {
             return Task::none();
         };
         let (mut page, reading) = match preview::board() {
-            Some(_) => (
-                device_view::preview(device, Default::default()),
+            Some(board) => (
+                device_view::preview(device, preview::tab(board)),
                 Task::none(),
             ),
             None => (
@@ -1345,6 +1350,9 @@ impl Sidelight {
 
     fn on_device_view(&mut self, message: device_view::Message) -> Task<Message> {
         use crate::background::{Threads, task};
+        if let device_view::Message::Uninstalled(udid, _, outcome) = &message {
+            return self.uninstalled(udid.clone(), outcome.clone(), message);
+        }
         let Screen::Device(page) = &mut self.screen else {
             return Task::none();
         };
@@ -1355,6 +1363,13 @@ impl Sidelight {
             return Task::none();
         }
         let (device, old) = (page.device.clone(), page.old_profiles());
+        let uninstall = match &message {
+            device_view::Message::Uninstall(id) => match page.uninstallable(id) {
+                Some(app) => Some(app.clone()),
+                None => return Task::none(), // pressed twice, or just gone
+            },
+            _ => None,
+        };
         page.update(message.clone());
         match message {
             // After Remove All, failed part way too, and a Refresh: what the device holds now.
@@ -1367,6 +1382,10 @@ impl Sidelight {
             }
             device_view::Message::Refresh(folder) => self.refresh_now(device.udid, folder),
             device_view::Message::Stop(folder) => self.forget(&device.udid, &folder),
+            device_view::Message::Uninstall(_) => match uninstall {
+                Some(app) => self.uninstall(device, app),
+                None => Task::none(),
+            },
             device_view::Message::RemoveOld => {
                 let udid = device.udid.clone();
                 task(
@@ -1386,6 +1405,57 @@ impl Sidelight {
                 )
             }
             _ => Task::none(),
+        }
+    }
+
+    /// Asks, then uninstalls `app` from `device`; Apps and Profiles hears how it ended.
+    fn uninstall(&self, device: Device, app: device_view::App) -> Task<Message> {
+        use crate::background::{Threads, task};
+        let phone = self
+            .store
+            .as_ref()
+            .and_then(|s| s.get_refresh_device(&device.udid))
+            .filter(|_| app.kept.is_some());
+        let question = crate::uninstall::question(&app.name, &device, phone);
+        let (udid, id) = (device.udid.clone(), app.bundle_id.clone());
+        task(
+            Threads::One,
+            move || crate::uninstall::run(device, app.name, app.bundle_id, question),
+            move |outcome| {
+                let ended = device_view::Message::Uninstalled(udid.clone(), id.clone(), outcome);
+                Message::DeviceView(ended)
+            },
+        )
+    }
+
+    /// An uninstall ended: the page shows it if it's still that device's, else a notice says what went wrong.
+    fn uninstalled(
+        &mut self,
+        udid: String,
+        outcome: crate::uninstall::Outcome,
+        message: device_view::Message,
+    ) -> Task<Message> {
+        use crate::uninstall::Outcome;
+        // The list of kept apps first: the page's next read takes them from it.
+        let tray = match outcome {
+            Outcome::Kept => Task::none(),
+            _ => self.update_tray(),
+        };
+        let device = match &mut self.screen {
+            Screen::Device(page) if page.device.udid == udid => {
+                page.update(message);
+                page.device.clone()
+            }
+            _ => {
+                if let Outcome::Failed(said) = outcome {
+                    crate::remote::notice(&said);
+                }
+                return tray;
+            }
+        };
+        match outcome {
+            Outcome::Kept => tray,
+            _ => Task::batch([tray, self.read_device(device)]),
         }
     }
 
@@ -1962,7 +2032,11 @@ impl Sidelight {
         let words = parts::box_words(look, question.message.clone());
         // A question with rows: Revoke once one is picked.
         let go = match question.choices.is_empty() {
-            true => (t!("continue").into(), Some(Message::Answered(true))),
+            true => {
+                let yes = question.yes.clone();
+                let yes = yes.unwrap_or_else(|| t!("continue").into());
+                (yes, Some(Message::Answered(true)))
+            }
             false => (
                 t!("cert_choose_revoke").into(),
                 question.chosen.map(|_| Message::Answered(true)),

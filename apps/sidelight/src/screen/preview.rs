@@ -20,6 +20,15 @@ pub fn board() -> Option<u8> {
     std::env::var("SIDELIGHT_PREVIEW_BOARD").ok()?.parse().ok()
 }
 
+/// Apps and Profiles' tab on `board`.
+pub fn tab(board: u8) -> super::device_view::Tab {
+    match board {
+        22 => super::device_view::Tab::Apps,
+        23 => super::device_view::Tab::Profiles,
+        _ => super::device_view::Tab::Info,
+    }
+}
+
 /// The wait before the picture: `SIDELIGHT_PREVIEW_WAIT` (ms), else `ms`.
 pub fn wait_before_shot(ms: u64) -> Task<Message> {
     wait(
@@ -454,21 +463,19 @@ impl Sidelight {
                     })
             }
             // Apps and Profiles with made-up details: 21 Info, 22 Apps, 23 Profiles; `SIDELIGHT_PREVIEW_SCROLL` scrolls it.
+            // `SIDELIGHT_PREVIEW_UNINSTALL`: the box asking to uninstall the app with that bundle ID.
             21..=23 => {
-                let tab = [
-                    super::device_view::Tab::Info,
-                    super::device_view::Tab::Apps,
-                    super::device_view::Tab::Profiles,
-                ][board as usize - 21];
                 let y = std::env::var("SIDELIGHT_PREVIEW_SCROLL")
                     .ok()
                     .and_then(|y| y.parse().ok())
                     .unwrap_or(0.0);
+                let page = |m| Task::done(Message::DeviceView(m));
+                let ask = match std::env::var("SIDELIGHT_PREVIEW_UNINSTALL") {
+                    Ok(id) => page(super::device_view::Message::Uninstall(id)),
+                    Err(_) => Task::none(),
+                };
                 Task::done(Message::OpenSettings)
                     .chain(Task::done(Message::Settings(settings::Message::OpenApps)))
-                    .chain(Task::done(Message::DeviceView(
-                        super::device_view::Message::Tab(tab),
-                    )))
                     .chain(wait(300))
                     .chain(iced::widget::operation::scroll_to(
                         super::device_view::SCROLL,
@@ -477,6 +484,7 @@ impl Sidelight {
                             y: Some(y),
                         },
                     ))
+                    .chain(ask)
             }
             // The sign-in window, photographed in place of the main one: 18 typing the password, 19 the code half in.
             18 | 19 => {

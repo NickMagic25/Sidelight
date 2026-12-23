@@ -8,6 +8,8 @@ Newest first. Most entries link to the document that explains how the change wor
 - **Remind Me to Update My Devices.** Off by default, in Settings. When a device connects, Sidelight checks whether Apple
   has a newer iOS, iPadOS or tvOS for it, and says so the next time you open the window, once for each new version.
   ([apple-changes.md](docs/apple-changes.md#what-sidelight-contacts))
+- **Uninstall in Apps and Profiles.** Every sideloaded app now has a "…" menu with Uninstall, which removes the app and
+  its data from the device once you say yes. ([apps-and-profiles.md](docs/apps-and-profiles.md#uninstalling-an-app))
 
 ### Changed
 - **A tidier More options.** "Support older versions" is now "Install on older iOS (may not open)", "Only Register Main
@@ -86,6 +88,11 @@ Newest first. Most entries link to the document that explains how the change wor
 - **On a Linux with no file picker of its own, Add Certificate's Choose opens one.**
 - **A renamed device shows its new name** in the menu and Auto Refresh's notices, an app you took off Auto Refresh no
   longer gets a "Couldn't refresh", and "Add an Apple TV" says so when the computer can't search the network.
+- **Stop Auto Refresh holds while a refresh is waiting.** An app taken off Auto Refresh just before its turn is no
+  longer refreshed once more.
+- **A double press no longer answers a question box.** Its Continue button can open right under the pointer; a yes now
+  counts only once the box has been up for a moment. Cancel works at once.
+- **A locked device now says to unlock it**, in every language, where Sidelight showed "Idevice error: device is locked".
 
 ## [1.4.2] - 2026-12-23
 

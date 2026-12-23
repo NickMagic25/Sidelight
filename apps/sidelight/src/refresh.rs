@@ -1021,6 +1021,45 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Stopped or uninstalled while its refresh waited for the device: it mustn't be put back.
+    #[test]
+    fn an_app_taken_off_the_list_meanwhile_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("off-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let refresher = super::Refresher {
+            store_path: dir.join("accounts.json"),
+            ..super::Refresher::for_refresh_now()
+        };
+        let app = |name: &str| RefreshApp {
+            path: dir.join(name),
+            name: Some(name.into()),
+            bundle_id: Some(name.into()),
+            scheduled_refresh: Utc::now(),
+            ..Default::default()
+        };
+        let mut phone = RefreshDevice {
+            udid: "off-the-list".into(),
+            name: "Test iPad".into(),
+            account: "a@example.com".into(),
+            apps: vec![app("still"), app("taken")],
+            is_mac: false,
+            remote: Default::default(),
+            apple_tv: false,
+            tablet: false,
+        };
+        let apps = phone.apps.clone();
+        phone.apps.pop();
+        let mut store = AccountStore::empty_at(&refresher.store_path);
+        store.add_or_update_refresh_device_sync(phone).unwrap();
+        let device = Device::saved("Test iPad", "off-the-list", false, false);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let refresh =
+            |app: &RefreshApp| runtime.block_on(refresher.refresh_app(&app.path, &device, None));
+        assert!(refresh(&apps[0]).is_err(), "goes on, to no account");
+        assert_eq!(refresh(&apps[1]), Ok(()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn what_stops_every_pass_is_said_once() {
         let mut said = None;
