@@ -407,7 +407,7 @@ impl Device {
     /// `path_to_store`; `asking` is called as the phone starts to ask for Trust.
     pub async fn install_remote_pairing_record(
         &self,
-        identifier: &String,
+        identifier: &str,
         path: &str,
         path_to_store: PathBuf,
         asking: impl FnOnce(),
@@ -681,7 +681,7 @@ pub(crate) fn shown_name(info: &Value) -> Option<String> {
 /// Writes `bytes` to `path` in the Documents folder of the app `identifier`, making the folders above it.
 async fn write_into_app(
     provider: &dyn IdeviceProvider,
-    identifier: &String,
+    identifier: &str,
     path: &str,
     bytes: &[u8],
 ) -> Result<(), Error> {

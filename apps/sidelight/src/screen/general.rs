@@ -264,13 +264,7 @@ impl GeneralScreen {
     }
 
     /// The drop area and the quiet links under it. `paste` false: a box is open, so its buttons are unseen.
-    pub fn view(
-        &self,
-        look: Look,
-        screen: f32,
-        paste: bool,
-        sidestore: bool,
-    ) -> Element<'_, Message> {
+    pub fn view(&self, look: Look, paste: bool, sidestore: bool) -> Element<'_, Message> {
         let words_h = WORDS_H + self.more_lines();
         let mut area = mouse_area(responsive(move |room| {
             // Nearer the middle, down to it, when there is little room.
@@ -279,7 +273,7 @@ impl GeneralScreen {
             let short = (words_h + 2.0 * TIGHT - room.height).clamp(0.0, GIVES);
             let words = container(self.words(look, WELL - short, paste, sidestore)).center(Fill);
             stack![
-                appearance::drop_back(look, self.lit, screen),
+                appearance::drop_back(look, self.lit),
                 words.padding(padding::top(lower)),
             ]
             .into()
@@ -581,7 +575,7 @@ mod tests {
                         super::super::parts::gutter(panel(Look::DARK, line))
                     };
                     let whole = laid(line(), size).size().height;
-                    let view = page.view(Look::DARK, 1.0, true, true);
+                    let view = page.view(Look::DARK, true, true);
                     let view = super::super::parts::gutter(view.map(super::super::Message::Main));
                     let left = size.height - appearance::GAP;
                     let both = under_lines(Look::DARK, left, page.room(), vec![line()], view);
@@ -622,7 +616,7 @@ mod tests {
                 rooms.extend((lines == 2).then_some(270.0));
                 for high in rooms {
                     let size = iced::Size::new(575.0, high + LEAST - WORDS_H);
-                    let view = laid(page.view(Look::DARK, 1.0, true, true), size);
+                    let view = laid(page.view(Look::DARK, true, true), size);
                     let (top, foot) = gaps(&view.children()[0]);
                     assert!(
                         top > 5.5 && foot > 5.5,

@@ -411,8 +411,6 @@ pub struct Sidelight {
     awake_for_install: Option<install_flow::KeptForInstall>,
     /// The device menu is open.
     device_menu: bool,
-    /// The main window's pixels per point, for what is drawn as a picture (the drop area).
-    scale: f32,
     /// The phone last chosen, by its UDID, chosen again when it comes back under a new number.
     chosen: Option<String>,
     /// Shown on the main page while Apple's device service is missing or being set up.
@@ -525,7 +523,6 @@ impl Sidelight {
             selected_device: None,
             awake_for_install: None,
             device_menu: false,
-            scale: 2.0,
             chosen: None,
             device_service: device_service::preview(),
             untrusted: Default::default(),
@@ -768,7 +765,7 @@ impl Sidelight {
             Message::Measured(..) => Task::none(),
             Message::Scaled(id, scale) => {
                 if self.main_window == Some(id) {
-                    self.scale = scale;
+                    appearance::set_pixels(scale);
                 }
                 Task::none()
             }
@@ -1865,8 +1862,7 @@ impl Sidelight {
             Screen::Main(page) => {
                 let free = self.github_link.is_none() && self.sidestore.is_none();
                 let sidestore = self.selected_device.as_ref().is_some_and(phone_or_ipad);
-                page.view(look, self.scale, free, sidestore)
-                    .map(Message::Main)
+                page.view(look, free, sidestore).map(Message::Main)
             }
             Screen::Settings(page) => {
                 return page

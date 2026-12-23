@@ -24,6 +24,8 @@ Newest first. Most entries link to the document that explains how the change wor
 - **An app updated from anywhere** no longer says each time that its pairing file didn't go in. It keeps the one it has.
 - **SideStore saved to a file after its install had failed** no longer shows the steps left on the phone, as if it were
   installed there.
+- **QR codes on ordinary screens**, above all in a small window, were drawn with some squares wider than others, which
+  can stop a camera reading them. Every square is now the same size, on every screen and in every window.
 
 ## [1.4.2] - 2026-12-23
 
