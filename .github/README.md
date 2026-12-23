@@ -225,7 +225,8 @@ It uses Apple's own RemotePairing connection (the one Xcode uses), sent over the
 [Tailscale](https://tailscale.com), which comes built into Sidelight. No server to run, no Docker, no router settings
 and no addresses to type in. Switch it on in Settings, scan the QR code with Tailscale on your phone, and tap Trust.
 **Show me how**, right beside the switch, walks you through it. After that your phone just needs Tailscale and any
-Wi-Fi, and your computer stays on at home with Sidelight sitting in the menu bar or tray.
+Wi-Fi, and your computer stays on at home with Sidelight sitting in the menu bar or tray. Your phone needs iOS 17 or
+later.
 
 In testing, a renewal from another network took 16 seconds from opening Sidelight, and 11 seconds with the phone locked
 the whole time.

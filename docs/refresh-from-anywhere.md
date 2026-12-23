@@ -8,6 +8,7 @@ Sidelight reaches the phone through Apple's RemotePairing tunnel, the network se
 
 ## What it needs
 
+- Your phone needs iOS 17 or later.
 - A Mac, Windows PC or Linux computer that stays switched on, with Sidelight running; Launch on Startup keeps Sidelight in the menu bar or tray. On Windows, use the installer or the portable zip and keep `sidelight-tailnet.exe` in the same folder as `Sidelight.exe`. On Linux, use the AppImage, or keep `sidelight-tailnet` in the same folder as a Sidelight you built yourself.
 - Apps installed with Auto Refresh ticked.
 - On each iPhone, iPad or Apple TV, the free Tailscale app from the App Store, signed in to the same Tailscale account as Sidelight.
