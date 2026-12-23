@@ -169,7 +169,7 @@ impl Refresher {
                 if self.declined(signer) {
                     continue;
                 }
-                if app.scheduled_refresh > now {
+                if !due(app, now) {
                     // Refreshed, here or from the menu: a later failure starts the retry count again.
                     self.retry_at.lock().unwrap().remove(&app.path);
                     self.noticed_at.lock().unwrap().remove(&app.path);
@@ -441,7 +441,7 @@ impl Refresher {
             log::info!("{app:?} isn't on the list any more");
             return Ok(());
         };
-        if self.who == Holder::Pass && app.scheduled_refresh > Utc::now() {
+        if self.who == Holder::Pass && !due(app, Utc::now()) {
             return Ok(());
         }
         let renewed = self.renew(store, phone, app, device, remote).await;
@@ -829,6 +829,11 @@ fn shown_version(version: &str) -> String {
     }
 }
 
+/// A replaced certificate may be a revoked one: its apps don't open until they're signed again.
+fn due(app: &RefreshApp, now: DateTime<Utc>) -> bool {
+    app.resign_owed || app.scheduled_refresh <= now
+}
+
 /// When an app stops opening.
 pub(crate) fn runs_out(app: &RefreshApp) -> DateTime<Utc> {
     app.scheduled_refresh + chrono::Duration::days(DAYS_EARLY)
@@ -969,7 +974,7 @@ pub(crate) fn keeps_awake(
     paired: bool,
     waits_for_local: bool,
 ) -> bool {
-    paired && !waits_for_local && app.scheduled_refresh <= now && runs_out(app) > now
+    paired && !waits_for_local && due(app, now) && runs_out(app) > now
 }
 
 /// "3 days", "20 hours" or "less than an hour", in the app's language.
@@ -1099,6 +1104,10 @@ mod tests {
         assert_eq!(renewed(Holder::RefreshNow, replaced()).await, (Ok(()), 0));
         let just_renewed = || entry("new@example.com", vec![app("kept/Old.app", 4)]);
         assert_eq!(renewed(Holder::Pass, just_renewed()).await, (Ok(()), 0));
+        let mut owed = just_renewed();
+        owed.apps[0].resign_owed = true;
+        let (asked, _) = renewed(Holder::Pass, owed).await;
+        assert!(asked.unwrap_err().contains("new@example.com"));
         // Refresh Now renews one that isn't due, with the Apple ID it has now
         let (asked, notices) = renewed(Holder::RefreshNow, just_renewed()).await;
         assert!(asked.unwrap_err().contains("new@example.com"));
@@ -1265,6 +1274,9 @@ mod tests {
         // (app, now, paired, waiting for the cable or the same Wi-Fi)
         assert!(keeps_awake(&app(1), now, true, false));
         assert!(!keeps_awake(&app(-1), now, true, false)); // not due yet
+        let mut owed = app(-1);
+        owed.resign_owed = true;
+        assert!(keeps_awake(&owed, now, true, false));
         assert!(!keeps_awake(&app(4), now, true, false)); // ran out a day ago
         assert!(!keeps_awake(&app(1), now, false, false)); // no pairing for its phone
         assert!(!keeps_awake(&app(1), now, true, true)); // waits for home

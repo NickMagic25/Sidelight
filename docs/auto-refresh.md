@@ -9,7 +9,7 @@ What it does:
 - When the phone won't take a new profile, signs the app again and sends only the files that changed.
 - Never installs the kept copy over a different version of the app installed since.
 - Tries a failed refresh again after 30 minutes, then less often, up to every 6 hours.
-- After a new signing certificate is made, signs every app of that team again rather than sending profiles they can't use.
+- After a new signing certificate is made, signs every app of that team again at the next look rather than sending profiles they can't use.
 - Renews each app with the Apple ID that installed it, so a phone can have apps from several.
 - Keeps Launch on Startup pointing at the app when it is moved or replaced.
 - With "Refresh from anywhere" on, also reaches the phone when it is away from home ([refresh-from-anywhere.md](refresh-from-anywhere.md)).
@@ -79,7 +79,7 @@ Before signing an app again over a copy on the phone, `refresh_app()` compares t
 
 ### A new certificate
 
-When Sidelight has to make a new signing certificate (the old one was revoked or reset), every app of that team, on every phone, is still signed with the old one. New profiles alone would not make them open, though the refresh would still report success. So whatever asked for the certificate, a refresh, an install, Export P12 or `sidelight-cli sign`, `AtTheLimit::made_new()` calls `AccountStore::mark_resign_owed_sync()` as soon as Apple has made it, which sets `resign_owed` on each of those apps in `accounts.json`. `renewal()` takes the profiles-only route only when nothing is owed, and the mark is cleared only after a real re-sign. The mark is saved before the work continues, so it survives a refresh or an install that stops part way.
+When Sidelight has to make a new signing certificate (the old one was revoked or reset), every app of that team, on every phone, is still signed with the old one. New profiles alone would not make them open, though the refresh would still report success. So whatever asked for the certificate, a refresh, an install, Export P12 or `sidelight-cli sign`, `AtTheLimit::made_new()` calls `AccountStore::mark_resign_owed_sync()` as soon as Apple has made it, which sets `resign_owed` on each of those apps in `accounts.json`. An app with the mark is due at once (`due()` in `refresh.rs`), as Apple may have revoked the old certificate and then it doesn't open. `renewal()` takes the profiles-only route only when nothing is owed, and the mark is cleared only after a real re-sign. The mark is saved before the work continues, so it survives a refresh or an install that stops part way.
 
 A certificate reset still asks first: the question opens Sidelight's window, and the checker waits for the answer.
 

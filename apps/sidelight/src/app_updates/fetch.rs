@@ -178,7 +178,7 @@ mod tests {
 
     /// `bytes` as release 1.1's file, already downloaded (named by its checksum), with `apps` followed.
     fn case(name: &str, bytes: Vec<u8>, apps: Vec<FollowedApp>) -> Case {
-        let dir = scratch(name);
+        let dir = scratch(&format!("fetch-{name}")); // check.rs's tests, run at once, have names the same
         let (list, into) = (dir.join("app_updates.json"), dir.join("downloads"));
         std::fs::create_dir_all(&into).unwrap();
         AppUpdates::change(&list, |l| l.apps = apps).unwrap();
