@@ -22,25 +22,27 @@ pub(super) fn choices<'a, M: Clone + 'a>(
     cancel: (String, Option<M>),
     go: (String, Option<M>),
 ) -> Element<'a, M> {
-    let choice = |label: String, primary: bool| {
-        button(text(label).font(INTER_SEMIBOLD).center())
-            .width(Fill)
-            .height(appearance::MAIN_H)
-            .padding(0)
-            .style(move |_, status| {
-                if primary {
-                    style::primary(look, status)
-                } else {
-                    style::secondary(look, status)
-                }
-            })
-    };
     row![
-        choice(cancel.0, false).on_press_maybe(cancel.1),
-        choice(go.0, true).on_press_maybe(go.1)
+        choice(look, cancel.0, false).on_press_maybe(cancel.1),
+        choice(look, go.0, true).on_press_maybe(go.1)
     ]
     .spacing(10)
     .into()
+}
+
+/// One of them, or a box's only button.
+pub(super) fn choice<'a, M: Clone + 'a>(look: Look, label: String, primary: bool) -> Button<'a, M> {
+    button(text(label).font(INTER_SEMIBOLD).width(Fill).center())
+        .width(Fill)
+        .height(appearance::MAIN_H)
+        .padding(0)
+        .style(move |_, status| {
+            if primary {
+                style::primary(look, status)
+            } else {
+                style::secondary(look, status)
+            }
+        })
 }
 
 /// A main button (Back, Install, Import): its symbol and label, the symbol at 40% too while it can't be pressed.

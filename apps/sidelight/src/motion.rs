@@ -1,4 +1,4 @@
-//! The More options transition: opening, the app's own view leaves upwards, then the option groups
+//! A switch's knob (`knob`), and the More options transition: opening, the app's own view leaves upwards, then the option groups
 //! rise into place a row at a time while the label swaps and its arrow turns; closing plays the other way, quicker.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +125,45 @@ pub fn rest(open: bool) -> Parts {
     }
 }
 
+/// How long a switch's knob takes.
+pub const KNOB_LEN: f32 = 0.5;
+
+/// A switch's knob: how far over it is, how much of it is glass, and how gold the track is, each 0 to 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Knob {
+    pub place: f32,
+    pub glass: f32,
+    pub gold: f32,
+}
+
+impl Knob {
+    pub fn at_rest(on: bool) -> Self {
+        let on = if on { 1.0 } else { 0.0 };
+        Knob {
+            place: on,
+            glass: 0.0,
+            gold: on,
+        }
+    }
+}
+
+/// The knob `t` seconds after it was pressed at `from`: it swells into glass, slides over and settles.
+pub fn knob(from: Knob, on: bool, t: f32) -> Knob {
+    let end = Knob::at_rest(on);
+    if t >= KNOB_LEN {
+        return end;
+    }
+    let smooth = |x| bezier(0.4, 0.0, 0.2, 1.0, x);
+    let towards = |from: f32, to: f32, share: f32| from + (to - from) * share;
+    let slid = bezier(0.45, 0.0, 0.15, 1.0, part(t, 0.07, 0.33));
+    let swollen = towards(from.glass, 1.0, smooth(part(t, 0.0, 0.13)));
+    Knob {
+        place: towards(from.place, end.place, slid),
+        glass: swollen * (1.0 - smooth(part(t, 0.30, 0.20))),
+        gold: towards(from.gold, end.gold, smooth(part(t, 0.08, 0.28))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Direction::{Close, Open};
@@ -208,5 +247,33 @@ mod tests {
         let closed = rest(false);
         pair(closed.basic, (1.0, 0.0));
         assert!(closed.groups.iter().all(|g| g.0 == 0.0));
+    }
+
+    /// Every frame at 60 a second is a small step from the one before, on, off and turned back at any moment.
+    #[test]
+    fn the_knob_moves_in_small_steps() {
+        let frames = |from, on| (0..=31).map(move |n| knob(from, on, n as f32 / 60.0));
+        let small = |a: Knob, b: Knob, to: bool| {
+            let forward = if to { 1.0 } else { -1.0 };
+            let step = (b.place - a.place) * forward;
+            assert!((0.0..0.16).contains(&step), "{a:?} {b:?}");
+            assert!((b.glass - a.glass).abs() < 0.35, "{a:?} {b:?}");
+            assert!((b.gold - a.gold).abs() < 0.16, "{a:?} {b:?}");
+        };
+        for on in [true, false] {
+            let there: Vec<_> = frames(Knob::at_rest(!on), on).collect();
+            assert_eq!(there[0], Knob::at_rest(!on));
+            assert_eq!(there[31], Knob::at_rest(on));
+            there
+                .windows(2)
+                .for_each(|pair| small(pair[0], pair[1], on));
+            for turned in there {
+                let back: Vec<_> = frames(turned, !on).collect();
+                assert_eq!(back[0], turned);
+                assert_eq!(back[31], Knob::at_rest(!on));
+                back.windows(2)
+                    .for_each(|pair| small(pair[0], pair[1], !on));
+            }
+        }
     }
 }

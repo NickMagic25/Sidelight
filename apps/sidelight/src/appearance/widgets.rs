@@ -1,67 +1,17 @@
-//! The few controls iced 0.14 has no exact match for: the 30 x 18 switch, the tick box and radio as in the design, the
+//! The few controls iced 0.14 has no exact match for: the tick box and radio as in the design, the
 //! status dot, a menu anchored under its button, a shift that stays inside its parent's clip, and a window mirrored for
 //! a language read from the right.
 //! Also pastes through Sidelight's own Wayland link.
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, clipboard, mouse, overlay, renderer};
-use iced::widget::{Space, container, mouse_area};
+use iced::widget::{Space, container};
 use iced::{
-    Border, Color, Element, Event, Length, Point, Rectangle, Renderer, Shadow, Size, Theme, Vector,
+    Border, Color, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
     keyboard,
 };
 
 use super::{Look, Symbol, symbol_stroke};
-
-/// On or off settings: 30 x 18, gold when on.
-pub(crate) fn switch<'a, M: Clone + 'a>(
-    look: Look,
-    on: bool,
-    on_toggle: impl Fn(bool) -> M + 'a,
-) -> Element<'a, M> {
-    mouse_area(track(look, on))
-        .on_press(on_toggle(!on))
-        .interaction(mouse::Interaction::Pointer)
-        .into()
-}
-
-/// A switch for a setting this computer can't have: off, faded and fixed.
-pub(crate) fn switch_unavailable<'a, M: 'a>(look: Look) -> Element<'a, M> {
-    track(look.fade(0.4), false).into()
-}
-
-fn track<'a, M: 'a>(look: Look, on: bool) -> container::Container<'a, M> {
-    let knob = container(Space::new())
-        .width(14)
-        .height(14)
-        .style(move |_| container::Style {
-            background: Some(if on { look.knob_on } else { look.knob_off }.into()),
-            border: iced::border::rounded(7.0),
-            shadow: if on && look.dark {
-                Shadow::default()
-            } else {
-                Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.25 * look.text.a),
-                    offset: Vector::new(0.0, 1.0),
-                    blur_radius: 2.0,
-                }
-            },
-            ..container::Style::default()
-        });
-    container(knob)
-        .width(30)
-        .height(18)
-        .padding(iced::padding::top(2).left(if on { 14.0 } else { 2.0 }))
-        .style(move |_| container::Style {
-            background: Some(if on {
-                look.gold_fill()
-            } else {
-                look.line.into()
-            }),
-            border: iced::border::rounded(9.0),
-            ..container::Style::default()
-        })
-}
 
 /// The install options' tick box: 16 x 16, corners 4, gold with its tick when on.
 pub(crate) fn tick<'a, M: 'a>(look: Look, on: bool) -> Element<'a, M> {

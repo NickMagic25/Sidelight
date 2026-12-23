@@ -4,9 +4,15 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ## Unreleased
 
+### Added
+- **Remind Me to Update My Devices.** Off by default, in Settings. When a device connects, Sidelight checks whether Apple
+  has a newer iOS, iPadOS or tvOS for it, and says so the next time you open the window, once for each new version.
+  ([apple-changes.md](docs/apple-changes.md#what-sidelight-contacts))
+
 ### Changed
 - **A tidier More options.** "Support older versions" is now "Install on older iOS (may not open)", "Only Register Main
   Bundle" is now "Use one App ID (add-ons may not work)", and "Replace Substrate with ElleKit" sits with the tweaks.
+- **Switches slide.** Press one and its knob moves over smoothly instead of jumping across.
 
 ### Removed
 - **Force Liquid Glass, Force iPad Fullscreen and Force Pro Motion**, which did little or nothing for most apps. An app

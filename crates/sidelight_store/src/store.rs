@@ -35,6 +35,9 @@ pub struct AccountStore {
     /// (written only when on).
     #[serde(default, skip_serializing_if = "is_off")]
     phone_install: bool,
+    /// Settings' "Remind Me to Update My Devices" (written only when on).
+    #[serde(default, skip_serializing_if = "is_off")]
+    remind_updates: bool,
     /// The reminder on the phone (Mac only): on unless switched off.
     #[serde(default = "switched_on")]
     remind_on_phone: bool,
@@ -119,6 +122,7 @@ impl Default for AccountStore {
             locale: None,
             remote_refresh: false,
             phone_install: false,
+            remind_updates: false,
             remind_on_phone: switched_on(),
             newer_pairing_files: false,
             check_updates: switched_on(),
@@ -461,6 +465,15 @@ impl AccountStore {
         self.save_sync()
     }
 
+    pub fn remind_updates(&self) -> bool {
+        self.remind_updates
+    }
+
+    pub fn set_remind_updates_sync(&mut self, on: bool) -> Result<(), Error> {
+        self.remind_updates = on;
+        self.save_sync()
+    }
+
     pub fn remind_on_phone(&self) -> bool {
         self.remind_on_phone
     }
@@ -612,6 +625,7 @@ mod tests {
         let store: AccountStore = serde_json::from_str(OLD_FILE).unwrap();
         assert!(!store.remote_refresh());
         assert!(!store.phone_install());
+        assert!(!store.remind_updates());
         assert!(store.remind_on_phone());
         assert!(!store.newer_pairing_files());
         assert!(store.show_icon());
@@ -677,6 +691,7 @@ mod tests {
         };
         store.set_remote_refresh_sync(true).unwrap();
         store.set_phone_install_sync(true).unwrap();
+        store.set_remind_updates_sync(true).unwrap();
         store.set_remind_on_phone_sync(false).unwrap();
         store.set_newer_pairing_files_sync(true).unwrap();
         store.set_remote_link_sync("U1", link.clone()).unwrap();
@@ -686,6 +701,7 @@ mod tests {
         std::fs::remove_file(&path).ok();
         assert!(loaded.remote_refresh());
         assert!(loaded.phone_install());
+        assert!(loaded.remind_updates());
         assert!(!loaded.remind_on_phone());
         assert!(loaded.newer_pairing_files());
         assert_eq!(loaded.get_refresh_device("U1").unwrap().remote, link);

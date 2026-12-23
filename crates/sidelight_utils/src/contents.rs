@@ -162,7 +162,7 @@ impl Device {
             .filter_map(|data| MobileProvision::load_with_bytes(data).ok())
             .map(|p| Profile::from(&p))
             .collect();
-        let (product, version) = self.facts().await;
+        let (product, version, _) = self.facts().await;
         Ok(Contents {
             model: product.map(|p| model_name(&p).map_or(p.clone(), str::to_owned)),
             system: version.map(|v| format!("{} {v}", self.system_name())),
@@ -181,7 +181,8 @@ impl Device {
         Ok(())
     }
 
-    fn system_name(&self) -> &'static str {
+    /// iOS, iPadOS or tvOS.
+    pub fn system_name(&self) -> &'static str {
         match (self.apple_tv, self.tablet) {
             (true, _) => "tvOS",
             (_, true) => "iPadOS",
@@ -189,25 +190,29 @@ impl Device {
         }
     }
 
-    /// Its `ProductType` and system version: from the tunnel's handshake for an Apple TV, else from lockdown.
-    pub(crate) async fn facts(&self) -> (Option<String>, Option<String>) {
+    /// Its `ProductType`, system version and build: from the tunnel's handshake for an Apple TV, else from lockdown.
+    pub(crate) async fn facts(&self) -> (Option<String>, Option<String>, Option<String>) {
         if let Some(tunnel) = &self.tunnel {
             let open = tunnel.0.lock().await;
             let properties = &open.1.properties;
             let text = |key: &str| properties.get(key)?.as_string().map(str::to_owned);
-            return (text("ProductType"), text("OSVersion"));
+            return (text("ProductType"), text("OSVersion"), text("BuildVersion"));
         }
         let Ok(provider) = self.lockdown(CONNECTION_LABEL, NOT_CONNECTED) else {
-            return (None, None);
+            return (None, None, None);
         };
         let Ok(mut lockdown) = LockdownClient::connect(&*provider).await else {
-            return (None, None);
+            return (None, None, None);
         };
         let mut value = async |key| match lockdown.get_value(Some(key), None).await {
             Ok(Value::String(text)) => Some(text),
             _ => None,
         };
-        (value("ProductType").await, value("ProductVersion").await)
+        (
+            value("ProductType").await,
+            value("ProductVersion").await,
+            value("BuildVersion").await,
+        )
     }
 }
 

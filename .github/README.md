@@ -505,7 +505,8 @@ when an app opens. On Windows it only reaches Apple's download servers when you 
 When it starts, and once a day after that, it asks GitHub if there's a newer version, without sending anything about
 you or your devices (Settings, **Check for Updates**, turns this off). For apps you install from a GitHub page or a
 source, it reads that page's releases or the source's list every few hours, again with nothing about you or your
-devices, and a source's app icons are fetched only while its list is open. No usage
+devices, and a source's app icons are fetched only while its list is open. If you switch on **Remind Me to Update My Devices**,
+it reads Apple's public list of iOS versions once a day at most, again with nothing about you or your devices. No usage
 tracking, no crash reporting, and Sidelight's own log leaves out emails, your home folder, certificate names and phone
 names. → [What Sidelight contacts](../docs/apple-changes.md#what-sidelight-contacts)
 
