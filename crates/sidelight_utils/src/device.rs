@@ -596,11 +596,11 @@ impl fmt::Display for Device {
 async fn xpc_to(
     tunnel: &mut AdapterHandle,
     port: u16,
-) -> Result<RemoteXpcClient<StreamHandle>, Error> {
+) -> Result<crate::remote::PairingXpc<StreamHandle>, Error> {
     let mut xpc = RemoteXpcClient::new(tunnel.connect(port).await?).await?;
     xpc.do_handshake().await?;
     let _ = xpc.recv_root().await;
-    Ok(xpc)
+    Ok(crate::remote::PairingXpc(xpc))
 }
 
 pub(crate) fn shown_name(info: &Value) -> Option<String> {

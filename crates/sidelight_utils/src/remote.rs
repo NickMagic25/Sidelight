@@ -2,15 +2,19 @@
 
 use std::fmt;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use idevice::ReadWrite;
 use idevice::remote_pairing::{
-    RemotePairingClient, RpPairingFile, RpPairingSocket, connect_tls_psk_tunnel_native,
+    RemotePairingClient, RpPairingFile, RpPairingSocket, RpPairingSocketProvider,
+    connect_tls_psk_tunnel_native,
 };
 use idevice::rsd::RsdHandshake;
 use idevice::tcp::{adapter::Adapter, handle::AdapterHandle};
+use idevice::{IdeviceError, ReadWrite, RemoteXpcClient};
+use plist::Value;
+use serde::Serialize;
 use tokio::time::timeout;
 
 use crate::Error;
@@ -78,6 +82,45 @@ where
         .await
         .ok()
         .flatten()
+}
+
+/// The device's pairing service over XPC. The library's own reading of it panics when the device goes, closing
+/// Sidelight: here that's an error.
+#[derive(Debug)]
+pub(crate) struct PairingXpc<R: ReadWrite>(pub RemoteXpcClient<R>);
+
+type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, IdeviceError>> + Send + 'a>>;
+
+impl<R: ReadWrite> RpPairingSocketProvider for PairingXpc<R> {
+    fn send_plain(&mut self, value: impl Serialize, seq: usize) -> Answer<'_, ()> {
+        self.0.send_plain(value, seq)
+    }
+
+    fn send_encrypted(&mut self, ciphertext: Vec<u8>, seq: usize) -> Answer<'_, ()> {
+        self.0.send_encrypted(ciphertext, seq)
+    }
+
+    fn recv_plain<'a>(&'a mut self) -> Answer<'a, Value> {
+        Box::pin(async move {
+            let message = self.0.recv_root().await?.into_dictionary();
+            let value = message.and_then(|mut m| m.remove("value")).ok_or_else(|| {
+                IdeviceError::UnexpectedResponse("missing value field in RemoteXPC message".into())
+            })?;
+            let within = |value: &Value, key| value.as_dictionary()?.get(key).cloned();
+            let plain = within(&value, "message")
+                .and_then(|m| within(&m, "plain"))
+                .and_then(|p| within(&p, "_0"));
+            Ok(plain.unwrap_or(value)) // an encrypted one is taken whole
+        })
+    }
+
+    fn serialize_bytes(bytes: &[u8]) -> Value {
+        RemoteXpcClient::<R>::serialize_bytes(bytes)
+    }
+
+    fn deserialize_bytes(value: Value) -> Option<Vec<u8>> {
+        RemoteXpcClient::<R>::deserialize_bytes(value)
+    }
 }
 
 /// An open tunnel to one phone and its service list. Lives for one refresh pass only: its adapter
@@ -172,6 +215,21 @@ mod tests {
             });
             std::future::ready(Ok(Box::new(client) as Box<dyn idevice::ReadWrite>))
         }
+    }
+
+    /// Unplugging a phone with Trust on its screen closed Sidelight.
+    #[tokio::test]
+    async fn a_phone_that_goes_while_it_s_being_paired_is_an_error() {
+        let (service, phone) = tokio::io::duplex(64 * 1024);
+        let service = PairingXpc(RemoteXpcClient::new(service).await.unwrap());
+        let mut pairing = RpPairingFile::generate("new");
+        let mut rpc = RemotePairingClient::new(service, HOST, &mut pairing);
+        let unplugged = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            drop(phone);
+        };
+        let (paired, ()) = tokio::join!(rpc.connect(async |_| String::new(), ()), unplugged);
+        assert!(paired.is_err());
     }
 
     #[test]
