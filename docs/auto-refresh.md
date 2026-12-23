@@ -117,7 +117,7 @@ An entry names one copy of the app. If that copy is moved or replaced by a copy 
 
 Sidelight's data folder is `Sidelight` in `~/.config` on macOS and Linux (or in `$XDG_CONFIG_HOME` when it is set) and in `%APPDATA%` on Windows.
 
-- `accounts.json`: under `refreshes`, one `RefreshDevice` per phone (UDID, name, the first Apple ID, `is_mac`, its apps and, for refresh from anywhere, `remote`), each app a `RefreshApp` (`path`, `name`, `bundle_id`, `scheduled_refresh`, `resign_owed`, and the `account` and `team` that signed it). The newer fields are optional, so a file brought over from Impactor loads; as Sidelight starts, `mend_refreshes_sync()` fills in an older entry's team from its kept copy's profile.
+- `accounts.json`: under `refreshes`, one `RefreshDevice` per phone (UDID, name, the first Apple ID, `is_mac`, its apps and, for refresh from anywhere, `remote`), each app a `RefreshApp` (`path`, `name`, `bundle_id`, `scheduled_refresh`, `resign_owed`, and the `account` and `team` that signed it). The newer fields are optional, so a file brought over from Impactor loads; as Sidelight starts, `mend_refreshes_sync()` fills in an older entry's team from its kept copy's profile, and points a list that came from Impactor at the copies' new place.
 - `accounts.json`'s `signing_blocked`: the Apple IDs Auto Refresh leaves alone after Apple's block, written only when there is one; removing the Apple ID removes it too.
 - `refresh_store/<name>-<uuid>.app`: the kept signed copy of each app. Installing the same app again with Auto Refresh replaces its entry and removes the old copy, only after the new list is saved and only inside `refresh_store`.
 - `updates/<udid>/<bundle id>.txt`: what the last install sent, so the next re-sign sends only what changed.

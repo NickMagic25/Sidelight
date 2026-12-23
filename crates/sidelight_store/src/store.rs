@@ -341,11 +341,22 @@ impl AccountStore {
         others.min().unwrap_or(own)
     }
 
-    /// Fills in the team that signed each app in an older entry, from its kept copy, as Sidelight starts. Written only
-    /// when something changed.
+    /// Fills in the team that signed each app in an older entry, from its kept copy, as Sidelight starts, and finds the
+    /// copies Impactor kept: its folder is Sidelight's now. Written only when something changed.
     pub fn mend_refreshes_sync(&mut self) -> Result<(), Error> {
+        let kept_apps = self
+            .path
+            .as_ref()
+            .map(|p| p.with_file_name("refresh_store"));
         let mut mended = false;
         for app in self.refreshes.values_mut().flat_map(|d| &mut d.apps) {
+            if let (Some(kept_apps), Some(name)) = (&kept_apps, app.path.file_name()) {
+                let moved = kept_apps.join(name);
+                if !app.path.exists() && moved.exists() {
+                    app.path = moved;
+                    mended = true;
+                }
+            }
             if app.team.is_none() {
                 app.team = RefreshApp::team_of(&app.path);
                 mended |= app.team.is_some();
@@ -879,6 +890,24 @@ mod tests {
         let before = written();
         mend();
         assert_eq!(written(), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Impactor's list has the whole path of each copy, in the folder that became Sidelight's.
+    #[test]
+    fn apps_kept_by_impactor_are_found_where_they_are_now() {
+        let (dir, mend) = mending("mend-path", "PlumeImpactor/refresh_store/App-1.app");
+        let mended = mend();
+        assert_eq!(mended.path, dir.join("Sidelight/refresh_store/App-1.app"));
+        assert!(mended.team.is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+        // Not there
+        let (dir, mend) = mending("mend-gone", "PlumeImpactor/refresh_store/Gone.app");
+        assert!(
+            mend()
+                .path
+                .ends_with("PlumeImpactor/refresh_store/Gone.app")
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
