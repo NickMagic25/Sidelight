@@ -233,9 +233,9 @@ impl Refresher {
                 let refreshed = self.refresh_app(&store, phone, app, &device, remote);
                 let result = match remote {
                     None => refreshed.await,
-                    Some(_) => tokio::time::timeout(REMOTE_RESIGN_LIMIT, refreshed)
+                    Some(_) => crate::certificate_reset::limited(REMOTE_RESIGN_LIMIT, refreshed)
                         .await
-                        .unwrap_or_else(|_| Err(t!("reason_resign_too_slow").into())),
+                        .unwrap_or_else(|| Err(t!("reason_resign_too_slow").into())),
                 };
                 match result {
                     Ok(()) => {
