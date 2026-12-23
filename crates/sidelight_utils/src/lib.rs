@@ -16,6 +16,7 @@ pub mod installs;
 pub mod link;
 pub mod log_mask;
 mod options;
+mod ours;
 pub mod own_certificate;
 mod package;
 pub mod remote;
@@ -44,6 +45,7 @@ pub use options::{
     SignerApp, SignerAppReal, SignerEmbedding, SignerFeatures, SignerInstallMode, SignerMode,
     SignerOptions,
 };
+pub use ours::make_ours;
 pub use package::{Package, app_info, app_info_plist, folder_bytes};
 use saving::Copies;
 pub use saving::{copy_file, save_file, stop_copies};
@@ -188,7 +190,8 @@ impl PlistInfoTrait for plist::Dictionary {
 
 /// Copies the folder `src` to `dst`, everything inside it included, in the order each folder lists. Links are
 /// made again as links to the same place (on Windows, where that needs special rights, they are left out).
-/// Nothing is begun that doesn't all fit, and a `dst` made here goes if the copy fails or Sidelight quits.
+/// The copy is ours to change (`make_ours`). Nothing is begun that doesn't all fit, and a `dst` made here goes if
+/// the copy fails or Sidelight quits.
 pub async fn copy_dir_recursively(src: &Path, dst: &Path) -> Result<(), Error> {
     copy_dir_with(saving::copies(), src, dst).await
 }
@@ -222,7 +225,8 @@ async fn copy_what_is_in(copies: &'static Copies, src: &Path, dst: &Path) -> Res
         } else if kind.is_file() {
             let copied = tokio::task::spawn_blocking(move || {
                 copies.copy(&from, &to, |_| true)?;
-                std::fs::set_permissions(&to, std::fs::metadata(&from)?.permissions())
+                std::fs::set_permissions(&to, std::fs::metadata(&from)?.permissions())?;
+                make_ours(&to)
             });
             copied.await.map_err(std::io::Error::other)??;
         }

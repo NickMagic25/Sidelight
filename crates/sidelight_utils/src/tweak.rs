@@ -203,10 +203,11 @@ impl Tweak {
     /// framework: its folder and its program).
     async fn load_at_start(&self, library: &Path, parts: usize) -> Result<(), Error> {
         if let Ok(mut macho) = MachO::new(library) {
-            let _ = macho.replace_dylib(
+            // Left as it was, the app would close as it opens.
+            macho.replace_dylib(
                 "/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
                 "@rpath/CydiaSubstrate.framework/CydiaSubstrate",
-            );
+            )?;
         }
 
         let program = Bundle::new(&self.app)?
@@ -265,7 +266,9 @@ async fn unpack(archive: PathBuf, into: PathBuf) -> Result<(), Error> {
                 before.saturating_add(size) <= left
             }),
         };
-        decompress::decompress(&archive, &into, &everything)
+        let unpacked = decompress::decompress(&archive, &into, &everything)?;
+        crate::make_ours(&into)?; // whatever marks the package gives them
+        Ok(unpacked)
     })
     .await;
     use decompress::DecompressError::IO;

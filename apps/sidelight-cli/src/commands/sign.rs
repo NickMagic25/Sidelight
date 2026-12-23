@@ -15,7 +15,7 @@ use sidelight_core::{AtTheLimit, CertificateIdentity, MobileProvision};
 use sidelight_utils::own_certificate::{self, DeviceKind, ImportRefusal, Refusal, Target};
 use sidelight_utils::{
     Bundle, Device, InstalledCopy, Package, PlistInfoTrait, Signer, SignerMode, SignerOptions,
-    addons, installs,
+    addons, installs, make_ours,
 };
 use zeroize::Zeroizing;
 
@@ -136,6 +136,7 @@ pub async fn execute(args: SignArgs) -> Result<()> {
                 "Note: -o/--output flag is ignored for .app bundles (in-place signing only)"
             );
         }
+        make_ours(&args.package)?;
         (Bundle::new(&args.package)?, None)
     } else {
         let package = Package::new(args.package.clone())?;

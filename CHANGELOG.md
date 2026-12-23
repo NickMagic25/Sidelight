@@ -2,6 +2,18 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
+## [Unreleased]
+
+### Fixed
+- **Apps with read-only files can be signed.** An app file, tweak or app folder whose Info.plist or other files are marked
+  read-only stopped with "Permission denied", and a read-only tweak could go in without its load path rewritten.
+  ([work-folders.md](docs/work-folders.md#files-made-ours))
+- **An app file Locked in the Finder no longer leaves a copy of itself behind** in the Mac's temporary folder. Copies left
+  by earlier versions are removed too.
+- **Windows: the pairing Sidelight makes with a phone is now made as Apple's own are**, with certificates good for ten
+  years rather than thousands. ([trust.md](docs/trust.md))
+- **sidelight-cli's `--udid` takes a phone's UDID** on every system, as its help says.
+
 ## [1.4.2] - 2026-12-23
 
 ### Added

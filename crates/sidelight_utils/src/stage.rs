@@ -1,5 +1,5 @@
 use std::{
-    env, fs,
+    env, fs, io,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -264,7 +264,7 @@ pub fn remove_left_stages() {
         if !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue; // a link is never followed, even one named like a work folder
         } else if rest.starts_with(TRASH) {
-            fs::remove_dir_all(&path).ok(); // a removal that stopped partway
+            remove_all(&path).ok(); // a removal that stopped partway
         } else if KINDS.iter().any(|k| rest.starts_with(k)) && left(&path) {
             log::info!("Removing a work folder left behind: {}", path.display());
             remove(&path);
@@ -283,13 +283,21 @@ fn left(dir: &Path) -> bool {
     }
 }
 
+/// Removes `dir` and everything in it, locked and read-only files too.
+fn remove_all(dir: &Path) -> io::Result<()> {
+    fs::remove_dir_all(dir).or_else(|_| {
+        crate::make_ours(dir)?;
+        fs::remove_dir_all(dir)
+    })
+}
+
 /// Renamed to `plume_trash_<id>` first, so a removal that stops partway (a crash, a file held open
 /// by another program) can't pass for a folder in use and the next sweep finishes it, and a link
 /// put in a shared temp folder is moved, never followed. One that can't be renamed (on Windows, a
 /// file in it held open) is left whole for the next sweep.
 fn remove(dir: &Path) {
     let trash = dir.with_file_name(format!("plume_{TRASH}{}", Uuid::new_v4()));
-    if let Err(e) = fs::rename(dir, &trash).and_then(|()| fs::remove_dir_all(&trash)) {
+    if let Err(e) = fs::rename(dir, &trash).and_then(|()| remove_all(&trash)) {
         log::warn!("Couldn't remove the work folder {}: {e}", dir.display());
     }
 }

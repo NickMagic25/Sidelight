@@ -44,6 +44,15 @@ remove the folder from under it; the folder is deleted when the install ends.
 No code removes a work folder explicitly. `sidelight-cli device --install` keeps its package until the install ends, as
 dropping it straight after unpacking would remove the app before it was sent.
 
+### Files made ours
+
+An app's files come with the marks its maker gave them: read-only, or in some .ipa files no access at all. A copy on the
+same Mac disk also keeps the Finder's Locked box. Signing rewrites Info.plist, the seal, the profile and every program, and
+a locked file can't even be removed, so each file is made ours to read, change and remove as it comes in: unpacking an
+.ipa adds the owner's read and write, and `make_ours` (`ours.rs`) does the same for a copied file or folder, an unpacked
+`.deb`, and an app folder sidelight-cli signs in place. The original keeps its marks. Removing a work folder makes it
+ours first if it has to, so one left by an earlier version goes too.
+
 ### Room on the disk
 
 A copy, download or unpacking starts only once all of it is known to fit: `ensure_room` (`stage.rs`) refuses it with

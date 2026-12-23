@@ -482,7 +482,8 @@ fn unpack(
         #[cfg(unix)]
         if let Some(mode) = mode {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(mode & 0o777))?;
+            // Ours to read and change, whatever the zip says: signing rewrites Info.plist and more.
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode & 0o777 | 0o600))?;
         }
         #[cfg(not(unix))]
         let _ = mode;
@@ -751,6 +752,31 @@ mod tests {
         let packed = package.get_archive_showing(&app, |_| {});
         assert!(matches!(packed, Err(Error::NoRoom(_))), "{packed:?}");
         assert!(!package.resigned().exists());
+    }
+
+    /// Files marked read-only, or with no access at all, in the .ipa are ours to change once unpacked, one the zip
+    /// holds twice included; a program stays one.
+    #[cfg(unix)]
+    #[test]
+    fn every_unpacked_file_can_be_read_and_changed() {
+        use crate::ours::tests::mode;
+        let files: [(&str, &[u8], u32); 6] = [
+            ("Payload/A.app/Info.plist", PLIST, 0o444),
+            ("Payload/A.app/A", b"program", 0o555),
+            ("Payload/A.app/closed", b"x", 0o001),
+            ("Payload/A.app/PlugIns/B.appex/Info.plist", PLIST, 0o400),
+            ("Payload/A.app/shared", b"x", 0o664),
+            ("Payload/A.app/_CodeSignature/CodeResources", b"x", 0o444),
+        ];
+        let (_stage, path) = zip_of(&files, &[]);
+        let package = Package::new(path).unwrap();
+        let app = package.get_package_bundle().unwrap().bundle_dir().clone();
+        let modes = files.map(|(name, ..)| {
+            let file = app.join(name.strip_prefix("Payload/A.app/").unwrap());
+            fs::write(&file, b"changed").unwrap();
+            mode(&file)
+        });
+        assert_eq!(modes, [0o644, 0o755, 0o601, 0o600, 0o664, 0o644]);
     }
 
     #[cfg(target_os = "macos")] // root reads any file, as on a Linux test machine
