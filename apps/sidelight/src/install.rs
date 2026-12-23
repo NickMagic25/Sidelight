@@ -819,7 +819,7 @@ async fn keep_for_auto_refresh(
         resign_owed: false,
         original_bundle_id: original_id,
         account: Some(account.email().clone()),
-        team: RefreshApp::team_of(&app.bundle_dir()),
+        team: RefreshApp::team_of(app.bundle_dir()),
     };
     // As saved now, so a switch turned in Settings during the install stays as it was set.
     let earlier = store.change_saved(|saved| {

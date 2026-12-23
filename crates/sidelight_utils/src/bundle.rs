@@ -217,7 +217,7 @@ fn translated(file: &[u8]) -> Option<Dictionary> {
         plist.into_dictionary()
     };
     let wide = |unit: fn([u8; 2]) -> u16| {
-        let units = file.chunks_exact(2).map(|pair| unit([pair[0], pair[1]]));
+        let units = file.as_chunks().0.iter().map(|pair| unit(*pair));
         char::decode_utf16(units)
             .collect::<Result<String, _>>()
             .ok()

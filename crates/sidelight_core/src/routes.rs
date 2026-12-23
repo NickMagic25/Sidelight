@@ -205,7 +205,9 @@ pub fn apply(config: &AnisetteConfiguration, route: &Route) -> AnisetteConfigura
             let mac = route
                 .mac()
                 .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
-            dir.join("anisette").join(host(&route.server)).join(mac)
+            dir.join("anisette")
+                .join(folder_name(&route.server, cfg!(windows)))
+                .join(mac)
         }
     };
     config
@@ -213,6 +215,14 @@ pub fn apply(config: &AnisetteConfiguration, route: &Route) -> AnisetteConfigura
         .set_anisette_url_v3(route.server.clone())
         .set_configuration_path(state)
         .set_client_identity(Some((id.client_info.clone(), id.user_agent.clone())))
+}
+
+/// `host` as a folder's name: Windows has none with a ":" (a port's).
+fn folder_name(server: &str, windows: bool) -> String {
+    match windows {
+        true => host(server).replace(':', "-"),
+        false => host(server).into(),
+    }
 }
 
 pub fn host(server: &str) -> &str {
@@ -223,6 +233,18 @@ pub fn host(server: &str) -> &str {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// Off Windows the name stays: a new one would lose the identity kept there.
+    #[test]
+    fn a_server_with_a_port_has_a_folder_on_windows_too() {
+        for (server, elsewhere, windows) in [
+            (SERVERS[1], "ani.sidestore.zip", "ani.sidestore.zip"),
+            ("https://127.0.0.1:9/", "127.0.0.1:9", "127.0.0.1-9"),
+        ] {
+            assert_eq!(folder_name(server, false), elsewhere);
+            assert_eq!(folder_name(server, true), windows);
+        }
+    }
 
     fn folder(name: &str) -> PathBuf {
         let dir =

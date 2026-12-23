@@ -100,7 +100,7 @@ pub struct RefreshApp {
 impl RefreshApp {
     /// The team that signed the app in `folder`.
     pub fn team_of(folder: &Path) -> Option<String> {
-        let profile = MobileProvision::load_with_path(&folder.join("embedded.mobileprovision"));
+        let profile = MobileProvision::load_with_path(folder.join("embedded.mobileprovision"));
         profile.ok()?.team().map(Into::into)
     }
 }
