@@ -767,7 +767,11 @@ async fn keep_for_auto_refresh(
     let kept_apps = data.join("refresh_store");
     let copy = kept_apps.join(unique_name(&app.bundle_dir()));
     let copied = match tokio::fs::create_dir_all(&kept_apps).await {
-        Ok(()) => sidelight_utils::copy_dir_recursively(&app.bundle_dir(), &copy).await,
+        Ok(()) => {
+            let new = sidelight_utils::Unfinished::at(&copy);
+            let copied = sidelight_utils::copy_dir_recursively(&app.bundle_dir(), &copy).await;
+            copied.map(|()| new.whole())
+        }
         Err(e) => Err(e.into()),
     };
     if let Err(e) = copied {

@@ -82,6 +82,7 @@ fn main() -> iced::Result {
         notices::show_before_quitting(APP_NAME, &e);
         return Ok(());
     }
+    sidelight_utils::note_unfinished_in(&defaults::get_data_path());
 
     // Before the single-instance check: a copy an update started waits for the old one to quit, then removes what
     // the update left beside it.
@@ -119,9 +120,10 @@ fn main() -> iced::Result {
         gtk_turn::take();
     }
 
-    // Work folders and dead mounts left by a run that was quit or crashed, now and every hour.
+    // Half-made files, work folders and dead mounts left by a run that was quit or crashed, now and every hour.
     std::thread::spawn(|| {
         loop {
+            sidelight_utils::remove_unfinished();
             sidelight_utils::remove_left_stages();
             #[cfg(target_os = "linux")]
             mount::clear_dead();

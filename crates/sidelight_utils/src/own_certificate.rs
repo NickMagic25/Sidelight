@@ -14,7 +14,7 @@ use sidelight_core::{
 
 use crate::installs::{self, Same};
 use crate::signer::team_identifier;
-use crate::{Bundle, Device, Error, InstalledCopy, PlistInfoTrait, SignerOptions};
+use crate::{Bundle, Device, Error, InstalledCopy, PlistInfoTrait, SignerOptions, Unfinished};
 
 const CERT: &str = "certificate.pem";
 const KEY: &str = "key.pem";
@@ -112,12 +112,11 @@ pub fn import(
     let all = data.join("certificates");
     let folder = all.join(&cert.summary.fingerprint);
     if !folder.exists() {
-        let adding = all.join(format!(".adding-{}", cert.summary.fingerprint));
-        let written = write_new(&adding, &cert.cert_der, &key_pkcs8);
-        if let Err(e) = written.and_then(|_| fs::rename(&adding, &folder)) {
-            let _ = fs::remove_dir_all(&adding);
-            return Err(ImportRefusal::Unwritable(e.to_string()));
-        }
+        let unwritable = |e: io::Error| ImportRefusal::Unwritable(e.to_string());
+        fs::create_dir_all(&all).map_err(unwritable)?;
+        let adding = Unfinished::beside(&folder);
+        let written = write_new(adding.path(), &cert.cert_der, &key_pkcs8);
+        (written.and_then(|()| adding.becomes(&folder))).map_err(unwritable)?;
     }
     let kept =
         load(&folder).ok_or_else(|| ImportRefusal::Unwritable(folder.display().to_string()))?;

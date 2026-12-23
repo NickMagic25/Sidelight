@@ -826,7 +826,10 @@ mod windows_place {
                 save(hwnd);
             }
             WM_SIZE if wparam != SIZE_MINIMIZED as usize && !DRAGGED.load(Relaxed) => save(hwnd),
-            WM_ENDSESSION if wparam != 0 => save(hwnd),
+            WM_ENDSESSION if wparam != 0 => {
+                save(hwnd);
+                sidelight_utils::stop_copies(); // Windows ends the program without running any more of it
+            }
             WM_NCDESTROY => {
                 unsafe { RemoveWindowSubclass(hwnd, Some(watch), 0) };
             }
@@ -871,6 +874,72 @@ mod windows_place {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// Windows ends the program once this message is answered, as someone signs out: run again as one that saves a
+        /// big file, gets it and ends, with a data folder of its own.
+        #[test]
+        fn a_sign_out_mid_save_leaves_no_part() {
+            use std::fs;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, HWND_MESSAGE, SendMessageW,
+            };
+            const SAVES_IN: &str = "SIDELIGHT_TEST_SIGNED_OUT_IN";
+            let part = |dir: &std::path::Path| {
+                let mut files = fs::read_dir(dir).unwrap().flatten();
+                files.any(|f| f.file_name().to_string_lossy().ends_with(".part"))
+            };
+            if let Some(dir) = std::env::var_os(SAVES_IN) {
+                let dir = std::path::PathBuf::from(dir);
+                let (file, chosen) = (dir.join("new"), dir.join("Game.ipa"));
+                let none = std::ptr::null_mut();
+                let class = windows_sys::w!("STATIC");
+                let hwnd = unsafe {
+                    let title = std::ptr::null();
+                    let hwnd = CreateWindowExW(
+                        0,
+                        class,
+                        title,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        HWND_MESSAGE,
+                        none,
+                        none,
+                        title.cast(),
+                    );
+                    SetWindowSubclass(hwnd, Some(watch), 0, 0);
+                    hwnd
+                };
+                std::thread::spawn(move || sidelight_utils::save_file(&file, &chosen, |_| ()));
+                let begun = std::time::Instant::now();
+                while !part(&dir) {
+                    assert!(begun.elapsed().as_secs() < 30, "nothing is saved");
+                    std::thread::yield_now();
+                }
+                unsafe { SendMessageW(hwnd, WM_ENDSESSION, 1, 0) };
+                std::process::exit(0);
+            }
+            let dir = std::env::temp_dir().join(format!("sidelight-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&dir).unwrap();
+            let file = fs::File::create(dir.join("new")).unwrap();
+            file.set_len(400_000_000).unwrap(); // never saved whole
+            let name = "window_place::windows_place::tests::a_sign_out_mid_save_leaves_no_part";
+            let ended = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .envs([(SAVES_IN, &dir), ("APPDATA", &dir)])
+                .status();
+            let left = (part(&dir), dir.join("Game.ipa").exists());
+            drop(file);
+            fs::remove_dir_all(&dir).unwrap();
+            assert!(ended.unwrap().success());
+            assert_eq!(
+                left,
+                (false, false),
+                "a part is left, or it was saved whole"
+            );
+        }
 
         #[test]
         fn the_frame_goes_in_the_middle_of_the_work_area() {

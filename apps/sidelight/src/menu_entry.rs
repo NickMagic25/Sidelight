@@ -249,12 +249,9 @@ fn put(path: &Path, bytes: &[u8]) -> io::Result<bool> {
     }
     let folder = path.parent().ok_or_else(|| io::Error::other("no folder"))?;
     fs::create_dir_all(folder)?;
-    let new = folder.join(format!(".{APP_ID}.{}.new", std::process::id()));
-    fs::write(&new, bytes)
-        .and_then(|()| fs::rename(&new, path))
-        .inspect_err(|_| {
-            fs::remove_file(&new).ok();
-        })?;
+    let new = sidelight_utils::Unfinished::beside(path);
+    fs::write(new.path(), bytes)?;
+    new.becomes(path)?;
     Ok(true)
 }
 

@@ -97,14 +97,29 @@ pub fn accounts_file() -> PathBuf {
 /// Sidelight's data folder, made if it isn't there: `%APPDATA%` on Windows, else `$XDG_CONFIG_HOME` or `~/.config`.
 /// Impactor's folder stands in until Sidelight's first launch has moved it.
 pub fn data_folder() -> PathBuf {
-    let parent = |name: &str| env::var(name).map(PathBuf::from);
+    data_folder_if_any().expect(if cfg!(windows) {
+        "APPDATA is not set"
+    } else {
+        "HOME is not set"
+    })
+}
+
+/// Signing alone works without one: only its notes of what is half-made are missing then.
+pub fn note_unfinished() {
+    if let Some(data) = data_folder_if_any() {
+        sidelight_utils::note_unfinished_in(&data);
+        sidelight_utils::remove_unfinished();
+    }
+}
+
+fn data_folder_if_any() -> Option<PathBuf> {
+    let parent = |name: &str| env::var(name).ok().map(PathBuf::from);
     let base = if cfg!(windows) {
-        parent("APPDATA").expect("APPDATA is not set")
+        parent("APPDATA")?
     } else {
         parent("XDG_CONFIG_HOME")
-            .ok()
             .filter(|folder| folder.is_absolute()) // an empty or relative one ignored, as the app does
-            .unwrap_or_else(|| parent("HOME").expect("HOME is not set").join(".config"))
+            .or_else(|| Some(parent("HOME")?.join(".config")))?
     };
     let (sidelight, impactor) = (base.join("Sidelight"), base.join("PlumeImpactor"));
     let folder = if !sidelight.exists() && impactor.is_dir() {
@@ -113,7 +128,7 @@ pub fn data_folder() -> PathBuf {
         sidelight
     };
     let _ = fs::create_dir_all(&folder);
-    folder
+    Some(folder)
 }
 
 pub fn anisette() -> AnisetteConfiguration {
