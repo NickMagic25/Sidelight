@@ -718,14 +718,21 @@ pub(crate) async fn name_of(
     Some(found)
 }
 
-/// The device usbmuxd knows by this number.
-pub async fn get_device_for_id(device_id: &str) -> Result<Device, Error> {
+/// The device with this UDID, or that usbmuxd knows by this number.
+pub async fn get_device_for_id(named: &str) -> Result<Device, Error> {
     let devices = usbmuxd().connect(0).await?.get_devices().await?;
+    let found = the_one_named(devices, named);
+    let found = found.ok_or_else(|| Error::Other(format!("Device {named} not found")))?;
+    Ok(Device::new(found).await)
+}
+
+/// The cable's entry first: a phone on both is listed twice.
+fn the_one_named(devices: Vec<UsbmuxdDevice>, named: &str) -> Option<UsbmuxdDevice> {
+    let is_named = |d: &UsbmuxdDevice| d.udid == named || d.device_id.to_string() == named;
     let found = devices
         .into_iter()
-        .find(|d| !crate::left_out(d) && d.device_id.to_string() == device_id);
-    let found = found.ok_or_else(|| Error::Other(format!("Device ID {device_id} not found")))?;
-    Ok(Device::new(found).await)
+        .filter(|d| !crate::left_out(d) && is_named(d));
+    found.min_by_key(|d| !matches!(d.connection_type, Connection::Usb))
 }
 
 /// Where this Mac keeps the iPhone apps installed on it.
@@ -879,9 +886,28 @@ pub async fn install_app_mac(_app_path: &PathBuf) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Device, folders_above};
+    use super::{Connection, Device, UsbmuxdDevice, folders_above, the_one_named};
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     use super::{Dictionary, InstalledCopy, Path, PathBuf, mac_apps};
+
+    #[test]
+    fn a_device_is_named_by_its_udid_or_number_the_cable_first() {
+        let wifi = Connection::Network("192.168.1.20".parse().unwrap());
+        let phone = |device_id, udid: &str, connection_type| UsbmuxdDevice {
+            connection_type,
+            udid: udid.into(),
+            device_id,
+        };
+        let listed = vec![
+            phone(3, "00008112-A", Connection::Usb),
+            phone(4, "00008150-B", wifi),
+            phone(5, "00008150-B", Connection::Usb),
+        ];
+        let on_wifi = cfg!(target_os = "macos").then_some(4); // elsewhere Sidelight finds those itself
+        let number = |named| the_one_named(listed.clone(), named).map(|d| d.device_id);
+        let found = ["00008150-B", "4", "00008112-A", "00008150"].map(number);
+        assert_eq!(found, [Some(5), on_wifi, Some(3), None]);
+    }
 
     #[test]
     fn a_device_with_no_name_is_shown_as_its_kind() {

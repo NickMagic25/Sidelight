@@ -139,7 +139,7 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
     devices.extend(sidelight_utils::wifi::on_wifi_now().await);
     if devices.is_empty() && tvs.is_empty() {
         return Err(anyhow!(
-            "No devices connected. Please connect a device or give its number with --udid"
+            "No devices connected. Please connect a device or give its UDID with --udid"
         ));
     }
     devices.retain(|d| !tvs.iter().any(|tv| tv.udid == d.udid));
