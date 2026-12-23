@@ -5,6 +5,9 @@ Newest first. Most entries link to the document that explains how the change wor
 ## [Unreleased]
 
 ### Fixed
+- **An app that arrived is no longer reported as failed when the cable drops at the end.** The phone finishes installing
+  by itself, so Sidelight now waits for it to come back and asks before saying anything failed. The app goes on Auto
+  Refresh as usual. ([fast-update.md](docs/fast-update.md#a-connection-lost-as-the-app-installs))
 - **Mac: a phone or iPad on the same Wi-Fi no longer goes missing after the cable.** Plugging it in and out could make
   Apple's device service drop its Wi-Fi entry and not take it back for an hour or more. Sidelight now notices and has it
   listed again within seconds. macOS asks once whether Sidelight may find devices on your local network.

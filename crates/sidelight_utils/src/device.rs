@@ -16,7 +16,6 @@ use idevice::{
     rsd::RsdHandshake,
     tcp::handle::{AdapterHandle, StreamHandle},
     usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice},
-    utils::installation,
 };
 use plist::{Dictionary, Value};
 use sidelight_core::{DeviceName, MobileProvision, developer::Platform};
@@ -535,17 +534,8 @@ impl Device {
         Fut: Future<Output = ()> + Send,
     {
         let _awake = self.kept_awake().await?;
-        if let Some(tunnel) = &self.tunnel {
-            let link = DeviceLink::Tunnel(tunnel.clone());
-            return crate::update::install_whole(&link, app_path, progress_callback).await;
-        }
-        let provider = self.lockdown(INSTALLATION_LABEL, NOT_ON_USB)?;
-        let report = move |(percent, ()): (u64, ())| {
-            let mut report = progress_callback.clone();
-            async move { report(percent as i32).await }
-        };
-        installation::install_package_with_callback(&*provider, app_path, None, report, ()).await?;
-        Ok(())
+        let link = self.link(INSTALLATION_LABEL)?;
+        crate::update::install_whole(&link, &self.udid, app_path, progress_callback).await
     }
 
     /// Like `install_app`, but keeps a record of what was sent in `records`, and with `try_changes` sends only

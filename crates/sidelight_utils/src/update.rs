@@ -5,13 +5,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use crate::device::{INSTALLATION_LABEL, get_device_for_id};
 use crate::link::DeviceLink;
+use idevice::IdeviceError;
 use idevice::afc::AfcClient;
 use idevice::afc::opcode::AfcFopenMode;
 use plist::Value;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
+use tokio::time::{Instant, sleep, timeout};
 
 use crate::Error;
 
@@ -21,6 +25,14 @@ type Files = BTreeMap<String, (u64, String)>; // path in the bundle -> (size, sh
 /// it is handed on to needs it cloneable and able to move between threads.
 pub(crate) trait Progress<S>: FnMut(i32) -> S + Send + Clone + 'static {}
 impl<F: FnMut(i32) -> S + Send + Clone + 'static, S> Progress<S> for F {}
+
+/// Where an install goes: the device, and the app's ID there.
+#[derive(Clone, Copy)]
+struct To<'a> {
+    link: &'a DeviceLink,
+    udid: &'a str,
+    bundle_id: &'a str,
+}
 
 /// What was last installed: the device's record of it, and every file of it.
 struct Record {
@@ -118,21 +130,22 @@ fn sort_key(name: &str) -> Vec<&str> {
     name.split('/').collect()
 }
 
-/// The installed app's install sequence number and path (both change with every install), and
-/// its `version`.
-async fn installed(link: &DeviceLink, bundle_id: &str) -> Result<(String, String), Error> {
+/// Which copy of `bundle_id` is on the device, by what changes with every install, and its version; None if none is.
+async fn copy_on(link: &DeviceLink, bundle_id: &str) -> Result<Option<(String, String)>, Error> {
     let mut ic = link.installation_proxy().await?;
     let apps = ic
         .get_apps(Some("User"), Some(vec![bundle_id.to_string()]))
         .await?;
-    let info = apps.get(bundle_id).and_then(Value::as_dictionary);
+    let Some(info) = apps.get(bundle_id).and_then(Value::as_dictionary) else {
+        return Ok(None);
+    };
     let seq = info
-        .and_then(|d| d.get("SequenceNumber"))
+        .get("SequenceNumber")
         .and_then(Value::as_unsigned_integer);
-    let path = info.and_then(|d| d.get("Path")).and_then(Value::as_string);
-    match (seq, path, info) {
-        (Some(seq), Some(path), Some(info)) => Ok((format!("{seq} {path}"), version(info))),
-        _ => Err(Error::Other(format!("{bundle_id} is not installed"))),
+    let path = info.get("Path").and_then(Value::as_string);
+    match (seq, path) {
+        (Some(seq), Some(path)) => Ok(Some((format!("{seq} {path}"), version(info)))),
+        _ => Err(Error::Other(format!("nothing tells {bundle_id} apart"))),
     }
 }
 
@@ -181,11 +194,27 @@ async fn upload(
 /// Sends the whole of `app` and installs it, keeping no record (an install that isn't an update).
 pub(crate) async fn install_whole<F: Progress<S>, S: Future<Output = ()> + Send>(
     link: &DeviceLink,
+    udid: &str,
     app: &PathBuf,
     progress: F,
 ) -> Result<(), Error> {
+    let bundle_id = &bundle_id(app)?;
     let (files, folders) = scan(app, &mut progress.clone()).await?;
-    send_all(link, app, &files, &folders, progress).await
+    let to = To {
+        link,
+        udid,
+        bundle_id,
+    };
+    send_all(to, app, &files, &folders, progress).await
+}
+
+fn bundle_id(app: &Path) -> Result<String, Error> {
+    Value::from_file(app.join("Info.plist"))?
+        .as_dictionary()
+        .and_then(|d| d.get("CFBundleIdentifier"))
+        .and_then(Value::as_string)
+        .map(str::to_string)
+        .ok_or(Error::BundleInfoPlistMissing)
 }
 
 /// Installs `app`, sending only what changed (if `try_changes`) when the device still has the
@@ -201,28 +230,18 @@ pub(crate) async fn install<F: Progress<S>, S: Future<Output = ()> + Send>(
     max_send: Option<u64>,
     progress: F,
 ) -> Result<(), Error> {
-    let bundle_id = Value::from_file(app.join("Info.plist"))?
-        .as_dictionary()
-        .and_then(|d| d.get("CFBundleIdentifier"))
-        .and_then(Value::as_string)
-        .map(str::to_string)
-        .ok_or(Error::BundleInfoPlistMissing)?;
+    let bundle_id = bundle_id(app)?;
+    let to = To {
+        link,
+        udid,
+        bundle_id: &bundle_id,
+    };
     let record = records.join(udid).join(format!("{bundle_id}.txt"));
     let (files, folders) = scan(app, &mut progress.clone()).await?;
 
     let mut sent = false;
     if let Some(old) = Record::load(&record).filter(|_| try_changes) {
-        match send_changes(
-            link,
-            app,
-            &bundle_id,
-            &files,
-            &old,
-            max_send,
-            progress.clone(),
-        )
-        .await
-        {
+        match send_changes(to, app, &files, &old, max_send, progress.clone()).await {
             Ok(()) => sent = true,
             Err(e @ Error::NeedsFullInstall(_)) => return Err(e), // the whole app is bigger still
             // Apple's block refuses the whole app too: one refusal is enough
@@ -231,19 +250,19 @@ pub(crate) async fn install<F: Progress<S>, S: Future<Output = ()> + Send>(
         }
     }
     if !sent {
-        let size: u64 = files.values().map(|(size, _)| size).sum();
+        let size = size_of(&files);
         if max_send.is_some_and(|max| size > max) {
             return Err(Error::NeedsFullInstall(size));
         }
         std::fs::remove_file(&record).ok();
-        send_all(link, app, &files, &folders, progress).await?;
+        send_all(to, app, &files, &folders, progress).await?;
     }
 
     // The app is installed by now: a record that can't be kept only means the next update
     // sends everything.
-    let kept = match installed(link, &bundle_id).await {
-        Ok((installed, _)) => Record { installed, files }.save(&record),
-        Err(e) => Err(e),
+    let kept = match now_on(to).await.flatten() {
+        Some(installed) => Record { installed, files }.save(&record),
+        None => Err(Error::Other("the device didn't say what it has".into())),
     };
     if let Err(e) = kept {
         log::warn!("No update record kept for {bundle_id} ({e})");
@@ -252,19 +271,23 @@ pub(crate) async fn install<F: Progress<S>, S: Future<Output = ()> + Send>(
 }
 
 async fn send_changes<F: Progress<S>, S: Future<Output = ()> + Send>(
-    link: &DeviceLink,
+    to: To<'_>,
     app: &Path,
-    bundle_id: &str,
     files: &Files,
     old: &Record,
     max_send: Option<u64>,
     mut progress: F,
 ) -> Result<(), Error> {
+    let To {
+        link, bundle_id, ..
+    } = to;
     let size = changes_size(files, &old.files);
     if max_send.is_some_and(|max| size > max) {
         return Err(Error::NeedsFullInstall(size));
     }
-    let (now, version) = installed(link, bundle_id).await?;
+    let copy = copy_on(link, bundle_id).await?;
+    let (now, version) =
+        copy.ok_or_else(|| Error::Other(format!("{bundle_id} is not installed")))?;
     if now != old.installed {
         return Err(Error::Other("the installed app has changed since".into()));
     }
@@ -328,7 +351,7 @@ async fn send_changes<F: Progress<S>, S: Future<Output = ()> + Send>(
             Value::from("InstallDeltaTypeSparseIPAFiles"),
         ),
     ];
-    let result = run_install(link, &package, &options, progress).await;
+    let result = run_install(to, &package, &options, size_of(files), progress).await;
     if result.is_err() {
         afc.remove_all(&package).await.ok();
     }
@@ -346,7 +369,7 @@ fn changes_size(files: &Files, old: &Files) -> u64 {
 
 /// The normal full install, read from disk in pieces rather than whole files at once.
 async fn send_all<F: Progress<S>, S: Future<Output = ()> + Send>(
-    link: &DeviceLink,
+    to: To<'_>,
     app: &Path,
     files: &Files,
     folders: &[String],
@@ -356,12 +379,16 @@ async fn send_all<F: Progress<S>, S: Future<Output = ()> + Send>(
         "PublicStaging/{}",
         app.file_name().unwrap().to_string_lossy()
     );
-    let mut afc = link.afc().await?;
+    let mut afc = to.link.afc().await?;
     afc.mk_dir("PublicStaging").await.ok();
     afc.remove_all(&remote).await.ok();
     let all: Vec<_> = files.keys().collect();
     send_files(&mut afc, app, &remote, files, folders, &all, &mut progress).await?;
-    run_install(link, &remote, &[], progress).await
+    run_install(to, &remote, &[], size_of(files), progress).await
+}
+
+fn size_of(files: &Files) -> u64 {
+    files.values().map(|(size, _)| size).sum()
 }
 
 /// Uploads `names` from `app` into the folder `remote`, after making `folders` there, and the
@@ -381,7 +408,7 @@ async fn send_files<F: FnMut(i32) -> S, S: Future<Output = ()>>(
         names.len(),
         files.len(),
         total,
-        files.values().map(|(size, _)| size).sum::<u64>()
+        size_of(files)
     );
     afc.mk_dir(remote).await?;
     let mut made: BTreeSet<&str> = folders.iter().map(String::as_str).collect();
@@ -417,29 +444,87 @@ fn sent_share(done: u64, total: u64) -> i32 {
     (SCANNED + done.min(total) * (50 - SCANNED) / total.max(1)) as i32
 }
 
+/// Has the device install `package`, an app of `size` bytes once there. One whose link drops as it installs goes on by
+/// itself, so it's looked for again and asked.
 async fn run_install<F: Progress<S>, S: Future<Output = ()> + Send>(
-    link: &DeviceLink,
+    to: To<'_>,
     package: &str,
     options: &[(&str, Value)],
+    size: u64,
     progress: F,
 ) -> Result<(), Error> {
+    let before = copy_on(to.link, to.bundle_id).await;
     let mut dict = plist::Dictionary::new();
     dict.insert("PackageType".into(), Value::from("Developer"));
     for (key, value) in options {
         dict.insert(key.to_string(), value.clone());
     }
-    let mut ic = link.installation_proxy().await?;
-    ic.install_with_callback(
-        package.to_string(),
-        Some(Value::Dictionary(dict)),
-        move |(percent, _): (u64, ())| {
-            let mut progress = progress.clone();
-            async move { progress(50 + percent as i32 / 2).await }
-        },
-        (),
-    )
-    .await?;
-    Ok(())
+    let mut ic = to.link.installation_proxy().await?;
+    let told = ic
+        .install_with_callback(
+            package.to_string(),
+            Some(Value::Dictionary(dict)),
+            move |(percent, _): (u64, ())| {
+                let mut progress = progress.clone();
+                async move { progress(50 + percent as i32 / 2).await }
+            },
+            (),
+        )
+        .await;
+    match (told, before) {
+        (Err(lost @ IdeviceError::Socket(_)), Ok(before)) => {
+            log::warn!("The connection was lost as the app installed ({lost}); asking the device");
+            let before = before.map(|(copy, _)| copy);
+            match turns_up(before, size, async || now_on(to).await).await {
+                true => Ok(()),
+                false => Err(lost.into()),
+            }
+        }
+        (told, _) => Ok(told?),
+    }
+}
+
+/// How long a device whose link dropped has to come back, and between looks.
+const AWAY: Duration = Duration::from_secs(30);
+const LOOK: Duration = Duration::from_secs(2);
+
+/// Whether a copy other than the one `before` turns up on the device, asked with `look` (None: it can't be reached).
+/// Once back, it has 30 s to finish, and a second more for each 50 MB of the app.
+async fn turns_up(
+    before: Option<String>,
+    size: u64,
+    look: impl AsyncFn() -> Option<Option<String>>,
+) -> bool {
+    let mut until = Instant::now() + AWAY;
+    let mut back = false;
+    loop {
+        match look().await {
+            Some(now) if now.is_some() && now != before => return true,
+            Some(_) if !back => {
+                back = true;
+                until = Instant::now() + AWAY + Duration::from_secs(size / 50_000_000);
+            }
+            _ => {}
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        sleep(LOOK).await;
+    }
+}
+
+/// The copy on the device now: asked the way the app was sent, or, as a cable plugged in again is a new one to Apple's
+/// service, wherever that lists the device. None when it can't be asked.
+async fn now_on(to: To<'_>) -> Option<Option<String>> {
+    let asked = |link| async move {
+        let copy = timeout(Duration::from_secs(10), copy_on(link, to.bundle_id)).await;
+        Some(copy.ok()?.ok()?.map(|(copy, _)| copy))
+    };
+    if let Some(copy) = asked(to.link).await {
+        return Some(copy);
+    }
+    let device = get_device_for_id(to.udid).await.ok()?;
+    asked(&device.link(INSTALLATION_LABEL).ok()?).await
 }
 
 #[cfg(test)]
@@ -461,6 +546,39 @@ mod tests {
             "many steps on the way, not one at the end"
         );
         assert_eq!(sent_share(0, 0), SCANNED as i32);
+    }
+
+    /// What `turns_up` makes of a device giving these answers, one a look and the last from then on, and how long it took.
+    async fn after(
+        before: Option<&str>,
+        size: u64,
+        answers: &[Option<Option<&str>>],
+    ) -> (bool, u64) {
+        let (began, looks) = (Instant::now(), std::cell::Cell::new(0));
+        let look = async || {
+            let at = looks.replace(looks.get() + 1).min(answers.len() - 1);
+            answers[at].map(|copy| copy.map(str::to_string))
+        };
+        let there = turns_up(before.map(str::to_string), size, look).await;
+        (there, began.elapsed().as_secs())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_app_that_arrived_as_the_link_dropped_is_installed() {
+        const AWAY: Option<Option<&str>> = None;
+        let (old, new, none) = (Some(Some("1 /a")), Some(Some("2 /b")), Some(None));
+        // Back on the cable after 6 s, with a first install, or an update, done meanwhile.
+        assert_eq!(after(None, 0, &[AWAY, AWAY, AWAY, new]).await, (true, 6));
+        assert_eq!(after(Some("1 /a"), 0, &[AWAY, new]).await, (true, 2));
+        // Still installing as it came back, and the old copy gone a moment before the new one is there.
+        let slow = [AWAY, old, old, none, new];
+        assert_eq!(after(Some("1 /a"), 0, &slow).await, (true, 8));
+        // The copy there before is no sign of success, nor is no copy.
+        assert_eq!(after(Some("1 /a"), 0, &[old]).await, (false, 30));
+        assert_eq!(after(None, 0, &[none]).await, (false, 30));
+        assert_eq!(after(None, 7_100_000_000, &[none]).await, (false, 172));
+        // Never back.
+        assert_eq!(after(None, 7_100_000_000, &[AWAY]).await, (false, 30));
     }
 
     fn files(list: &[(&str, u64, &str)]) -> Files {
