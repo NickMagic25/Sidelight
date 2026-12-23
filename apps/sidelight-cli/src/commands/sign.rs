@@ -128,6 +128,7 @@ pub async fn execute(args: SignArgs) -> Result<()> {
         ));
     }
 
+    super::note_unfinished();
     // An .ipa is unpacked into a work folder that lasts as long as `package`.
     let (bundle, package) = if in_place {
         log::warn!("⚠️  Signing bundle in place: {}", args.package.display());

@@ -113,8 +113,15 @@ pub(crate) fn apply(
                     |at| saved.apps[at].id.clone(),
                 );
                 // Checked before anything changes: an entry already there stays as it was.
+                let new = at.is_none().then(|| {
+                    let _ = std::fs::create_dir_all(root);
+                    sidelight_utils::Unfinished::at(&root.join(&id))
+                });
                 let options = match kept_options(install.options, &root.join(&id)) {
-                    Ok(options) => options,
+                    Ok(options) => {
+                        new.into_iter().for_each(|folder| folder.whole());
+                        options
+                    }
                     Err(e) => {
                         failed = Some(e);
                         return;
