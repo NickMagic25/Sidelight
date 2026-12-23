@@ -205,7 +205,7 @@ fn install(
         // The window words its failure itself; the phone and the notice get the same plain words.
         let words = match words.strip_prefix("Error: ") {
             // The phone is reached over Tailscale, so its own advice, not the cable's.
-            Some(raw) if plain_error::connection_lost(raw) => {
+            Some(raw) if plain_error::stopped_answering(raw) => {
                 t!("phone_page_connection_lost").into()
             }
             // Never an Apple TV: `phones::set_up` leaves them out.
@@ -526,36 +526,32 @@ async fn install_to(
         device: device.clone(),
         apple_id_signed: *apple_id_signed,
     });
-    let (steps, said) = mpsc::channel::<(String, i32)>();
     let shown = shared.clone();
-    let forward = std::thread::spawn(move || {
-        for (words, percent) in said {
-            if percent == NOTE {
-                let _ = window.send((words, percent)); // a note for the window's finished page, not a step
-                continue;
-            }
-            log::info!(
-                "Phone install: step {percent} at {:.1} s",
-                started.elapsed().as_secs_f64()
-            );
-            let _ = window.send((words.clone(), percent));
-            let mut p = shown.progress.lock().unwrap();
-            p.words = words;
-            p.percent = percent;
+    let show = move |(words, percent): (String, i32)| {
+        let _ = window.send((words.clone(), percent));
+        if percent == NOTE {
+            return; // for the window's finished page, not a step
         }
-    });
+        log::info!(
+            "Phone install: step {percent} at {:.1} s",
+            started.elapsed().as_secs_f64()
+        );
+        let mut p = shown.progress.lock().unwrap();
+        (p.words, p.percent) = (words, percent);
+    };
     let mut store = Some(store);
-    let installed = crate::install::run_installation(
-        package,
-        Some(&device),
-        &options,
-        Some(&sign_with),
-        store.as_mut(),
-        &steps,
-    )
-    .await;
-    drop(steps);
-    let _ = forward.join(); // every step shown before the last word
+    let install = async |steps| {
+        crate::install::run_installation(
+            package,
+            Some(&device),
+            &options,
+            Some(&sign_with),
+            store.as_mut(),
+            &steps,
+        )
+        .await
+    };
+    let installed = crate::install::unless_stuck(install, show, crate::install::STEP_LOOK).await;
     if let SignWith::AppleId(account) = &sign_with {
         crate::refresh::note_signing(&store_path, account.email(), installed.as_ref().map(|_| ()));
     }

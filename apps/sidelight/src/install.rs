@@ -4,7 +4,8 @@
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Sender, channel};
+use std::time::Duration;
 
 use rust_i18n::t;
 use sidelight_core::developer::DeveloperSession;
@@ -720,6 +721,47 @@ fn on_bar(highest: &AtomicI32, percent: i32) -> i32 {
     70 + most * 24 / 100
 }
 
+/// Looks at how an install to a device goes, and the looks in a row with no step from it before it's given up as
+/// stuck: a big app takes hours, but says how far it is.
+pub(crate) const STEP_LOOK: Duration = Duration::from_secs(30);
+const STILL_LOOKS: u32 = 30;
+
+/// `work`'s answer, or that it's stuck: a device that goes silent would hold its apps, and every other install, for
+/// ever. `hear` is told each step as it comes, on a thread, as signing never pauses; none once it's given up.
+pub(crate) async fn unless_stuck<T>(
+    work: impl AsyncFnOnce(Sender<(String, i32)>) -> Result<T, String>,
+    hear: impl Fn((String, i32)) + Send + 'static,
+    look: Duration,
+) -> Result<T, String> {
+    let (steps, said) = channel();
+    let (stepped, moving) = channel();
+    let telling = std::thread::spawn(move || {
+        for step in said {
+            if stepped.send(()).is_err() {
+                return;
+            }
+            hear(step);
+        }
+    });
+    let mut work = std::pin::pin!(async {
+        let done = work(steps).await;
+        let _ = telling.join(); // every step told before the answer
+        done
+    });
+    let mut still = 0;
+    while still < STILL_LOOKS {
+        if let Ok(done) = tokio::time::timeout(look, &mut work).await {
+            return done;
+        }
+        still = if moving.try_iter().count() > 0 {
+            0
+        } else {
+            still + 1
+        };
+    }
+    Err(t!("reason_install_stuck").into())
+}
+
 /// What an install does to the device's Auto Refresh list.
 #[derive(Debug, PartialEq)]
 enum ListStep {
@@ -930,6 +972,39 @@ pub(crate) async fn fetch_teams(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_stuck_install_is_given_up() {
+        let look = Duration::from_millis(10);
+        let told = std::sync::Arc::new(AtomicI32::new(0));
+        let hear = || {
+            let told = told.clone();
+            move |_| {
+                told.fetch_add(1, Ordering::Relaxed);
+            }
+        };
+        let step = || (String::new(), 0);
+        let slow = async |steps: Sender<_>| {
+            for _ in 0..STILL_LOOKS * 2 {
+                let _ = steps.send(step());
+                tokio::time::sleep(look).await;
+            }
+            Ok(())
+        };
+        assert_eq!(unless_stuck(slow, hear(), look).await, Ok(()));
+        assert_eq!(told.swap(0, Ordering::Relaxed), STILL_LOOKS as i32 * 2);
+
+        let mut late = None;
+        let stuck = async |steps| {
+            late = Some(steps);
+            std::future::pending::<Result<(), String>>().await
+        };
+        assert!(unless_stuck(stuck, hear(), look).await.is_err());
+        while late.as_ref().unwrap().send(step()).is_ok() {
+            tokio::time::sleep(look).await;
+        }
+        assert_eq!(told.load(Ordering::Relaxed), 0, "none once it's given up");
+    }
 
     /// Sidelight's own update and the installer wait for a file being saved: here one that gives nothing until
     /// something is written to it.

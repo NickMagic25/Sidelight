@@ -13,7 +13,7 @@ use sidelight_utils::{Device, InstalledCopy, Package, SignerOptions, installs};
 
 use super::Why;
 use super::check::Done;
-use crate::install::SignWith;
+use crate::install::{STEP_LOOK, SignWith, unless_stuck};
 
 /// An app's device is tried through Tailscale at most this often.
 const FAR_GAP: Duration = Duration::from_secs(30 * 60);
@@ -369,32 +369,6 @@ fn older(system: &str, than: &str) -> bool {
     judge(&version(system), &version(than), false) == Verdict::Install
 }
 
-/// Looks at how an install goes, and the looks in a row with no step from it before it's given up as stuck: a big app
-/// takes hours, but says how far it is. It would hold up every other app's updates.
-const STEP_LOOK: Duration = Duration::from_secs(30);
-const STILL_LOOKS: u32 = 30;
-
-/// `work`'s answer, or that it's stuck; the steps it sent are kept in `said`.
-async fn unless_stuck<T>(
-    work: impl Future<Output = Result<T, String>>,
-    steps: &std::sync::mpsc::Receiver<(String, i32)>,
-    said: &mut Vec<(String, i32)>,
-    look: Duration,
-) -> Result<T, String> {
-    let mut work = std::pin::pin!(work);
-    let mut still = 0;
-    while still < STILL_LOOKS {
-        if let Ok(done) = tokio::time::timeout(look, &mut work).await {
-            said.extend(steps.try_iter());
-            return done;
-        }
-        let before = said.len();
-        said.extend(steps.try_iter());
-        still = if said.len() > before { 0 } else { still + 1 };
-    }
-    Err(t!("reason_install_stuck").into())
-}
-
 /// The longest a device may take to answer a question.
 const ANSWER: Duration = Duration::from_secs(60);
 
@@ -638,17 +612,25 @@ impl Reach for Devices {
                 .iter()
                 .any(|a| a.bundle_id.as_deref() == Some(app.installed_id.as_str()))
         });
-        let (steps, step_by_step) = std::sync::mpsc::channel();
-        let mut said = Vec::new();
-        let install = crate::install::run_installation(
-            &package,
-            Some(device),
-            &options,
-            Some(&sign_with),
-            Some(&mut store),
-            &steps,
-        );
-        let install = unless_stuck(install, &step_by_step, &mut said, STEP_LOOK);
+        let notes = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let kept = notes.clone();
+        let keep_note = move |(note, at)| {
+            if at == crate::screen::progress::NOTE {
+                kept.lock().unwrap().push(note);
+            }
+        };
+        let install = async |steps| {
+            crate::install::run_installation(
+                &package,
+                Some(device),
+                &options,
+                Some(&sign_with),
+                Some(&mut store),
+                &steps,
+            )
+            .await
+        };
+        let install = unless_stuck(install, keep_note, STEP_LOOK);
         let limited = async {
             match far {
                 Some(_) => tokio::time::timeout(crate::refresh::REMOTE_RESIGN_LIMIT, install)
@@ -670,11 +652,7 @@ impl Reach for Devices {
                 bundle_id: done.bundle_id,
                 team: done.team,
                 os_version: done.os_version,
-                notes: said
-                    .into_iter()
-                    .filter(|(_, at)| *at == crate::screen::progress::NOTE)
-                    .map(|(note, _)| note)
-                    .collect(),
+                notes: std::mem::take(&mut *notes.lock().unwrap()),
             }),
             Err(_) if asked => Err(Stopped::Question),
             Err(e) => Err(failed(e)),
@@ -940,26 +918,6 @@ mod tests {
         })
         .unwrap();
         assert_eq!(needs_newer(&app), None);
-    }
-
-    /// An install with no step for long enough is given up, so other apps' updates go on; a slow one isn't.
-    #[test]
-    fn a_stuck_install_is_given_up() {
-        let look = Duration::from_millis(2);
-        let (_steps, taken) = std::sync::mpsc::channel();
-        let stuck = std::future::pending::<Result<(), String>>();
-        assert!(run(unless_stuck(stuck, &taken, &mut Vec::new(), look)).is_err());
-        let (steps, taken) = std::sync::mpsc::channel();
-        let slow = async {
-            for i in 0..(STILL_LOOKS as i32 * 2) {
-                let _ = steps.send((String::new(), i));
-                tokio::time::sleep(look).await;
-            }
-            Ok(())
-        };
-        let mut said = Vec::new();
-        assert_eq!(run(unless_stuck(slow, &taken, &mut said, look)), Ok(()));
-        assert_eq!(said.len(), STILL_LOOKS as usize * 2);
     }
 
     /// The first app's try (too big to send, or in use) is its own: the phone answered.

@@ -34,6 +34,11 @@ pub fn connection_lost(raw: &str) -> bool {
     CONNECTION_LOST.iter().any(|words| raw.contains(words))
 }
 
+/// The device stopped answering an install: its connection was lost, or no step came until it was given up.
+pub fn stopped_answering(raw: &str) -> bool {
+    connection_lost(raw) || raw == t!("reason_install_stuck")
+}
+
 /// The device's system is older than the app allows, as the device words it.
 const SYSTEM_TOO_OLD: &str = "DeviceOSVersionTooLow";
 
@@ -132,7 +137,7 @@ fn plain_error(raw: &str) -> PlainError {
     if sidelight_utils::signing_blocked(raw) {
         return plain("progress_signing_blocked");
     }
-    if connection_lost(raw) {
+    if stopped_answering(raw) {
         return plain("progress_connection_lost");
     }
     if raw.contains(SYSTEM_TOO_OLD) {
@@ -317,6 +322,8 @@ mod tests {
             plain_error(between_steps).body,
             t!("progress_connection_lost")
         );
+        let given_up = format!("Error: {}", t!("reason_install_stuck"));
+        assert_eq!(plain_error(&given_up).body, t!("progress_connection_lost"));
     }
 
     #[test]
