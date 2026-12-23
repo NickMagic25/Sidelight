@@ -69,9 +69,10 @@ impl Upload {
         }
     }
 
-    /// What the page is told: how much has arrived and, once it's an app, its name and version.
+    /// What the page is told: its ID, how much has arrived and, once it's an app, its name and version.
     pub fn facts(&self) -> serde_json::Value {
-        let mut facts = serde_json::json!({ "received": self.received(), "size": self.size });
+        let mut facts =
+            serde_json::json!({ "id": self.id, "received": self.received(), "size": self.size });
         if let Some(package) = self.ready() {
             use sidelight_utils::PlistInfoTrait;
             facts["name"] = package.get_name().into();
@@ -82,6 +83,13 @@ impl Upload {
         }
         facts
     }
+}
+
+/// The app to install: the one waiting, if it's the one the page shows (`shown`, its ID; a page opened before an
+/// update gives none). Another device may have sent its own since.
+pub fn to_install<'a>(slot: &'a Option<Upload>, shown: Option<&str>) -> Option<&'a Upload> {
+    let waiting = slot.as_ref().filter(|u| u.ready().is_some());
+    waiting.filter(|u| shown.is_none_or(|id| id == u.id))
 }
 
 /// An upload taken out, its files removed on a thread of their own (gigabytes take a while), off the page's.
@@ -311,6 +319,32 @@ mod tests {
         );
         assert!(slot.is_none());
         assert!(start(&mut slot, "Game.ipa", 1_000, || Some(3_000)).is_ok());
+    }
+
+    /// Another phone's app takes the place of the one a page shows: that page's Install puts neither on.
+    #[test]
+    fn the_app_installed_is_the_one_the_page_shows() {
+        let dir = std::env::temp_dir().join(format!("sidelight-shown-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Tiny.ipa"), tiny_ipa()).unwrap();
+        let mut slot = None;
+        let mut sent = |name: &str| {
+            start(&mut slot, name, 1_000, || None).unwrap();
+            let app = Package::new(dir.join("Tiny.ipa")).unwrap();
+            slot.as_mut().unwrap().state = State::Ready(app);
+            slot.as_ref().unwrap().facts()["id"]
+                .as_str()
+                .map(String::from)
+        };
+        let (first, second) = (sent("A.ipa"), sent("B.ipa"));
+        assert!(to_install(&slot, first.as_deref()).is_none());
+        assert_eq!(to_install(&slot, second.as_deref()).unwrap().name, "B.ipa");
+        assert!(to_install(&None, second.as_deref()).is_none());
+        assert!(
+            to_install(&slot, None).is_some(),
+            "a page from before an update"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A file that turned out not to be an app says why when asked again, and choosing it again starts afresh

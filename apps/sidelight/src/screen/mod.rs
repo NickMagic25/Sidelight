@@ -1467,10 +1467,11 @@ impl Sidelight {
     fn on_github_link(&mut self, message: github_link::Message) -> Task<Message> {
         use crate::background::{Threads, task};
         use github_link::{Action, Message as Box};
-        let Some(open) = &mut self.github_link else {
-            return Task::none(); // a download's last word after Cancel
+        let Some((open, message)) = github_link::taken(&mut self.github_link, message) else {
+            return Task::none(); // an answer after Cancel
         };
-        match open.update(message, crate::app_updates::no_room) {
+        let asked = open.id;
+        let next = match open.update(message, crate::app_updates::no_room) {
             Action::Nothing => Task::none(),
             Action::Read(page) => task(
                 Threads::One,
@@ -1525,7 +1526,11 @@ impl Sidelight {
                 self.github_link = None;
                 Task::none()
             }
-        }
+        };
+        next.map(move |answer| match answer {
+            Message::GitHubLink(answer) => Message::GitHubLink(Box::Answer(asked, answer.into())),
+            other => other,
+        })
     }
 
     /// The Install SideStore box for the iPhone or iPad chosen, reading SideStore's releases and what's on the device.

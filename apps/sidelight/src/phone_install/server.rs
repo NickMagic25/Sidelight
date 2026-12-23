@@ -315,7 +315,8 @@ async fn answer(req: Request<Incoming>, shared: Arc<Shared>) -> Response<Body> {
             let said = read_json(body).await;
             match (said["phone"].as_str(), said["refresh"].as_bool()) {
                 (Some(phone), Some(refresh)) => {
-                    super::install(shared.clone(), caller, phone.into(), refresh)
+                    let shown = said["id"].as_str();
+                    super::install(shared.clone(), caller, phone.into(), refresh, shown)
                 }
                 _ => refused(""),
             }
@@ -492,11 +493,7 @@ async fn start_upload(body: Incoming, shared: Arc<Shared>) -> Response<Body> {
     let started = tokio::task::spawn_blocking(move || {
         let mut slot = shared.upload.lock().unwrap();
         let started = upload::start(&mut slot, &name, size, sidelight_utils::free_space);
-        started.map(|(id, _)| {
-            let mut facts = slot.as_ref().map(Upload::facts).unwrap_or_default();
-            facts["id"] = id.into();
-            facts
-        })
+        started.map(|_| slot.as_ref().map(Upload::facts).unwrap_or_default())
     });
     match started.await.unwrap_or(Err(FileRefusal::CantSave)) {
         Ok(facts) => {

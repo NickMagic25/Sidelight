@@ -160,7 +160,7 @@ pub struct Release {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Download {
     pub url: String,
-    /// 0 when not known.
+    /// 0 when not known; as its owner wrote it when it's a source's.
     pub size: u64,
     pub sha256: Option<[u8; 32]>,
     /// Its version, when the list it's in gives one (a source): one address may serve each new version in turn.
@@ -326,28 +326,33 @@ async fn download_to(
     to: &Path,
     going: &mut impl FnMut(u64) -> bool,
 ) -> Result<(), UpdateError> {
-    let expected = file.size;
-    let wrong = |got| UpdateError::WrongSize { expected, got };
     // Unsized: no more than half the room left, so an endless answer can't fill the disk.
     let room = to.parent().and_then(crate::free_space_at);
-    let most = match expected {
-        0 => room.map_or(LARGEST_UNSIZED, |r| r / 2),
-        _ => expected,
-    };
-    if room.is_some_and(|free| free < most) {
-        return Err(UpdateError::NoRoom(expected));
+    let half = room.map_or(LARGEST_UNSIZED, |r| r / 2);
+    let listed = if file.size == 0 { half } else { file.size };
+    if room.is_some_and(|free| free < listed) {
+        return Err(UpdateError::NoRoom(file.size));
     }
-    let too_long = |got: u64| match expected == 0 && room.is_some() {
-        true => UpdateError::NoRoom(got.saturating_mul(2)),
-        false => wrong(got),
-    };
     let mut response = client
         .get(&file.url)
         .send()
         .await
         .and_then(|r| r.error_for_status())
         .map_err(failed)?;
-    if let Some(got) = response.content_length()
+    let length = response.content_length();
+    // A source's owner writes the size by hand, so it may be a little out where its checksum, or the server's own
+    // length, says the file is whole. A length far short is a page in the file's place.
+    let whole = file.sha256.is_some() || length.is_some_and(|got| got >= file.size / 2);
+    let (expected, most) = match !file.version.is_empty() && whole {
+        true => (0, listed.max(half)),
+        false => (file.size, listed),
+    };
+    let wrong = |got| UpdateError::WrongSize { expected, got };
+    let too_long = |got: u64| match expected == 0 && room.is_some() {
+        true => UpdateError::NoRoom(got.saturating_mul(2)),
+        false => wrong(got),
+    };
+    if let Some(got) = length
         && (got > most || expected > 0 && got != expected)
     {
         return Err(too_long(got));

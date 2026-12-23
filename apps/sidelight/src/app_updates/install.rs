@@ -13,9 +13,9 @@ use sidelight_utils::{Device, InstalledCopy, Package, SignerOptions, installs};
 
 use super::Why;
 use super::check::Done;
-use crate::install::SignWith;
+use crate::install::{STEP_LOOK, SignWith, unless_stuck};
 
-/// A far device is tried through Tailscale at most this often.
+/// An app's device is tried through Tailscale at most this often.
 const FAR_GAP: Duration = Duration::from_secs(30 * 60);
 /// An app found in use is installed over only after this, so an app never closed still gets its update.
 pub(crate) const IN_USE_WAIT: chrono::TimeDelta = chrono::TimeDelta::hours(24);
@@ -160,7 +160,24 @@ pub(crate) async fn install_waiting_with<R: Reach>(
         }
         Ok(Done::NotYet(why))
     };
-    let size = std::fs::metadata(&waiting.file).map_or(0, |m| m.len());
+    let size = match std::fs::metadata(&waiting.file) {
+        Ok(file) => file.len(),
+        // Deleted by hand, or by the computer's own cleaning: had again, as one never seen.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            log::warn!("{} {version}'s download is gone: fetched again", app.name);
+            let _ = AppUpdates::change(list, |l| {
+                let same = |a: &&mut FollowedApp| {
+                    a.id == app.id && a.waiting.as_ref().is_some_and(|w| w.file == waiting.file)
+                };
+                if let Some(a) = l.apps.iter_mut().find(same) {
+                    (a.waiting, a.checked_at) = (None, None);
+                    a.last_sha256.clear();
+                }
+            });
+            return Ok(Done::NotYet(Why::Download));
+        }
+        Err(_) => 0,
+    };
     let (device, far, _hold) = match reach.device(app, size).await {
         Found::Near(device) => (device, None, None),
         Found::Far(device, direct, hold) => (device, Some(direct), Some(hold)),
@@ -352,32 +369,6 @@ fn older(system: &str, than: &str) -> bool {
     judge(&version(system), &version(than), false) == Verdict::Install
 }
 
-/// Looks at how an install goes, and the looks in a row with no step from it before it's given up as stuck: a big app
-/// takes hours, but says how far it is. It would hold up every other app's updates.
-const STEP_LOOK: Duration = Duration::from_secs(30);
-const STILL_LOOKS: u32 = 30;
-
-/// `work`'s answer, or that it's stuck; the steps it sent are kept in `said`.
-async fn unless_stuck<T>(
-    work: impl Future<Output = Result<T, String>>,
-    steps: &std::sync::mpsc::Receiver<(String, i32)>,
-    said: &mut Vec<(String, i32)>,
-    look: Duration,
-) -> Result<T, String> {
-    let mut work = std::pin::pin!(work);
-    let mut still = 0;
-    while still < STILL_LOOKS {
-        if let Ok(done) = tokio::time::timeout(look, &mut work).await {
-            said.extend(steps.try_iter());
-            return done;
-        }
-        let before = said.len();
-        said.extend(steps.try_iter());
-        still = if said.len() > before { 0 } else { still + 1 };
-    }
-    Err(t!("reason_install_stuck").into())
-}
-
 /// The longest a device may take to answer a question.
 const ANSWER: Duration = Duration::from_secs(60);
 
@@ -442,11 +433,28 @@ fn signing_account<'s>(
 /// The real devices: near ones from the window's list, far ones through Tailscale with Refresh from anywhere.
 #[derive(Default)]
 pub(crate) struct Devices {
+    /// When each app was last tried on its device away, and each device that didn't answer (their IDs never match).
     far_tried: Mutex<HashMap<String, Instant>>,
     told: Mutex<HashSet<String>>,
 }
 
 impl Devices {
+    /// Whether `app` may be tried on its device away now: a device that answers has all its apps tried.
+    fn may_try_far(&self, app: &FollowedApp) -> bool {
+        let mut tried = self.far_tried.lock().unwrap();
+        let lately = |id: &String| tried.get(id).is_some_and(|at| at.elapsed() < FAR_GAP);
+        if lately(&app.udid) || lately(&app.id) {
+            return false;
+        }
+        tried.insert(app.id.clone(), Instant::now());
+        true
+    }
+
+    fn not_reached(&self, app: &FollowedApp) {
+        let mut tried = self.far_tried.lock().unwrap();
+        tried.insert(app.udid.clone(), Instant::now());
+    }
+
     /// The system `app`'s device has now, when it's near: never looked for through Tailscale just for this.
     pub async fn system_near(&self, app: &FollowedApp) -> Option<String> {
         let connected = crate::screen::connected_devices()?;
@@ -480,15 +488,8 @@ impl Reach for Devices {
         else {
             return gone();
         };
-        {
-            let mut tried = self.far_tried.lock().unwrap();
-            if tried
-                .get(&app.udid)
-                .is_some_and(|at| at.elapsed() < FAR_GAP)
-            {
-                return Found::Gone;
-            }
-            tried.insert(app.udid.clone(), Instant::now());
+        if !self.may_try_far(app) {
+            return Found::Gone;
         }
         match crate::phone_install::find(&phone).await {
             Ok((device, crate::phone_install::Route::Local, hold)) => {
@@ -503,6 +504,7 @@ impl Reach for Devices {
                 }
             }
             Err(e) => {
+                self.not_reached(app);
                 log::info!(
                     "{} not reached for {}'s update: {e}",
                     app.shown_device(),
@@ -610,17 +612,25 @@ impl Reach for Devices {
                 .iter()
                 .any(|a| a.bundle_id.as_deref() == Some(app.installed_id.as_str()))
         });
-        let (steps, step_by_step) = std::sync::mpsc::channel();
-        let mut said = Vec::new();
-        let install = crate::install::run_installation(
-            &package,
-            Some(device),
-            &options,
-            Some(&sign_with),
-            Some(&mut store),
-            &steps,
-        );
-        let install = unless_stuck(install, &step_by_step, &mut said, STEP_LOOK);
+        let notes = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let kept = notes.clone();
+        let keep_note = move |(note, at)| {
+            if at == crate::screen::progress::NOTE {
+                kept.lock().unwrap().push(note);
+            }
+        };
+        let install = async |steps| {
+            crate::install::run_installation(
+                &package,
+                Some(device),
+                &options,
+                Some(&sign_with),
+                Some(&mut store),
+                &steps,
+            )
+            .await
+        };
+        let install = unless_stuck(install, keep_note, STEP_LOOK);
         let limited = async {
             match far {
                 Some(_) => tokio::time::timeout(crate::refresh::REMOTE_RESIGN_LIMIT, install)
@@ -642,11 +652,7 @@ impl Reach for Devices {
                 bundle_id: done.bundle_id,
                 team: done.team,
                 os_version: done.os_version,
-                notes: said
-                    .into_iter()
-                    .filter(|(_, at)| *at == crate::screen::progress::NOTE)
-                    .map(|(note, _)| note)
-                    .collect(),
+                notes: std::mem::take(&mut *notes.lock().unwrap()),
             }),
             Err(_) if asked => Err(Stopped::Question),
             Err(e) => Err(failed(e)),
@@ -914,24 +920,31 @@ mod tests {
         assert_eq!(needs_newer(&app), None);
     }
 
-    /// An install with no step for long enough is given up, so other apps' updates go on; a slow one isn't.
+    /// The first app's try (too big to send, or in use) is its own: the phone answered.
     #[test]
-    fn a_stuck_install_is_given_up() {
-        let look = Duration::from_millis(2);
-        let (_steps, taken) = std::sync::mpsc::channel();
-        let stuck = std::future::pending::<Result<(), String>>();
-        assert!(run(unless_stuck(stuck, &taken, &mut Vec::new(), look)).is_err());
-        let (steps, taken) = std::sync::mpsc::channel();
-        let slow = async {
-            for i in 0..(STILL_LOOKS as i32 * 2) {
-                let _ = steps.send((String::new(), i));
-                tokio::time::sleep(look).await;
-            }
-            Ok(())
-        };
-        let mut said = Vec::new();
-        assert_eq!(run(unless_stuck(slow, &taken, &mut said, look)), Ok(()));
-        assert_eq!(said.len(), STILL_LOOKS as usize * 2);
+    fn every_app_has_its_own_try_at_a_device_away() {
+        let devices = Devices::default();
+        let [a, b, c] = ["a", "b", "c"].map(|id| followed(id, "away"));
+        assert!(devices.may_try_far(&a));
+        assert!(!devices.may_try_far(&a), "not at every look");
+        assert!(devices.may_try_far(&b));
+        devices.not_reached(&b);
+        assert!(!devices.may_try_far(&c), "a phone that doesn't answer");
+        assert!(devices.may_try_far(&followed("d", "another")));
+    }
+
+    /// Deleted by hand, or by the computer's own cleaning: had again, not tried for ever.
+    #[test]
+    fn a_waiting_file_that_is_gone_is_fetched_again() {
+        let (app, list, file) = waiting("file-gone");
+        std::fs::remove_file(&file).unwrap();
+        let fake = Fake::default();
+        let done = go(&fake, &app, false, &list);
+        assert_eq!(done, Ok(Done::NotYet(Why::Download)));
+        assert_eq!(fake.puts.get(), 0);
+        let now = AppUpdates::load(&list).apps.remove(0);
+        assert!(now.waiting.is_none() && now.last_sha256.is_empty());
+        assert!(now.checked_at.is_none());
     }
 
     #[test]
