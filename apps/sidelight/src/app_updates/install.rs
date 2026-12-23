@@ -15,7 +15,7 @@ use super::Why;
 use super::check::Done;
 use crate::install::SignWith;
 
-/// A far device is tried through Tailscale at most this often.
+/// An app's device is tried through Tailscale at most this often.
 const FAR_GAP: Duration = Duration::from_secs(30 * 60);
 /// An app found in use is installed over only after this, so an app never closed still gets its update.
 pub(crate) const IN_USE_WAIT: chrono::TimeDelta = chrono::TimeDelta::hours(24);
@@ -442,11 +442,28 @@ fn signing_account<'s>(
 /// The real devices: near ones from the window's list, far ones through Tailscale with Refresh from anywhere.
 #[derive(Default)]
 pub(crate) struct Devices {
+    /// When each app was last tried on its device away, and each device that didn't answer (their IDs never match).
     far_tried: Mutex<HashMap<String, Instant>>,
     told: Mutex<HashSet<String>>,
 }
 
 impl Devices {
+    /// Whether `app` may be tried on its device away now: a device that answers has all its apps tried.
+    fn may_try_far(&self, app: &FollowedApp) -> bool {
+        let mut tried = self.far_tried.lock().unwrap();
+        let lately = |id: &String| tried.get(id).is_some_and(|at| at.elapsed() < FAR_GAP);
+        if lately(&app.udid) || lately(&app.id) {
+            return false;
+        }
+        tried.insert(app.id.clone(), Instant::now());
+        true
+    }
+
+    fn not_reached(&self, app: &FollowedApp) {
+        let mut tried = self.far_tried.lock().unwrap();
+        tried.insert(app.udid.clone(), Instant::now());
+    }
+
     /// The system `app`'s device has now, when it's near: never looked for through Tailscale just for this.
     pub async fn system_near(&self, app: &FollowedApp) -> Option<String> {
         let connected = crate::screen::connected_devices()?;
@@ -480,15 +497,8 @@ impl Reach for Devices {
         else {
             return gone();
         };
-        {
-            let mut tried = self.far_tried.lock().unwrap();
-            if tried
-                .get(&app.udid)
-                .is_some_and(|at| at.elapsed() < FAR_GAP)
-            {
-                return Found::Gone;
-            }
-            tried.insert(app.udid.clone(), Instant::now());
+        if !self.may_try_far(app) {
+            return Found::Gone;
         }
         match crate::phone_install::find(&phone).await {
             Ok((device, crate::phone_install::Route::Local, hold)) => {
@@ -503,6 +513,7 @@ impl Reach for Devices {
                 }
             }
             Err(e) => {
+                self.not_reached(app);
                 log::info!(
                     "{} not reached for {}'s update: {e}",
                     app.shown_device(),
@@ -932,6 +943,19 @@ mod tests {
         let mut said = Vec::new();
         assert_eq!(run(unless_stuck(slow, &taken, &mut said, look)), Ok(()));
         assert_eq!(said.len(), STILL_LOOKS as usize * 2);
+    }
+
+    /// The first app's try (too big to send, or in use) is its own: the phone answered.
+    #[test]
+    fn every_app_has_its_own_try_at_a_device_away() {
+        let devices = Devices::default();
+        let [a, b, c] = ["a", "b", "c"].map(|id| followed(id, "away"));
+        assert!(devices.may_try_far(&a));
+        assert!(!devices.may_try_far(&a), "not at every look");
+        assert!(devices.may_try_far(&b));
+        devices.not_reached(&b);
+        assert!(!devices.may_try_far(&c), "a phone that doesn't answer");
+        assert!(devices.may_try_far(&followed("d", "another")));
     }
 
     #[test]
