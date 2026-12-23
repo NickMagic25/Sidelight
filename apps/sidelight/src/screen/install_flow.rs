@@ -47,7 +47,7 @@ impl Sidelight {
     pub(super) fn keep_awake_for_install(&mut self) -> Task<Message> {
         let page = match &self.screen {
             Screen::Install(page) => Some(page),
-            Screen::Progress(progress) if progress.installing => self.install_page.as_ref(),
+            _ if self.progress().is_some_and(|p| p.installing) => self.install_page.as_ref(),
             _ => None,
         };
         let installing =
@@ -92,6 +92,7 @@ impl Sidelight {
             .map(|a| a.email().clone())
             .filter(|e| self.store.as_ref().is_some_and(|s| s.sign_in_ended(e)));
         let device = self.selected_device.as_ref();
+        let onto = device.map(|device| device.udid.clone());
         let by_certificate = self.store.as_ref().is_some_and(|store| {
             crate::sign_with::resolve(store, &self.certificates, device) != Chosen::AppleId
         });
@@ -136,7 +137,7 @@ impl Sidelight {
                     && !by_certificate
                     && signed_in.is_none() =>
             {
-                self.install_after_sign_in = true;
+                self.install_after_sign_in = Some(onto);
                 self.open_login(None)
             }
             // Its sign-in ended: the box first, and the install once it's signed in again.
@@ -145,7 +146,7 @@ impl Sidelight {
             {
                 match ended {
                     Some(email) => {
-                        self.install_after_sign_in = true;
+                        self.install_after_sign_in = Some(onto);
                         self.sign_in_again = Some(email);
                         Task::none()
                     }
@@ -157,12 +158,28 @@ impl Sidelight {
         }
     }
 
+    /// Whether the install that waited for a sign-in goes ahead now that has ended: a cancelled sign-in drops it, and
+    /// so does another device chosen meanwhile, or its own gone.
+    pub(super) fn waited_install_goes_on(&mut self, signed_in: bool) -> bool {
+        let chosen = self.selected_device.as_ref().map(|d| &d.udid);
+        let onto = self.install_after_sign_in.take();
+        signed_in && onto.is_some_and(|onto| onto.as_ref() == chosen)
+    }
+
     pub(super) fn on_progress(&mut self, message: progress::Message) -> Task<Message> {
-        let Screen::Progress(page) = &mut self.screen else {
+        let progress = self.pages().find_map(|page| match page {
+            Screen::Progress(page) => Some(page),
+            _ => None,
+        });
+        let Some(page) = progress else {
             return Task::none();
         };
         let next = match message {
-            progress::Message::Back => Task::done(Message::Back),
+            // Its button, or an install cancelled, perhaps with Settings over it: not the window's Back.
+            progress::Message::Back => {
+                self.leave_progress();
+                Task::none()
+            }
             // The app may now be kept for Auto Refresh.
             progress::Message::Finished if page.from_phone => Task::batch([
                 Task::done(Message::UpdateTray),
@@ -393,5 +410,97 @@ impl Sidelight {
             }
         });
         Task::none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::phone_install::files::{open, tests::tiny_ipa};
+    use package::Message::RequestInstallation;
+
+    /// Sidelight on a made-up app's install page, with no Apple ID and `device` chosen.
+    fn about_to_install(device: Option<sidelight_utils::Device>) -> Sidelight {
+        let stage = sidelight_utils::Stage::new("install_flow").unwrap();
+        let file = stage.path().join("Tiny.ipa");
+        std::fs::write(&file, tiny_ipa()).unwrap();
+        let app = open(stage, file, "Tiny.ipa").unwrap();
+        let mut window = Sidelight::at_rest(Default::default());
+        window.main_window = Some(iced::window::Id::unique()); // with it closed, an install's end leads home
+        window.selected_device = device;
+        window.screen = Screen::Install(package::PackageScreen::new(Some(app), Default::default()));
+        window
+    }
+
+    fn phone(udid: &str) -> Option<sidelight_utils::Device> {
+        Some(sidelight_utils::Device::saved(udid, udid, false, false))
+    }
+
+    /// The step an install to `phone("A")` sends, with Settings opened over its progress.
+    fn step_behind_settings(words: &str, done: i32) -> Sidelight {
+        let mut window = about_to_install(phone("A"));
+        let steps = Arc::new(Mutex::new(mpsc::channel().1));
+        let progress = progress::ProgressScreen::started(steps, "Tiny".into(), None, None, false);
+        let page = std::mem::replace(&mut window.screen, Screen::Progress(progress));
+        if let Screen::Install(page) = page {
+            window.install_page = Some(page);
+        }
+        let _ = window.open_settings();
+        let _ = window.on_progress(progress::Message::Step(words.into(), done));
+        window
+    }
+
+    #[test]
+    fn an_install_that_waited_for_a_sign_in_goes_only_where_it_was_asked_for() {
+        for (chosen_then, chosen_now, goes) in [
+            (phone("A"), phone("A"), true),
+            (None, None, true),
+            (phone("A"), phone("B"), false),
+            (phone("A"), None, false),
+        ] {
+            let mut window = about_to_install(chosen_then);
+            let _ = window.on_install(RequestInstallation);
+            assert_eq!(window.login_windows.len(), 1, "it asks for an Apple ID");
+            window.selected_device = chosen_now.clone();
+            assert_eq!(window.waited_install_goes_on(true), goes, "{chosen_now:?}");
+            assert!(!window.waited_install_goes_on(true), "once only");
+        }
+    }
+
+    #[test]
+    fn leaving_the_app_drops_the_install_that_waits() {
+        let mut window = about_to_install(phone("A"));
+        let _ = window.on_install(RequestInstallation);
+        window.back();
+        assert!(!window.waited_install_goes_on(true));
+    }
+
+    #[test]
+    fn an_install_goes_on_showing_after_settings() {
+        let mut window = step_behind_settings("Installing", 40);
+        assert!(
+            !window.let_go_of_package(),
+            "closing the window leaves it be"
+        );
+        window.back();
+        let Screen::Progress(page) = &window.screen else {
+            panic!("Back leaves Settings for the install")
+        };
+        assert_eq!((page.progress, page.installing), (40, true));
+
+        let mut window = step_behind_settings("Error: it broke", -1);
+        window.back();
+        assert!(matches!(&window.screen, Screen::Progress(page) if page.failure.is_some()));
+        window.back();
+        assert!(matches!(window.screen, Screen::Install(_)), "to try again");
+    }
+
+    #[test]
+    fn an_install_cancelled_behind_settings_leaves_settings_open() {
+        let mut window = step_behind_settings("", progress::CANCELLED);
+        let _ = window.on_progress(progress::Message::Back); // as the page asks when it's told so
+        assert!(matches!(window.screen, Screen::Settings(_)));
+        window.back();
+        assert!(matches!(window.screen, Screen::Install(_)));
     }
 }
