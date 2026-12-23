@@ -105,12 +105,13 @@ fn test_files() -> Vec<String> {
     names
 }
 
-/// `POST /install` with `{"phone", "refresh"}`: the waiting app to the phone chosen on the page.
+/// `POST /install` with `{"phone", "refresh", "id"}`: the app the page shows, if it still waits, to the phone chosen.
 fn install(
     shared: Arc<Shared>,
     caller: Option<IpAddr>,
     udid: String,
     refresh: bool,
+    shown: Option<&str>,
 ) -> hyper::Response<server::Body> {
     let busy = || reply(409, "An install is already running.");
     if shared.progress.lock().unwrap().running {
@@ -132,14 +133,10 @@ fn install(
         if progress.running {
             return busy();
         }
-        let Some((package, id, app)) = shared
-            .upload
-            .lock()
-            .unwrap()
-            .as_ref()
+        let Some((package, id, app)) = upload::to_install(&shared.upload.lock().unwrap(), shown)
             .and_then(|u| Some((u.ready()?.clone(), u.id.clone(), u.facts())))
         else {
-            return reply(400, "Upload an app first.");
+            return reply(410, "Upload an app first."); // the page goes back to choosing one
         };
         let original_id = package.get_bundle_identifier();
         let phone = set_up.iter().find(|p| p.udid == udid);
@@ -208,7 +205,7 @@ fn install(
         // The window words its failure itself; the phone and the notice get the same plain words.
         let words = match words.strip_prefix("Error: ") {
             // The phone is reached over Tailscale, so its own advice, not the cable's.
-            Some(raw) if plain_error::connection_lost(raw) => {
+            Some(raw) if plain_error::stopped_answering(raw) => {
                 t!("phone_page_connection_lost").into()
             }
             // Never an Apple TV: `phones::set_up` leaves them out.
@@ -293,10 +290,11 @@ pub(super) fn recognised(caller: Option<IpAddr>) -> bool {
 
 /// The phones for the page (`GET /phones`): those an app can go to, which is calling (by its saved address, else
 /// confirmed by trying each pairing at the caller's address, which is then saved), and how the app waiting, if any,
-/// would go to each.
+/// would go to each. `agent`: what the caller's browser says it is.
 pub(super) async fn phones_for(
     caller: Option<IpAddr>,
     original_id: Option<String>,
+    agent: &str,
 ) -> serde_json::Value {
     let store_path = remote::store_path();
     let store = AccountStore::load_sync(&Some(store_path.clone())).unwrap_or_default();
@@ -319,13 +317,9 @@ pub(super) async fn phones_for(
     let calling = calling.map(|(udid, _)| udid);
     let certificates =
         sidelight_utils::own_certificate::load_all(&crate::defaults::get_data_path());
-    let problem = if set_up.is_empty() {
-        Some(t!("phone_page_no_phones").to_string())
-    } else if calling.is_none() {
-        Some(t!("phone_page_not_recognised").to_string())
-    } else {
-        None
-    };
+    let problem = calling
+        .is_none()
+        .then(|| phones::unknown(set_up.is_empty(), agent));
     let phones: Vec<serde_json::Value> = set_up
         .iter()
         .filter(|_| calling.is_some()) // nothing offered to a caller not recognised
@@ -529,36 +523,32 @@ async fn install_to(
         device: device.clone(),
         apple_id_signed: *apple_id_signed,
     });
-    let (steps, said) = mpsc::channel::<(String, i32)>();
     let shown = shared.clone();
-    let forward = std::thread::spawn(move || {
-        for (words, percent) in said {
-            if percent == NOTE {
-                let _ = window.send((words, percent)); // a note for the window's finished page, not a step
-                continue;
-            }
-            log::info!(
-                "Phone install: step {percent} at {:.1} s",
-                started.elapsed().as_secs_f64()
-            );
-            let _ = window.send((words.clone(), percent));
-            let mut p = shown.progress.lock().unwrap();
-            p.words = words;
-            p.percent = percent;
+    let show = move |(words, percent): (String, i32)| {
+        let _ = window.send((words.clone(), percent));
+        if percent == NOTE {
+            return; // for the window's finished page, not a step
         }
-    });
+        log::info!(
+            "Phone install: step {percent} at {:.1} s",
+            started.elapsed().as_secs_f64()
+        );
+        let mut p = shown.progress.lock().unwrap();
+        (p.words, p.percent) = (words, percent);
+    };
     let mut store = Some(store);
-    let installed = crate::install::run_installation(
-        package,
-        Some(&device),
-        &options,
-        Some(&sign_with),
-        store.as_mut(),
-        &steps,
-    )
-    .await;
-    drop(steps);
-    let _ = forward.join(); // every step shown before the last word
+    let install = async |steps| {
+        crate::install::run_installation(
+            package,
+            Some(&device),
+            &options,
+            Some(&sign_with),
+            store.as_mut(),
+            &steps,
+        )
+        .await
+    };
+    let installed = crate::install::unless_stuck(install, show, crate::install::STEP_LOOK).await;
     if let SignWith::AppleId(account) = &sign_with {
         crate::refresh::note_signing(&store_path, account.email(), installed.as_ref().map(|_| ()));
     }

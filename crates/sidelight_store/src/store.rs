@@ -12,7 +12,7 @@ use sidelight_core::{
     Error, Saved, read_or_set_aside, read_saved, read_whole, replace_file, results,
 };
 
-use crate::{GsaAccount, RefreshDevice, RemoteLink};
+use crate::{GsaAccount, RefreshApp, RefreshDevice, RemoteLink};
 
 /// The whole file. Its fields are written in this order, so a file read and saved unchanged comes back the same;
 /// an older file, or one brought over from Impactor, may lack the later fields.
@@ -256,8 +256,15 @@ impl AccountStore {
         saved
     }
 
-    /// A new Apple ID becomes the one in use; one signed in again leaves the choice as it was.
-    fn put_in_use(&mut self, account: GsaAccount) {
+    /// A new Apple ID becomes the one in use; one signed in again leaves the choice as it was. Typed in other capitals,
+    /// which are all one to Apple, it's still the one saved.
+    fn put_in_use(&mut self, mut account: GsaAccount) {
+        if !self.accounts.contains_key(&account.email) {
+            let mut saved = self.accounts.keys();
+            if let Some(saved) = saved.find(|e| e.eq_ignore_ascii_case(&account.email)) {
+                account.email.clone_from(saved);
+            }
+        }
         self.sign_in_ended.remove(&account.email);
         if !self.accounts.contains_key(&account.email) || self.selected_account.is_none() {
             self.selected_account = Some(account.email.clone());
@@ -325,11 +332,55 @@ impl AccountStore {
         self.save_sync()
     }
 
-    /// After a new certificate: every app of the account must be signed and installed again.
-    pub fn mark_resign_owed_sync(&mut self, account: &str) -> Result<(), Error> {
-        for device in self.refreshes.values_mut().filter(|d| d.account == account) {
+    /// The Apple ID that renews `app` on `phone`: the one that installed it, or in an older entry the device's, if it
+    /// signs for the app's team. One not signed in here now leaves the app to another on that team, if there is one.
+    pub fn signer_of<'a>(&'a self, phone: &'a RefreshDevice, app: &'a RefreshApp) -> &'a str {
+        let own = app.account.as_ref().unwrap_or(&phone.account);
+        let signed_in = |e: &String| self.accounts.contains_key(e) && !self.sign_in_ended(e);
+        let on_team = |e: &String| {
+            let team = self.accounts.get(e).map(GsaAccount::team_id);
+            team.is_some() && team == app.team.as_ref()
+        };
+        if signed_in(own) && (app.account.is_some() || on_team(own)) {
+            return own;
+        }
+        let others = self.accounts.keys().filter(|e| signed_in(e) && on_team(e));
+        others.min().unwrap_or(own)
+    }
+
+    /// Fills in the team that signed each app in an older entry, from its kept copy, as Sidelight starts, and finds the
+    /// copies Impactor kept: its folder is Sidelight's now. Written only when something changed.
+    pub fn mend_refreshes_sync(&mut self) -> Result<(), Error> {
+        let kept_apps = self
+            .path
+            .as_ref()
+            .map(|p| p.with_file_name("refresh_store"));
+        let mut mended = false;
+        for app in self.refreshes.values_mut().flat_map(|d| &mut d.apps) {
+            if let (Some(kept_apps), Some(name)) = (&kept_apps, app.path.file_name()) {
+                let moved = kept_apps.join(name);
+                if !app.path.exists() && moved.exists() {
+                    app.path = moved;
+                    mended = true;
+                }
+            }
+            if app.team.is_none() {
+                app.team = RefreshApp::team_of(&app.path);
+                mended |= app.team.is_some();
+            }
+        }
+        if mended { self.save_sync() } else { Ok(()) }
+    }
+
+    /// After a new certificate for `team`: every app it signed must be signed and installed again. An older entry
+    /// with no team goes by its Apple ID, `account`.
+    pub fn mark_resign_owed_sync(&mut self, account: &str, team: &str) -> Result<(), Error> {
+        for device in self.refreshes.values_mut() {
             for app in &mut device.apps {
-                app.resign_owed = true;
+                app.resign_owed |= match &app.team {
+                    Some(signed) => signed == team,
+                    None => app.account.as_ref().unwrap_or(&device.account) == account,
+                };
             }
         }
         self.save_sync()
@@ -622,6 +673,7 @@ mod tests {
             port: Some(49170),
             last_reached: Some(Utc.with_ymd_and_hms(2026, 12, 5, 6, 0, 0).unwrap()),
             typed_name: Some("Home-iPad".into()),
+            system: Some("26.2".into()),
         };
         store.set_remote_refresh_sync(true).unwrap();
         store.set_phone_install_sync(true).unwrap();
@@ -730,23 +782,156 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 
+    /// An account signing for `team`.
+    fn on_team(email: &str, team: &str) -> GsaAccount {
+        GsaAccount::new(
+            email.into(),
+            "N".into(),
+            "1".into(),
+            "t".into(),
+            team.into(),
+        )
+    }
+
+    /// An app on `phone`'s list, installed with `account` and signed by `team`.
+    fn listed(phone: &mut RefreshDevice, id: &str, account: Option<&str>, team: Option<&str>) {
+        phone.apps.push(RefreshApp {
+            bundle_id: Some(id.into()),
+            account: account.map(Into::into),
+            team: team.map(Into::into),
+            ..Default::default()
+        });
+    }
+
     #[test]
-    fn a_new_certificate_marks_every_app_of_its_account() {
+    fn a_new_certificate_marks_every_app_of_its_team() {
         let path = scratch("resign_owed");
         let mut store: AccountStore = serde_json::from_str(OLD_FILE).unwrap();
         store.path = Some(path.clone());
         assert!(!store.get_refresh_device("U1").unwrap().apps[0].resign_owed);
+        let phone = store.refreshes.get_mut("U1").unwrap();
+        listed(phone, "theirs", Some("b@example.com"), Some("TEAMB"));
+        listed(phone, "same team", Some("b@example.com"), Some("TEAMA"));
         let mut other = store.get_refresh_device("U1").unwrap().clone();
         other.udid = "U2".into();
         other.account = "someone else".into();
         store.refreshes.insert("U2".into(), other);
 
-        store.mark_resign_owed_sync("name@example.com").unwrap();
+        let marked = store.mark_resign_owed_sync("name@example.com", "TEAMA");
+        marked.unwrap();
 
         let loaded = AccountStore::load_sync(&Some(path.clone())).unwrap();
         std::fs::remove_file(&path).ok();
-        assert!(loaded.get_refresh_device("U1").unwrap().apps[0].resign_owed);
-        assert!(!loaded.get_refresh_device("U2").unwrap().apps[0].resign_owed);
+        let owed = |udid: &str| {
+            let phone = loaded.get_refresh_device(udid).unwrap();
+            phone.apps.iter().map(|a| a.resign_owed).collect::<Vec<_>>()
+        };
+        // An entry with no team goes by its device's Apple ID
+        assert_eq!(owed("U1"), [true, false, true]);
+        assert_eq!(owed("U2"), [false, false, true]);
+    }
+
+    /// An App ID is one team's, so nobody else can renew the app: neither the device's first Apple ID, nor another.
+    #[test]
+    fn an_app_is_renewed_by_the_apple_id_that_signed_it() {
+        let mut store = AccountStore::default();
+        for (email, team) in [("a@x", "TEAMA"), ("b@x", "TEAMB"), ("c@x", "TEAMB")] {
+            store.accounts_add_sync(on_team(email, team)).unwrap();
+        }
+        let mut phone = RefreshDevice {
+            account: "a@x".into(),
+            ..serde_json::from_str::<AccountStore>(OLD_FILE)
+                .unwrap()
+                .refreshes["U1"]
+                .clone()
+        };
+        phone.apps.clear();
+        listed(&mut phone, "its own", Some("b@x"), Some("TEAMB"));
+        listed(&mut phone, "older", None, Some("TEAMB"));
+        listed(&mut phone, "older still", None, None);
+        listed(&mut phone, "the device's", None, Some("TEAMA"));
+        listed(&mut phone, "nobody's here", None, Some("GONE"));
+        listed(&mut phone, "signed out", Some("d@x"), Some("TEAMB"));
+        listed(&mut phone, "gone", Some("d@x"), None);
+        let signers = |store: &AccountStore| -> Vec<String> {
+            let signer = |app| store.signer_of(&phone, app).to_string();
+            phone.apps.iter().map(signer).collect()
+        };
+        let all = signers(&store);
+        assert_eq!(all, ["b@x", "b@x", "a@x", "a@x", "a@x", "b@x", "d@x"]);
+        // One that must sign in again leaves its apps to another on the same team
+        store.set_sign_in_ended_sync("b@x", true).unwrap();
+        store.set_sign_in_ended_sync("a@x", true).unwrap();
+        let all = signers(&store);
+        assert_eq!(all, ["c@x", "c@x", "a@x", "a@x", "a@x", "c@x", "d@x"]);
+    }
+
+    /// A new data folder with one kept app, on the list at `listed`: the folder it's in, and what mends the list and gives
+    /// the app's entry as saved.
+    fn mending(name: &str, listed: &str) -> (PathBuf, impl Fn() -> RefreshApp) {
+        let dir = std::env::temp_dir().join(format!("sidelight-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let kept = dir.join("Sidelight/refresh_store/App-1.app");
+        std::fs::create_dir_all(&kept).unwrap();
+        let profile = sidelight_core::test_profile(&[]);
+        std::fs::write(kept.join("embedded.mobileprovision"), profile).unwrap();
+        let file = dir.join("Sidelight/accounts.json");
+        let mut store: AccountStore = serde_json::from_str(OLD_FILE).unwrap();
+        store.path = Some(file.clone());
+        store.refreshes.get_mut("U1").unwrap().apps[0].path = dir.join(listed);
+        store.save_sync().unwrap();
+        let mend = move || {
+            AccountStore::change(&file, AccountStore::mend_refreshes_sync).unwrap();
+            let store = AccountStore::load_sync(&Some(file.clone())).unwrap();
+            store.refreshes["U1"].apps[0].clone()
+        };
+        (dir, mend)
+    }
+
+    #[test]
+    fn older_entries_get_the_team_of_their_kept_copy() {
+        let (dir, mend) = mending("mend-team", "Sidelight/refresh_store/App-1.app");
+        assert_eq!(mend().team.as_deref(), Some("ABCDE12345"));
+        // Nothing to mend, nothing written
+        let file = dir.join("Sidelight/accounts.json");
+        let written = || std::fs::metadata(&file).unwrap().modified().unwrap();
+        let before = written();
+        mend();
+        assert_eq!(written(), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Impactor's list has the whole path of each copy, in the folder that became Sidelight's.
+    #[test]
+    fn apps_kept_by_impactor_are_found_where_they_are_now() {
+        let (dir, mend) = mending("mend-path", "PlumeImpactor/refresh_store/App-1.app");
+        let mended = mend();
+        assert_eq!(mended.path, dir.join("Sidelight/refresh_store/App-1.app"));
+        assert!(mended.team.is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+        // Not there
+        let (dir, mend) = mending("mend-gone", "PlumeImpactor/refresh_store/Gone.app");
+        assert!(
+            mend()
+                .path
+                .ends_with("PlumeImpactor/refresh_store/Gone.app")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Apple takes an email in any capitals: a second account beside the ended one left its apps waiting.
+    #[test]
+    fn signing_in_again_leaves_one_account_whatever_the_capitals() {
+        let mut store = AccountStore::default();
+        store.accounts_add_sync(on_team("Name@x", "FIRST")).unwrap();
+        store.accounts_add_sync(on_team("b@x", "TEAMB")).unwrap();
+        store.set_sign_in_ended_sync("Name@x", true).unwrap();
+        store.accounts_add_sync(on_team("name@X", "FIRST")).unwrap();
+        assert_eq!(store.accounts().len(), 2);
+        assert!(!store.sign_in_ended("Name@x"));
+        assert_eq!(store.get_account("Name@x").unwrap().email(), "Name@x");
+        let in_use = store.selected_account().map(|a| a.email().as_str());
+        assert_eq!(in_use, Some("b@x"));
     }
 
     #[test]

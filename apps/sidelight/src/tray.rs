@@ -205,9 +205,10 @@ impl Lines {
                 for app in &phone.apps {
                     let app_path = app.path.to_string_lossy().into_owned();
                     let mut line = app_line(udid, app);
-                    if store.sign_in_ended(&phone.account) {
+                    let signer = store.signer_of(phone, app);
+                    if store.sign_in_ended(signer) {
                         line = format!("{line} · {}", t!("tray_sign_in_ended"));
-                    } else if store.signing_blocked(&phone.account) {
+                    } else if store.signing_blocked(signer) {
                         line = format!("{line} · {}", t!("tray_signing_blocked"));
                     }
                     let entry = making.submenu(&format!("app {udid} {app_path}"), &line);
@@ -598,7 +599,7 @@ fn kept(days: i64) -> AccountStore {
         bundle_id: None,
         scheduled_refresh: chrono::Utc::now() + chrono::Duration::days(days),
         resign_owed: false,
-        original_bundle_id: None,
+        ..Default::default()
     };
     let phone = RefreshDevice {
         udid: "00008110-A".into(),

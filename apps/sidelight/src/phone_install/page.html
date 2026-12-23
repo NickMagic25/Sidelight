@@ -474,7 +474,7 @@ function ready(a) {
 }
 
 $("install").addEventListener("click", async () => {
-  const p = chosen();
+  const p = chosen(), shown = app;
   if (!p || checking) return;
   checking = true;
   showPhone();
@@ -492,7 +492,7 @@ $("install").addEventListener("click", async () => {
   if (reach.problem) return back(reach.problem);
   const refresh = !p.certificate && $("refresh").checked;
   const before = (await state().catch(() => ({}))).id; // the install before this one, if any
-  const r = await post("/install", { phone: p.udid, refresh }).catch(() => null);
+  const r = await post("/install", { phone: p.udid, refresh, id: shown.id }).catch(() => null);
   if (!r || r.status !== 202) {
     const words = (r && (await r.json().catch(() => ({}))).error) || say("phone_page_no_answer");
     // No answer at all: the install may have started, its answer lost; shown if it's this one.
@@ -503,13 +503,16 @@ $("install").addEventListener("click", async () => {
       pressed = true;
       return route(s);
     }
-    return back(words);
+    back(words);
+    // Another device's app has taken its place, or a day has passed: chosen again.
+    if (r && r.status === 410 && app === shown && !sending) { choose(); note(words); }
+    return;
   }
   checking = false;
   $("install-words").textContent = say("install");
   relayed = reach.note || "";
   pressed = true;
-  installing({ running: true, words: "", percent: 5, app, phone: p, refresh });
+  installing({ running: true, words: "", percent: 5, app: shown, phone: p, refresh });
   watch();
 });
 

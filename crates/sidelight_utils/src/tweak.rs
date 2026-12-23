@@ -92,7 +92,8 @@ impl Tweak {
         }
     }
 
-    /// Unpacks the .deb (an ar archive holding data.tar, compressed in one of several ways) in the work folder.
+    /// Unpacks the .deb (an ar archive holding data.tar, compressed in one of several ways) in the work folder. One
+    /// with nothing for an app is let through: people add those too.
     async fn install_deb(&self) -> Result<(), Error> {
         let outer = self.stage.path().join("ar_contents");
         let files = self.stage.path().join("deb_contents");
@@ -107,31 +108,25 @@ impl Tweak {
                 other => other,
             })?;
 
-        let compressions = [
-            "data.tar.lzma",
-            "data.tar.gz",
-            "data.tar.xz",
-            "data.tar.bz2",
-            "data.tar",
-        ];
-        if let Some(data) = compressions
-            .iter()
-            .map(|name| outer.join(name))
-            .find(|path| path.exists())
-        {
-            unpack(data, files.clone()).await.map_err(|e| match e {
-                Error::TweakExtractionFailed(e) => {
-                    Error::TweakExtractionFailed(format!("Failed to extract data.tar: {e}"))
-                }
-                other => other,
-            })?;
-        }
+        // However it's compressed: a way `unpack` doesn't know is an error.
+        let data = listed_last_first(&outer)
+            .await?
+            .into_iter()
+            .find(|path| file_name(path).is_ok_and(|name| name.starts_with("data.tar")))
+            .ok_or_else(|| Error::TweakExtractionFailed("no data.tar inside".into()))?;
+        unpack(data, files.clone()).await.map_err(|e| match e {
+            Error::TweakExtractionFailed(e) => {
+                Error::TweakExtractionFailed(format!("Failed to extract data.tar: {e}"))
+            }
+            other => other,
+        })?;
 
-        for folder in DEB_FOLDERS
-            .map(|f| files.join(f))
-            .iter()
-            .filter(|f| f.exists())
-        {
+        let mut found = DEB_FOLDERS.map(|f| files.join(f)).to_vec();
+        found.retain(|folder| folder.exists());
+        if found.is_empty() {
+            log::warn!("{} has nothing an app can use", self.path.display());
+        }
+        for folder in &found {
             self.install_everything_in(folder).await?;
         }
         Ok(())

@@ -282,7 +282,8 @@ impl PackageScreen {
             .as_ref()
             .and_then(|p| p.get_bundle_identifier());
         let on_list = device.zip(id).and_then(|(d, id)| d.on_list(&id));
-        self.last_on = device.filter(|_| on_list == Some(true)).map(|d| LastOn {
+        let set_up = |d: &&RefreshDevice| on_list == Some(true) && !crate::remote::too_old(d);
+        self.last_on = device.filter(set_up).map(|d| LastOn {
             name: d.shown_name().to_string(),
             apple_tv: d.apple_tv,
         });
@@ -536,7 +537,8 @@ impl PackageScreen {
         .into()
     }
 
-    /// The options the app is installed with: a field left empty keeps the app's own name, bundle ID or version.
+    /// The options the app is installed with: a field left empty keeps the app's own name, bundle ID or version, and
+    /// spaces around one go.
     pub fn install_options(&self) -> SignerOptions {
         let mut options = self.options.clone();
         for field in [
@@ -544,9 +546,8 @@ impl PackageScreen {
             &mut options.custom_identifier,
             &mut options.custom_version,
         ] {
-            if field.as_deref().is_some_and(|v| v.trim().is_empty()) {
-                *field = None;
-            }
+            let typed = field.take().map(|typed| typed.trim().to_owned());
+            *field = typed.filter(|typed| !typed.is_empty());
         }
         options
     }
@@ -1470,7 +1471,7 @@ pub(crate) fn icon_png(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn icon_from_file(file: &std::path::Path) -> Option<image::Handle> {
-    in_icon_shape(::image::open(file).ok()?).map(handle)
+    in_icon_shape(sidelight_utils::picture_in(file).ok()?).map(handle)
 }
 
 fn handle(rgba: ::image::RgbaImage) -> image::Handle {
@@ -1561,7 +1562,7 @@ mod tests {
                     bundle_id: Some(format!("{id}.TEAM1234AB")),
                     scheduled_refresh: chrono::Utc::now(),
                     resign_owed: false,
-                    original_bundle_id: None,
+                    ..Default::default()
                 })
                 .collect(),
             is_mac: false,
@@ -1593,6 +1594,10 @@ mod tests {
             s.last_app_warning()
                 .is_some_and(|w| w.contains("Test iPad"))
         );
+        let mut old = one.clone(); // on an iOS too old for what the warning says would end
+        old.remote.system = Some("16.7.10".into());
+        s.follow(Some(&old));
+        assert!(s.last_app_warning().is_none());
         s.follow(Some(&two)); // switched by hand: it stays as set
         assert!(!s.options.refresh && s.last_app_warning().is_none());
     }

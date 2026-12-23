@@ -207,7 +207,11 @@ fn kept_options(options: &SignerOptions, folder: &Path) -> Result<serde_json::Va
         if let Some(parent) = copy.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        sidelight_utils::copy_file(file, &copy).map_err(|e| format!("{}: {e}", file.display()))?;
+        let copied = match file.is_dir() {
+            true => copy_folder(file, &copy),
+            false => sidelight_utils::copy_file(file, &copy),
+        };
+        copied.map_err(|e| format!("{}: {e}", file.display()))?;
         Ok(copy)
     };
     let named = |file: &Path, or: &str| {
@@ -224,14 +228,29 @@ fn kept_options(options: &SignerOptions, folder: &Path) -> Result<serde_json::Va
     if let Some(tweaks) = &options.tweaks {
         let mut kept = Vec::new();
         for (i, tweak) in tweaks.iter().enumerate() {
+            // Under its own name, which it has inside the app too, where other code may look for it.
             kept.push(keep(
                 tweak,
-                format!("tweaks/{i}-{}", named(tweak, "tweak")),
+                format!("tweaks/{i}/{}", named(tweak, "tweak")),
             )?);
         }
         options.tweaks = Some(kept);
     }
     serde_json::to_value(&options).map_err(|e| e.to_string())
+}
+
+/// A framework, bundle or extension copied whole, in place of one kept before. The copy has a runtime of its own, as
+/// this is called from inside the install's.
+fn copy_folder(folder: &Path, copy: &Path) -> Result<(), sidelight_utils::Error> {
+    if copy.exists() {
+        std::fs::remove_dir_all(copy)?;
+    }
+    let (from, to) = (folder.to_path_buf(), copy.to_path_buf());
+    let copied = crate::background::run(crate::background::Threads::One, || async move {
+        sidelight_utils::copy_dir_recursively(&from, &to).await
+    });
+    let copied = iced::futures::executor::block_on(copied);
+    copied.unwrap_or_else(|e| Err(std::io::Error::other(e).into()))
 }
 
 #[cfg(test)]
@@ -333,9 +352,9 @@ pub(crate) mod tests {
         let folder = root.join(&app.id);
         assert_eq!(app.id.len(), 16);
         assert_eq!(saved.custom_icon, Some(folder.join("icon-my icon.png")));
-        assert_eq!(saved.tweaks, Some(vec![folder.join("tweaks/0-Tweak.deb")]));
+        assert_eq!(saved.tweaks, Some(vec![folder.join("tweaks/0/Tweak.deb")]));
         assert_eq!(
-            std::fs::read(folder.join("tweaks/0-Tweak.deb")).unwrap(),
+            std::fs::read(folder.join("tweaks/0/Tweak.deb")).unwrap(),
             b"deb"
         );
         assert_eq!(saved.custom_version, None);
@@ -346,6 +365,31 @@ pub(crate) mod tests {
             ("1.2", "7")
         );
         assert_eq!(app.last_sha256, "ab".repeat(32));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A framework, a bundle or an extension is a folder, whole with all that's in it, and not the one kept before.
+    #[test]
+    fn follow_copies_an_add_on_that_is_a_folder() {
+        let dir = scratch("folders");
+        let added = dir.join("Extra.framework");
+        let (list, root) = (dir.join("app_updates.json"), dir.join("app_updates"));
+        for inside in ["Old/old.h", "Headers/extra.h"] {
+            let _ = std::fs::remove_dir_all(&added);
+            std::fs::create_dir_all(added.join(inside).parent().unwrap()).unwrap();
+            std::fs::write(added.join(inside), inside).unwrap();
+            let options = SignerOptions {
+                tweaks: Some(vec![added.clone()]),
+                ..Default::default()
+            };
+            apply(Following::Start(setup()), &install(&options), &list, &root).unwrap();
+            let app = AppUpdates::load(&list).apps.remove(0);
+            let saved: SignerOptions = serde_json::from_value(app.options).unwrap();
+            let kept = root.join(&app.id).join("tweaks/0/Extra.framework");
+            assert_eq!(saved.tweaks, Some(vec![kept.clone()]));
+            assert_eq!(std::fs::read_to_string(kept.join(inside)).unwrap(), inside);
+            assert_eq!(std::fs::read_dir(kept).unwrap().count(), 1);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

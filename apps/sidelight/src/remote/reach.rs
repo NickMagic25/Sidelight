@@ -28,7 +28,7 @@ pub fn reach_advice(device: &RefreshDevice, paired: bool, remote_on: bool) -> St
         return String::new();
     }
     let name = device.shown_name();
-    let advice = match (device.apple_tv, remote_on) {
+    let advice = match (device.apple_tv, remote_on && !super::too_old(device)) {
         (true, _) if !paired => rust_i18n::t!("remote_needs_code_notice", phone = name),
         (true, true) => rust_i18n::t!("notice_reach_apple_tv_tailscale", phone = name),
         (true, false) => rust_i18n::t!("notice_reach_apple_tv", phone = name),
@@ -227,6 +227,13 @@ mod tests {
         assert_eq!(
             reach_advice(&ipad, false, false),
             " Unlock My iPad on the same Wi-Fi as this computer, or plug it in, so Sidelight can refresh it."
+        );
+        // Tailscale is no way to one too old for it.
+        let mut old = device("My iPhone", false, false);
+        old.remote.system = Some("16.7.10".into());
+        assert_eq!(
+            reach_advice(&old, false, true),
+            " Unlock My iPhone on the same Wi-Fi as this computer, or plug it in, so Sidelight can refresh it."
         );
         // Saved before it gave a name: its kind, never a gap.
         let nameless = device("", false, false);

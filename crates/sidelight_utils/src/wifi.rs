@@ -4,13 +4,15 @@
 //! On Windows and Linux Sidelight finds phones on Wi-Fi itself (`follow`): Apple's service on Windows loses them, and
 //! Linux's lists none (without-the-cable.md).
 
-use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
+use std::{fmt, io};
 
 use idevice::lockdown::LockdownClient;
 use idevice::pairing_file::PairingFile;
 use idevice::{IdeviceError, IdeviceService};
 use plist::Value;
+use tokio::net::TcpStream;
 
 use crate::device::{INSTALLATION_LABEL, NOT_CONNECTED};
 use crate::{Device, Error};
@@ -107,6 +109,26 @@ impl Device {
             )),
         }
     }
+}
+
+/// Lets go of a device that stops answering, or it's waited on for good: after 20 s of quiet and four unanswered probes,
+/// or in under 3 s for a heartbeat, which tells when the phone leaves.
+pub(crate) fn notice_when_gone(stream: &TcpStream, tells_leaving: bool) -> io::Result<()> {
+    let (quiet, apart, probes) = match tells_leaving {
+        true => (1_000, 500, 2),
+        false => (20_000, 5_000, 4),
+    };
+    let socket = socket2::SockRef::from(stream);
+    // Linux retries data not taken for minutes, and counts the gap in whole seconds
+    #[cfg(target_os = "linux")]
+    socket.set_tcp_user_timeout(Some(Duration::from_millis(quiet + apart * probes as u64)))?;
+    #[cfg(target_os = "linux")]
+    let apart = apart.max(1_000);
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_millis(quiet))
+        .with_interval(Duration::from_millis(apart))
+        .with_retries(probes);
+    socket.set_tcp_keepalive(&keepalive)
 }
 
 /// A phone that never had the setting answers with no value: that's off.

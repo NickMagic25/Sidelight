@@ -441,8 +441,8 @@ pub struct Sidelight {
     /// The certificates Apple is being asked about now, by fingerprint.
     checking: std::collections::BTreeSet<String>,
     login_windows: HashMap<window::Id, login_window::LoginWindow>,
-    /// An install waits for the sign-in window to finish.
-    install_after_sign_in: bool,
+    /// An install waits for the sign-in window to finish: the UDID of the device it was asked for, if one was chosen.
+    install_after_sign_in: Option<Option<String>>,
     /// Questions waiting for an answer, the first shown over the window.
     questions: VecDeque<ConfirmationRequest>,
     /// The Apple ID signed_out.rs's box is for.
@@ -456,7 +456,7 @@ pub struct Sidelight {
     /// The newest release GitHub has told of, while newer than this copy.
     update_found: Option<sidelight_utils::self_update::Release>,
     /// When GitHub last answered.
-    update_checked: Option<std::time::Instant>,
+    update_checked: Option<std::time::SystemTime>, // goes on while the computer sleeps
     /// Set to stop the download.
     update_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The language chosen in Settings; None follows the computer's.
@@ -515,39 +515,15 @@ impl Sidelight {
         crate::macos_app::note_front();
 
         let app = Self {
-            screen: Screen::Main(Default::default()),
-            before_settings: None,
-            before_device: None,
-            install_page: None,
-            devices: Vec::new(),
-            selected_device: None,
-            awake_for_install: None,
-            device_menu: false,
-            scale: 2.0,
-            chosen: None,
             device_service: device_service::preview(),
-            untrusted: Default::default(),
-            wifi: Default::default(),
-            service_silent_since: None,
             tray,
             main_window,
-            measured: None,
-            #[cfg(target_os = "linux")]
-            focused: None,
-            store: Some(store),
             certificates: sidelight_utils::own_certificate::load_all(
                 &crate::defaults::get_data_path(),
             ),
-            add_certificate: None,
             github_link: github_link::LinkBox::preview(),
-            sidestore: None,
-            checking: Default::default(),
-            login_windows: HashMap::new(),
-            install_after_sign_in: false,
-            questions: VecDeque::new(),
-            sign_in_again: None,
-            put_off: BTreeSet::new(),
-            tv_pairing: None,
+            locale,
+            mode: preview::mode().unwrap_or_else(subscriptions::desktop_mode_now),
             update: update::preview().or_else(|| {
                 crate::self_update::unfinished().map(|version| {
                     update::UpdateBox::new(
@@ -557,11 +533,7 @@ impl Sidelight {
                     )
                 })
             }),
-            update_found: None,
-            update_checked: None,
-            update_cancel: Default::default(),
-            locale,
-            mode: preview::mode().unwrap_or_else(subscriptions::desktop_mode_now),
+            ..Self::at_rest(store)
         };
         // Linux hears the desktop's changes from `subscriptions::desktop_mode`.
         #[cfg(not(target_os = "linux"))]
@@ -573,6 +545,49 @@ impl Sidelight {
             false => Task::none(),
         };
         (app, Task::batch([opening, mode, look]))
+    }
+
+    /// The start page with nothing in hand and nothing read from the computer but `store`.
+    fn at_rest(store: AccountStore) -> Self {
+        Self {
+            screen: Screen::Main(Default::default()),
+            before_settings: None,
+            before_device: None,
+            install_page: None,
+            devices: Vec::new(),
+            selected_device: None,
+            awake_for_install: None,
+            device_menu: false,
+            scale: 2.0,
+            chosen: None,
+            device_service: None,
+            untrusted: Default::default(),
+            wifi: Default::default(),
+            service_silent_since: None,
+            tray: None,
+            main_window: None,
+            measured: None,
+            #[cfg(target_os = "linux")]
+            focused: None,
+            store: Some(store),
+            certificates: Vec::new(),
+            add_certificate: None,
+            github_link: None,
+            sidestore: None,
+            checking: Default::default(),
+            login_windows: HashMap::new(),
+            install_after_sign_in: None,
+            questions: VecDeque::new(),
+            sign_in_again: None,
+            put_off: BTreeSet::new(),
+            tv_pairing: None,
+            update: None,
+            update_found: None,
+            update_checked: None,
+            update_cancel: Default::default(),
+            locale: None,
+            mode: iced::theme::Mode::Light,
+        }
     }
 
     pub fn look(&self) -> appearance::Look {
@@ -1134,8 +1149,11 @@ impl Sidelight {
             }
             Message::PhoneInstall(heard) => self.phone_install(heard),
             Message::PhoneInstallShown => {
-                if matches!(&self.screen, Screen::Progress(p) if p.from_phone && !p.installing) {
-                    self.go_home();
+                if self
+                    .progress()
+                    .is_some_and(|p| p.from_phone && !p.installing)
+                {
+                    self.leave_progress();
                 }
                 Task::none()
             }
@@ -1247,7 +1265,7 @@ impl Sidelight {
         self.settings_device_changed()
     }
 
-    /// Settings, over the page it was opened from (an install's progress isn't kept).
+    /// Settings, over the page it was opened from.
     fn open_settings(&mut self) -> Task<Message> {
         let page = settings::SettingsScreen::new(self.selected_device.clone());
         let reading = Task::batch([
@@ -1257,9 +1275,7 @@ impl Sidelight {
             self.check_due(),
         ]);
         let left = std::mem::replace(&mut self.screen, Screen::Settings(page));
-        if !matches!(left, Screen::Progress(_)) {
-            self.before_settings = Some(Box::new(left));
-        }
+        self.before_settings = Some(Box::new(left));
         reading
     }
 
@@ -1362,10 +1378,7 @@ impl Sidelight {
         let before = match &self.screen {
             Screen::Main(_) => return,
             Screen::Install(_) => None,
-            Screen::Progress(_) => self.install_page.take().map(|mut page| {
-                page.installs = None; // read again: the app may be on the device now
-                Screen::Install(page)
-            }),
+            Screen::Progress(_) => return self.leave_progress(),
             Screen::Settings(_) => self.before_settings.take().map(|page| *page),
             Screen::Device(_) => self.before_device.take().map(|page| *page),
         };
@@ -1375,12 +1388,44 @@ impl Sidelight {
         }
     }
 
-    /// The main page, shown or behind Settings or a device's page, where it may still be opening a file.
-    fn main_page(&mut self) -> Option<&mut Screen> {
+    /// The page shown, and those behind Settings and a device's page.
+    fn pages(&mut self) -> impl Iterator<Item = &mut Screen> {
         let behind = [&mut self.before_settings, &mut self.before_device];
         std::iter::once(&mut self.screen)
             .chain(behind.into_iter().filter_map(|page| page.as_deref_mut()))
-            .find(|page| matches!(page, Screen::Main(_)))
+    }
+
+    /// The main page, shown or behind another, where it may still be opening a file.
+    fn main_page(&mut self) -> Option<&mut Screen> {
+        self.pages().find(|page| matches!(page, Screen::Main(_)))
+    }
+
+    /// The progress page, shown or behind Settings, where its install goes on.
+    fn progress(&self) -> Option<&progress::ProgressScreen> {
+        [Some(&self.screen), self.before_settings.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(|page| match page {
+                Screen::Progress(page) => Some(page),
+                _ => None,
+            })
+    }
+
+    /// In the progress page's place, the install page it came from; for an install from the phone, the start page.
+    fn leave_progress(&mut self) {
+        let before = match self.install_page.take() {
+            Some(mut page) => {
+                page.installs = None; // read again: the app may be on the device now
+                Screen::Install(page)
+            }
+            None => Screen::Main(Default::default()),
+        };
+        if let Some(page) = self
+            .pages()
+            .find(|page| matches!(page, Screen::Progress(_)))
+        {
+            *page = before;
+        }
     }
 
     fn on_main(&mut self, message: general::Message) -> Task<Message> {
@@ -1422,10 +1467,11 @@ impl Sidelight {
     fn on_github_link(&mut self, message: github_link::Message) -> Task<Message> {
         use crate::background::{Threads, task};
         use github_link::{Action, Message as Box};
-        let Some(open) = &mut self.github_link else {
-            return Task::none(); // a download's last word after Cancel
+        let Some((open, message)) = github_link::taken(&mut self.github_link, message) else {
+            return Task::none(); // an answer after Cancel
         };
-        match open.update(message, crate::app_updates::no_room) {
+        let asked = open.id;
+        let next = match open.update(message, crate::app_updates::no_room) {
             Action::Nothing => Task::none(),
             Action::Read(page) => task(
                 Threads::One,
@@ -1480,7 +1526,11 @@ impl Sidelight {
                 self.github_link = None;
                 Task::none()
             }
-        }
+        };
+        next.map(move |answer| match answer {
+            Message::GitHubLink(answer) => Message::GitHubLink(Box::Answer(asked, answer.into())),
+            other => other,
+        })
     }
 
     /// The Install SideStore box for the iPhone or iPad chosen, reading SideStore's releases and what's on the device.
@@ -1610,8 +1660,7 @@ impl Sidelight {
         if let Screen::Settings(page) = &mut self.screen {
             page.accounts_changed();
         }
-        // A cancelled sign-in drops the install waiting for it too.
-        if std::mem::take(&mut self.install_after_sign_in) && signed_in {
+        if self.waited_install_goes_on(signed_in) {
             let install = Message::Install(package::Message::RequestInstallation);
             return Task::batch([window::close(id), Task::done(install)]);
         }
@@ -1651,12 +1700,10 @@ impl Sidelight {
             (None, Screen::Main(_)) => subscriptions::dropped_files(),
             _ => Subscription::none(),
         };
-        let install_steps = match &self.screen {
-            Screen::Progress(progress::ProgressScreen {
-                steps: Some(steps), ..
-            }) => subscriptions::install_progress(steps.clone())
+        let install_steps = match self.progress().and_then(|page| page.steps.clone()) {
+            Some(steps) => subscriptions::install_progress(steps)
                 .map(|(words, done)| Message::Progress(progress::Message::Step(words, done))),
-            _ => Subscription::none(),
+            None => Subscription::none(),
         };
         let tab = event::listen_with(|event, status, _| match (event, status) {
             (
@@ -2030,7 +2077,7 @@ impl Sidelight {
                 return Task::none();
             }
         };
-        self.update_checked = Some(std::time::Instant::now());
+        self.update_checked = Some(std::time::SystemTime::now());
         let changed =
             self.update_found.as_ref().map(|r| &r.version) != found.as_ref().map(|r| &r.version);
         self.update_found = found;
@@ -2071,10 +2118,9 @@ impl Sidelight {
         if !self.store.as_ref().is_some_and(|s| s.check_updates()) {
             return Task::none();
         }
-        let due = self
-            .update_checked
-            .is_none_or(|at| at.elapsed() >= crate::self_update::DAY);
-        if due {
+        let day = crate::self_update::DAY;
+        let lately = |at| !crate::background::passed(at, day);
+        if !self.update_checked.is_some_and(lately) {
             return crate::self_update::check();
         }
         self.offer_update();
@@ -2090,7 +2136,7 @@ impl Sidelight {
         let idle = matches!(&self.screen, Screen::Main(page) if !page.opening())
             && self.main_window.is_some()
             && self.questions.is_empty()
-            && !self.install_after_sign_in;
+            && self.install_after_sign_in.is_none();
         if let Heard::Started {
             steps,
             app,
@@ -2110,8 +2156,7 @@ impl Sidelight {
     }
 
     fn let_go_of_package(&mut self) -> bool {
-        let installing = matches!(&self.screen, Screen::Progress(p) if p.installing);
-        if installing || self.install_after_sign_in {
+        if self.progress().is_some_and(|p| p.installing) || self.install_after_sign_in.is_some() {
             return false;
         }
         self.go_home();
@@ -2159,9 +2204,11 @@ impl Sidelight {
         }
     }
 
-    /// The main page, letting go of the chosen app. Its work folder (12 GB for a big game) is removed on another
-    /// thread, so the window keeps responding, once any install using it ends.
+    /// The main page, letting go of the chosen app and of an install of it that waits for a sign-in. Its work folder
+    /// (12 GB for a big game) is removed on another thread, so the window keeps responding, once any install using it
+    /// ends.
     fn go_home(&mut self) {
+        self.install_after_sign_in = None;
         let start = Screen::Main(Default::default());
         let old = (
             self.install_page.take(),

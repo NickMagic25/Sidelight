@@ -131,6 +131,13 @@ fn main() -> iced::Result {
         }
     });
 
+    // Before anything reads the Auto Refresh list.
+    let mend = sidelight_store::AccountStore::mend_refreshes_sync;
+    let mended = sidelight_store::AccountStore::change(&remote::store_path(), mend);
+    if let Err(e) = mended {
+        log::warn!("Couldn't fill in the Auto Refresh list's older entries: {e}");
+    }
+
     // Refresh from anywhere: the Tailscale helper runs while the switch is on.
     let (store, unread) = screen::settings_at_start(&remote::store_path());
     let phones = store.refreshes().values();

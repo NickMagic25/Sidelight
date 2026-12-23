@@ -26,6 +26,60 @@ Newest first. Most entries link to the document that explains how the change wor
   going, on Linux or Windows. After a crash, a power cut or a drive pulled out too soon, Sidelight removes it the next
   time it starts with that drive in. On Linux it also no longer crashes as you log out mid-save.
 - **`sidelight-cli` clears what a run you stopped left in the temp folder**, as the app does when it starts.
+- **Unplugging an iPhone while it asked "Trust This Computer?" no longer closes Sidelight.** It happened while Refresh
+  from anywhere was being set up, or a pairing file made for SideStore.
+- **Apps installed with a second Apple ID, or a second team, stay refreshed.** Auto Refresh used one Apple ID for
+  everything on a device, so the others' apps couldn't be renewed and stopped opening after a week. Each app is now
+  renewed by the Apple ID that installed it. ([auto-refresh.md](docs/auto-refresh.md))
+- **Apps Impactor kept refreshed carry on in Sidelight.** They were still being looked for in Impactor's old folder.
+- **A new certificate no longer leaves your other apps behind.** When an install or Export P12 had to make one, apps
+  signed with the old one were "refreshed" but wouldn't open. They're now signed again as soon as the device is in
+  reach.
+- **Auto Refresh tries again when it says it will.** On a Mac or Linux laptop, "Trying again in 6 hours" didn't count
+  the hours it was asleep, which could be days.
+- **A device that goes silent no longer holds everything up.** An Apple TV that stopped answering ended Auto Refresh for
+  every device, and an install could sit there for good. Both are now given up, and tried again or explained.
+- **Refresh from anywhere says when a phone's iOS is too old for it.** It needs iOS 17.4 or later. An older iPhone or
+  iPad was asked to be plugged in once for ever, and told to tap a Trust that never came. Settings and the page for
+  installing from your phone now say so, and notices no longer tell its owner to switch Tailscale on.
+- **A phone you've erased is paired again** the next time it's plugged in, so Refresh from anywhere and SideStore work
+  with it.
+- **Signing that was cut short**, by quitting or a full disk, no longer leaves a kept app that can't be refreshed.
+- **An install you had to sign in for goes to the device it was meant for.** Picking another device, or going back,
+  while Sidelight waited for the sign-in no longer sends the app to the wrong one, or starts it after you left.
+- **Settings opened during an install no longer loses the install's page.** Back returns to it, with how it is going or
+  what went wrong.
+- **More tweaks go in.** A `.deb` packed the newer way (zstd) used to go in as nothing at all, while the install said it
+  worked. One that can't be unpacked now says so, and links inside one no longer put an empty library in the app.
+- **Apps with links inside them** (some frameworks have them) reach the device whole from a Mac or Linux, as they
+  already did from Windows.
+- **Apps installed on a Mac open whatever made their app file.** One saved by Sidelight, or made on Windows, could go in
+  and then not start.
+- **A new name shows in every language.** Apps with a translated name kept their old one on the Home Screen.
+- **A JPEG named .png can be an app's icon.**
+- **On a Mac, "Add bundle" can pick a .bundle or .appex**, which were greyed out.
+- **App files whose names inside begin with `./` open.** They were refused with "Info.plist not found".
+- **A space after a pasted bundle ID, name or version** no longer stops the install.
+- **A damaged signing key no longer stops every install** ("PKCS8 RSA error"). It's kept aside and a new one made.
+  Adding your own certificate again now mends a damaged one too.
+- **Fewer surprise sign-ins.** A saved identity that couldn't be read for a moment was replaced by a new one, which
+  ended your sign-ins, and typing your email in other capitals added a second account.
+- **Certificates aren't wasted.** The key is saved the moment Apple makes one, so losing the connection just then no
+  longer uses it up, and a "yes" given late to the question about replacing one now counts.
+- **Install from your phone installs the app its page shows**, not one another device sent since.
+- **App updates and Install from a link:**
+  - One update that couldn't go on no longer keeps the rest from a device away from home.
+  - Apps installed with a framework, bundle or extension added are followed too.
+  - A box you closed no longer changes the next one you open, and one file downloaded twice at once comes whole.
+  - Sources with a slightly wrong size, kept on github.com itself, or saved by some Windows editors now work, as do
+    GitHub pages with a lot of files.
+  - A beta is replaced by the final version of the same number.
+- **Uninstalling on Windows closes Sidelight first**, instead of leaving it running in the tray.
+- **Launch on Startup works from a folder with an "&" in its name** on a Mac, and opening Sidelight while it's still
+  starting shows its window.
+- **On a Linux with no file picker of its own, Add Certificate's Choose opens one.**
+- **A renamed device shows its new name** in the menu and Auto Refresh's notices, an app you took off Auto Refresh no
+  longer gets a "Couldn't refresh", and "Add an Apple TV" says so when the computer can't search the network.
 
 ## [1.4.2] - 2026-12-23
 

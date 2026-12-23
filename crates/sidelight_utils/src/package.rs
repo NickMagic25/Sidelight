@@ -17,6 +17,13 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 /// A file this big or bigger needs the zip's large-file form; its packed size can pass 4 GiB too.
 const LARGE_FILE: u64 = 4_000_000_000;
 
+/// How a program or library for Apple's systems begins: 64-bit, 32-bit, or for several processors.
+const PROGRAMS: [[u8; 4]; 3] = [
+    *b"\xcf\xfa\xed\xfe",
+    *b"\xce\xfa\xed\xfe",
+    *b"\xca\xfe\xba\xbe",
+];
+
 #[derive(Debug, Clone)]
 pub struct Package {
     package_file: PathBuf,
@@ -226,9 +233,10 @@ impl PlistInfoTrait for Package {
     }
 }
 
-/// The app's own Info.plist: `Payload/<app>/Info.plist`, the first listed if there are several.
+/// The app's own Info.plist: `Payload/<app>/Info.plist`, the first listed if there are several (`./` before it or not).
 pub fn app_info_plist(entries: &[String]) -> Option<&str> {
     entries.iter().map(String::as_str).find(|e| {
+        let e = e.strip_prefix("./").unwrap_or(e);
         e.starts_with("Payload/") && e.ends_with("/Info.plist") && e.matches('/').count() == 2
     })
 }
@@ -466,11 +474,13 @@ fn unpack(
             continue;
         }
         let (mut file, mut written) = (fs::File::create(&path)?, 0);
+        let mut program = false;
         loop {
             let read = capped.read(&mut buffer)?;
             if read == 0 {
                 break;
             }
+            program |= written == 0 && PROGRAMS.iter().any(|p| buffer[..read].starts_with(p));
             file.write_all(&buffer[..read])?;
             written += read as u64;
             done += read as u64;
@@ -480,41 +490,57 @@ fn unpack(
             return Err(Error::PackageNotAsDescribed);
         }
         #[cfg(unix)]
-        if let Some(mode) = mode {
+        if let Some(mode) = mode.or(program.then_some(0o644)) {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(mode & 0o777))?;
+            // A Mac starts no program without this mark, which app files made on Windows or saved by Sidelight lack.
+            let mark = if program { 0o111 } else { 0 };
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode & 0o777 | mark))?;
         }
         #[cfg(not(unix))]
-        let _ = mode;
+        let _ = (mode, program);
     }
-    // A link to a link not made yet waits for it (Windows needs what it points at); one pointing at nothing is left out.
+    make_links(&into, links)
+}
+
+/// Makes each link (where it goes, what it points at) in the folder `into` as what it points at: a real one is signed but
+/// never sent to a device, and Windows seldom makes them. One pointing at nothing, or at a folder it is in, is left out.
+/// The first that leads out of `into` or can't be made is told once the rest are.
+pub(crate) fn make_links(into: &Path, links: Vec<(PathBuf, String)>) -> Result<(), Error> {
+    let (mut left, mut failed) = (Vec::new(), None);
+    for (path, target) in links {
+        match points_at(into, &path, &target) {
+            Some(at) if path.starts_with(&at) => {}
+            Some(at) => left.push((path, at)),
+            None => failed = Some(Error::PackageNotAsDescribed),
+        }
+    }
+    let mut wait = true; // a folder's own links are made before one to that folder, while any still can be
     loop {
-        let before = links.len();
-        let mut failed = None;
-        links.retain(|(path, target)| match link(&into, path, target) {
-            Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => true,
-            Err(e) => {
-                failed.get_or_insert(e);
-                false
+        let before: Vec<PathBuf> = left.iter().map(|(path, _)| path.clone()).collect();
+        left.retain(|(path, at)| {
+            if wait && before.iter().any(|other| other.starts_with(at)) {
+                return true;
             }
-            Ok(()) => false,
+            match mirror(at, path) {
+                Ok(()) => false,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+                Err(e) => {
+                    failed.get_or_insert(e.into());
+                    false
+                }
+            }
         });
-        if let Some(e) = failed {
-            return Err(e);
+        let made = left.len() < before.len();
+        if left.is_empty() || !(made || wait) {
+            return failed.map_or(Ok(()), Err);
         }
-        if links.is_empty() || links.len() == before {
-            return Ok(());
-        }
+        wait = made;
     }
 }
 
-/// Makes a link from the zip. Its target must be relative, climb only at its start and end inside `into`.
-/// Every folder was made by the first pass, so no link can stand in for one.
-fn link(into: &Path, path: &Path, target: &str) -> Result<(), Error> {
-    let mut at = path
-        .parent()
-        .ok_or(Error::PackageNotAsDescribed)?
-        .to_path_buf();
+/// What the link at `path` points at. Its target must be relative, climb only at its start and stay inside `into`.
+fn points_at(into: &Path, path: &Path, target: &str) -> Option<PathBuf> {
+    let mut at = path.parent()?.to_path_buf();
     let mut climbing = true;
     for part in Path::new(target).components() {
         match part {
@@ -524,32 +550,25 @@ fn link(into: &Path, path: &Path, target: &str) -> Result<(), Error> {
                 at.push(name);
             }
             Component::CurDir => {}
-            _ => return Err(Error::PackageNotAsDescribed),
+            _ => return None,
         }
         if !at.starts_with(into) {
-            return Err(Error::PackageNotAsDescribed);
+            return None;
         }
     }
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, path)?;
-    // Windows makes links only with Developer Mode on; hard links need no rights and no extra space.
-    #[cfg(windows)]
-    {
-        if path.starts_with(&at) {
-            return Err(Error::PackageNotAsDescribed);
-        }
-        mirror(&at, path)?;
-    }
-    Ok(())
+    Some(at)
 }
 
-/// Makes `to` hold what `from` holds, each file a hard link to the same one, folders made anew.
-#[cfg(any(windows, test))]
+/// Makes `to` hold what `from` holds, each file a hard link to the same one (no rights needed, no extra space).
 fn mirror(from: &Path, to: &Path) -> io::Result<()> {
-    if !from.is_dir() {
+    let folder = fs::metadata(from)?.is_dir();
+    if to.is_symlink() || to.is_file() {
+        fs::remove_file(to)?; // from the copy this one goes over
+    }
+    if !folder {
         return fs::hard_link(from, to);
     }
-    fs::create_dir(to)?;
+    fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         mirror(&entry.path(), &to.join(entry.file_name()))?;
@@ -846,6 +865,22 @@ mod tests {
     }
 
     #[test]
+    fn names_that_begin_with_a_dot_are_an_app_s_too() {
+        let files: [(&str, &[u8], u32); 2] = [
+            ("./Payload/A.app/Info.plist", PLIST, 0o644),
+            ("./Payload/A.app/PlugIns/B.appex/Info.plist", PLIST, 0o644),
+        ];
+        let (_stage, path) = zip_of(&files, &[("./Payload/A.app/Same", "Info.plist")]);
+        let package = Package::new(path.clone()).unwrap();
+        assert_eq!(package.addons.len(), 1);
+        for _ in 0..2 {
+            let app = package.get_package_bundle().unwrap().bundle_dir().clone();
+            assert_eq!(fs::read(app.join("Same")).unwrap(), PLIST);
+        }
+        assert!(app_info(&path).is_ok());
+    }
+
+    #[test]
     fn an_app_with_links_unpacks_again_for_a_second_try() {
         let plist = br#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>a.b</string></dict></plist>"#;
         let (_stage, path) = zip_of(
@@ -916,6 +951,9 @@ mod tests {
             &[
                 ("Payload/A.app/F.framework/F", "Versions/Current/F"),
                 ("Payload/A.app/F.framework/Versions/Current", "A"),
+                ("Payload/A.app/F.framework/Versions/A/Same", "F"),
+                ("Payload/A.app/F.framework/Versions/A/A", "A"),
+                ("Payload/A.app/F.framework/Versions/A/Gone", "Nothing"),
                 ("Payload/A.app/Up", "../A.app/Info.plist"),
                 ("Payload/A.app/Gone", "Nothing"),
             ],
@@ -925,19 +963,41 @@ mod tests {
         let app = into.path().join("Payload/A.app");
         assert_eq!(fs::read(app.join("A")).unwrap(), program);
         assert_eq!(fs::read(app.join("F.framework/F")).unwrap(), b"framework");
+        let current = app.join("F.framework/Versions/Current");
+        assert_eq!(fs::read(current.join("Same")).unwrap(), b"framework");
+        assert_eq!(fs::read_dir(current).unwrap().count(), 2); // not the link to itself, nor to nothing
         assert_eq!(fs::read(app.join("Up")).unwrap(), b"plist");
         #[cfg(unix)]
         {
-            assert!(
-                fs::symlink_metadata(app.join("F.framework/F"))
-                    .unwrap()
-                    .is_symlink()
-            );
+            let real = |name: &str| !app.join(name).is_symlink();
+            assert!(real("F.framework/F") && real("F.framework/Versions/Current") && real("Up"));
             use std::os::unix::fs::PermissionsExt;
             let mode =
                 |name: &str| fs::metadata(app.join(name)).unwrap().permissions().mode() & 0o777;
             assert_eq!((mode("A"), mode("Info.plist")), (0o755, 0o644));
         }
+    }
+
+    /// As one made on Windows is, and one Sidelight saved: it opens on a Mac all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_without_its_mark_gets_it_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let program = [&PROGRAMS[0][..], b"the rest"].concat();
+        let (_stage, path) = zip_of(
+            &[
+                ("Payload/A.app/A", &program, 0o664),
+                ("Payload/A.app/Info.plist", PLIST, 0o664),
+            ],
+            &[],
+        );
+        let (into, result) = unpacked(&path);
+        result.unwrap();
+        let mode = |name| {
+            let file = into.path().join("Payload/A.app").join(name);
+            fs::metadata(file).unwrap().permissions().mode() & 0o777
+        };
+        assert_eq!((mode("A"), mode("Info.plist")), (0o775, 0o664));
     }
 
     #[test]
@@ -987,7 +1047,7 @@ mod tests {
             "{result:?}"
         );
         assert!(fs::symlink_metadata(into.path().join("Payload/A.app/L")).is_err());
-        // A link inside another link's folder: that folder is already a real one, so the outer link can't be made.
+        // A link inside another link's folder, both leading back round to one they are in: left out.
         let (_stage, path) = zip_of(
             &[("Payload/A.app/x", b"x", 0o644)],
             &[
@@ -996,7 +1056,8 @@ mod tests {
             ],
         );
         let (into, result) = unpacked(&path);
-        assert!(result.is_err());
+        result.unwrap();
+        assert!(!into.path().join("Payload/A.app/Out/L").exists());
         assert!(
             fs::symlink_metadata(into.path().join("Payload/A.app/Out"))
                 .unwrap()

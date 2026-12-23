@@ -522,6 +522,31 @@ mod tests {
         assert_eq!(crate::folder_bytes(&to), 12);
     }
 
+    /// A link isn't sent to a device, so an app holding one would lack a file its signature lists.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_copied_folders_links_are_what_they_point_at() {
+        use std::os::unix::fs::symlink;
+        let dir = Stage::new("test").unwrap();
+        let (from, to) = (dir.path().join("F.framework"), dir.path().join("copy"));
+        fs::create_dir_all(from.join("Versions/A")).unwrap();
+        fs::write(from.join("Versions/A/F"), b"framework").unwrap();
+        fs::write(dir.path().join("private"), b"outside it").unwrap();
+        symlink("Versions/Current/F", from.join("F")).unwrap();
+        symlink("A", from.join("Versions/Current")).unwrap();
+        symlink("../private", from.join("Out")).unwrap();
+        symlink(".", from.join("Loop")).unwrap();
+        for _ in 0..2 {
+            crate::copy_dir_recursively(&from, &to).await.unwrap(); // over the one there, the second time
+            for name in ["F", "Versions/Current/F", "Versions/A/F"] {
+                assert!(!to.join(name).is_symlink(), "{name}");
+                assert_eq!(fs::read(to.join(name)).unwrap(), b"framework", "{name}");
+            }
+            assert!(!to.join("Versions/Current").is_symlink());
+            assert!(!to.join("Out").exists() && !to.join("Loop").exists());
+        }
+    }
+
     /// Auto Refresh's copy of an app is outside the work folders, so nothing else would ever remove part of one.
     #[tokio::test]
     async fn a_folder_s_copy_stops_for_a_quit_and_leaves_nothing() {

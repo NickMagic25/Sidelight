@@ -121,7 +121,7 @@ Each route needs its own anisette state, the machine identity Apple issued to th
 - The original route (the first built-in server with the built-in Mac) keeps it in the data folder's `state.plist`,
   where Impactor kept it, so a sign-in brought over from Impactor keeps working.
 - Every other route keeps its own in `anisette/<server>/<Mac>/state.plist` in the data folder, for example
-  `anisette/ani.sidestore.zip/MacBookPro17-1-Mac-OS-X-27-2-1-26B131/`.
+  `anisette/ani.sidestore.zip/MacBookPro17-1-Mac-OS-X-27-2-1-26B131/`. On Windows the `:` before a port is a `-` there.
 
 So trying a fallback never replaces the identity the saved sign-ins belong to, and a temporary outage can't sign the
 user out.

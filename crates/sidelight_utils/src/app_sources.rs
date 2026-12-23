@@ -2,12 +2,10 @@
 //! AltStore's format with its older top-level fields, SideStore's `platformURLs` and `releaseChannels`, Provenance's
 //! `platform` and `isBeta`. Entries sharing a bundle ID are one app with all their versions.
 
-use std::cmp::Ordering;
-
 use serde_json::Value;
 
 use crate::github_releases::{
-    AppVersion, Asset, GhRelease, Page, compare, numbers, page_from_link,
+    AppVersion, Asset, GhRelease, Page, compare, newer, numbers, page_from_link,
 };
 use crate::self_update::{Source as Place, web_client};
 
@@ -140,7 +138,7 @@ pub(crate) fn on_this_computer(url: &str) -> bool {
 }
 
 /// Sorts a pasted link: a GitHub page (`github.com/<owner>/<name>`, or `<owner>/<name>` alone), or any other
-/// address, which is read as a source.
+/// address, which is read as a source: a `.json` kept in a project or its releases on github.com too.
 pub fn link_kind(typed: &str) -> Result<Link, BadLink> {
     let typed = typed.trim();
     if typed.is_empty() || typed.contains(char::is_whitespace) {
@@ -160,7 +158,10 @@ pub fn link_kind(typed: &str) -> Result<Link, BadLink> {
         .unwrap_or_default()
         .to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
-    if host == "github.com" || (bare.is_none() && !host.contains('.')) {
+    let path = rest.split(['?', '#']).next().unwrap_or_default();
+    let kept_in = path.split('/').nth(3).filter(|_| path.ends_with(".json"));
+    let page = host == "github.com" && !matches!(kept_in, Some("raw" | "releases"));
+    if page || (bare.is_none() && !host.contains('.')) {
         return page_from_link(typed)
             .map(Link::GitHub)
             .ok_or(BadLink::NotALink);
@@ -223,6 +224,7 @@ pub fn read_source(answer: &[u8]) -> Result<Source, SourceError> {
     if answer.len() > LARGEST_SOURCE {
         return Err(SourceError::TooBig);
     }
+    let answer = answer.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(answer); // some editors' UTF-8 mark
     let root: Value = serde_json::from_slice(answer).map_err(|_| SourceError::NotASource)?;
     let entries = root["apps"].as_array().ok_or(SourceError::NotASource)?;
     let mut apps: Vec<SourceApp> = Vec::new();
@@ -239,8 +241,7 @@ pub fn read_source(answer: &[u8]) -> Result<Source, SourceError> {
         }
     }
     for app in &mut apps {
-        app.versions
-            .sort_by(|a, b| newer_first(&a.version, &b.version));
+        app.versions.sort_by(|a, b| newer(&b.version, &a.version));
         app.versions.dedup_by(|a, b| {
             a.version == b.version && a.iphone == b.iphone && a.apple_tv == b.apple_tv
         });
@@ -255,11 +256,6 @@ pub fn read_source(answer: &[u8]) -> Result<Source, SourceError> {
         website: text(&root["website"]).filter(|w| w.starts_with("https://")),
         apps,
     })
-}
-
-fn newer_first(a: &AppVersion, b: &AppVersion) -> Ordering {
-    compare(&numbers(&b.short), &numbers(&a.short))
-        .then_with(|| compare(&numbers(&b.build), &numbers(&a.build)))
 }
 
 fn text(v: &Value) -> Option<String> {
@@ -656,6 +652,37 @@ mod tests {
             source.apps[0].newest(None, false, false),
             Err(Unfit::NoDownload)
         );
+    }
+
+    #[test]
+    fn a_source_kept_on_github_isn_t_its_project_s_page() {
+        let on_github = |path: &str| link_kind(&format!("https://github.com/o/{path}"));
+        for source in [
+            "n/raw/main/apps.json",
+            "n/raw/refs/heads/main/a/apps.json?raw=true",
+            "n/releases/latest/download/apps.json",
+        ] {
+            let read = on_github(source);
+            assert!(
+                matches!(read, Ok(Link::Source(url)) if url.ends_with(source)),
+                "{source}"
+            );
+        }
+        for page in [
+            "apps.json",
+            "n/blob/main/apps.json",
+            "n/releases/download/1.0/A.ipa",
+        ] {
+            assert!(matches!(on_github(page), Ok(Link::GitHub(_))), "{page}");
+        }
+    }
+
+    /// As some Windows editors save a file: three bytes in front that say it's UTF-8.
+    #[test]
+    fn a_source_saved_with_a_byte_order_mark_is_read() {
+        let source = br#"{ "name": "Marked", "apps": [] }"#;
+        let marked = [&b"\xEF\xBB\xBF"[..], source].concat();
+        assert_eq!(read_source(&marked).unwrap().name, "Marked");
     }
 
     #[test]

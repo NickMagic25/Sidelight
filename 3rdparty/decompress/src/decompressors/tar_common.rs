@@ -21,6 +21,11 @@ pub fn tar_list(out: &mut Archive<Box<dyn Read>>) -> Result<Vec<String>, Decompr
         .collect::<Vec<_>>())
 }
 
+/// Where an entry's name puts it: under `to`, without its first `strip` folders.
+fn place(to: &Path, name: &Path, strip: usize) -> PathBuf {
+    to.join(name.components().skip(strip).collect::<PathBuf>())
+}
+
 pub fn tar_extract(
     out: &mut Archive<Box<dyn Read>>,
     to: &Path,
@@ -34,16 +39,19 @@ pub fn tar_extract(
     // alternative impl: just unpack, and then mv everything back X levels
     for entry in out.entries()? {
         let entry = entry?;
-        let filepath = entry.path()?;
+        let kind = entry.header().entry_type();
+        // Written as a file it would be empty, and would empty a file of the same name.
+        if kind.is_symlink() {
+            continue;
+        }
 
         // strip prefixed components. this can be 0 parts, in which case strip does not happen.
         // it's done for when archives contain an enclosing folder
-        let filepath = filepath.components().skip(opts.strip).collect::<PathBuf>();
-
+        //
         // because we potentially stripped a component, we may have an empty path, in which case
         // the joined target will be identical to the target folder
         // we take this approach to avoid hardcoding a check against empty ""
-        let outpath = to.join(filepath);
+        let outpath = place(to, &entry.path()?, opts.strip);
         if to == outpath {
             continue;
         }
@@ -54,7 +62,25 @@ pub fn tar_extract(
 
         let outpath: Cow<'_, Path> = (opts.map)(outpath.as_path());
 
-        if entry.header().entry_type() != tar::EntryType::Directory {
+        // The same file under a second name, with nothing in it here: a copy of the first, already written.
+        if kind.is_hard_link() {
+            let first = entry.link_name()?.unwrap_or_default();
+            let first = place(to, &first, opts.strip);
+            let first = (opts.map)(first.as_path());
+            if (opts.filter)(&first) && first != outpath && first.is_file() {
+                if !(opts.room)(fs::metadata(&first)?.len()) {
+                    return Err(io::Error::from(io::ErrorKind::StorageFull).into());
+                }
+                if let Some(p) = outpath.parent() {
+                    fs::create_dir_all(p)?;
+                }
+                fs::copy(&first, &outpath)?;
+                files.push(outpath.to_string_lossy().to_string());
+            }
+            continue;
+        }
+
+        if kind != tar::EntryType::Directory {
             if let Some(p) = outpath.parent() {
                 if !p.exists() {
                     fs::create_dir_all(p)?;

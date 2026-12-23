@@ -440,7 +440,7 @@ same.bin 1048576 9b058d0cc6d1ffc7
 -- libraries /System/Library/Frameworks/UIKit.framework/UIKit, /System/Library/Frameworks/Foundation.framework/Foundation, /usr/lib/libobjc.A.dylib, /usr/lib/libSystem.B.dylib, /System/Library/Frameworks/CoreFoundation.framework/CoreFoundation, @rpath/CydiaSubstrate.framework/CydiaSubstrate
 == bad deb: error: Tweak extraction failed: Failed to extract .ar archive
 -- libraries /System/Library/Frameworks/UIKit.framework/UIKit, /System/Library/Frameworks/Foundation.framework/Foundation, /usr/lib/libobjc.A.dylib, /usr/lib/libSystem.B.dylib, /System/Library/Frameworks/CoreFoundation.framework/CoreFoundation, @rpath/CydiaSubstrate.framework/CydiaSubstrate
-== deb without data: ok
+== deb without data: error: Tweak extraction failed: no data.tar inside
 -- libraries /System/Library/Frameworks/UIKit.framework/UIKit, /System/Library/Frameworks/Foundation.framework/Foundation, /usr/lib/libobjc.A.dylib, /usr/lib/libSystem.B.dylib, /System/Library/Frameworks/CoreFoundation.framework/CoreFoundation, @rpath/CydiaSubstrate.framework/CydiaSubstrate
 == deb with broken data: error: Tweak extraction failed: Failed to extract data.tar: could not decompress: `unexpected end of file`
 -- libraries /System/Library/Frameworks/UIKit.framework/UIKit, /System/Library/Frameworks/Foundation.framework/Foundation, /usr/lib/libobjc.A.dylib, /usr/lib/libSystem.B.dylib, /System/Library/Frameworks/CoreFoundation.framework/CoreFoundation, @rpath/CydiaSubstrate.framework/CydiaSubstrate

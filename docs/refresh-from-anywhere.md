@@ -8,7 +8,7 @@ Sidelight reaches the phone through Apple's RemotePairing tunnel, the network se
 
 ## What it needs
 
-- Your phone needs iOS 17.4 or later.
+- Your iPhone or iPad needs iOS 17.4 or later, the first that can be paired for this. On an older one, Auto Refresh still works by cable and on the computer's own Wi-Fi, and Settings says its iOS is too old.
 - A Mac, Windows PC or Linux computer that stays switched on, with Sidelight running; Launch on Startup keeps Sidelight in the menu bar or tray. On Windows, use the installer or the portable zip and keep `sidelight-tailnet.exe` in the same folder as `Sidelight.exe`. On Linux, use the AppImage, or keep `sidelight-tailnet` in the same folder as a Sidelight you built yourself.
 - Apps installed with Auto Refresh ticked.
 - On each iPhone, iPad or Apple TV, the free Tailscale app from the App Store, signed in to the same Tailscale account as Sidelight.
@@ -48,6 +48,7 @@ The section has the switch, the line "Refreshes your apps from anywhere, as long
 - "Plug it in once to set it up": there is no pairing yet, or the phone refused the saved one;
 - "Pair it again from the device menu", for an Apple TV: its pairing is gone, or the TV refused it;
 - "Unlock it and tap Trust": a pairing is waiting for the Trust tap;
+- "Its iOS is too old: needs 17.4 or later": it can't be paired for this, so it isn't asked for the cable or Trust. The version is read again whenever the device is in reach, so one updated since is set up the next time it's plugged in;
 - "Not found on your Tailscale": no device on the account answered with this phone's pairing (the name box appears), or for an Apple TV, no Apple TV on the account;
 - "Can't reach it right now": on mobile data, Tailscale off, or the phone switched off;
 - "Not reached yet": paired, not tried yet;
@@ -95,7 +96,7 @@ For an app that is due, the checker tries the cable, then the same Wi-Fi, as Aut
 
 Auto Refresh's Wi-Fi route goes through usbmuxd, Apple's device service on the computer (on Windows and Linux, Sidelight's own finder, which works the same way: [without-the-cable.md](without-the-cable.md#finding-phones-on-wi-fi-on-windows-and-linux)). Phones are found with Bonjour, which works only on the local network and doesn't cross Tailscale, and reached at the phone's lockdownd on port 62078. Through Tailscale, lockdownd accepts a connection and closes it at once.
 
-iOS 17 and later have a second way in, meant for network use: the RemotePairing service, usually on port 49152. It works through Tailscale, and with a saved pairing it opens Apple's encrypted tunnel to the phone's services. Inside it are the three a renewal needs: misagent (profiles), installation_proxy (installs) and AFC (files). The service refuses new pairings from the network (it offers neither pair setup nor PIN-less pairing), so the pairing is made once while the phone is plugged in or on the same Wi-Fi.
+iOS 17 and later have a second way in, meant for network use: the RemotePairing service, usually on port 49152. It works through Tailscale, and with a saved pairing it opens Apple's encrypted tunnel to the phone's services. Inside it are the three a renewal needs: misagent (profiles), installation_proxy (installs) and AFC (files). The service refuses new pairings from the network (it offers neither pair setup nor PIN-less pairing), so the pairing is made once while the phone is plugged in or on the same Wi-Fi, through a service that came with iOS 17.4 (`com.apple.internal.devicecompute.CoreDeviceProxy`).
 
 ### Why Tailscale
 
@@ -180,7 +181,7 @@ Packet sizes from 1,220 to 8,000 bytes all worked. Sidelight pins `jktcp` at 0.1
 
 ### Setting up each phone: the pairing
 
-The remote pairing is the same file that Install Pairing makes in Settings' Pairing files section when "Give apps the newer pairing file" is on: `plume_<udid>.plist` in the data folder (`Device::ensure_remote_pairing()`, `get_rsd_pairing_file()` in `crates/sidelight_utils/src/device.rs`). Sidelight opens CoreDeviceProxy over usbmuxd, finds the untrusted tunnel service, and pairs with a new identity; the phone asks "Trust This Computer?". An existing file is reused, so a phone already paired there needs no new Trust.
+The remote pairing is the same file that Install Pairing makes in Settings' Pairing files section when "Give apps the newer pairing file" is on: `plume_<udid>.plist` in the data folder (`Device::ensure_remote_pairing()`, `get_rsd_pairing_file()` in `crates/sidelight_utils/src/device.rs`). Sidelight opens CoreDeviceProxy over usbmuxd, finds the untrusted tunnel service, and pairs with a new identity; the phone asks "Trust This Computer?". An existing file is shown to the phone first, which asks nothing on it, and reused, so a phone already paired there needs no new Trust. Only when the phone itself refuses it (one erased since does), or the file is damaged, does Sidelight pair again; the old file stays until the new one takes its place, and stays too when the phone doesn't answer.
 
 `pair_phone()` (`apps/sidelight/src/remote/setup.rs`) runs only with the switch on, only for a phone in the Auto Refresh list, and only when:
 
@@ -188,7 +189,7 @@ The remote pairing is the same file that Install Pairing makes in Settings' Pair
 - an install with Auto Refresh ticked finishes;
 - the phone is plugged in by cable.
 
-It never runs at launch (`Switched::AtLaunch`, whose `pairs_phones()` is false), nor because a phone joined the Wi-Fi: at those times nobody is likely to be holding the phone, and a Trust box nobody answers blocks the next attempt for a while. One attempt runs per phone at a time, with 3 minutes to answer. When the phone has no pairing file yet, the Trust notice is shown first; an existing file is reused without asking. On "Don't Trust", or no answer, it waits for the next of those events, and Settings stops showing "Unlock it and tap Trust".
+It never runs at launch (`Switched::AtLaunch`, whose `pairs_phones()` is false), nor because a phone joined the Wi-Fi: at those times nobody is likely to be holding the phone, and a Trust box nobody answers blocks the next attempt for a while. One attempt runs per phone at a time, with 3 minutes to answer. When the phone has no pairing file yet, or refuses the one there is, the Trust notice is shown first; otherwise the file is reused without asking. On "Don't Trust", or no answer, it waits for the next of those events, and Settings stops showing "Unlock it and tap Trust".
 
 Once paired, Sidelight reads the phone's model (`ProductType`, such as `iPad14,8`) and saves its Tailscale name.
 

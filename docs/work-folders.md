@@ -44,6 +44,13 @@ remove the folder from under it; the folder is deleted when the install ends.
 No code removes a work folder explicitly. `sidelight-cli device --install` keeps its package until the install ends, as
 dropping it straight after unpacking would remove the app before it was sent.
 
+### Links inside an app
+
+A link in an `.ipa`, or in a tweak's framework, becomes what it points at (`make_links` in `package.rs`): each file a
+hard link, which takes no room. A symbolic link would be listed in the app's signature but not sent to the device, and
+Windows makes them only with Developer Mode on. A link to nothing, or to a folder it is in, is left out; one leading out
+of the app refuses an `.ipa`, and is left out of a tweak.
+
 ### Room on the disk
 
 A copy, download or unpacking starts only once all of it is known to fit: `ensure_room` (`stage.rs`) refuses it with

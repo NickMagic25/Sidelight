@@ -346,11 +346,39 @@ pub(crate) fn compare(a: &[u64], b: &[u64]) -> Ordering {
         .unwrap_or(Ordering::Equal)
 }
 
+/// A version's number, and a test version's own number apart from it: "1.2b3" is 1.2's 3, "2.0-rc" 2.0's none.
+/// Other letters mark none and count for nothing (a commit's, a "nightly", which may follow its final version).
+fn test_version(short: &str) -> (Vec<u64>, Option<Vec<u64>>) {
+    let short = short.trim_start_matches(['v', 'V']);
+    let end = short.find(|c: char| !c.is_ascii_digit() && c != '.');
+    let (number, rest) = short.split_at(end.unwrap_or(short.len()));
+    let rest = rest.to_ascii_lowercase();
+    let mark = rest.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let words = ["alpha", "beta", "preview", "pre", "rc"];
+    let own = words.iter().find_map(|w| mark.strip_prefix(w));
+    let letter = || mark.strip_prefix(['a', 'b']); // "1.2b" may be a fix to 1.2; "1.2b3" isn't
+    let own = own.or_else(|| letter().filter(|n| n.starts_with(|c: char| c.is_ascii_digit())));
+    match own.filter(|n| !numbers(number).is_empty() && !n.contains(char::is_alphabetic)) {
+        Some(own) => (numbers(number), Some(numbers(own))),
+        None => (numbers(short), None),
+    }
+}
+
+/// Which version is newer: its number says, then its build. With both the same, a final version is newer than its
+/// test versions, and those go by their own numbers.
+pub(crate) fn newer(a: &AppVersion, b: &AppVersion) -> Ordering {
+    let ((a_number, a_test), (b_number, b_test)) = (test_version(&a.short), test_version(&b.short));
+    compare(&a_number, &b_number)
+        .then_with(|| compare(&numbers(&a.build), &numbers(&b.build)))
+        .then_with(|| match (a_test, b_test) {
+            (Some(a), Some(b)) => compare(&a, &b),
+            (a, b) => b.is_some().cmp(&a.is_some()),
+        })
+}
+
 /// Newer installs; the same installs only with test versions on (a test build keeps its number); older never.
 pub fn judge(installed: &AppVersion, offered: &AppVersion, use_tests: bool) -> Verdict {
-    let order = compare(&numbers(&offered.short), &numbers(&installed.short))
-        .then_with(|| compare(&numbers(&offered.build), &numbers(&installed.build)));
-    match order {
+    match newer(offered, installed) {
         Ordering::Greater => Verdict::Install,
         Ordering::Equal if use_tests => Verdict::Install,
         _ => Verdict::Leave,
@@ -368,8 +396,9 @@ pub fn tag_is_installed(tag: &str, installed: &AppVersion) -> bool {
     !tag.is_empty() && compare(&tag, &numbers(&installed.short)).is_eq()
 }
 
-/// GitHub's answer for one page is under a megabyte; far more is not its answer.
-const LARGEST_ANSWER: usize = 5_000_000;
+/// GitHub's answer for one page is mostly under a megabyte, but every file adds 1.7 KB: 100 releases of 30 make 5 MB.
+/// The most a source may be; far more is not its answer.
+const LARGEST_ANSWER: usize = crate::app_sources::LARGEST_SOURCE;
 
 /// GitHub's own answer for a status, and its limit's headers.
 fn answer_state(
@@ -965,6 +994,75 @@ mod tests {
         assert_eq!(judge(&v("1.0", ""), &v("1.0.0", ""), false), Verdict::Leave);
     }
 
+    /// "1.2b2" is a test version of 1.2: the final one replaces it, unless the test version is the later build.
+    #[test]
+    fn a_final_version_replaces_its_test_versions() {
+        let tests = [
+            ("3.8.0-beta2", "3.8.0"),
+            ("3.8.0-alpha", "3.8.0"),
+            ("v2.0-rc.1", "2.0"),
+            ("2.0 Beta 3", "2.0.0"),
+            ("1.2b2", "1.2"),
+        ];
+        for (test, last) in tests {
+            for (from, to) in [("", ""), ("1", "1"), ("7", "8")] {
+                let up = judge(&v(test, from), &v(last, to), false);
+                assert_eq!(up, Verdict::Install, "{test} ({from}) to {last} ({to})");
+                let back = judge(&v(last, to), &v(test, from), true);
+                assert_eq!(back, Verdict::Leave, "{last} ({to}) to {test} ({from})");
+            }
+            assert_eq!(judge(&v(test, "8"), &v(last, "7"), true), Verdict::Leave);
+            assert_eq!(judge(&v(last, "7"), &v(test, "8"), true), Verdict::Install);
+        }
+        assert_eq!(
+            judge(&v("1.2b2", "1"), &v("1.2b10", "1"), false),
+            Verdict::Install
+        );
+        assert_eq!(
+            judge(&v("1.1", "9"), &v("1.2b2", "1"), true),
+            Verdict::Install
+        );
+    }
+
+    /// One order, as a sort needs; versions without a letter by their numbers, then their builds.
+    #[test]
+    fn versions_have_one_order() {
+        let shorts = [
+            "",
+            "1",
+            "1.2",
+            "1.2.0",
+            "1.2b2",
+            "1.2b10",
+            "1.2-rc.1",
+            "1.2 Beta",
+            "1.2a",
+            "1.2-nightly.3",
+            "1.2-3f2a91c",
+            "1.3",
+            "0.7.0-20260911.328+6032424a",
+            "beta 3",
+            "v1.2",
+        ];
+        let versions = shorts.iter().flat_map(|s| ["", "1", "2"].map(|b| v(s, b)));
+        let versions: Vec<AppVersion> = versions.collect();
+        for a in &versions {
+            for b in &versions {
+                let order = newer(a, b);
+                assert_eq!(order, newer(b, a).reverse());
+                if !format!("{}{}", a.short, b.short).contains(char::is_alphabetic) {
+                    let builds = compare(&numbers(&a.build), &numbers(&b.build));
+                    let by_numbers = compare(&numbers(&a.short), &numbers(&b.short));
+                    assert_eq!(order, by_numbers.then(builds), "{a:?} {b:?}");
+                }
+                let after = |c: &&AppVersion| order.is_ge() && newer(b, c).is_ge();
+                for c in versions.iter().filter(after) {
+                    assert!(newer(a, c).is_ge(), "{a:?} {b:?} {c:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn githubs_answers_understood() {
         use std::time::{Duration, UNIX_EPOCH};
@@ -1026,18 +1124,20 @@ mod tests {
 
     /// Page `asked`'s releases from a made-up GitHub whose one app file is on page `files_on`.
     async fn read_locally(asked: &str, files_on: &str) -> Releases {
-        let body = serde_json::to_vec(&vec![json!({
+        let list = json!([{
             "tag_name": "1.0", "prerelease": false, "published_at": "2026-12-14T03:00:00Z",
             "assets": [{ "name": "A.ipa", "size": 2_000, "digest": format!("sha256:{}", "ab".repeat(32)),
-                         "browser_download_url": "PLACEHOLDER" }]
-        })]).unwrap();
-        // The file's address names the server, so the server's port is taken before the answer is made.
+                         "browser_download_url": format!("SERVER/{files_on}/releases/download/1.0/A.ipa") }]
+        }]);
+        read_answer(asked, &list).await.unwrap()
+    }
+
+    /// `list` as a made-up GitHub answers it, "SERVER" its own address.
+    async fn read_answer(asked: &str, list: &Value) -> Result<Releases, ReadError> {
+        // The files' addresses name the server, so the server's port is taken before the answer is made.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let body = String::from_utf8(body).unwrap().replace(
-            "PLACEHOLDER",
-            &format!("{base}/{files_on}/releases/download/1.0/A.ipa"),
-        );
+        let body = list.to_string().replace("SERVER", &base);
         let response = crate::test_web::answer("200 OK", Some(body.len()), body.as_bytes());
         tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1047,7 +1147,28 @@ mod tests {
             let _ = socket.write_all(&response).await;
         });
         let page = page_from_link(asked).unwrap();
-        Reader::local(&base).releases(&page).await.unwrap()
+        Reader::local(&base).releases(&page).await
+    }
+
+    /// 100 releases for five kinds of computer, each file with its installer's checksum and signature: over 5 MB.
+    #[tokio::test]
+    async fn a_page_with_many_files_is_read() {
+        let release = |n: usize| {
+            let file = |i: usize| {
+                let name = match i {
+                    0 => "A.ipa".into(),
+                    _ => format!("A-{i}.zip"),
+                };
+                json!({ "name": name, "size": 2_000, "digest": format!("sha256:{}", "ab".repeat(32)),
+                        "browser_download_url": format!("SERVER/o/n/releases/download/{n}/{name}"),
+                        "uploader": "u".repeat(1_500) })
+            };
+            json!({ "tag_name": n.to_string(), "prerelease": false, "published_at": "2026-12-14T03:00:00Z",
+                    "body": "n".repeat(2_000), "assets": (0..30).map(file).collect::<Vec<_>>() })
+        };
+        let list: Vec<Value> = (1..=100).rev().map(release).collect();
+        let read = read_answer("o/n", &json!(list)).await.unwrap();
+        assert_eq!(offer(&read.list, false).unwrap().release.tag, "100");
     }
 
     #[tokio::test]

@@ -48,7 +48,7 @@ pub use options::{
 pub use package::{Package, app_info, app_info_plist, folder_bytes};
 use saving::Copies;
 pub use saving::{copy_file, save_file, stop_copies};
-pub use signer::Signer;
+pub use signer::{Signer, picture_in};
 pub use stage::{
     Stage, ensure_room, free_space, free_space_at, remove_left_stages, room_to_copy,
     room_to_download, work_dir,
@@ -60,7 +60,7 @@ pub use unfinished::{Unfinished, note_unfinished_in, remove_unfinished};
 pub const PACKAGE_NOT_AS_DESCRIBED: &str = "app file not as described";
 pub use update::app_version;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Everything that can go wrong in the signing tools. The messages are shown to people as they are.
 #[derive(Debug, thiserror::Error)]
@@ -188,8 +188,8 @@ impl PlistInfoTrait for plist::Dictionary {
     }
 }
 
-/// Copies the folder `src` to `dst`, everything inside it included, in the order each folder lists. Links are
-/// made again as links to the same place (on Windows, where that needs special rights, they are left out).
+/// Copies the folder `src` to `dst`, everything inside it included, in the order each folder lists. A link
+/// becomes what it points at in `src`, as when an app is unpacked; one leading anywhere else is left out.
 /// Nothing is begun that doesn't all fit, and a `dst` made here goes if the copy fails or Sidelight quits.
 pub async fn copy_dir_recursively(src: &Path, dst: &Path) -> Result<(), Error> {
     copy_dir_with(saving::copies(), src, dst).await
@@ -200,27 +200,41 @@ async fn copy_dir_with(copies: &'static Copies, src: &Path, dst: &Path) -> Resul
     let new = !dst.exists();
     tokio::fs::create_dir_all(dst).await?;
     let size = folder_bytes(src);
+    let mut links = Vec::new();
     let copied = match ensure_room(&[(dst, room_to_copy(src, dst, size))]) {
-        Ok(()) => copy_what_is_in(copies, src, dst).await,
+        Ok(()) => copy_what_is_in(copies, src, dst, &mut links).await,
         no_room => no_room,
     };
+    let copied = copied.and_then(|()| match package::make_links(dst, links) {
+        Err(Error::PackageNotAsDescribed) => {
+            log::warn!("A link leading out of {} is left out", src.display());
+            Ok(())
+        }
+        made => made,
+    });
     if new && copied.is_err() {
         let _ = tokio::fs::remove_dir_all(dst).await;
     }
     copied.map_err(|e| e.or_no_room(size))
 }
 
-async fn copy_what_is_in(copies: &'static Copies, src: &Path, dst: &Path) -> Result<(), Error> {
+/// `links` gets each link: where it goes, and what it points at.
+async fn copy_what_is_in(
+    copies: &'static Copies,
+    src: &Path,
+    dst: &Path,
+    links: &mut Vec<(PathBuf, String)>,
+) -> Result<(), Error> {
     tokio::fs::create_dir_all(dst).await?;
     let mut listing = tokio::fs::read_dir(src).await?;
     while let Some(entry) = listing.next_entry().await? {
         let (from, to) = (entry.path(), dst.join(entry.file_name()));
         let kind = entry.file_type().await?;
         if kind.is_symlink() {
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(tokio::fs::read_link(&from).await?, &to)?;
+            let target = tokio::fs::read_link(&from).await?;
+            links.push((to, target.to_string_lossy().into_owned()));
         } else if kind.is_dir() {
-            Box::pin(copy_what_is_in(copies, &from, &to)).await?;
+            Box::pin(copy_what_is_in(copies, &from, &to, links)).await?;
         } else if kind.is_file() {
             let copied = tokio::task::spawn_blocking(move || {
                 copies.copy(&from, &to, |_| true)?;

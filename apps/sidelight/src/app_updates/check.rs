@@ -14,6 +14,7 @@ use sidelight_utils::github_releases::{
 };
 
 use super::{Line, Why};
+use crate::background::passed;
 
 /// The first look after Sidelight starts.
 pub(crate) const FIRST_LOOK: Duration = Duration::from_secs(60);
@@ -107,7 +108,7 @@ pub(crate) struct State {
     /// going on meanwhile doesn't hide it.
     pub newest: HashMap<String, (Line, AppVersion)>,
     /// Each app's last notice of a failed install (the version and why), so the same one is said once a day.
-    pub told: HashMap<String, (String, Instant)>,
+    pub told: HashMap<String, (String, SystemTime)>,
     /// Bad answers in a row from each page or source, and failed downloads in a row for each app.
     pub misses: HashMap<String, u32>,
 }
@@ -858,10 +859,12 @@ async fn install<W: World>(
             state.set(world, &app.id, Line::Waiting { version, why });
             // The same failure is said once a day; the line says it in between, and Check Now's answer.
             let said = state.told.get(&app.id);
-            if said.is_some_and(|(what, at)| *what == failure && at.elapsed() < TOLD_GAP) {
+            if said.is_some_and(|(what, at)| *what == failure && !passed(*at, TOLD_GAP)) {
                 return false;
             }
-            state.told.insert(app.id.clone(), (failure, Instant::now()));
+            state
+                .told
+                .insert(app.id.clone(), (failure, SystemTime::now()));
             world.notice(&t!(
                 "notice_update_failed",
                 app = app.name,

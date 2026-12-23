@@ -23,9 +23,9 @@ use tokio::sync::Notify;
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
-use super::KeptPairing;
 #[cfg(any(windows, target_os = "linux"))]
 use super::arp;
+use super::{KeptPairing, notice_when_gone};
 use crate::Device;
 use crate::device::{self, CONNECTION_LABEL, name_of, number_from};
 
@@ -100,29 +100,6 @@ impl IdeviceProvider for OnWifi {
         let pairing = self.pairing.as_ref().clone();
         Box::pin(async move { Ok(pairing) })
     }
-}
-
-/// Lets go of a phone that stops answering rather than waiting on it for good (a refresh would hang): keep-alive
-/// probes after 20 s of quiet, 5 s apart, four unanswered (Windows gives up on data not taken in about 20 s by
-/// itself). A heartbeat that tells when the phone leaves has them much sooner: a probe after each second of quiet (the
-/// phone asks only every 10 s), and gone when it and the next, half a second later, go unanswered for a second in all.
-/// Linux counts the gap in whole seconds and retries data not taken for minutes: there the gap is a second, and a time
-/// limit ends it once the probes' time passes unanswered.
-fn notice_when_gone(stream: &TcpStream, tells_leaving: bool) -> io::Result<()> {
-    let (quiet, apart, probes) = match tells_leaving {
-        true => (1_000, 500, 2),
-        false => (20_000, 5_000, 4),
-    };
-    let socket = socket2::SockRef::from(stream);
-    #[cfg(target_os = "linux")]
-    socket.set_tcp_user_timeout(Some(Duration::from_millis(quiet + apart * probes as u64)))?;
-    #[cfg(target_os = "linux")]
-    let apart = apart.max(1_000);
-    let keepalive = socket2::TcpKeepalive::new()
-        .with_time(Duration::from_millis(quiet))
-        .with_interval(Duration::from_millis(apart))
-        .with_retries(probes);
-    socket.set_tcp_keepalive(&keepalive)
 }
 
 /// Answers a phone's heartbeat until dropped.
@@ -919,7 +896,11 @@ pub(crate) mod tests {
             let way = OnWifi::new(at(address), ours.clone(), "test");
             name_of(&way, Duration::from_secs(5), None).await
         };
-        let is = |name, kind| Some(device::Said::new(name, Some(kind)));
+        let is = |name, kind| {
+            let mut said = device::Said::new(name, Some(kind));
+            said.system = Some("26.2".into());
+            Some(said)
+        };
         assert_eq!(named("127.0.0.6").await, is("Test iPad", "iPad"));
         assert_eq!(named("127.0.0.7").await, is("Test iPhone", "iPhone"));
         let tv = ("Test TV", "AppleTV14,1", UDID);
@@ -928,6 +909,7 @@ pub(crate) mod tests {
             .await
             .expect("the Apple TV gave its name");
         assert!(tv.apple_tv && !tv.tablet && !tv.paired_tv());
+        assert_eq!(tv.system.as_deref(), Some("26.2"));
     }
 
     /// A listed phone's heartbeat is answered, as Apple's device service answers it, until the listing is dropped (an

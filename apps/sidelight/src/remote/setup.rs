@@ -148,16 +148,17 @@ fn pairing_ended(udid: &str) {
     }
 }
 
-/// Settings' "Give apps the newer pairing file": Install Pairing and the file sent after an install follow it.
-pub fn newer_pairing_files() -> bool {
-    AccountStore::load_sync(&Some(store_path())).is_ok_and(|s| s.newer_pairing_files())
+/// Whether `device` takes the newer pairing file: Settings' "Give apps the newer pairing file", if it's not too old.
+pub fn newer_pairing_files(device: &Device) -> bool {
+    !device.system.as_deref().is_some_and(super::old_ios)
+        && AccountStore::load_sync(&Some(store_path())).is_ok_and(|s| s.newer_pairing_files())
 }
 
 /// The pairing file sent to `app` after it's installed: this computer's record, or with the switch on the newer kind,
 /// on its own thread (Trust may be asked; failing, the record goes instead, and the finished page's note comes as a
 /// notice). False if the record didn't go in.
 pub async fn send_pairing_file(device: &Device, app: String, path: String) -> bool {
-    if !newer_pairing_files() {
+    if !newer_pairing_files(device) {
         return match device.install_pairing_record(&app, &path).await {
             Ok(()) => true,
             Err(e) => {
@@ -197,7 +198,7 @@ fn in_background(
 
 /// `send_pairing_file`'s work, waited for: what failed last, if no pairing file went in.
 pub async fn pairing_file(device: &Device, app: &String, path: &str) -> Result<(), String> {
-    if newer_pairing_files() && newer_pairing_file(device, app, path).await.is_ok() {
+    if newer_pairing_files(device) && newer_pairing_file(device, app, path).await.is_ok() {
         return Ok(());
     }
     device.install_pairing_record(app, path).await.map_err(|e| {
@@ -294,7 +295,7 @@ pub async fn pair_phone(device: &Device) {
         return;
     };
 
-    if !pairing_path(&udid).exists() {
+    let asking = || {
         let text = t!("remote_trust_notice", phone = device.shown_name()).to_string();
         super::notice(&text);
         hub()
@@ -302,8 +303,9 @@ pub async fn pair_phone(device: &Device) {
             .unwrap_or_else(|e| e.into_inner())
             .phones
             .insert(udid.clone(), PhoneState::NeedsTrust);
-    }
-    match tokio::time::timeout(TRUST_WAIT, device.ensure_remote_pairing(get_data_path())).await {
+    };
+    let pairing = device.ensure_remote_pairing(get_data_path(), asking);
+    match tokio::time::timeout(TRUST_WAIT, pairing).await {
         Ok(Ok(_)) => {
             make_private(&pairing_path(&udid));
             log::info!("Refresh from anywhere: {} is paired", device.shown_name());
@@ -360,15 +362,18 @@ pub async fn pair_phone(device: &Device) {
     }
 }
 
-/// Triggers (a), (b) and (c): pairs `device` in the background when the switch is on and it's in the
-/// Auto Refresh list.
+/// Whether the device is to be paired: the switch is on, and it's in the Auto Refresh list and not too old for it.
+fn wanted(store: &AccountStore, udid: &str) -> bool {
+    let listed = store.get_refresh_device(udid);
+    store.remote_refresh() && listed.is_some_and(|d| !super::too_old(d))
+}
+
+/// Triggers (a), (b) and (c): pairs `device` in the background if it's `wanted`.
 pub fn pair_in_background(device: Device) {
     if device.is_mac {
         return;
     }
-    let wanted = AccountStore::load_sync(&Some(store_path()))
-        .is_ok_and(|s| s.remote_refresh() && s.get_refresh_device(&device.udid).is_some());
-    if !wanted {
+    if !AccountStore::load_sync(&Some(store_path())).is_ok_and(|s| wanted(&s, &device.udid)) {
         return;
     }
     std::thread::spawn(move || {
@@ -737,6 +742,27 @@ mod tests {
             runtime.block_on(pair_phone(&device));
             assert_eq!(super::super::hub_lock().phones.get(udid), state.as_ref());
             assert!(!refused(udid) && !paired(udid));
+        }
+    }
+
+    /// One on iOS 16 was asked for its cable for ever, and told each time to tap a Trust that never came.
+    #[test]
+    fn a_phone_too_old_for_it_is_never_paired() {
+        let mut store = AccountStore::default();
+        store.set_remote_refresh_sync(true).unwrap();
+        for (system, pairs) in [
+            (Some("16.7.10"), false),
+            (Some("17.0"), false),
+            (Some("17.3.1"), false),
+            (Some("17.4"), true),
+            (Some("18.0"), true),
+            (Some("27.3.1"), true),
+            (None, true), // it hasn't said
+        ] {
+            let mut phone = device(None, None, false);
+            phone.remote.system = system.map(Into::into);
+            store.add_or_update_refresh_device_sync(phone).unwrap();
+            assert_eq!(wanted(&store, "u"), pairs, "{system:?}");
         }
     }
 

@@ -349,6 +349,50 @@ async fn the_download_is_kept_only_if_its_size_and_checksum_are_the_releases() {
     assert!(!to.exists());
 }
 
+/// A source's owner writes the size by hand: the checksum, or the server's own length, says the file is whole.
+#[tokio::test]
+async fn a_source_s_size_may_be_a_little_out() {
+    let (scratch, contents) = (Scratch::new(), body(200_000));
+    let to = scratch.0.join("App.ipa");
+    let client = web_client(&Source::local("http://127.0.0.1:1")).unwrap();
+    let sum = checksum(&mut &contents[..]).ok();
+    let got = async |file: Download, length, sent: &[u8]| {
+        let url = serve_once(answer("200 OK", length, sent)).await;
+        let got = download(&client, &Download { url, ..file }, &to, |_| true).await;
+        let whole = fs::read(&to).is_ok_and(|saved| saved == contents);
+        let _ = fs::remove_file(&to);
+        assert_eq!(got.is_ok(), whole);
+        got
+    };
+    for size in [199_999, 200_001] {
+        let listed = |sha256, version: &str| Download {
+            url: String::new(),
+            size,
+            sha256,
+            version: version.into(),
+        };
+        for (sum, length) in [(sum, Some(200_000)), (sum, None), (None, Some(200_000))] {
+            got(listed(sum, "1.1 2"), length, &contents).await.unwrap();
+        }
+        let wrong_size = |got| matches!(got, Err(UpdateError::WrongSize { .. }));
+        assert!(
+            wrong_size(got(listed(None, "1.1 2"), None, &contents).await),
+            "nothing says it's whole"
+        );
+        let page = &contents[..900];
+        assert!(
+            wrong_size(got(listed(None, "1.1 2"), Some(900), page).await),
+            "a page in its place"
+        );
+        let cut = got(listed(None, "1.1 2"), Some(200_000), page).await;
+        assert!(matches!(cut, Err(UpdateError::Download(_))), "{cut:?}");
+        // GitHub measures its files itself.
+        assert!(wrong_size(
+            got(listed(sum, ""), Some(200_000), &contents).await
+        ));
+    }
+}
+
 /// Not even asked for, so nothing is sent to an address where nobody answers. Without a size, half the room may go.
 #[tokio::test]
 async fn a_download_that_doesnt_fit_isnt_begun() {

@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::link::DeviceLink;
 use idevice::afc::AfcClient;
@@ -389,12 +390,12 @@ async fn send_files<F: FnMut(i32) -> S, S: Future<Output = ()>>(
         afc.mk_dir(format!("{remote}/{folder}")).await.ok();
     }
     // The bar moves as each piece goes, not only after each whole file: a big app is mostly one file.
-    let (mut done, mut shown) = (0u64, 0);
+    let (mut done, mut shown, mut said) = (0u64, 0, Instant::now());
     let mut sent = async |bytes: u64| {
         done += bytes;
         let now = sent_share(done, total);
-        if now != shown {
-            shown = now;
+        if worth_saying(now, shown, said.elapsed()) {
+            (shown, said) = (now, Instant::now());
             progress(now).await;
         }
     };
@@ -415,6 +416,12 @@ const SCANNED: u64 = 10;
 /// How far sending has got, from `SCANNED` to the 50 it reaches before the device installs.
 fn sent_share(done: u64, total: u64) -> i32 {
     (SCANNED + done.min(total) * (50 - SCANNED) / total.max(1)) as i32
+}
+
+/// A step as the share goes up, and once a minute while it stays: a fortieth of a big game can take longer over slow
+/// Wi-Fi than an install may go without a word before it's given up as stuck.
+fn worth_saying(now: i32, shown: i32, since: Duration) -> bool {
+    now != shown || since >= Duration::from_secs(60)
 }
 
 async fn run_install<F: Progress<S>, S: Future<Output = ()> + Send>(
@@ -461,6 +468,22 @@ mod tests {
             "many steps on the way, not one at the end"
         );
         assert_eq!(sent_share(0, 0), SCANNED as i32);
+    }
+
+    /// 20 GB at 0.4 MB/s, a piece every 20 seconds: 21 minutes between two shares, but never over a minute unsaid.
+    #[test]
+    fn a_slow_send_still_says_it_goes_on() {
+        let (piece, total, each) = (8u64 << 20, 20_000_000_000u64, Duration::from_secs(20));
+        let (mut shown, mut quiet, mut longest) = (0, Duration::ZERO, Duration::ZERO);
+        for n in 1..=total.div_ceil(piece) {
+            quiet += each;
+            longest = longest.max(quiet);
+            let now = sent_share(n * piece, total);
+            if worth_saying(now, shown, quiet) {
+                (shown, quiet) = (now, Duration::ZERO);
+            }
+        }
+        assert_eq!(longest, Duration::from_secs(60));
     }
 
     fn files(list: &[(&str, u64, &str)]) -> Files {

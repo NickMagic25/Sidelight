@@ -50,7 +50,7 @@ impl Sidelight {
         if self.main_window.is_none() {
             self.put_off.clear();
             if self.sign_in_again.take().is_some() && waiting {
-                self.install_after_sign_in = false;
+                self.install_after_sign_in = None;
             }
             return;
         }
@@ -64,7 +64,7 @@ impl Sidelight {
             .is_some_and(|email| !store.sign_in_ended(email))
         {
             self.sign_in_again = None;
-            self.install_after_sign_in &= !waiting;
+            self.install_after_sign_in.take_if(|_| waiting);
         }
         if self.sign_in_again.is_none() && self.login_windows.is_empty() {
             let waiting = store.signed_out().find(|e| !self.put_off.contains(*e));
@@ -81,7 +81,7 @@ impl Sidelight {
         match go {
             true => self.open_login(Some(email)),
             false => {
-                self.install_after_sign_in = false;
+                self.install_after_sign_in = None;
                 Task::none()
             }
         }

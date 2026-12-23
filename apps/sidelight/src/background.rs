@@ -1,5 +1,6 @@
 //! Work done away from the window: each job on a thread of its own, in a Tokio runtime of its own.
 use std::future::Future;
+use std::time::{Duration, SystemTime};
 
 /// How many threads the job's runtime has.
 #[derive(Clone, Copy)]
@@ -52,9 +53,24 @@ where
         .and_then(move |answer| iced::Task::done(done(answer)))
 }
 
+/// Whether `wait` has passed since `from`, by the clock: an `Instant` stops while a Mac or Linux computer sleeps. A clock
+/// set back counts as passed.
+pub(crate) fn passed(from: SystemTime, wait: Duration) -> bool {
+    from.elapsed().map_or(true, |gone| gone >= wait)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wait_goes_by_the_clock() {
+        let (now, hour) = (SystemTime::now(), Duration::from_secs(3600));
+        assert!(!passed(now, hour));
+        assert!(!passed(now - hour / 2, hour));
+        assert!(passed(now - hour, hour));
+        assert!(passed(now + hour * 24, hour), "the clock was set back");
+    }
 
     /// A timer can only be made inside a runtime, so the work must be started in one, not just waited for.
     #[test]

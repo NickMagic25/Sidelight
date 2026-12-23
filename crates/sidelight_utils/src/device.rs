@@ -52,6 +52,8 @@ pub struct Device {
     pub tablet: bool,
     /// An Apple TV, whichever way it's reached (`paired_tv`).
     pub apple_tv: bool,
+    /// Its system's version, if it said it with its name.
+    pub system: Option<String>,
     /// For a phone Sidelight found on Wi-Fi itself (Windows and Linux): this computer's pairing with it, to reach it
     /// there.
     pub wifi_pairing: Option<KeptPairing>,
@@ -109,6 +111,7 @@ impl Device {
             is_mac: false,
             tablet: said.tablet,
             apple_tv: said.apple_tv,
+            system: said.system,
             wifi_pairing,
         }
     }
@@ -124,6 +127,7 @@ impl Device {
             is_mac,
             tablet: false,
             apple_tv,
+            system: None,
             wifi_pairing: None,
         }
     }
@@ -149,6 +153,7 @@ impl Device {
             is_mac: true,
             tablet: false,
             apple_tv: false,
+            system: None,
             wifi_pairing: None,
         }
     }
@@ -166,6 +171,7 @@ impl Device {
             is_mac: false,
             tablet: false,
             apple_tv: true,
+            system: None,
             wifi_pairing: None,
         }
     }
@@ -408,15 +414,20 @@ impl Device {
         path_to_store: PathBuf,
     ) -> Result<(), Error> {
         let provider = self.lockdown(HOUSE_ARREST_LABEL, NOT_ON_USB)?;
-        let pairing = self.remote_pairing(&*provider, path_to_store).await?;
+        let pairing = self.remote_pairing(&*provider, path_to_store, || ());
+        let pairing = pairing.await?;
         write_into_app(&*provider, identifier, path, &pairing.to_bytes()).await
     }
 
     /// The phone's remote pairing (refresh from anywhere): `<dir>/plume_<udid>.plist`, made if there isn't one
-    /// (the phone asks to Trust this computer), readable only by this user either way.
-    pub async fn ensure_remote_pairing(&self, dir: PathBuf) -> Result<RpPairingFile, Error> {
+    /// or the phone refuses it (the phone asks to Trust this computer: `asking`), readable only by this user either way.
+    pub async fn ensure_remote_pairing(
+        &self,
+        dir: PathBuf,
+        asking: impl FnOnce(),
+    ) -> Result<RpPairingFile, Error> {
         let provider = self.lockdown(INSTALLATION_LABEL, NOT_CONNECTED)?;
-        let pairing = self.remote_pairing(&*provider, dir.clone()).await?;
+        let pairing = self.remote_pairing(&*provider, dir.clone(), asking).await?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -427,29 +438,38 @@ impl Device {
     }
 
     /// Reads the saved remote pairing, or pairs again through the phone's untrusted tunnel service and saves
-    /// it. The service is reached twice: the first exchange sets up the pairing, the second confirms it.
+    /// it. The service is reached twice: the first exchange sets up the pairing, the second confirms it. A saved one
+    /// the phone refuses (it was erased since), or a damaged one, stays until the new one takes its place.
     async fn remote_pairing(
         &self,
         provider: &dyn IdeviceProvider,
         dir: PathBuf,
+        asking: impl FnOnce(),
     ) -> Result<RpPairingFile, Error> {
         let saved = dir.join(format!("plume_{}.plist", self.udid));
         if saved.exists() {
-            return Ok(RpPairingFile::read_from_file(saved).await?);
+            use crate::remote;
+            // An Apple TV is paired by its code, never here.
+            match RpPairingFile::from_bytes(&tokio::fs::read(&saved).await?) {
+                found if self.apple_tv => return Ok(found?),
+                Ok(mut pairing) => {
+                    let refused = remote::refused(async {
+                        let (mut tunnel, port) = pairing_service(provider).await?;
+                        let service = xpc_to(&mut tunnel, port).await?;
+                        let mut rpc = RemotePairingClient::new(service, remote::HOST, &mut pairing);
+                        remote::verify(&mut rpc).await
+                    });
+                    if !refused.await {
+                        return Ok(pairing);
+                    }
+                    log::warn!("{} refuses its saved pairing: made anew", self.shown_name());
+                }
+                Err(e) => log::warn!("A saved pairing is damaged, so it's made anew: {e}"),
+            }
         }
 
-        let proxy = CoreDeviceProxy::connect(provider).await?;
-        let rsd_port = proxy.tunnel_info().server_rsd_port;
-        let mut tunnel = proxy.create_software_tunnel()?;
-        tunnel.set_mss(crate::remote::TUNNEL_MSS);
-        let mut tunnel = tunnel.to_async_handle();
-        let services = RsdHandshake::new(tunnel.connect(rsd_port).await?)
-            .await?
-            .services;
-        let service = services
-            .get("com.apple.internal.dt.coredevice.untrusted.tunnelservice")
-            .ok_or_else(|| Error::Other("Tunnel service not found".into()))?;
-
+        asking();
+        let (mut tunnel, port) = pairing_service(provider).await?;
         let id: String = uuid::Uuid::new_v4()
             .simple()
             .to_string()
@@ -459,17 +479,11 @@ impl Device {
         let host = format!("plume-{id}");
         let mut pairing = RpPairingFile::generate(&host);
         // Both connections stay open until the pairing is saved: the service sees the first one still there.
-        let mut first = RemotePairingClient::new(
-            xpc_to(&mut tunnel, service.port).await?,
-            &host,
-            &mut pairing,
-        );
+        let mut first =
+            RemotePairingClient::new(xpc_to(&mut tunnel, port).await?, &host, &mut pairing);
         first.connect(async |_| "000000".to_owned(), ()).await?;
-        let mut second = RemotePairingClient::new(
-            xpc_to(&mut tunnel, service.port).await?,
-            &host,
-            &mut pairing,
-        );
+        let mut second =
+            RemotePairingClient::new(xpc_to(&mut tunnel, port).await?, &host, &mut pairing);
         second.connect(async |_| "000000".to_owned(), ()).await?;
         sidelight_core::replace_file(&saved, &pairing.to_bytes())?;
         Ok(pairing)
@@ -591,18 +605,34 @@ impl fmt::Display for Device {
     }
 }
 
-/// The name an app shows under its icon.
+/// A tunnel to the phone, over the cable or this Wi-Fi, and the port in it of the service that pairs.
+async fn pairing_service(provider: &dyn IdeviceProvider) -> Result<(AdapterHandle, u16), Error> {
+    let proxy = CoreDeviceProxy::connect(provider).await?;
+    let rsd_port = proxy.tunnel_info().server_rsd_port;
+    let mut tunnel = proxy.create_software_tunnel()?;
+    tunnel.set_mss(crate::remote::TUNNEL_MSS);
+    let mut tunnel = tunnel.to_async_handle();
+    let services = RsdHandshake::new(tunnel.connect(rsd_port).await?)
+        .await?
+        .services;
+    let service = services
+        .get("com.apple.internal.dt.coredevice.untrusted.tunnelservice")
+        .ok_or_else(|| Error::Other("Tunnel service not found".into()))?;
+    Ok((tunnel, service.port))
+}
+
 /// A fresh connection to the tunnel service at `port`, past its opening handshake.
 async fn xpc_to(
     tunnel: &mut AdapterHandle,
     port: u16,
-) -> Result<RemoteXpcClient<StreamHandle>, Error> {
+) -> Result<crate::remote::PairingXpc<StreamHandle>, Error> {
     let mut xpc = RemoteXpcClient::new(tunnel.connect(port).await?).await?;
     xpc.do_handshake().await?;
     let _ = xpc.recv_root().await;
-    Ok(xpc)
+    Ok(crate::remote::PairingXpc(xpc))
 }
 
+/// The name an app shows under its icon.
 pub(crate) fn shown_name(info: &Value) -> Option<String> {
     let info = info.as_dictionary()?;
     let name = ["CFBundleDisplayName", "CFBundleName", "CFBundleExecutable"]
@@ -661,6 +691,7 @@ pub(crate) struct Said {
     pub name: String,
     pub tablet: bool,
     pub apple_tv: bool,
+    pub system: Option<String>,
 }
 
 impl Said {
@@ -671,6 +702,7 @@ impl Said {
             name: name.into(),
             tablet: is("iPad"),
             apple_tv: is("AppleTV"),
+            system: None,
         }
     }
 }
@@ -688,7 +720,8 @@ pub(crate) async fn name_of(
         let value = |key| values.as_dictionary()?.get(key)?.as_string();
         // Over Wi-Fi a phone gives no DeviceClass outside a session, but always a ProductType ("iPad13,4").
         let kind = value("DeviceClass").or(value("ProductType"));
-        let said = Said::new(value("DeviceName").unwrap_or_default(), kind);
+        let mut said = Said::new(value("DeviceName").unwrap_or_default(), kind);
+        said.system = value("ProductVersion").map(str::to_owned);
         // Over Wi-Fi it gives its UDID only in a session (with a pairing it holds). Asked for alone: all its values
         // hold its phone number and IMEI, and the library logs every answer.
         let right = match is {

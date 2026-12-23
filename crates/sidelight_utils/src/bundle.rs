@@ -5,11 +5,11 @@ use goblin::mach::{
     fat::FAT_MAGIC,
     header::{MH_MAGIC, MH_MAGIC_64},
 };
-use plist::Value;
+use plist::{Dictionary, Value};
 use std::{
     collections::HashMap,
     fs,
-    io::Read,
+    io::{Cursor, Read},
     path::{Path, PathBuf},
 };
 
@@ -97,7 +97,32 @@ impl Bundle {
 
     pub fn set_name(&self, new_name: &str) -> Result<(), Error> {
         self.set_info_plist_key("CFBundleDisplayName", new_name)?;
-        self.set_info_plist_key("CFBundleName", new_name)
+        self.set_info_plist_key("CFBundleName", new_name)?;
+        self.forget_translated_names()
+    }
+
+    /// Takes the name out of the app's translations, which are shown over the Info.plist's. One that can't be read
+    /// is left as it is.
+    fn forget_translated_names(&self) -> Result<(), Error> {
+        for entry in fs::read_dir(&self.bundle_dir)? {
+            let language = entry?.path();
+            let file = language.join("InfoPlist.strings");
+            if language.extension().is_none_or(|e| e != "lproj") || !file.is_file() {
+                continue;
+            }
+            let Some(mut words) = fs::read(&file).ok().as_deref().and_then(translated) else {
+                log::warn!(
+                    "{} can't be read: the app keeps its name there",
+                    file.display()
+                );
+                continue;
+            };
+            let named = ["CFBundleDisplayName", "CFBundleName"].map(|key| words.remove(key));
+            if named.iter().any(Option::is_some) {
+                Value::Dictionary(words).to_file_binary(&file)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn set_version(&self, new_version: &str) -> Result<(), Error> {
@@ -183,6 +208,47 @@ impl PlistInfoTrait for Bundle {
         let info = Value::from_file(&self.info_plist_path).ok()?;
         Some(info.as_dictionary()?.get(key)?.as_string()?.to_owned())
     }
+}
+
+/// The words in a translation file: a plist, or text without the braces a plist's would have, in UTF-8 or UTF-16.
+fn translated(file: &[u8]) -> Option<Dictionary> {
+    let read = |plist: &str| {
+        let plist = Value::from_reader(Cursor::new(plist)).ok()?;
+        plist.into_dictionary()
+    };
+    let wide = |unit: fn([u8; 2]) -> u16| {
+        let units = file.as_chunks().0.iter().map(|pair| unit(*pair));
+        char::decode_utf16(units)
+            .collect::<Result<String, _>>()
+            .ok()
+    };
+    let text = match file {
+        [b'b', b'p', ..] => {
+            return Value::from_reader(Cursor::new(file))
+                .ok()?
+                .into_dictionary();
+        }
+        [0xff, 0xfe, ..] => wide(u16::from_le_bytes)?,
+        [0xfe, 0xff, ..] => wide(u16::from_be_bytes)?,
+        _ => String::from_utf8(file.to_vec()).ok()?,
+    };
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    if text.starts_with('<') {
+        return read(text);
+    }
+    // The plist reader takes each byte between quotes for a letter, so one of more than a byte goes in by its number.
+    let mut plain = String::new();
+    for letter in text.chars() {
+        match letter.is_ascii() {
+            true => plain.push(letter),
+            false => {
+                for unit in letter.encode_utf16(&mut [0; 2]) {
+                    plain += &format!("\\U{unit:04x}");
+                }
+            }
+        }
+    }
+    read(&format!("{{{plain}}}")).or_else(|| read(&plain))
 }
 
 /// Every part inside `folder`, in the order the folder lists them, the parts of an app inside an app (a Watch app)
@@ -357,6 +423,52 @@ mod tests {
         std::os::unix::fs::symlink(&app, app.join("Loop.app")).unwrap();
         let found = Bundle::new(&app).unwrap().collect_bundles_sorted().unwrap();
         assert!(found.len() <= 2, "{}", found.len());
+    }
+
+    /// The phone shows a language's own name for an app before the one in its Info.plist.
+    #[test]
+    fn a_new_name_is_shown_in_every_language() {
+        let dir = crate::Stage::new("name").unwrap();
+        let app = made(&dir.path().join("Game.app"), &[("CFBundleName", "Game")]);
+        let words = |language: &str| app.join(language).join("InfoPlist.strings");
+        for language in ["en.lproj", "de.lproj", "fr.lproj", "ja.lproj"] {
+            fs::create_dir(app.join(language)).unwrap();
+        }
+        let said = [
+            ("CFBundleDisplayName", "Spiel"),
+            ("NSCameraUsageDescription", "Fotos"),
+        ];
+        let said = said.map(|(key, value)| (key.to_owned(), Value::from(value)));
+        let binary = Value::Dictionary(said.into_iter().collect());
+        binary.to_file_binary(words("de.lproj")).unwrap();
+        // As Xcode's own template writes one, and as older apps ship it (UTF-16)
+        let text = "/* The name */\nCFBundleName = \"Game\";\n\"CFBundleDisplayName\" = \"Jeu\";\n\
+            NSCameraUsageDescription = \"Photographier l'été 📷 \\\"ici\\\"\";\n";
+        fs::write(words("en.lproj"), text).unwrap();
+        let wide = [0xff, 0xfe].into_iter();
+        let wide = wide.chain(text.encode_utf16().flat_map(u16::to_le_bytes));
+        fs::write(words("fr.lproj"), wide.collect::<Vec<u8>>()).unwrap();
+        fs::write(words("ja.lproj"), [0xff, 0xfe, 0x00]).unwrap();
+        let before = fs::read(words("ja.lproj")).unwrap();
+
+        Bundle::new(&app).unwrap().set_name("Mine").unwrap();
+
+        for language in ["de.lproj", "en.lproj", "fr.lproj"] {
+            let left = translated(&fs::read(words(language)).unwrap());
+            let left = left.expect(language);
+            assert!(!left.contains_key("CFBundleDisplayName"), "{language}");
+            assert!(!left.contains_key("CFBundleName"), "{language}");
+            let camera = match language {
+                "de.lproj" => "Fotos",
+                _ => "Photographier l'été 📷 \"ici\"",
+            };
+            assert_eq!(left["NSCameraUsageDescription"].as_string(), Some(camera));
+        }
+        assert_eq!(
+            fs::read(words("ja.lproj")).unwrap(),
+            before,
+            "not one it can read"
+        );
     }
 
     #[test]

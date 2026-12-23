@@ -16,6 +16,8 @@ const PORT_FILE: &str = "relaunch.port";
 const KEY_FILE: &str = "relaunch.key";
 /// How long a caller has in all to say what it wants, so one that says nothing can't hold up the next.
 const HEARING: Duration = Duration::from_secs(2);
+/// How long a copy has to start listening once it holds the lock.
+const STARTING: Duration = Duration::from_secs(10);
 
 /// Connects to the copy running, at the port it wrote in `folder`.
 fn running_copy(folder: &Path) -> Result<TcpStream, String> {
@@ -65,9 +67,22 @@ pub(crate) fn only_copy(name: &str) -> Result<Option<impl Sized + use<>>, String
 
 /// Asks the copy already running to show its window.
 pub(crate) fn wake_running_copy() -> Result<(), String> {
-    running_copy(&crate::defaults::get_data_path())?
-        .write_all(SHOW)
-        .map_err(|e| format!("send signal: {e}"))
+    wake(&crate::defaults::get_data_path())
+}
+
+/// Tried again while nobody answers: the copy running may be the one started at login, not listening yet.
+fn wake(folder: &Path) -> Result<(), String> {
+    let until = Instant::now() + STARTING;
+    loop {
+        let woken = running_copy(folder).and_then(|mut copy| {
+            copy.write_all(SHOW)
+                .map_err(|e| format!("send signal: {e}"))
+        });
+        if woken.is_ok() || Instant::now() > until {
+            return woken;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// Asks the copy running to quit once nothing is being sent to a device; Ok when it agreed. Makes no data folder:
@@ -188,6 +203,27 @@ mod tests {
         let show = move || shown.send("show").unwrap();
         listen_in(&folder, show, move || quit.send("quit").unwrap()).unwrap();
         (folder, heard)
+    }
+
+    /// Opened by hand while the copy started at login still starts: that one has the lock, and listens a little later.
+    #[test]
+    fn a_copy_still_starting_is_waited_for() {
+        let (folder, heard) = listening("relaunch-early");
+        let port = folder.join(PORT_FILE);
+        let current = std::fs::read(&port).unwrap();
+        // The port the last run left: nobody is there any more
+        let gone = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let old = gone.local_addr().unwrap().port().to_string();
+        drop(gone);
+        std::fs::write(&port, old).unwrap();
+        let starting = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            std::fs::write(port, current).unwrap();
+        });
+        assert_eq!(wake(&folder), Ok(()));
+        assert_eq!(heard.recv_timeout(Duration::from_secs(5)), Ok("show"));
+        starting.join().unwrap();
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// What the copy answers someone who says `words`.

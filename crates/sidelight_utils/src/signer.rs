@@ -411,10 +411,16 @@ async fn register_part<S: DeveloperServices>(
     Ok(MobileProvision::load_with_bytes(profile)?)
 }
 
+/// The picture in `file`, told by what is in it: many a .png saved from the web is really a JPEG.
+pub fn picture_in(file: &std::path::Path) -> Result<image::DynamicImage, Error> {
+    let file = image::ImageReader::open(file)?.with_guessed_format()?;
+    Ok(file.decode()?)
+}
+
 /// The new icon, cropped to fill a square, at the iPhone's and iPad's home-screen sizes, named in the
 /// Info.plist in place of the app's own.
 fn replace_icon(bundle: &Bundle, icon: &std::path::Path) -> Result<(), Error> {
-    let picture = image::open(icon)?;
+    let picture = picture_in(icon)?;
     // Named as the Info.plist lists them, with the scale (and device) after.
     for (name, scale, side) in [
         ("FRIcon60x60", "@2x.png", 120),
@@ -947,6 +953,50 @@ mod tests {
         let file = dir.path().join("file");
         std::fs::write(&file, b"").unwrap();
         assert!(device::mac_infos(&file, &ids).is_err());
+    }
+
+    /// A signing cut short (a crash, a flat battery) leaves each program whole, and the half it was writing never
+    /// becomes part of the app: iOS refuses one with a file its signature lists missing.
+    #[tokio::test]
+    async fn a_signing_cut_short_leaves_an_app_that_can_be_signed_again() {
+        let stage = crate::Stage::new("sign-cut").unwrap();
+        let bundle = app(stage.path(), &[], true);
+        let programs = [
+            "UpdateTest",
+            "PlugIns/Ext.appex/Ext",
+            "Frameworks/F.framework/F",
+        ];
+        let programs = programs.map(|p| bundle.bundle_dir().join(p));
+        // The old file under a second name: a program written over in place changes there too.
+        let old: Vec<_> = programs
+            .iter()
+            .zip(["1", "2", "3"])
+            .map(|(program, name)| {
+                let kept = stage.path().join(name);
+                std::fs::hard_link(program, &kept).unwrap();
+                (std::fs::read(program).unwrap(), kept)
+            })
+            .collect();
+        let halves = programs
+            .each_ref()
+            .map(|p| p.with_extension("signing-part"));
+        for half in &halves {
+            std::fs::copy(fixture("Tweak.dylib"), half).unwrap();
+        }
+
+        let signer = Signer::new(None, SignerOptions::default());
+        signer.sign_bundle(&bundle).await.unwrap();
+
+        for (program, (before, kept)) in programs.iter().zip(old) {
+            assert!(std::fs::read(program).unwrap() != before, "{program:?}");
+            assert!(std::fs::read(kept).unwrap() == before, "{program:?}");
+        }
+        assert!(!halves.iter().any(|half| half.exists()));
+        for part in ["", "PlugIns/Ext.appex", "Frameworks/F.framework"] {
+            let list = bundle.bundle_dir().join(part);
+            let list = std::fs::read_to_string(list.join("_CodeSignature/CodeResources"));
+            assert!(!list.unwrap().contains("signing-part"), "{part}");
+        }
     }
 
     fn named(pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {

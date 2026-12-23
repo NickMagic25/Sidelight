@@ -1,18 +1,18 @@
 //! Auto Refresh's list: each phone's apps, as Sidelight's own signed copies.
 
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sidelight_core::DeviceName;
+use sidelight_core::{DeviceName, MobileProvision};
 
 /// Fields are written in this order.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RefreshDevice {
     pub udid: String,
     pub name: DeviceName,
-    pub account: String, // the account's email
+    pub account: String, // the first account's
     pub apps: Vec<RefreshApp>,
     pub is_mac: bool,
     /// How refresh from anywhere last reached it.
@@ -71,9 +71,12 @@ pub struct RemoteLink {
     pub port: Option<u16>,
     pub last_reached: Option<DateTime<Utc>>,
     pub typed_name: Option<String>, // for a phone not found
+    /// Its system's version, as it last said: an older iOS can't be paired.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RefreshApp {
     pub path: PathBuf,
     pub name: Option<String>,
@@ -86,6 +89,20 @@ pub struct RefreshApp {
     /// The bundle ID the app came with, before signing changed it; `None` in older entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_bundle_id: Option<String>,
+    /// The email of who installed it; `None` in older entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The only team that can renew it; `None` in older entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+}
+
+impl RefreshApp {
+    /// The team that signed the app in `folder`.
+    pub fn team_of(folder: &Path) -> Option<String> {
+        let profile = MobileProvision::load_with_path(folder.join("embedded.mobileprovision"));
+        profile.ok()?.team().map(Into::into)
+    }
 }
 
 #[cfg(test)]
@@ -94,12 +111,9 @@ mod tests {
 
     fn kept(signed: &str, original: Option<&str>) -> RefreshApp {
         RefreshApp {
-            path: PathBuf::new(),
-            name: None,
             bundle_id: Some(signed.into()),
-            scheduled_refresh: Utc::now(),
-            resign_owed: false,
             original_bundle_id: original.map(Into::into),
+            ..Default::default()
         }
     }
 
