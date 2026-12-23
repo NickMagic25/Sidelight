@@ -23,6 +23,7 @@ mod saving;
 pub mod self_update;
 mod signer;
 mod stage;
+pub mod system_updates;
 #[cfg(test)]
 mod test_web;
 pub mod trust;

@@ -215,6 +215,10 @@ impl Sidelight {
                     false => Task::none(),
                 }
             }
+            Asked::ToggleReminder(on) => {
+                change_settings(&mut self.store, |s| s.set_remind_updates_sync(on));
+                self.reminder_switched()
+            }
             Asked::TogglePhoneInstall(on) => {
                 if !change_settings(&mut self.store, |s| s.set_phone_install_sync(on)) {
                     return Task::none();

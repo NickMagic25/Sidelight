@@ -302,7 +302,7 @@ once, and into `routes.rs` for the next version.
 ## What Sidelight contacts
 
 In the code, the only web clients Sidelight uses are the anisette client (`3rdparty/omnisette`), Apple's sign-in and
-developer service (`sidelight_core::client`), the Tailscale helper's local address (`127.0.0.1` only), the Set up
+developer service and its list of systems (`sidelight_core::client`), the Tailscale helper's local address (`127.0.0.1` only), the Set up
 download on Windows (`crates/sidelight_utils/src/device_service_setup.rs`), the update check and download
 (`crates/sidelight_utils/src/self_update.rs`), the releases of apps followed from GitHub
 (`crates/sidelight_utils/src/github_releases.rs`) and the sources of apps followed from AltStore, SideStore or Feather
@@ -312,6 +312,7 @@ sources (`crates/sidelight_utils/src/app_sources.rs`). Devices are reached throu
 |---|---|---|
 | Apple's sign-in service, `gsa.apple.com` | signing in, codes, app tokens, setting up the anisette identity | the Apple ID's email and an SRP proof of the password (the password itself is never sent), the codes, the anisette data and the Mac identity |
 | Apple's developer service, `developerservices2.apple.com` | adding an account, installing, refreshing | requests about the user's own certificates, App IDs, registered devices (each device's ID) and profiles |
+| Apple's list of its newest systems, `gdmf.apple.com` | only while Remind Me to Update My Devices is on (Settings, off by default): when a device connects, once a day at most | one request for the list Apple publishes for everyone, with nothing about the user or their devices; which versions fit which device is worked out on the computer |
 | The anisette server: `mac-ani.jkcoxson.com`, or the next in the route list if it fails | signing in, and before developer-service calls when the data is over a minute old | a random identifier made on this computer, the anisette state Apple issued for it, Apple's provisioning messages during set-up, and, like any server, the computer's IP address; never the Apple ID, password, codes or tokens |
 | The user's own iPhone or iPad | installing and refreshing | the app and its profile, by cable or Wi-Fi through Apple's device service, or through Tailscale when refreshing from anywhere |
 | Tailscale's servers | only while "Refresh from anywhere" is on | the helper `sidelight-tailnet` (Tailscale's own `tsnet`) joins the user's own tailnet as a device of its own and talks only to Tailscale's coordination and relay servers; log upload is left out of the build (`ts_omit_logtail` in `build.sh`) and switched off at run time ([refresh-from-anywhere.md](refresh-from-anywhere.md)); while Install from your phone is on, the helper also serves that page on its tailnet address, to the user's own devices only ([install-from-your-phone.md](install-from-your-phone.md)) |

@@ -49,6 +49,7 @@ mod top_bar;
 mod trust;
 mod tv_pairing;
 mod update;
+mod update_reminder;
 mod utilities;
 mod wifi;
 mod windows;
@@ -150,7 +151,7 @@ fn poll_ticks(secs: &u64) -> futures::channel::mpsc::UnboundedReceiver<Message> 
 /// `code <digits>`, `pair`, `open <app file>`, `auto-refresh`, `install`, `refresh <udid> <kept app>`,
 /// `choose-tv <udid>`, `choose <udid>`, `update`, `later`, `sign-in`, `email`, `password`, `next`, `github <link>`,
 /// `github-next`, `github-cancel`, `check-now`, `notice <words>`, `sidestore…`, `again` and `put-off` (the ended
-/// sign-in's box), `shot <file>`: the window's picture).
+/// sign-in's box), `remind <on or off>`, `reminder-seen`, `show`, `hide`, `shot <file>`: the window's picture).
 fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Message> {
     let (tx, rx) = futures::channel::mpsc::unbounded();
     let path = path.clone();
@@ -233,6 +234,10 @@ fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Mes
                     "later" => Message::Update(update::Message::Later),
                     "again" => Message::SignInAgain(true),
                     "put-off" => Message::SignInAgain(false),
+                    "reminder-seen" => Message::ReminderSeen,
+                    "remind" => Message::Settings(settings::Message::ToggleReminder(rest == "on")),
+                    "show" => Message::ShowWindow,
+                    "hide" => Message::HideWindow,
                     "sign-in" => Message::TestSignIn(None),
                     "email" => Message::TestSignIn(Some(login_window::Message::Email(rest.into()))),
                     "password" => {
@@ -384,6 +389,10 @@ pub enum Message {
     SignInMarked,
     /// signed_out.rs's Sign in again (true) or Later.
     SignInAgain(bool),
+    /// A device that connected has been checked for a newer system (`update_reminder.rs`), or didn't answer.
+    DeviceChecked(String, bool),
+    /// The box of devices to update, closed.
+    ReminderSeen,
 
     // A test build's preview of Settings (remote::preview)
     PreviewShot(window::Screenshot),
@@ -449,6 +458,7 @@ pub struct Sidelight {
     sign_in_again: Option<String>,
     /// Put off with Later, until the window opens again.
     put_off: BTreeSet<String>,
+    reminder: update_reminder::Reminder,
     /// The box pairing an Apple TV, while it shows.
     tv_pairing: Option<tv_pairing::Pairing>,
     /// A newer Sidelight offered, or being installed, over the window.
@@ -547,6 +557,7 @@ impl Sidelight {
             questions: VecDeque::new(),
             sign_in_again: None,
             put_off: BTreeSet::new(),
+            reminder: Default::default(),
             tv_pairing: None,
             update: update::preview().or_else(|| {
                 crate::self_update::unfinished().map(|version| {
@@ -663,6 +674,7 @@ impl Sidelight {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
         self.offer_sign_in_again();
+        self.remind_at_opening();
         // The install page's Auto Refresh follows the chosen device, however it changed, until switched by hand.
         let phone = self
             .selected_device
@@ -1068,6 +1080,7 @@ impl Sidelight {
             Message::UpdateTray => self.update_tray(),
             Message::StartedAgain => Task::done(Message::ShowWindow),
             Message::ShowWindow => {
+                self.reminder.new_opening();
                 crate::macos_app::show_in_dock(true);
                 match self.main_window {
                     // Wayland lets no program raise its own window (gain_focus and un-minimising do nothing there)
@@ -1146,6 +1159,8 @@ impl Sidelight {
                 Task::none()
             }
             Message::SignInAgain(go) => self.on_sign_in_again(go),
+            Message::DeviceChecked(udid, answered) => self.device_checked(udid, answered),
+            Message::ReminderSeen => self.reminder_seen(),
             Message::Answered(yes) => {
                 if let Some(question) = self.questions.pop_front() {
                     question.respond(yes);
@@ -1220,7 +1235,7 @@ impl Sidelight {
                 connected.insert(device.udid.clone(), device);
             }
         }
-        Task::batch([watch, self.settings_device_changed()])
+        Task::batch([watch, self.settings_device_changed(), self.check_systems()])
     }
 
     /// A device went: off the list, and another chosen in its place if it was the chosen one.
@@ -1230,6 +1245,7 @@ impl Sidelight {
         self.untrusted.remove(&id);
         self.wifi
             .retain(|udid, _| self.devices.iter().any(|d| &d.udid == udid));
+        self.reminder.keep_connected(&self.devices);
         if self.selected_device.as_ref().map(|d| d.device_id) == Some(id) {
             self.selected_device =
                 sidelight_utils::choice_after_leaving(&self.devices, udid.as_deref()).cloned();
@@ -1832,6 +1848,10 @@ impl Sidelight {
             _ => match &self.screen {
                 Screen::Settings(page) if let Some(guide) = page.guide => {
                     stack![base, guide::view(self.look(), guide).map(Message::Settings)].into()
+                }
+                // Behind every other box.
+                _ if !installing && let Some(reminder) = self.view_reminder() => {
+                    stack![base, reminder].into()
                 }
                 _ => base,
             },

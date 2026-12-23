@@ -2,6 +2,7 @@ mod drop;
 mod fonts; // Inter and Hack, and fitting text to a width
 mod look;
 pub(crate) mod style;
+mod switch;
 mod symbols;
 mod widgets;
 
@@ -13,13 +14,13 @@ pub(crate) use fonts::{
     text_width,
 };
 pub(crate) use look::Look;
+pub(crate) use switch::{switch, switch_unavailable};
 pub(crate) use symbols::{Symbol, symbol, symbol_stroke};
 #[cfg(all(test, debug_assertions))]
 pub(crate) use widgets::flip;
 pub(crate) use widgets::{
     Align, MENU_GAP, MENU_GAP_NEAR, dot, field_ring, left_to_right, nudge, own_paste, pasting,
-    popover, radio, reading_order, ringed, shift, standby, switch, switch_unavailable, tick,
-    whole_parts,
+    popover, radio, reading_order, ringed, shift, standby, tick, whole_parts,
 };
 
 /// The Mac's title bar, which the page runs under; Windows draws its own above the page.

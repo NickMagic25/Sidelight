@@ -511,7 +511,7 @@ impl Device {
 
     /// The system's version, such as `26.2`; an Apple TV's once reached.
     pub async fn os_version(&self) -> Result<String, Error> {
-        let (_, version) = self.facts().await;
+        let (_, version, _) = self.facts().await;
         version.ok_or_else(|| Error::Other("the device didn't give its system version".into()))
     }
 

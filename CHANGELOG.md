@@ -2,6 +2,16 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
+## [Unreleased]
+
+### Added
+- **Remind Me to Update My Devices.** Off by default, in Settings. When a device connects, Sidelight checks whether Apple
+  has a newer iOS, iPadOS or tvOS for it, and says so the next time you open the window, once for each new version.
+  ([apple-changes.md](docs/apple-changes.md#what-sidelight-contacts))
+
+### Changed
+- **Switches slide.** Press one and its knob moves over smoothly instead of jumping across.
+
 ## [1.4.2] - 2026-12-23
 
 ### Added

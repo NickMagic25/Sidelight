@@ -11,7 +11,7 @@ sidelight_core = { path = "../../crates/sidelight_core", features = ["tweaks"] }
 sidelight_store = { path = "../../crates/sidelight_store" }
 sidelight_utils = { path = "../../crates/sidelight_utils" }
 idevice.workspace = true
-tokio = { workspace = true, features = ["net", "fs", "io-util", "time"] }
+tokio = { workspace = true, features = ["net", "fs", "io-util", "sync", "time"] }
 futures.workspace = true
 zip.workspace = true # opening apps sent from the phone, and zips holding one
 reqwest.workspace = true # the Tailscale helper's status, on this computer only

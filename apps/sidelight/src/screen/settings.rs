@@ -70,6 +70,7 @@ pub enum Message {
     ToggleIcon(bool),
     Quit,
     ToggleUpdates(bool),
+    ToggleReminder(bool),
     SelectLocale(Option<String>),
     // This device, Pairing files, Troubleshooting
     Device(utilities::Message),
@@ -518,6 +519,13 @@ impl SettingsScreen {
                     t!("settings_check_updates"),
                     Some(t!("settings_check_updates_help").into()),
                     switch(look, store.check_updates(), Message::ToggleUpdates)
+                ),
+                line(look),
+                setting(
+                    look,
+                    t!("settings_remind_updates"),
+                    Some(t!("settings_remind_updates_help").into()),
+                    switch(look, store.remind_updates(), Message::ToggleReminder)
                 ),
                 line(look),
                 setting(

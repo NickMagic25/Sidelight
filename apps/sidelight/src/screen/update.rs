@@ -310,21 +310,23 @@ pub(crate) fn preview() -> Option<UpdateBox> {
     Some(UpdateBox::new("1.1.0".into(), summary, stage))
 }
 
+/// Tests measure words in Inter without a window.
+#[cfg(test)]
+pub(super) fn load_inter() {
+    iced::advanced::graphics::text::font_system()
+        .write()
+        .unwrap()
+        .load_font(
+            include_bytes!("../appearance/InterVariable.ttf")
+                .as_slice()
+                .into(),
+        );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::appearance::{TEXT_TITLE, text_width};
-
-    fn load_inter() {
-        iced::advanced::graphics::text::font_system()
-            .write()
-            .unwrap()
-            .load_font(
-                include_bytes!("../appearance/InterVariable.ttf")
-                    .as_slice()
-                    .into(),
-            );
-    }
 
     /// Every language keeps the box one size from offer to install, or why it stopped (titles, the question and each
     /// step's two lines on one line each, every label inside its button, why it stopped in two lines): measured in

@@ -120,6 +120,7 @@ async fn reach_inner(device: &RefreshDevice) -> Result<(Device, RemoteLink, bool
             if (phone.apple_tv, phone.tablet) != (device.apple_tv, device.tablet) {
                 super::known_kind(&phone);
             }
+            crate::update_reminder::reached(&phone).await;
             Ok((phone, link, direct))
         }
         Err(PhoneState::NeedsCable) => {
