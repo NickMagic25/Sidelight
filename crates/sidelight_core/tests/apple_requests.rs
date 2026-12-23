@@ -1034,6 +1034,40 @@ fn second_step_moves_on_once() {
     });
 }
 
+/// -29004 moves on once. (Not on Windows: no folder there can be named after a server with a port.)
+#[cfg(not(windows))]
+#[test]
+fn environment_mismatch_moves_on_once() {
+    let mismatch = || {
+        let status = dict([
+            ("ec", (-29004).into()),
+            (
+                "em",
+                "This action could not be completed due to possible environment mismatch.".into(),
+            ),
+        ]);
+        Step::Answer(INIT, 200, "text/x-xml-plist", response(status))
+    };
+    let cured = steps([
+        vec![mismatch()],
+        anisette_answers("X-Apple-I-MD-M").into(),
+        password(code_status(&[])).into(),
+    ]);
+    scenario("environment-mismatch-next-route", HELD, cured, |dir| {
+        another_server(&dir);
+        sign_in(dir, vec![])
+    });
+    let lasting = steps([
+        vec![mismatch()],
+        anisette_answers("X-Apple-I-MD-M").into(),
+        vec![mismatch()],
+    ]);
+    scenario("environment-mismatch-everywhere", HELD, lasting, |dir| {
+        another_server(&dir);
+        sign_in(dir, vec![])
+    });
+}
+
 #[test]
 fn cancelled() {
     scenario(

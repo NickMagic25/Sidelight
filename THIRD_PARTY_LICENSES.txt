@@ -2657,7 +2657,7 @@ sha1 0.11.0: MIT OR Apache-2.0
 sha2 0.10.9: MIT OR Apache-2.0
 sha2 0.11.0: MIT OR Apache-2.0
 shell-words 1.1.1: MIT/Apache-2.0
-sidelight_core 1.4.0: MPL-2.0
+sidelight_core 1.4.1: MPL-2.0
 signal-hook-registry 1.4.8: MIT OR Apache-2.0
 signature 2.2.0: Apache-2.0 OR MIT
 simd-adler32 0.3.9: MIT
@@ -4887,7 +4887,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <http://unlicense.org/>
 
 ==============================================================================
-For: apple-bundles 0.21.0 (LICENSE), apple-codesign 0.29.0 (LICENSE), apple-flat-package 0.20.0 (LICENSE), apple-xar 0.20.0 (LICENSE), cpio-archive 0.10.0 (LICENSE), cryptographic-message-syntax 0.27.0 (LICENSE), omnisette 0.1.0 (LICENSE), option-ext 0.2.0 (LICENSE.txt), sidelight_core 1.4.0 (LICENSE), x509-certificate 0.24.0 (LICENSE)
+For: apple-bundles 0.21.0 (LICENSE), apple-codesign 0.29.0 (LICENSE), apple-flat-package 0.20.0 (LICENSE), apple-xar 0.20.0 (LICENSE), cpio-archive 0.10.0 (LICENSE), cryptographic-message-syntax 0.27.0 (LICENSE), omnisette 0.1.0 (LICENSE), option-ext 0.2.0 (LICENSE.txt), sidelight_core 1.4.1 (LICENSE), x509-certificate 0.24.0 (LICENSE)
 ==============================================================================
 
 Mozilla Public License Version 2.0

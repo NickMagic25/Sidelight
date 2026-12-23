@@ -2,6 +2,12 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
+## [1.4.1] - 2026-12-23
+
+### Fixed
+- **Sign-in gets another try when Apple answers -29004** ("possible environment mismatch"): Sidelight tries once more
+  through another anisette server. ([apple-changes.md](docs/apple-changes.md))
+
 ## [1.4.0] - 2026-12-22
 
 ### Added
