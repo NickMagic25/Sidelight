@@ -42,7 +42,27 @@ pub enum Message {
     Downloaded(Result<PathBuf, String>),
     /// The download opened as an app, or why it couldn't be.
     Opened(Result<Package, String>),
+    /// What a box's own work answered, by the box's ID: it may have closed since, and another opened.
+    Answer(uuid::Uuid, Box<Message>),
     Cancel,
+}
+
+/// The box `message` is for, if it's still open: what's clicked, the one open; an answer, the one that asked for it.
+/// A download that finished as its box closed is let go.
+pub fn taken(open: &mut Option<LinkBox>, message: Message) -> Option<(&mut LinkBox, Message)> {
+    let (asked, message) = match message {
+        Message::Answer(id, message) => (Some(id), *message),
+        clicked => (None, clicked),
+    };
+    match open {
+        Some(open) if asked.is_none_or(|id| id == open.id) => Some((open, message)),
+        _ => {
+            if let Message::Downloaded(Ok(file)) = message {
+                crate::app_updates::let_go(&file);
+            }
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -108,6 +128,7 @@ pub struct FollowSetup {
 
 #[derive(Debug, Clone)]
 pub struct LinkBox {
+    pub id: uuid::Uuid,
     pub typed: String,
     pub stage: Stage,
     pub refusal: Option<String>,
@@ -212,6 +233,7 @@ impl LinkBox {
     /// The box, with `typed` already in (a link from the clipboard, or nothing).
     pub fn new(apple_tv: bool, typed: String) -> Self {
         Self {
+            id: uuid::Uuid::new_v4(),
             typed,
             stage: Stage::Enter,
             refusal: None,
@@ -411,6 +433,7 @@ impl LinkBox {
                 self.stage = Stage::Pick;
                 self.refusal = Some(why);
             }
+            Message::Answer(..) => {} // unwrapped by `taken`
             Message::Cancel => {
                 self.going.store(false, Ordering::Relaxed);
                 self.icons_going.store(false, Ordering::Relaxed);
@@ -1150,6 +1173,20 @@ mod tests {
         b.update(late, PLENTY);
         assert_eq!(b.stage, Stage::Reading, "still waiting for its own source");
         assert!(b.refusal.is_none());
+    }
+
+    /// Cancel, then another link: the first link's answer must not fill the second's box.
+    #[test]
+    fn an_answer_for_a_closed_box_is_let_go() {
+        let first = LinkBox::new(false, "o/first".into()).id;
+        let mut open = Some(LinkBox::new(false, "o/second".into()));
+        let second = open.as_ref().unwrap().id;
+        let read = |by| Message::Answer(by, provenance().into());
+        assert!(taken(&mut open, read(first)).is_none());
+        let (b, answer) = taken(&mut open, read(second)).unwrap();
+        assert!(b.id == second && matches!(answer, Message::Read(Ok(_))));
+        assert!(taken(&mut open, Message::Next).is_some());
+        assert!(taken(&mut None, read(second)).is_none());
     }
 
     #[test]
