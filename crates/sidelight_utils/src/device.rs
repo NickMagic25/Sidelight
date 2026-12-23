@@ -433,7 +433,7 @@ impl Device {
 
     /// Reads the saved remote pairing, or pairs again through the phone's untrusted tunnel service and saves
     /// it. The service is reached twice: the first exchange sets up the pairing, the second confirms it. A saved one
-    /// the phone refuses (it was erased since) stays until the new one takes its place.
+    /// the phone refuses (it was erased since), or a damaged one, stays until the new one takes its place.
     async fn remote_pairing(
         &self,
         provider: &dyn IdeviceProvider,
@@ -443,23 +443,23 @@ impl Device {
         let saved = dir.join(format!("plume_{}.plist", self.udid));
         if saved.exists() {
             use crate::remote;
-            let mut pairing = RpPairingFile::read_from_file(&saved).await?;
             // An Apple TV is paired by its code, never here.
-            let refused = !self.apple_tv
-                && remote::refused(async {
-                    let (mut tunnel, port) = pairing_service(provider).await?;
-                    let service = xpc_to(&mut tunnel, port).await?;
-                    let mut rpc = RemotePairingClient::new(service, remote::HOST, &mut pairing);
-                    remote::verify(&mut rpc).await
-                })
-                .await;
-            if !refused {
-                return Ok(pairing);
+            match RpPairingFile::from_bytes(&tokio::fs::read(&saved).await?) {
+                found if self.apple_tv => return Ok(found?),
+                Ok(mut pairing) => {
+                    let refused = remote::refused(async {
+                        let (mut tunnel, port) = pairing_service(provider).await?;
+                        let service = xpc_to(&mut tunnel, port).await?;
+                        let mut rpc = RemotePairingClient::new(service, remote::HOST, &mut pairing);
+                        remote::verify(&mut rpc).await
+                    });
+                    if !refused.await {
+                        return Ok(pairing);
+                    }
+                    log::warn!("{} refuses its saved pairing: made anew", self.shown_name());
+                }
+                Err(e) => log::warn!("A saved pairing is damaged, so it's made anew: {e}"),
             }
-            log::warn!(
-                "{} refuses its saved pairing: pairing again",
-                self.shown_name()
-            );
         }
 
         asking();
@@ -615,7 +615,6 @@ async fn pairing_service(provider: &dyn IdeviceProvider) -> Result<(AdapterHandl
     Ok((tunnel, service.port))
 }
 
-/// The name an app shows under its icon.
 /// A fresh connection to the tunnel service at `port`, past its opening handshake.
 async fn xpc_to(
     tunnel: &mut AdapterHandle,
@@ -627,6 +626,7 @@ async fn xpc_to(
     Ok(crate::remote::PairingXpc(xpc))
 }
 
+/// The name an app shows under its icon.
 pub(crate) fn shown_name(info: &Value) -> Option<String> {
     let info = info.as_dictionary()?;
     let name = ["CFBundleDisplayName", "CFBundleName", "CFBundleExecutable"]

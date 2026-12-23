@@ -349,15 +349,28 @@ impl Sidelight {
                 }
                 held => held,
             };
-            let installed = crate::install::run_installation(
-                &app_file,
-                device.as_ref(),
-                &options,
-                sign_with.as_ref(),
-                store.as_mut(),
-                &steps,
-            );
-            let installed = installed.await;
+            let mut install = async |steps| {
+                crate::install::run_installation(
+                    &app_file,
+                    device.as_ref(),
+                    &options,
+                    sign_with.as_ref(),
+                    store.as_mut(),
+                    &steps,
+                )
+                .await
+            };
+            let installed = match onto.filter(|d| !d.is_mac) {
+                // One that goes silent would leave the page waiting, and hold the device, for good.
+                Some(_) => {
+                    let shown = steps.clone();
+                    let show = move |step| {
+                        let _ = shown.send(step);
+                    };
+                    crate::install::unless_stuck(install, show, crate::install::STEP_LOOK).await
+                }
+                None => install(steps.clone()).await,
+            };
             // Apple's block on the Apple ID's signing stops Auto Refresh for it; an install that goes through starts it.
             let to_device = options.install_mode == SignerInstallMode::Install
                 && device.as_ref().is_some_and(|d| !d.is_mac);

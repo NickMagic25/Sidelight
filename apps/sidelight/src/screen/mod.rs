@@ -2111,8 +2111,8 @@ impl Sidelight {
             return Task::none();
         }
         let day = crate::self_update::DAY;
-        let checked = |at: std::time::SystemTime| at.elapsed().is_ok_and(|gone| gone < day);
-        if !self.update_checked.is_some_and(checked) {
+        let lately = |at| !crate::background::passed(at, day);
+        if !self.update_checked.is_some_and(lately) {
             return crate::self_update::check();
         }
         self.offer_update();
