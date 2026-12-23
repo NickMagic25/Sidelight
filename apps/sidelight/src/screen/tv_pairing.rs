@@ -20,8 +20,8 @@ const CODE: &str = "tv-code";
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    /// The TVs one look found, for attempt `.0`.
-    Found(u32, Vec<Waiting>),
+    /// The TVs one look found, for attempt `.0`, or why it couldn't look.
+    Found(u32, Result<Vec<Waiting>, String>),
     Chosen(usize),
     Code(String),
     Pair,
@@ -37,7 +37,8 @@ enum Step {
     Looking(Vec<Waiting>),
     Code(Waiting),
     Pairing(Waiting),
-    Failed(Waiting),
+    /// The pairing with a TV failed, or, with none, the look for one.
+    Failed(Option<Waiting>),
 }
 
 #[derive(Debug)]
@@ -71,7 +72,7 @@ impl Pairing {
         background::task(
             Threads::One,
             || async { apple_tv::waiting(apple_tv::SEARCH).await },
-            move |found| Message::Found(attempt, found.unwrap_or_default()),
+            move |found| Message::Found(attempt, found.map_err(|e| e.to_string())),
         )
     }
 
@@ -123,10 +124,16 @@ impl Pairing {
                 if !matches!(self.step, Step::Looking(_)) {
                     return Task::none();
                 }
-                match found.len() {
-                    0 => self.look(),
-                    1 => self.pair(found.into_iter().next().unwrap()),
-                    _ => {
+                match found {
+                    // Not straight away again: a look that can't be made fails at once, over and over.
+                    Err(e) => {
+                        log::warn!("Looking for an Apple TV failed: {e}");
+                        self.step = Step::Failed(None);
+                        Task::none()
+                    }
+                    Ok(found) if found.is_empty() => self.look(),
+                    Ok(mut found) if found.len() == 1 => self.pair(found.remove(0)),
+                    Ok(found) => {
                         self.step = Step::Looking(found);
                         Task::none()
                     }
@@ -154,7 +161,7 @@ impl Pairing {
             }
             Message::Paired(attempt, Err(_)) if attempt == self.attempt => {
                 if let Step::Code(tv) | Step::Pairing(tv) = &self.step {
-                    self.step = Step::Failed(tv.clone());
+                    self.step = Step::Failed(Some(tv.clone()));
                 }
                 self.answer = None;
                 Task::none()
@@ -226,9 +233,12 @@ impl Pairing {
                 (pair, None),
             ),
             Step::Failed(tv) => (
-                said(t!("tv_pair_failed", tv = tv.name).into())
-                    .color(look.amber_dot)
-                    .into(),
+                said(match tv {
+                    Some(tv) => t!("tv_pair_failed", tv = tv.name).into(),
+                    None => t!("error_apple_tv_away", tv = "Apple TV").into(),
+                })
+                .color(look.amber_dot)
+                .into(),
                 None,
                 (t!("devsvc_try_again").into(), Some(Message::TryAgain)),
             ),
@@ -256,8 +266,8 @@ impl Pairing {
     }
 }
 
-/// A test build's preview of the box (`SIDELIGHT_PREVIEW_PAIRING` = `looking`, `several`, `code`, `pairing` or
-/// `failed`), with made-up TVs and nothing looked for.
+/// A test build's preview of the box (`SIDELIGHT_PREVIEW_PAIRING` = `looking`, `several`, `code`, `pairing`,
+/// `no-look` or `failed`), with made-up TVs and nothing looked for.
 pub fn preview() -> Option<Pairing> {
     option_env!("SIDELIGHT_TEST_SWITCHES")?;
     let tv = |name: &str| Waiting {
@@ -270,7 +280,8 @@ pub fn preview() -> Option<Pairing> {
         "several" => (Step::Looking(vec![tv("Living Room"), tv("Bedroom")]), ""),
         "code" => (Step::Code(tv("Living Room")), "2001"),
         "pairing" => (Step::Pairing(tv("Living Room")), "200149"),
-        _ => (Step::Failed(tv("Living Room")), ""),
+        "no-look" => (Step::Failed(None), ""),
+        _ => (Step::Failed(Some(tv("Living Room"))), ""),
     };
     Some(Pairing {
         step,
@@ -304,10 +315,23 @@ mod tests {
     #[test]
     fn several_tvs_are_listed_and_an_old_look_is_left_out() {
         let mut box_ = looking();
-        let _ = box_.update(Message::Found(0, vec![tv("Den")]));
+        let _ = box_.update(Message::Found(0, Ok(vec![tv("Den")])));
         assert!(matches!(&box_.step, Step::Looking(found) if found.is_empty()));
-        let _ = box_.update(Message::Found(1, vec![tv("Den"), tv("Living Room")]));
+        let _ = box_.update(Message::Found(1, Ok(vec![tv("Den"), tv("Living Room")])));
         assert!(matches!(&box_.step, Step::Looking(found) if found.len() == 2));
+    }
+
+    /// It looked again at once, for as long as the box was open, using a processor core.
+    #[test]
+    fn a_look_that_cant_be_made_waits_for_try_again() {
+        let mut box_ = looking();
+        let _ = box_.update(Message::Found(1, Err("no network".into())));
+        assert!(matches!(box_.step, Step::Failed(None)));
+        assert!(box_.latest(1), "no other look was started");
+        let _ = box_.update(Message::TryAgain);
+        assert!(matches!(box_.step, Step::Looking(_)) && box_.latest(2));
+        let _ = box_.update(Message::Found(2, Ok(Vec::new())));
+        assert!(box_.latest(3), "a look that found none goes on looking");
     }
 
     #[test]
