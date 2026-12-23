@@ -2,6 +2,16 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
+## [1.4.2] - 2026-12-23
+
+### Added
+- **Follow on X.** A link under the drop area, beside Star on GitHub and Support Sidelight.
+
+### Fixed
+- **Signing in no longer stops at Apple's -29004** ("possible environment mismatch"). Since 22 December Apple refuses
+  about half of all newly set-up computers, always the same ones; Sidelight now sets the computer up again, up to ten
+  times, until Apple accepts it. ([apple-changes.md](docs/apple-changes.md#a-refused-machine-identity--29004))
+
 ## [1.4.1] - 2026-12-23
 
 ### Fixed

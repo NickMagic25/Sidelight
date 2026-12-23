@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use sidelight_core::routes::{Route, Routes};
@@ -149,6 +150,15 @@ impl AccountStore {
         };
         store.path = path.clone();
         Ok(store)
+    }
+
+    /// When the file at `path` was last written, if it holds an account still signed in; one that can't be read may.
+    pub fn accounts_saved(path: &Path) -> Option<SystemTime> {
+        let any = read_saved::<Self>(path).map_or(true, |found| {
+            found.is_none_or(|s| s.accounts.keys().any(|e| !s.sign_in_ended(e)))
+        });
+        let written = || std::fs::metadata(path).and_then(|m| m.modified());
+        any.then(|| written().unwrap_or_else(|_| SystemTime::now()))
     }
 
     /// Empty settings for a file that can't be read: a change still goes to the file, or says why not.
@@ -484,6 +494,34 @@ mod tests {
             "sidelight_store_test_{}_{name}.json",
             std::process::id()
         ))
+    }
+
+    /// Unsure counts as saved: the sign-in then leaves the machine identity those accounts may sign in with.
+    #[test]
+    fn when_accounts_were_saved() {
+        let file = scratch("accounts_saved");
+        assert_eq!(AccountStore::accounts_saved(&file), None, "no file yet");
+        std::fs::write(&file, OLD_FILE).unwrap();
+        assert_eq!(AccountStore::accounts_saved(&file), None);
+        let email = "name@example.com".to_string();
+        let account = GsaAccount::new(email, "N".into(), "1".into(), "t".into(), "".into());
+        AccountStore::change(&file, |s| s.accounts_add_sync(account)).unwrap();
+        assert!(AccountStore::accounts_saved(&file).is_some());
+        let ended = |on| {
+            AccountStore::change(&file, |s| s.set_sign_in_ended_sync("name@example.com", on))
+                .unwrap()
+        };
+        ended(true);
+        assert_eq!(
+            AccountStore::accounts_saved(&file),
+            None,
+            "its sign-in ended"
+        );
+        ended(false);
+        assert!(AccountStore::accounts_saved(&file).is_some());
+        std::fs::write(&file, "{").unwrap();
+        assert!(AccountStore::accounts_saved(&file).is_some());
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]

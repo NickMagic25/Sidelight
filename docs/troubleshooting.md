@@ -157,6 +157,11 @@ The line under it says why:
 - Cause: Apple refused the computer's anisette data at the password step. Sidelight resets that route's anisette data
   and signs in again (Apple may ask for a code); the message shows only when Apple refuses after the reset
   too, with "Sidelight has already reset this computer's Anisette data; try again later." The same goes for -45061.
+- "This action could not be completed due to possible environment mismatch" (-29004) says nothing about the account or
+  password: since 22 December 2026 Apple refuses about half of all newly set-up computers. Sidelight sets the computer
+  up again, up to ten times, before it shows this (with accounts saved, on another Anisette server; if none answers,
+  it shows this at once). In 1.4.1 and earlier: press "Reset Anisette Data" and sign in again, a few times if needed
+  ([apple-changes.md](apple-changes.md), "A refused machine identity").
 - What to do: try again later; "Reset Anisette Data" in Settings is the last resort.
 
 ### "The sign-in has expired. Sign in again for a new code."

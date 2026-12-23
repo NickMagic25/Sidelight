@@ -236,6 +236,7 @@ async fn login(args: LoginArgs) -> Result<()> {
         ask_code,
         anisette,
         None,
+        AccountStore::accounts_saved(&accounts_file()),
     )
     .await
     .map_err(|e| anyhow!("{}", Said::of(&e)))?;

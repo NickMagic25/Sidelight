@@ -1,0 +1,106 @@
+asked for the Apple ID and password
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 2 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"AgICAgICAgICAgICAgICAg==","adi_pb":"AQID"}
+< 200
+asked for the Apple ID and password
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 3 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"AwMDAwMDAwMDAwMDAwMDAw==","adi_pb":"AQID"}
+< 200
+asked for the Apple ID and password
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 4 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"BAQEBAQEBAQEBAQEBAQEBA==","adi_pb":"AQID"}
+< 200
+asked for the Apple ID and password
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 5 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"BQUFBQUFBQUFBQUFBQUFBQ==","adi_pb":"AQID"}
+< 200
+asked for the Apple ID and password
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://a-second-server/v3/client_info
+< 200 (identity 6 set up, the old one gone: true)
+> POST https://a-second-server/v3/get_headers
+  | {"identifier":"BgYGBgYGBgYGBgYGBgYGBg==","adi_pb":"AQID"}
+< 200
+asked for the Apple ID and password
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://a-second-server/v3/client_info
+< 200 (identity 7 set up, the old one gone: true)
+> POST https://a-second-server/v3/get_headers
+  | {"identifier":"BwcHBwcHBwcHBwcHBwcHBw==","adi_pb":"AQID"}
+< 200
+asked for the Apple ID and password
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://a-second-server/v3/client_info
+< 200 (identity 8 set up, the old one gone: true)
+> POST https://a-second-server/v3/get_headers
+  | {"identifier":"CAgICAgICAgICAgICAgICA==","adi_pb":"AQID"}
+< 200
+asked for the Apple ID and password
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://a-second-server/v3/client_info
+< 200 (identity 9 set up, the old one gone: true)
+> POST https://a-second-server/v3/get_headers
+  | {"identifier":"CQkJCQkJCQkJCQkJCQkJCQ==","adi_pb":"AQID"}
+< 200
+asked for the Apple ID and password
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://a-second-server/v3/client_info
+< 200 (identity 10 set up, the old one gone: true)
+> POST https://a-second-server/v3/get_headers
+  | {"identifier":"CgoKCgoKCgoKCgoKCgoKCg==","adi_pb":"AQID"}
+< 200
+asked for the Apple ID and password
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+= StillRefused(-29004, "This action could not be completed due to possible environment mismatch.")
+server 1's identity now: None
+server 2's identity now: None
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"anisette reset"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"anisette reset"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"anisette reset"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"anisette reset"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"a-second-server","step":"password step"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"a-second-server","step":"anisette reset"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"a-second-server","step":"password step"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"a-second-server","step":"anisette reset"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"a-second-server","step":"password step"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"a-second-server","step":"anisette reset"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"a-second-server","step":"password step"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"a-second-server","step":"anisette reset"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"a-second-server","step":"password step"}

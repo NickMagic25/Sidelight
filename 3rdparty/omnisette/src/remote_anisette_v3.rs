@@ -54,6 +54,20 @@ fn save_state(file: &Path, state: &AnisetteState) -> Result<(), AnisetteError> {
     Ok(placed?)
 }
 
+/// `save_state` for an identity set up again under its own ID. It keeps its age, which says whether the saved accounts
+/// sign in with it (sidelight_core's `routes::in_use`).
+fn save_same_identity(file: &Path, state: &AnisetteState) -> Result<(), AnisetteError> {
+    let made = fs::metadata(file).and_then(|m| m.modified());
+    save_state(file, state)?;
+    if let Ok(made) = made {
+        let _ = fs::File::options()
+            .write(true)
+            .open(file)
+            .and_then(|f| f.set_modified(made));
+    }
+    Ok(())
+}
+
 fn bin_serialize<S>(x: &[u8], s: S) -> Result<S::Ok, S::Error>
 where
     S: Serializer,
@@ -711,6 +725,11 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
         &mut self,
         _skip_provisioning: bool,
     ) -> Result<HashMap<String, String>, AnisetteError> {
+        // Read before the server is asked, so it's the state the caller found there
+        let config_path = self.configuration_path.join("state.plist");
+        if self.state.is_none() {
+            self.state = plist::from_file(&config_path).ok();
+        }
         if self.client.is_none() {
             self.client =
                 Some(AnisetteClient::new(self.client_url.clone(), self.identity.clone()).await?);
@@ -718,17 +737,10 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
         let client = self.client.as_ref().unwrap();
 
         fs::create_dir_all(&self.configuration_path)?;
-
-        let config_path = self.configuration_path.join("state.plist");
-        if self.state.is_none() {
-            self.state = Some(if let Ok(text) = plist::from_file(&config_path) {
-                text
-            } else {
-                AnisetteState::new()
-            });
-        }
-
-        let state = self.state.as_mut().unwrap();
+        // Another program may have made one meanwhile
+        let state = self.state.get_or_insert_with(|| {
+            plist::from_file(&config_path).unwrap_or_else(|_| AnisetteState::new())
+        });
         if !state.is_provisioned() {
             client.provision(state).await?;
             save_state(&config_path, state)?;
@@ -739,7 +751,7 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
                 if matches!(err, AnisetteError::AnisetteNotProvisioned) {
                     state.adi_pb = None;
                     client.provision(state).await?;
-                    save_state(&config_path, state)?;
+                    save_same_identity(&config_path, state)?;
                     client.get_headers(&state).await?
                 } else {
                     return Err(err);
@@ -756,6 +768,25 @@ mod tests {
     use crate::remote_anisette_v3::RemoteAnisetteProviderV3;
     use crate::{AnisetteError, DEFAULT_ANISETTE_URL_V3};
     use log::info;
+
+    /// Its age says whether the saved accounts sign in with it.
+    #[test]
+    fn an_identity_set_up_again_keeps_its_age() {
+        let file = std::env::temp_dir().join(format!("anisette-age-{}", std::process::id()));
+        let state = super::AnisetteState {
+            adi_pb: Some(vec![1]),
+            ..Default::default()
+        };
+        super::save_state(&file, &state).unwrap();
+        let made =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let opened = std::fs::File::options().write(true).open(&file);
+        opened.unwrap().set_modified(made).unwrap();
+        super::save_same_identity(&file, &state).unwrap();
+        let now = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(now, made);
+    }
 
     /// The file is replaced, not written over: a second name for the old one still finds it whole.
     #[test]

@@ -1,7 +1,7 @@
 //! The sign-in: the password step (SRP, as Apple's own sign-in does it), then the two-factor codes, with the sign-in
 //! fix's ways round Apple turning this computer away (`docs/sign-in.md`): another route, or new anisette data.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use aes::cipher::BlockModeDecrypt;
 use cbc::cipher::{KeyIvInit, block_padding::Pkcs7};
@@ -23,24 +23,38 @@ use crate::{AnisetteConfiguration, Error, asked_again, results, routes};
 
 /// Apple's answers at the password step that mean stale anisette data: -22410 ("could not be completed"), -45061.
 const STALE_ANISETTE: [i64; 2] = [-22410, -45061];
-/// "Possible environment mismatch": it can stay with one server's machine identity.
-const ENVIRONMENT_MISMATCH: i64 = -29004;
+/// "Possible environment mismatch": about half of all new machine identities, each for good (docs/apple-changes.md).
+const REFUSED_IDENTITY: i64 = -29004;
+/// The most identities one sign-in tries, and the most on one server before the next.
+const IDENTITIES: u32 = 10;
+const ON_ONE_SERVER: u32 = 5;
+
+#[derive(Default)]
+struct Tries {
+    /// When the saved accounts were last written, if there are any
+    accounts_saved: Option<SystemTime>,
+    reset: bool,
+    faults: u32,
+    refused: u32,
+}
 
 impl Account {
     /// A sign-in with the anisette data fetched `ahead`, else through the first route whose anisette server answers
-    /// (after the one that failed ahead), its outcome added to the result log.
+    /// (after the one that failed ahead), its outcome added to the result log. `accounts_saved`: when the file of saved
+    /// accounts was last written, if it has any, so the machine identity they sign in with isn't thrown away.
     pub async fn login(
         appleid: impl Fn() -> Result<(String, String), String>,
         code: impl Fn(TwoFactorRequest) -> Result<TwoFactorAction, String>,
         config: AnisetteConfiguration,
         ahead: Option<Result<AnisetteData, Route>>,
+        accounts_saved: Option<SystemTime>,
     ) -> Result<Account, Error> {
         let anisette = match ahead {
             Some(Ok(data)) => data,
             Some(Err(failed)) => AnisetteData::first_answering(&config, Some(&failed)).await?,
             None => AnisetteData::first_answering(&config, None).await?,
         };
-        let account = Self::login_with_anisette(appleid, code, anisette).await;
+        let account = Self::login_with_anisette(appleid, code, anisette, accounts_saved).await;
         let outcome = account
             .as_ref()
             .map_or_else(results::outcome, |_| "ok".into());
@@ -54,48 +68,22 @@ impl Account {
         appleid: impl Fn() -> Result<(String, String), String>,
         code: impl Fn(TwoFactorRequest) -> Result<TwoFactorAction, String>,
         anisette: AnisetteData,
+        accounts_saved: Option<SystemTime>,
     ) -> Result<Account, Error> {
-        let mut account = Account::new_with_anisette(anisette)?;
         let details = || {
             appleid().map_err(|e| {
                 Error::AuthSrpWithMessage(0, format!("Failed to get Apple ID credentials: {e}"))
             })
         };
         let (email, password) = details()?;
-        let mut reset = false;
-        let mut faults = 0;
-        let mut mismatched = false;
-        // A refused first step moves on to the next route (kept once the teams load: DeveloperSession::keep_route)
-        let mut state = loop {
-            match account.login_email_pass(&email, &password).await {
-                Err(e @ Error::SignInRefused(_)) if !matches!(faults, 1 | 2) || !e.passing() => {
-                    account = account.next_route(e).await?
-                }
-                // Three tries here (the first step's failures counted), then one through the next route
-                Err(e) if not_judged(&e) && faults < 3 => {
-                    faults += 1;
-                    match faults {
-                        1 => tokio::time::sleep(Duration::from_secs(1)).await,
-                        2 => tokio::time::sleep(Duration::from_secs(3)).await,
-                        _ => account = account.next_route(e).await?,
-                    }
-                }
-                Err(Error::AuthSrpWithMessage(ec, em)) if STALE_ANISETTE.contains(&ec) => {
-                    if reset {
-                        return Err(Error::StillRefused(ec, em));
-                    }
-                    reset = true;
-                    account = account.fresh_anisette(&format!("apple {ec}")).await?;
-                }
-                // Once only: it may be caution that more tries feed
-                Err(e @ Error::AuthSrpWithMessage(ENVIRONMENT_MISMATCH, _)) if !mismatched => {
-                    mismatched = true;
-                    account = account.next_route(e).await?
-                }
-                result => break result?,
-            }
-            details()?;
+        let mut tries = Tries {
+            accounts_saved,
+            ..Tries::default()
         };
+        let account = Account::new_with_anisette(anisette)?;
+        let (mut account, mut state) = account
+            .let_in(&email, &password, &details, &mut tries)
+            .await?;
 
         // The account's numbers, fetched the first time a code is needed, so a text can be offered
         let mut phones: Vec<TrustedPhoneNumber> = Vec::new();
@@ -203,14 +191,20 @@ impl Account {
                     // Apple asking again after accepting codes means it doesn't recognise this computer: more codes
                     // won't change that, new anisette data may
                     if accepted >= 2 && asks_again {
-                        if reset {
+                        if tries.reset {
                             return Err(Error::TwoFactor(Said::KeepsAsking));
                         }
-                        reset = true;
+                        tries.reset = true;
+                        tries.faults = 0;
                         accepted = 0;
+                        details()?;
                         account = account.fresh_anisette("asked again after 2 codes").await?;
                         notice = Some(Said::NewAnisette);
-                        account.after_code(&email, &password).await?
+                        let state;
+                        (account, state) = account
+                            .let_in(&email, &password, &details, &mut tries)
+                            .await?;
+                        state
                     } else {
                         if asks_again {
                             notice = Some(Said::AskedAgain);
@@ -228,6 +222,81 @@ impl Account {
                 }
             };
         }
+    }
+
+    /// The password step before any code, through other routes and new machine identities while Apple turns this computer
+    /// away, until `details` gives an error.
+    async fn let_in(
+        mut self,
+        email: &str,
+        password: &str,
+        details: &impl Fn() -> Result<(String, String), Error>,
+        tries: &mut Tries,
+    ) -> Result<(Account, LoginState), Error> {
+        loop {
+            self = match self.login_email_pass(email, password).await {
+                Err(e @ Error::SignInRefused(_))
+                    if !matches!(tries.faults, 1 | 2) || !e.passing() =>
+                {
+                    self.next_route(e).await?
+                }
+                // Three tries here (the first step's failures counted), then one through the next route
+                Err(e) if not_judged(&e) && tries.faults < 3 => {
+                    tries.faults += 1;
+                    match tries.faults {
+                        1 => tokio::time::sleep(Duration::from_secs(1)).await,
+                        2 => tokio::time::sleep(Duration::from_secs(3)).await,
+                        _ => self = self.next_route(e).await?,
+                    }
+                    self
+                }
+                Err(Error::AuthSrpWithMessage(ec, em)) if STALE_ANISETTE.contains(&ec) => {
+                    if tries.reset {
+                        return Err(Error::StillRefused(ec, em));
+                    }
+                    tries.reset = true;
+                    details()?;
+                    self.fresh_anisette(&format!("apple {ec}")).await?
+                }
+                Err(Error::AuthSrpWithMessage(REFUSED_IDENTITY, em)) => {
+                    details()?;
+                    self.another_identity(em, details, tries).await?
+                }
+                state => return state.map(|state| (self, state)),
+            };
+            details()?;
+        }
+    }
+
+    /// After -29004: the refused identity goes, unless saved accounts sign in with it, and a new one is made, here or on
+    /// the next server.
+    async fn another_identity(
+        &self,
+        words: String,
+        details: &impl Fn() -> Result<(String, String), Error>,
+        tries: &mut Tries,
+    ) -> Result<Account, Error> {
+        let tried = self.anisette.lock().await.clone();
+        let kept = tries
+            .accounts_saved
+            .is_some_and(|saved| routes::in_use(&tried.config, &tried.route, saved));
+        if !kept {
+            routes::forget(&tried.config, &tried.route);
+        }
+        tries.refused += 1;
+        if tries.refused == IDENTITIES {
+            return Err(Error::StillRefused(REFUSED_IDENTITY, words));
+        }
+        if kept || tries.refused.is_multiple_of(ON_ONE_SERVER) {
+            let why = Error::AuthSrpWithMessage(REFUSED_IDENTITY, words);
+            let next = self.next_route(why).await;
+            if kept || next.is_ok() {
+                return next;
+            }
+            details()?;
+        }
+        self.fresh_anisette(&format!("apple {REFUSED_IDENTITY}"))
+            .await
     }
 
     /// The password step again, which signs in once a code is accepted. The code belongs to this route's machine
@@ -255,7 +324,8 @@ impl Account {
         }
     }
 
-    /// The automatic Reset Anisette Data, for this route only, recorded in the result log.
+    /// The automatic Reset Anisette Data, for this route only, recorded in the result log. If the server fails to set the
+    /// computer up again, the next one does.
     async fn fresh_anisette(&self, why: &str) -> Result<Account, Error> {
         let tried = self.anisette.lock().await.clone();
         routes::forget(&tried.config, &tried.route);
@@ -265,7 +335,10 @@ impl Account {
             Some(&tried.route),
             why,
         );
-        Account::new_with_anisette(AnisetteData::with_route(tried.config, tried.route).await?)
+        match AnisetteData::with_route(tried.config, tried.route).await {
+            Ok(fresh) => Account::new_with_anisette(fresh),
+            Err(e) => self.next_route(e).await,
+        }
     }
 
     /// Asks Apple to text a code to phone `id`. If it doesn't, `retry` is asked for again with Apple's reason (and its

@@ -21,6 +21,7 @@ use crate::screen::github_link::{ROW_H, ROW_W, download_row};
 
 pub(crate) const GITHUB_URL: &str = "https://github.com/second-light/Sidelight";
 const DONATE_URL: &str = "https://ko-fi.com/secondlight";
+const X_URL: &str = "https://x.com/SecondLight98";
 
 /// Opens `page` in the browser. On Linux its opener is started apart (`start_apart`): xdg-open, on a desktop it
 /// doesn't know (sway, i3), runs the browser itself and waits for it to close, which held the window still till then.
@@ -59,6 +60,7 @@ pub enum Message {
     /// An app file read: the install page takes over (screen/mod.rs).
     Opened(Package),
     GitHub,
+    FollowX,
     Support,
     /// Paste a link, Install SideStore: their boxes open (screen/mod.rs).
     PasteLink,
@@ -249,6 +251,10 @@ impl GeneralScreen {
                 open_page(GITHUB_URL);
                 Task::none()
             }
+            Message::FollowX => {
+                open_page(X_URL);
+                Task::none()
+            }
             Message::Support => {
                 open_page(DONATE_URL);
                 Task::none()
@@ -306,6 +312,7 @@ impl GeneralScreen {
         let foot = container(
             row![
                 link(Symbol::Star, t!("star_on_github").into(), Message::GitHub),
+                link(Symbol::XLogo, t!("follow_on_x").into(), Message::FollowX),
                 link(Symbol::Heart, t!("support").into(), Message::Support),
             ]
             .spacing(24),
