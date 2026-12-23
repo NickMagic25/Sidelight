@@ -256,8 +256,15 @@ impl AccountStore {
         saved
     }
 
-    /// A new Apple ID becomes the one in use; one signed in again leaves the choice as it was.
-    fn put_in_use(&mut self, account: GsaAccount) {
+    /// A new Apple ID becomes the one in use; one signed in again leaves the choice as it was. Typed in other capitals,
+    /// which are all one to Apple, it's still the one saved.
+    fn put_in_use(&mut self, mut account: GsaAccount) {
+        if !self.accounts.contains_key(&account.email) {
+            let mut saved = self.accounts.keys();
+            if let Some(saved) = saved.find(|e| e.eq_ignore_ascii_case(&account.email)) {
+                account.email.clone_from(saved);
+            }
+        }
         self.sign_in_ended.remove(&account.email);
         if !self.accounts.contains_key(&account.email) || self.selected_account.is_none() {
             self.selected_account = Some(account.email.clone());
@@ -909,6 +916,21 @@ mod tests {
                 .ends_with("PlumeImpactor/refresh_store/Gone.app")
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Apple takes an email in any capitals: a second account beside the ended one left its apps waiting.
+    #[test]
+    fn signing_in_again_leaves_one_account_whatever_the_capitals() {
+        let mut store = AccountStore::default();
+        store.accounts_add_sync(on_team("Name@x", "FIRST")).unwrap();
+        store.accounts_add_sync(on_team("b@x", "TEAMB")).unwrap();
+        store.set_sign_in_ended_sync("Name@x", true).unwrap();
+        store.accounts_add_sync(on_team("name@X", "FIRST")).unwrap();
+        assert_eq!(store.accounts().len(), 2);
+        assert!(!store.sign_in_ended("Name@x"));
+        assert_eq!(store.get_account("Name@x").unwrap().email(), "Name@x");
+        let in_use = store.selected_account().map(|a| a.email().as_str());
+        assert_eq!(in_use, Some("b@x"));
     }
 
     #[test]
