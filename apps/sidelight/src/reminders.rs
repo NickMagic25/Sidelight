@@ -15,7 +15,7 @@ use objc2_event_kit::{
     EKSourceType,
 };
 use objc2_foundation::{NSArray, NSDate, NSDateComponents, NSError, NSString};
-use sidelight_store::RefreshApp;
+use sidelight_store::{RefreshApp, RefreshDevice};
 
 /// The Reminders list Sidelight keeps its reminders in; Impactor's list is renamed to it.
 const LIST: &str = "Sidelight";
@@ -364,6 +364,28 @@ pub async fn remove_certificate_reminders(ids: Vec<String>) {
             && let Err(e) = unsafe { store.removeReminder_commit_error(&reminder, true) }
         {
             log::warn!("Couldn't remove a reminder: {}", e.localizedDescription());
+        }
+    }
+}
+
+/// Gives the reminders for `phone`'s apps its new name: they're found by it.
+pub async fn rename_phone(phone: &RefreshDevice, name: &str) {
+    if access() != Access::Granted {
+        return;
+    }
+    let store = unsafe { EKEventStore::new() };
+    let Ok(Some(list)) = list(&store, false) else {
+        return;
+    };
+    for reminder in reminders(&store, &list).await {
+        let found = title_of(&reminder);
+        let mut apps = phone.apps.iter().map(crate::refresh::app_name);
+        let Some(app) = apps.find(|app| is_for(&found, app, phone.shown_name())) else {
+            continue;
+        };
+        unsafe { reminder.setTitle(Some(&NSString::from_str(&title(app, name)))) };
+        if let Err(e) = unsafe { store.saveReminder_commit_error(&reminder, true) } {
+            log::warn!("Couldn't rename a reminder: {}", e.localizedDescription());
         }
     }
 }
