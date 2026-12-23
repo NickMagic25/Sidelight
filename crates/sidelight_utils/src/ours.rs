@@ -191,3 +191,27 @@ pub(crate) mod tests {
         left
     }
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// Windows neither changes nor removes a read-only file, and a copy of one is read-only too.
+    #[test]
+    fn a_read_only_file_can_be_changed_once_ours() {
+        let stage = crate::Stage::new("test").unwrap();
+        let app = stage.path().join("A.app");
+        let (file, copy) = (app.join("sub").join("read"), stage.path().join("copy"));
+        fs::create_dir_all(app.join("sub")).unwrap();
+        fs::write(&file, b"x").unwrap();
+        let mut marks = fs::metadata(&file).unwrap().permissions();
+        marks.set_readonly(true);
+        fs::set_permissions(&file, marks).unwrap();
+        assert!(fs::write(&file, b"changed").is_err());
+        crate::copy_file(&file, &copy).unwrap();
+        fs::write(&copy, b"changed").unwrap();
+        make_ours(&app).unwrap();
+        fs::write(&file, b"changed").unwrap();
+        fs::remove_file(&file).unwrap();
+    }
+}
