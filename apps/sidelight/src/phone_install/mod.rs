@@ -105,12 +105,13 @@ fn test_files() -> Vec<String> {
     names
 }
 
-/// `POST /install` with `{"phone", "refresh"}`: the waiting app to the phone chosen on the page.
+/// `POST /install` with `{"phone", "refresh", "id"}`: the app the page shows, if it still waits, to the phone chosen.
 fn install(
     shared: Arc<Shared>,
     caller: Option<IpAddr>,
     udid: String,
     refresh: bool,
+    shown: Option<&str>,
 ) -> hyper::Response<server::Body> {
     let busy = || reply(409, "An install is already running.");
     if shared.progress.lock().unwrap().running {
@@ -132,14 +133,10 @@ fn install(
         if progress.running {
             return busy();
         }
-        let Some((package, id, app)) = shared
-            .upload
-            .lock()
-            .unwrap()
-            .as_ref()
+        let Some((package, id, app)) = upload::to_install(&shared.upload.lock().unwrap(), shown)
             .and_then(|u| Some((u.ready()?.clone(), u.id.clone(), u.facts())))
         else {
-            return reply(400, "Upload an app first.");
+            return reply(410, "Upload an app first."); // the page goes back to choosing one
         };
         let original_id = package.get_bundle_identifier();
         let phone = set_up.iter().find(|p| p.udid == udid);
