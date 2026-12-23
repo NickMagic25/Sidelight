@@ -15,8 +15,6 @@ Newest first. Most entries link to the document that explains how the change wor
 ### Fixed
 - **On a Mac, Sidelight opens again after updating itself** when Launch on Startup had started it. The update to this
   version can still leave it closed, once: open it yourself.
-- **A sign-in Apple answers with "possible environment mismatch" (-29004)** is tried once through another anisette
-  server.
 - **On Linux, Sidelight opens again after updating itself on older systems too**, such as Ubuntu 22.04, when Launch on
   Startup had started it. A browser it opened there no longer closes with it.
 - **On KDE, the tray icon comes as soon as the desktop is ready after you log in**, not half a minute later.
@@ -26,6 +24,22 @@ Newest first. Most entries link to the document that explains how the change wor
 - **Logging out in the middle of saving an app no longer leaves a hidden, half-saved file** beside the place it was
   going, on Linux or Windows. After a crash or a power cut, Sidelight removes it the next time it starts. On Linux it
   also no longer crashes as you log out mid-save.
+
+## [1.4.2] - 2026-12-23
+
+### Added
+- **Follow on X.** A link under the drop area, beside Star on GitHub and Support Sidelight.
+
+### Fixed
+- **Signing in no longer stops at Apple's -29004** ("possible environment mismatch"). Since 22 December Apple refuses
+  about half of all newly set-up computers, always the same ones; Sidelight now sets the computer up again, up to ten
+  times, until Apple accepts it. ([apple-changes.md](docs/apple-changes.md#a-refused-machine-identity--29004))
+
+## [1.4.1] - 2026-12-23
+
+### Fixed
+- **Sign-in gets another try when Apple answers -29004** ("possible environment mismatch"): Sidelight tries once more
+  through another anisette server. ([apple-changes.md](docs/apple-changes.md))
 
 ## [1.4.0] - 2026-12-22
 

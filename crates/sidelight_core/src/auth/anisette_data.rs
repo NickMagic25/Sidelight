@@ -42,8 +42,13 @@ impl AnisetteData {
     }
 
     pub async fn with_route(config: AnisetteConfiguration, route: Route) -> Result<Self, Error> {
-        let mut server =
-            AnisetteHeaders::get_anisette_headers_provider(routes::apply(&config, &route))?;
+        // One set-up at a time: a cancelled sign-in's would replace the identity the next sign-in is using
+        static SET_UP: Mutex<()> = Mutex::const_new(());
+        let applied = routes::apply(&config, &route);
+        let state = applied.configuration_path().join("state.plist");
+        let new = plist::from_file::<_, plist::Value>(state).is_err();
+        let _one = if new { Some(SET_UP.lock().await) } else { None };
+        let mut server = AnisetteHeaders::get_anisette_headers_provider(applied)?;
         let mut base_headers = server.provider.get_authentication_headers().await?;
         let user_agent = base_headers
             .remove("User-Agent")

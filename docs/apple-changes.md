@@ -23,8 +23,9 @@ The sign-in breakages of 2026, and what fixed each:
 | October | -27952 ("Update iCloud for Windows"), -80046 after the code, developer error 1100 | the default server moved to `mac-ani.jkcoxson.com`, and the Mac it reports is used | server, identity |
 | November | Apple refused anisette header values written in lower case (403) | header letters kept as sent | headers |
 | December | 403 on the code endpoints to the server's old Mac; 503 to any system written `macOS` | a current Mac, written `Mac OS X` | identity |
+| 22 December | -29004 to about half of all newly set-up computers | a refused machine identity is thrown away and another made | machine identity |
 
-All but one were fixed by changing only the anisette server used or the identity presented. A route is that pair, and
+All but two were fixed by changing only the anisette server used or the identity presented. A route is that pair, and
 a sign-in that is refused through one route can move on to the next, as long as a working one is already in the list.
 
 ## Routes
@@ -64,15 +65,42 @@ about the account (a wrong password, a locked account) are not refusals. The ste
 developer service) stay on the route that signed in, because the saved sign-in belongs to the machine identity it was
 made under.
 
-The third is Apple answering the password step with -29004 ("This action could not be completed due to possible
-environment mismatch"), met by other sideloading tools from December 2026, one of which stayed stuck with the anisette
-server it had set up. One other route is tried, once; if Apple says the same there, the sign-in ends with Apple's words,
-since it may be caution that more tries would feed.
+The third is a machine identity Apple refuses, below. Beyond those, a server that fails to set the computer up again is
+passed over for the next.
 
 So when the anisette server fails during a developer-service call (a 502, or an answer without `X-Apple-I-MD-M`), it is
 asked up to three times within about ten seconds (`server_json` in `remote_anisette_v3.rs`); then the call fails, with
 nothing sent to Apple and the machine identity kept, and the next call asks again. Auto Refresh tries the app again
 later.
+
+### A refused machine identity (-29004)
+
+Since 22 December 2026 Apple answers the password step's first request with -29004, "This action could not be completed
+due to possible environment mismatch", to about half of all newly made machine identities (`state.plist`, below). What
+was measured on 23 December with made-up addresses, over about 180 new identities on three servers:
+
+- The same identity always gets the same answer, so a refused one, once saved, fails at every sign-in.
+- Apple answers before it looks at the address or password: it says nothing about the account, and 14 refused tries in
+  a row at one address didn't lock it.
+- The anisette server, the Mac presented, the headers sent at sign-in and the letters' case make no difference. The answer
+  belongs to the machine record Apple issues when the computer is set up (`X-Apple-I-MD-M`); setting the same device ID
+  up again gets a new one, with a new, even chance.
+- The one thing found to change the odds is a serial number in Apple's own form in the set-up's requests. Sidelight doesn't
+  send one: an invented serial could be a real person's Mac.
+
+So `another_identity` (`login.rs`) throws the refused identity away and makes a new one, up to ten in a sign-in: five
+on one server (all five refused about 1 time in 30), then on the next (all ten, about 1 in 800). After the tenth the
+sign-in ends with Apple's words and a note that the anisette data was already reset. The new identity made after a
+second accepted code ([sign-in.md](sign-in.md)) goes the same way.
+
+Only one refused identity is kept. When an account is saved and its sign-in hasn't ended, the active route's identity is
+the one it signs in with, and the developer service may still take it: it is left alone, and the sign-in goes to the next
+server. With no other server to go to, it ends there. One made since the accounts were last saved, as after Reset
+Anisette Data, belongs to none of them and is thrown away like any other (`routes::in_use`). An identity the server asks
+to set up again (-45061) keeps its file's age, as it is still the accounts' own.
+
+Computers are set up one at a time (`AnisetteData::with_route`), so a cancelled sign-in still making an identity can't
+replace the one the next sign-in is using.
 
 ### Keeping the route that worked
 
@@ -168,7 +196,7 @@ Every sign-in step and developer-service call adds one JSON line to `results.log
 - `t`: the time, in seconds since 1970.
 - `step`: `anisette` (a route's server failing during a sign-in, or while its data is fetched again for the developer
   service), `anisette reset` (a sign-in giving its route a new
-  identity, with the reason as its outcome: `apple -22410`, `apple -45061` or `asked again after 2 codes`; or the
+  identity, with the reason as its outcome: `apple -22410`, `apple -45061`, `apple -29004` or `asked again after 2 codes`; or the
   Settings button: `in Settings`, then why if part of it failed), `password step`, `sign-in` (the sign-in's outcome at Apple), then what makes it an
   account: `app token` (one line for each try), `listTeams` and `save account`, then `keep route` when it came through a
   new route (if that couldn't be saved, refreshes still use the old one); or a developer-service endpoint's name
@@ -216,8 +244,11 @@ lists when it has none. Each line reads `<server> <Mac> <verdict> <detail>`:
 | `accepted` | Apple answered about the fake account (-20970, "Your account information was entered incorrectly", or -20209, locked): this route gets through |
 | `refused` | Apple turned the route away (an HTTP status or a web page): a sign-in would move on from it |
 | `server failed` | the anisette server didn't give data |
-| `apple <code>` | some other answer from Apple, worth reading |
+| `apple <code>` | some other answer from Apple, worth reading; -29004 means ten new identities in a row were refused |
 | `other` | anything else, with the error |
+
+A machine identity refused with -29004 is replaced, as in a sign-in, and the detail says how many were: "(after 2 refused
+with -29004)".
 
 To try a single route, such as a new identity before it goes into `sign-in-routes.json`, give both `--server` and
 `--mac` (the client info line and user agent joined by `||`):

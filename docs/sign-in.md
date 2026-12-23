@@ -144,11 +144,14 @@ error never leaves the code screen open with nothing waiting for its input.
 
 Some of Apple's answers mean the computer's anisette data (the machine identity a sign-in presents, one per route:
 [apple-changes.md](apple-changes.md)) has gone bad, and only a new identity fixes them. Sidelight makes one automatically, at
-most once in a sign-in, when:
+most once in a sign-in, when (-29004 has its own rule, below):
 
 - Apple answers the password step with -22410, "This action could not be completed. Try again." (other sideloading
   tools report that resetting anisette data fixes it), or -45061 (the identity hasn't been set up with Apple);
 - Apple accepts a second code and still asks for a new one.
+
+Apple also refuses about half of all new machine identities outright, with -29004: then Sidelight makes another, up to
+ten in a sign-in ([apple-changes.md](apple-changes.md), "A refused machine identity").
 
 Only the route in use loses its identity (`routes::forget`): its `state.plist`, in the data folder for the original
 route or in `anisette/<server>/<Mac>/` for any other. A new one is made through the same route, the password step runs
@@ -266,7 +269,7 @@ Apple's round count only between 1 and 1,000,000.
 - `crates/sidelight_core/src/auth/anisette_data.rs`: `AnisetteData` with its user agent and route, `current`,
   `first_answering`.
 - `crates/sidelight_core/src/auth/account/login.rs`: `login`, `login_with_anisette` (the code loop), `STALE_ANISETTE` and
-  `fresh_anisette` (the automatic reset), `text_code`,
+  `fresh_anisette` (the automatic reset), `let_in` and `another_identity` (Apple turning this computer away), `text_code`,
   `login_email_pass` and `password_step` (the password step, `s2k_fo`).
 - `crates/sidelight_core/src/auth/account/two_factor_auth.rs`: `SmsSent`, `sms_answer`, `digits`, `expired`,
   `verify_2fa`, `verify_sms_2fa`, `code_headers`, tests.

@@ -2,7 +2,7 @@
 //! `sign-in-routes.json` beside the data keeps the active route and the order of the rest: a sign-in whose first step
 //! Apple refuses moves on and keeps the route that got through, and a maintainer can reorder the rest once proved.
 
-use std::{fs, io, path::Path};
+use std::{fs, io, path::Path, time::SystemTime};
 
 use omnisette::{CURRENT_MAC_CLIENT_INFO, CURRENT_MAC_USER_AGENT};
 use serde::{Deserialize, Serialize};
@@ -164,9 +164,30 @@ pub fn reset(dir: &Path) -> io::Result<()> {
 /// Apple's answers show the old one has gone bad (`login.rs`, `STALE_ANISETTE`).
 pub fn forget(config: &AnisetteConfiguration, route: &Route) {
     let state = apply(config, route).configuration_path().clone();
-    if !state.as_os_str().is_empty() {
-        let _ = fs::remove_file(state.join("state.plist"));
+    if state.as_os_str().is_empty() {
+        return;
     }
+    let state = state.join("state.plist");
+    match fs::remove_file(&state) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            // Held open by another program (Windows): empty, it reads as no identity
+            let _ = fs::write(&state, "");
+        }
+        _ => {}
+    }
+}
+
+/// Whether the accounts last saved at `saved` sign in with this route's machine identity: the active route's, unless it
+/// was made since.
+pub fn in_use(config: &AnisetteConfiguration, route: &Route, saved: SystemTime) -> bool {
+    let state = |route: &Route| {
+        apply(config, route)
+            .configuration_path()
+            .join("state.plist")
+    };
+    let active = Routes::load(config.configuration_path()).active();
+    let made = fs::metadata(state(route)).and_then(|m| m.modified());
+    state(route) == state(&active) && made.map_or(true, |made| made <= saved)
 }
 
 /// `config` set up for `route`. Only the original route (the first server, the built-in Mac) keeps its
@@ -324,8 +345,36 @@ mod tests {
         assert!(!other_state.exists() && dir.join("state.plist").exists());
         forget(&config, &original);
         assert!(!dir.join("state.plist").exists());
+        // One that can't be removed (as Windows refuses for an open file) is no failure
+        fs::create_dir_all(dir.join("state.plist")).unwrap();
+        forget(&config, &original);
+        fs::remove_dir(dir.join("state.plist")).unwrap();
         // No data folder: nothing is touched (never `state.plist` in the working folder).
         forget(&AnisetteConfiguration::default(), &original);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_an_identity_older_than_the_accounts_is_in_use() {
+        let dir = folder("in-use");
+        let config = AnisetteConfiguration::default().set_configuration_path(dir.clone());
+        let original = Routes::default().active();
+        let on = |server: &str| Route {
+            server: server.into(),
+            ..original.clone()
+        };
+        fs::write(dir.join("state.plist"), "x").unwrap();
+        let made = fs::metadata(dir.join("state.plist")).unwrap();
+        let made = made.modified().unwrap();
+        let minute = std::time::Duration::from_secs(60);
+        assert!(in_use(&config, &original, made + minute));
+        // Made since: after a reset, no account can have signed in with it
+        assert!(!in_use(&config, &original, made - minute));
+        assert!(!in_use(&config, &on(SERVERS[1]), made + minute));
+        // Two spellings of the active server keep one identity between them
+        Routes::remember(&dir, &on(SERVERS[1])).unwrap();
+        let slash = on(&format!("{}/", SERVERS[1]));
+        assert!(in_use(&config, &slash, SystemTime::now()));
         let _ = fs::remove_dir_all(dir);
     }
 

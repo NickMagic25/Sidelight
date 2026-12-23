@@ -66,6 +66,7 @@ asked for the Apple ID and password
   | </dict>
   | </plist>
 < 200
+asked for the Apple ID and password
 = Anisette(..)
 results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -22410","server":"127.0.0.1:9","step":"password step"}
 results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -22410","server":"127.0.0.1:9","step":"anisette reset"}

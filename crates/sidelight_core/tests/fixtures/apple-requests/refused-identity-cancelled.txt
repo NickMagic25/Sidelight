@@ -1,0 +1,5 @@
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+= AuthSrpWithMessage(0, "Failed to get Apple ID credentials: Cancelled")
+identity kept: true
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}

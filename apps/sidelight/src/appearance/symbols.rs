@@ -30,11 +30,13 @@ pub(crate) enum Symbol {
     Tablet,
     Tv,
     X,
+    /// The X site's mark, for the link to it: filled, unlike the line symbols.
+    XLogo,
 }
 
 impl Symbol {
     #[cfg(test)]
-    pub const ALL: [Symbol; 23] = [
+    pub const ALL: [Symbol; 24] = [
         Symbol::Alert,
         Symbol::Back,
         Symbol::Check,
@@ -58,6 +60,7 @@ impl Symbol {
         Symbol::Tablet,
         Symbol::Tv,
         Symbol::X,
+        Symbol::XLogo,
     ];
 
     fn bytes(self) -> &'static [u8] {
@@ -85,6 +88,7 @@ impl Symbol {
             Symbol::Tablet => include_bytes!("symbols/tablet.svg"),
             Symbol::Tv => include_bytes!("symbols/tv.svg"),
             Symbol::X => include_bytes!("symbols/x.svg"),
+            Symbol::XLogo => include_bytes!("symbols/x_logo.svg"),
         }
     }
 }
