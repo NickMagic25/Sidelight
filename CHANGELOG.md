@@ -12,7 +12,8 @@ Newest first. Most entries link to the document that explains how the change wor
   renewed by the Apple ID that installed it. ([auto-refresh.md](docs/auto-refresh.md))
 - **Apps Impactor kept refreshed carry on in Sidelight.** They were still being looked for in Impactor's old folder.
 - **A new certificate no longer leaves your other apps behind.** When an install or Export P12 had to make one, apps
-  signed with the old one were "refreshed" but wouldn't open. They're now signed again.
+  signed with the old one were "refreshed" but wouldn't open. They're now signed again as soon as the device is in
+  reach.
 - **Auto Refresh tries again when it says it will.** On a Mac or Linux laptop, "Trying again in 6 hours" didn't count
   the hours it was asleep, which could be days.
 - **A device that goes silent no longer holds everything up.** An Apple TV that stopped answering ended Auto Refresh for
@@ -28,6 +29,8 @@ Newest first. Most entries link to the document that explains how the change wor
   worked. One that can't be unpacked now says so, and links inside one no longer put an empty library in the app.
 - **Apps with links inside them** (some frameworks have them) reach the device whole from a Mac or Linux, as they
   already did from Windows.
+- **Apps installed on a Mac open whatever made their app file.** One saved by Sidelight, or made on Windows, could go in
+  and then not start.
 - **A new name shows in every language.** Apps with a translated name kept their old one on the Home Screen.
 - **A JPEG named .png can be an app's icon.**
 - **On a Mac, "Add bundle" can pick a .bundle or .appex**, which were greyed out.
