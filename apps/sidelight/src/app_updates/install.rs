@@ -160,7 +160,24 @@ pub(crate) async fn install_waiting_with<R: Reach>(
         }
         Ok(Done::NotYet(why))
     };
-    let size = std::fs::metadata(&waiting.file).map_or(0, |m| m.len());
+    let size = match std::fs::metadata(&waiting.file) {
+        Ok(file) => file.len(),
+        // Deleted by hand, or by the computer's own cleaning: had again, as one never seen.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            log::warn!("{} {version}'s download is gone: fetched again", app.name);
+            let _ = AppUpdates::change(list, |l| {
+                let same = |a: &&mut FollowedApp| {
+                    a.id == app.id && a.waiting.as_ref().is_some_and(|w| w.file == waiting.file)
+                };
+                if let Some(a) = l.apps.iter_mut().find(same) {
+                    (a.waiting, a.checked_at) = (None, None);
+                    a.last_sha256.clear();
+                }
+            });
+            return Ok(Done::NotYet(Why::Download));
+        }
+        Err(_) => 0,
+    };
     let (device, far, _hold) = match reach.device(app, size).await {
         Found::Near(device) => (device, None, None),
         Found::Far(device, direct, hold) => (device, Some(direct), Some(hold)),
@@ -956,6 +973,20 @@ mod tests {
         devices.not_reached(&b);
         assert!(!devices.may_try_far(&c), "a phone that doesn't answer");
         assert!(devices.may_try_far(&followed("d", "another")));
+    }
+
+    /// Deleted by hand, or by the computer's own cleaning: had again, not tried for ever.
+    #[test]
+    fn a_waiting_file_that_is_gone_is_fetched_again() {
+        let (app, list, file) = waiting("file-gone");
+        std::fs::remove_file(&file).unwrap();
+        let fake = Fake::default();
+        let done = go(&fake, &app, false, &list);
+        assert_eq!(done, Ok(Done::NotYet(Why::Download)));
+        assert_eq!(fake.puts.get(), 0);
+        let now = AppUpdates::load(&list).apps.remove(0);
+        assert!(now.waiting.is_none() && now.last_sha256.is_empty());
+        assert!(now.checked_at.is_none());
     }
 
     #[test]
