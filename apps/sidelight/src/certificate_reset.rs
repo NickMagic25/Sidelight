@@ -1,12 +1,15 @@
 //! Questions the background work puts to the person at the window (revoking a certificate at Apple's limit, an app
 //! installed from another Apple ID). The work waits for the answer.
+use std::cell::Cell;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use rust_i18n::t;
 use sidelight_core::AtTheLimit;
 use sidelight_core::developer::qh::certs::Cert;
+use sidelight_store::AccountStore;
 
 /// A question shown over the window, and where its answer goes: yes or no, or one of `choices` picked.
 #[derive(Debug, Clone)]
@@ -84,7 +87,10 @@ pub fn choose(title: &str, message: &str, choices: Vec<(String, String)>) -> Opt
     }
     let (request, answered) = ConfirmationRequest::with_choices(title, message, choices);
     questions().ask.send(request).ok()?;
-    answered.recv().ok().flatten()
+    let asked = Instant::now();
+    let answer = answered.recv().ok().flatten();
+    WAITED.set(WAITED.get() + asked.elapsed());
+    answer
 }
 
 tokio::task_local! {
@@ -92,6 +98,28 @@ tokio::task_local! {
     static PAGE: Arc<OnPage>;
     /// Set for an automatic update, which nobody may be watching: every question is no at once, and noted.
     static NOBODY: Arc<AtomicBool>;
+}
+
+thread_local! {
+    /// How long, in all, this thread has waited for answers in the window.
+    static WAITED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// `work`'s outcome, or none once it has gone on for `limit`, not counting the time its questions waited for an answer
+/// (the thread waits with them): a yes given late still counts.
+pub async fn limited<F: Future>(limit: Duration, work: F) -> Option<F::Output> {
+    let mut work = std::pin::pin!(work);
+    let (mut left, mut counted) = (limit, WAITED.get());
+    loop {
+        if let Ok(outcome) = tokio::time::timeout(left, &mut work).await {
+            return Some(outcome);
+        }
+        left = WAITED.get().saturating_sub(counted);
+        if left.is_zero() {
+            return None;
+        }
+        counted += left;
+    }
 }
 
 /// Runs `work` with every question answered no at once; says whether one was met.
@@ -203,19 +231,24 @@ pub fn rows(certs: &[Cert], lang: &str) -> Vec<(String, String)> {
     certs.iter().map(row).collect()
 }
 
-/// The window's questions at Apple's limit on certificates.
-#[derive(Default)]
+/// The window's questions at Apple's limit on certificates, and the Auto Refresh list told of a new one.
 pub struct Asked<'a> {
+    /// The settings file with the Auto Refresh list.
+    settings: &'a Path,
+    /// The Apple ID the certificate is for.
+    account: &'a str,
     /// Also given each question's words, for the progress page while it waits.
-    show: Option<&'a dyn Fn(String)>,
+    pub show: Option<&'a dyn Fn(String)>,
     /// The person said no to one.
     pub cancelled: bool,
 }
 
 impl<'a> Asked<'a> {
-    pub fn showing(show: &'a dyn Fn(String)) -> Self {
+    pub fn new(settings: &'a Path, account: &'a str) -> Self {
         Self {
-            show: Some(show),
+            settings,
+            account,
+            show: None,
             cancelled: false,
         }
     }
@@ -228,6 +261,15 @@ impl<'a> Asked<'a> {
 }
 
 impl AtTheLimit for Asked<'_> {
+    fn made_new(&mut self, team_id: &str) {
+        let marked = AccountStore::change(self.settings, |s| {
+            s.mark_resign_owed_sync(self.account, team_id)
+        });
+        if let Err(e) = marked {
+            log::error!("Couldn't note that a team's apps need signing again: {e}");
+        }
+    }
+
     fn revoke_own(&mut self, cert: &Cert) -> bool {
         let message = message(cert.expiration_date.into());
         log::warn!("{message}");
@@ -254,7 +296,7 @@ mod tests {
 
     use sidelight_core::developer::qh::certs::CertsResponse;
 
-    use super::{ConfirmationRequest, OnPage, ask, choose, questions, unattended};
+    use super::{ConfirmationRequest, OnPage, ask, choose, limited, questions, unattended};
 
     /// Questions during a phone install go to its page: a yes or no waits for the page's answer and counts as no
     /// when none comes; a list is never asked anywhere; nothing reaches the window.
@@ -297,6 +339,30 @@ mod tests {
             assert_eq!(page.said_no.load(Ordering::Relaxed), !yes);
         }
         assert!(window.try_recv().is_err());
+    }
+
+    /// A yes given after the limit was thrown away, and the question asked again; work that hangs still ends.
+    #[test]
+    fn the_time_a_question_waits_doesnt_count() {
+        use std::time::Duration;
+        let window = questions().waiting.lock().unwrap();
+        let limit = Duration::from_millis(100);
+        let work = move |waits| async move {
+            let yes = ask("Revoke?", "Words");
+            tokio::time::sleep(waits).await; // Apple asked
+            yes
+        };
+        let asked = move |waits| {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            std::thread::spawn(move || rt.block_on(limited(limit, work(waits))))
+        };
+        for (waits, outcome) in [(limit / 4, Some(true)), (limit * 20, None)] {
+            let working = asked(waits);
+            let question = window.recv().unwrap();
+            std::thread::sleep(limit * 2);
+            question.respond(true);
+            assert_eq!(working.join().unwrap(), outcome);
+        }
     }
 
     /// A plain question's yes is 0; a list's is the row picked, and with none picked it counts as Cancel.

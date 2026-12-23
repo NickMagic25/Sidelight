@@ -44,24 +44,36 @@ impl<T: Default> Saved<T> {
 /// The JSON at `file`: a missing file is empty, a damaged one `None`. One that can't be read just now is the error, and
 /// says nothing of what was in it.
 pub fn read_saved<T: DeserializeOwned + Default>(file: &Path) -> io::Result<Option<T>> {
-    settled(file)?.map(Saved::or_new).transpose()
+    settled(file, json)?.map(Saved::or_new).transpose()
 }
 
 /// Reads a saved JSON file before a new one takes its place: a damaged one is kept aside, never over one kept before.
 pub fn read_or_set_aside<T: DeserializeOwned>(file: &Path) -> io::Result<Saved<T>> {
-    if let Some(found) = settled(file)? {
+    read_or_set_aside_as(file, json)
+}
+
+/// The same for a file that isn't JSON: `parse` gives none for a damaged one.
+pub(super) fn read_or_set_aside_as<T>(
+    file: &Path,
+    parse: impl Fn(&[u8]) -> Option<T>,
+) -> io::Result<Saved<T>> {
+    if let Some(found) = settled(file, &parse)? {
         return Ok(found);
     }
     let _held = held();
-    Ok(look(file)?.unwrap_or_else(|| Saved::Damaged(set_aside(file))))
+    Ok(look(file, &parse)?.unwrap_or_else(|| Saved::Damaged(set_aside(file))))
+}
+
+fn json<T: DeserializeOwned>(data: &[u8]) -> Option<T> {
+    serde_json::from_slice(data).ok()
 }
 
 /// What's at `file`, or `None` if it's damaged: still so after a fifth of a second, as another program (sidelight-cli)
 /// may be part way through a save.
-fn settled<T: DeserializeOwned>(file: &Path) -> io::Result<Option<Saved<T>>> {
+fn settled<T>(file: &Path, parse: impl Fn(&[u8]) -> Option<T>) -> io::Result<Option<Saved<T>>> {
     for again in (0..10).rev() {
         let held = held();
-        let found = look(file)?;
+        let found = look(file, &parse)?;
         drop(held);
         if found.is_some() {
             return Ok(found);
@@ -73,10 +85,10 @@ fn settled<T: DeserializeOwned>(file: &Path) -> io::Result<Option<Saved<T>>> {
     Ok(None)
 }
 
-fn look<T: DeserializeOwned>(file: &Path) -> io::Result<Option<Saved<T>>> {
+fn look<T>(file: &Path, parse: impl Fn(&[u8]) -> Option<T>) -> io::Result<Option<Saved<T>>> {
     match fs::read(file) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Some(Saved::Missing)),
-        read => Ok(serde_json::from_slice(&read?).ok().map(Saved::Good)),
+        read => Ok(parse(&read?).map(Saved::Good)),
     }
 }
 

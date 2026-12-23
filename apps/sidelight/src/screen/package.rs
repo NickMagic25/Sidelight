@@ -1583,7 +1583,7 @@ mod tests {
                     bundle_id: Some(format!("{id}.TEAM1234AB")),
                     scheduled_refresh: chrono::Utc::now(),
                     resign_owed: false,
-                    original_bundle_id: None,
+                    ..Default::default()
                 })
                 .collect(),
             is_mac: false,

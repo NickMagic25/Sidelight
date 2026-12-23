@@ -12,6 +12,7 @@ use rust_i18n::t;
 use sidelight_core::developer::qh::certs::Cert;
 use sidelight_core::revocation::{self, Revocation};
 use sidelight_core::{AtTheLimit, CertificateIdentity, MobileProvision};
+use sidelight_store::AccountStore;
 use sidelight_utils::own_certificate::{self, DeviceKind, ImportRefusal, Refusal, Target};
 use sidelight_utils::{
     Bundle, Device, InstalledCopy, Package, PlistInfoTrait, Signer, SignerMode, SignerOptions,
@@ -20,7 +21,7 @@ use sidelight_utils::{
 use zeroize::Zeroizing;
 
 use super::device::{ThisMac, pick_device};
-use super::{data_folder, pick_team, signed_in};
+use super::{accounts_file, data_folder, pick_team, signed_in};
 
 #[derive(Args)]
 #[command(arg_required_else_help = true)]
@@ -424,6 +425,17 @@ struct AtLimit {
 }
 
 impl AtTheLimit for AtLimit {
+    /// The app's Auto Refresh list, in the same settings, has the team's other apps.
+    fn made_new(&mut self, team_id: &str) {
+        let marked = AccountStore::change(&accounts_file(), |s| {
+            let account = s.selected_account().map(|a| a.email().clone());
+            s.mark_resign_owed_sync(&account.unwrap_or_default(), team_id)
+        });
+        if let Err(e) = marked {
+            log::error!("Couldn't note that the team's other apps need signing again: {e}");
+        }
+    }
+
     fn revoke_other(&mut self, certs: &[Cert]) -> Option<usize> {
         let rows: Vec<String> = certs.iter().map(row).collect();
         if let Some(serial) = &self.named {

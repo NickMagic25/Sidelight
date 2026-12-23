@@ -5,6 +5,21 @@ Newest first. Most entries link to the document that explains how the change wor
 ## Unreleased
 
 ### Fixed
+- **Unplugging an iPhone while it asked "Trust This Computer?" no longer closes Sidelight.** It happened while Refresh
+  from anywhere was being set up, or a pairing file made for SideStore.
+- **Apps installed with a second Apple ID, or a second team, stay refreshed.** Auto Refresh used one Apple ID for
+  everything on a device, so the others' apps couldn't be renewed and stopped opening after a week. Each app is now
+  renewed by the Apple ID that installed it. ([auto-refresh.md](docs/auto-refresh.md))
+- **Apps Impactor kept refreshed carry on in Sidelight.** They were still being looked for in Impactor's old folder.
+- **A new certificate no longer leaves your other apps behind.** When an install or Export P12 had to make one, apps
+  signed with the old one were "refreshed" but wouldn't open. They're now signed again.
+- **Auto Refresh tries again when it says it will.** On a Mac or Linux laptop, "Trying again in 6 hours" didn't count
+  the hours it was asleep, which could be days.
+- **A device that goes silent no longer holds everything up.** An Apple TV that stopped answering ended Auto Refresh for
+  every device, and an install could sit there for good. Both are now given up, and tried again or explained.
+- **A phone you've erased is paired again** the next time it's plugged in, so Refresh from anywhere and SideStore work
+  with it.
+- **Signing that was cut short**, by quitting or a full disk, no longer leaves a kept app that can't be refreshed.
 - **An install you had to sign in for goes to the device it was meant for.** Picking another device, or going back,
   while Sidelight waited for the sign-in no longer sends the app to the wrong one, or starts it after you left.
 - **Settings opened during an install no longer loses the install's page.** Back returns to it, with how it is going or
@@ -18,6 +33,26 @@ Newest first. Most entries link to the document that explains how the change wor
 - **On a Mac, "Add bundle" can pick a .bundle or .appex**, which were greyed out.
 - **App files whose names inside begin with `./` open.** They were refused with "Info.plist not found".
 - **A space after a pasted bundle ID, name or version** no longer stops the install.
+- **A damaged signing key no longer stops every install** ("PKCS8 RSA error"). It's kept aside and a new one made.
+  Adding your own certificate again now mends a damaged one too.
+- **Fewer surprise sign-ins.** A saved identity that couldn't be read for a moment was replaced by a new one, which
+  ended your sign-ins, and typing your email in other capitals added a second account.
+- **Certificates aren't wasted.** The key is saved the moment Apple makes one, so losing the connection just then no
+  longer uses it up, and a "yes" given late to the question about replacing one now counts.
+- **Install from your phone installs the app its page shows**, not one another device sent since.
+- **App updates and Install from a link:**
+  - One update that couldn't go on no longer keeps the rest from a device away from home.
+  - Apps installed with a framework, bundle or extension added are followed too.
+  - A box you closed no longer changes the next one you open, and one file downloaded twice at once comes whole.
+  - Sources with a slightly wrong size, kept on github.com itself, or saved by some Windows editors now work, as do
+    GitHub pages with a lot of files.
+  - A beta is replaced by the final version of the same number.
+- **Uninstalling on Windows closes Sidelight first**, instead of leaving it running in the tray.
+- **Launch on Startup works from a folder with an "&" in its name** on a Mac, and opening Sidelight while it's still
+  starting shows its window.
+- **On a Linux with no file picker of its own, Add Certificate's Choose opens one.**
+- **A renamed device shows its new name** in the menu and Auto Refresh's notices, an app you took off Auto Refresh no
+  longer gets a "Couldn't refresh", and "Add an Apple TV" says so when the computer can't search the network.
 
 ## [1.4.2] - 2026-12-23
 

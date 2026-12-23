@@ -240,7 +240,7 @@ The line under it says why:
   many as Apple allows.
 - What to do: Continue lets Sidelight revoke one of the team's existing certificates. Apps another tool, such as
   SideStore or AltStore, signed with that certificate stop working; Cancel stops the install.
-- After a new certificate, Auto Refresh signs every app of that Apple ID again in full, as new profiles alone wouldn't
+- After a new certificate, Auto Refresh signs every app of that team again in full, as new profiles alone wouldn't
   make apps signed with the old certificate open ([auto-refresh.md](auto-refresh.md)). Refreshes wait while the
   question is open.
 

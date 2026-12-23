@@ -103,20 +103,22 @@ pub fn plan(
         .selected_account()
         .map(|a| a.email().clone())
         .ok_or_else(|| t!("error_sign_in_first").to_string())?;
-    let own = &phone.account;
-    let usable = store.get_account(own).is_some() && !store.signing_blocked(own);
+    let listed = phone.listed(original_id);
+    // The Apple ID that signed the app on the list, if it can sign for the same team now.
+    let own = listed.and_then(|app| {
+        let own = store.signer_of(phone, app);
+        let team = store.get_account(own)?.team_id();
+        let same_team = team.is_empty() || app.team.as_ref().is_none_or(|signed| signed == team);
+        (same_team && !store.signing_blocked(own)).then_some(own)
+    });
+    let account = own.map_or(chosen, Into::into);
     // Apple has ended the sign-in it would use: signed in again at the computer first, never a second copy.
-    let signs = if usable && phone.listed(original_id).is_some() {
-        own
-    } else {
-        &chosen
-    };
-    if store.sign_in_ended(signs) {
+    if store.sign_in_ended(&account) {
         return Err(t!("progress_sign_in_ended").to_string());
     }
-    let Some(listed) = phone.listed(original_id) else {
+    let Some(listed) = listed else {
         return Ok(InstallPlan {
-            account: chosen,
+            account,
             custom_identifier: None,
             refresh_start: false,
             last_app: false,
@@ -124,11 +126,11 @@ pub fn plan(
         });
     };
     Ok(InstallPlan {
-        account: if usable { own.clone() } else { chosen },
-        custom_identifier: listed.bundle_id.clone().filter(|_| usable),
+        custom_identifier: own.and(listed.bundle_id.clone()),
         refresh_start: true,
         last_app: phone.on_list(original_id) == Some(true),
-        second_copy: !usable,
+        second_copy: own.is_none(),
+        account,
     })
 }
 
@@ -167,7 +169,7 @@ pub(crate) mod tests {
                     bundle_id: Some(format!("{id}.TEAMOWN123")),
                     scheduled_refresh: chrono::Utc::now(),
                     resign_owed: false,
-                    original_bundle_id: None,
+                    ..Default::default()
                 })
                 .collect(),
             is_mac: false,
@@ -305,6 +307,29 @@ pub(crate) mod tests {
         );
         let only = phone("A", "iPad", None, &["com.game.one"]);
         assert!(plan("com.game.one", &only, &s).unwrap().last_app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A phone's apps may be from several Apple IDs, and an Apple ID may have several teams.
+    #[test]
+    fn an_update_goes_by_who_signed_the_app_not_the_phones_first_apple_id() {
+        let mut p = phone("A", "iPad", None, &["com.game.one"]);
+        let chosen = "chosen@example.com";
+        let (mut s, dir) = store(
+            &["own@example.com", chosen, "third@example.com"],
+            Some(chosen),
+            &[],
+        );
+        p.apps[0].account = Some("third@example.com".into());
+        p.apps[0].team = Some("TEAMOWN123".into());
+        let update = plan("com.game.one", &p, &s).unwrap();
+        assert_eq!(update.account, "third@example.com");
+        assert_eq!(update.custom_identifier, p.apps[0].bundle_id);
+        // Another team chosen for it since: that one can't sign the app on the phone
+        s.update_account_team_sync("third@example.com", "TEAMTWO123".into())
+            .unwrap();
+        let update = plan("com.game.one", &p, &s).unwrap();
+        assert!(update.second_copy && update.custom_identifier.is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

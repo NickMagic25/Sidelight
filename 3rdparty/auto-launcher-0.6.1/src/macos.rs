@@ -107,13 +107,13 @@ impl AutoLaunch {
 
         let section = args
             .iter()
-            .map(|x| format!("<string>{}</string>", x))
+            .map(|x| string(x))
             .collect::<String>();
 
         let identifiers = self
             .bundle_identifiers
             .iter()
-            .map(|x| format!("<string>{}</string>", x))
+            .map(|x| string(x))
             .collect::<String>();
 
         let extra_config = if !self.agent_extra_config.is_empty() {
@@ -127,7 +127,7 @@ impl AutoLaunch {
         <plist version=\"1.0\">\n  \
         <dict>\n  \
             <key>Label</key>\n  \
-            <string>{}</string>\n  \
+            {}\n  \
             <key>AssociatedBundleIdentifiers</key>\n  \
             <array>{}</array>\n  \
             <key>ProgramArguments</key>\n  \
@@ -139,7 +139,7 @@ impl AutoLaunch {
         </plist>",
             r#"<?xml version="1.0" encoding="UTF-8"?>"#,
             r#"<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#,
-            self.app_name,
+            string(&self.app_name),
             identifiers,
             section,
             extra_config
@@ -236,6 +236,12 @@ impl AutoLaunch {
     }
 }
 
+/// A plist string.
+fn string(text: &str) -> String {
+    let text = text.replace('&', "&amp;").replace('<', "&lt;");
+    format!("<string>{}</string>", text)
+}
+
 /// Get the Launch Agent Dir
 fn get_dir() -> PathBuf {
     dirs::home_dir()
@@ -251,4 +257,14 @@ fn exec_apple_script(cmd_suffix: &str) -> Result<Output> {
         .args(vec!["-e", &command])
         .output()?;
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    /// macOS can't read a Launch Agent with a bare "&", so nothing started at login.
+    #[test]
+    fn a_folder_with_an_ampersand_is_written_as_a_plist_reads_it() {
+        let path = super::string("/Applications/Apps & <Tools>/A.app");
+        assert_eq!(path, "<string>/Applications/Apps &amp; &lt;Tools>/A.app</string>");
+    }
 }

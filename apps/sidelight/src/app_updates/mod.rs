@@ -723,7 +723,7 @@ mod tests {
             bundle_id: Some("com.example.tiny".into()),
             scheduled_refresh: chrono::Utc::now(),
             resign_owed: false,
-            original_bundle_id: None,
+            ..Default::default()
         };
         let phone = sidelight_store::RefreshDevice {
             udid: "U1".into(),

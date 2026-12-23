@@ -11,9 +11,10 @@ use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use sha1::{Digest, Sha1};
 use x509_certificate::{CapturedX509Certificate, Sign, X509Certificate};
 
+use super::saved_file::{Saved, read_or_set_aside_as};
 use crate::developer::DeveloperSession;
 use crate::developer::qh::certs::{Cert, Csr};
-use crate::{Error, read_whole, replace_file};
+use crate::{Error, replace_file};
 
 /// The machine name development certificates are requested under unless another is given (AltStore's, which
 /// SideStore and AltStore look for).
@@ -34,6 +35,9 @@ pub struct CertificateIdentity {
 
 /// What is asked before a certificate is revoked at Apple's limit (error 7460).
 pub trait AtTheLimit {
+    /// A new one is made: the team's apps must be signed again. No default, so nobody forgets them.
+    fn made_new(&mut self, team_id: &str);
+
     /// Before one of Sidelight's own (the oldest first) goes: yes, unless asked otherwise.
     fn revoke_own(&mut self, _cert: &Cert) -> bool {
         true
@@ -45,9 +49,6 @@ pub trait AtTheLimit {
         None
     }
 }
-
-/// Nobody to ask: Sidelight's own are revoked, other tools' left.
-impl AtTheLimit for () {}
 
 impl Cert {
     /// When the certificate was made (the start of its validity), if Apple sent its content.
@@ -168,15 +169,18 @@ impl CertificateIdentity {
 
         let mut identity = Self::empty();
         let certs = service.list(team_id).await?;
-        let saved = match key_path.exists() {
-            true => {
-                make_private(&key_path)?;
-                let pem = read_whole(&key_path)?;
-                Some(RsaPrivateKey::from_pkcs8_pem(&String::from_utf8_lossy(
-                    &pem,
-                ))?)
+        if key_path.exists() {
+            make_private(&key_path)?;
+        }
+        let read = |pem: &[u8]| RsaPrivateKey::from_pkcs8_pem(&String::from_utf8_lossy(pem)).ok();
+        let saved = match read_or_set_aside_as(&key_path, read)? {
+            Saved::Good(key) => Some(key),
+            Saved::Missing => None,
+            Saved::Damaged(kept) => {
+                kept?;
+                log::warn!("The saved signing key is damaged: kept aside, a new one made");
+                None
             }
-            false => None,
         };
         let found = match &saved {
             Some(key) => identity.find_certificate(&certs, key, machine_name)?,
@@ -186,18 +190,20 @@ impl CertificateIdentity {
             (Some(cert), Some(key)) => (cert, key),
             _ => {
                 let key = new_key()?;
-                let cert = identity
+                let made = identity
                     .request_certificate(service, team_id, machine_name, &certs, &key, at_limit)
                     .await?;
-                (cert, key)
+                // Before anything else can fail: Apple has made it, and without its key it's no use to anyone.
+                replace_file(&key_path, key.to_pkcs8_pem(Default::default())?.as_bytes())?;
+                // Expected to be in the team's list straight away.
+                let certs = service.list(team_id).await?;
+                let cert = certs.into_iter().find(|c| c.certificate_id == made);
+                (cert.ok_or(Error::CertificatePemMissing)?, key)
             }
         };
 
         let cert_der = cert.cert_content.ok_or(Error::CertificatePemMissing)?;
         let key_der = key.to_pkcs8_der()?;
-        if identity.new {
-            replace_file(&key_path, key.to_pkcs8_pem(Default::default())?.as_bytes())?;
-        }
         let password = match is_export {
             true => "",
             false => identity.machine_id.as_deref().unwrap_or(""),
@@ -244,6 +250,7 @@ impl CertificateIdentity {
     /// Asks Apple for a certificate for `key`. Error 7460 means the team has as many as it may: one of Sidelight's own
     /// (under `machine_name`), the oldest first, is revoked to make room once `at_limit` agrees, and the request made
     /// again; with none of those left, the one of other tools' `at_limit` picks (none stops there). Each is tried once.
+    /// Gives the new certificate's ID.
     async fn request_certificate(
         &mut self,
         service: &impl CertificateService,
@@ -252,7 +259,7 @@ impl CertificateIdentity {
         certs: &[Cert],
         key: &RsaPrivateKey,
         at_limit: &mut dyn AtTheLimit,
-    ) -> Result<Cert, Error> {
+    ) -> Result<String, Error> {
         let csr = signing_request(key)?;
         let (mut own, mut others): (Vec<&Cert>, Vec<&Cert>) = certs
             .iter()
@@ -324,18 +331,13 @@ impl CertificateIdentity {
             }
         };
 
+        at_limit.made_new(team_id);
         if let Some(id) = &request.machine_id {
             self.machine_id = Some(id.clone());
         }
         self.serial_number = Some(request.serial_num.clone());
         self.new = true;
-        // Expected to be in the team's list straight away.
-        service
-            .list(team_id)
-            .await?
-            .into_iter()
-            .find(|c| c.certificate_id == request.certificate_id)
-            .ok_or(Error::CertificatePemMissing)
+        Ok(request.certificate_id)
     }
 
     /// Hands the certificate and key to the signer, with Apple's chain and the team ID the certificate names.
@@ -620,11 +622,20 @@ mod tests {
     struct Run {
         identity: Result<CertificateIdentity, Error>,
         key_file: Option<String>,
+        /// A damaged key's file, kept under another name.
+        kept_aside: Option<String>,
+        /// The teams `made_new` named.
+        told: Vec<String>,
         /// Sidelight's own, by serial number, as each was asked about.
         asked: Vec<String>,
         /// Other tools', by serial number, as each list was offered.
         offered: Vec<Vec<String>>,
         new_keys: usize,
+    }
+
+    /// Nobody to ask.
+    impl AtTheLimit for () {
+        fn made_new(&mut self, _: &str) {}
     }
 
     /// Answers as scripted: `own` for each of Sidelight's own (none: not asked, as with `()`), `picks` in turn for
@@ -634,9 +645,14 @@ mod tests {
         picks: VecDeque<Option<usize>>,
         asked: Vec<String>,
         offered: Vec<Vec<String>>,
+        told: Vec<String>,
     }
 
     impl AtTheLimit for Answers {
+        fn made_new(&mut self, team_id: &str) {
+            self.told.push(team_id.into());
+        }
+
         fn revoke_own(&mut self, cert: &Cert) -> bool {
             let Some(answer) = self.own else {
                 return true;
@@ -683,6 +699,7 @@ mod tests {
             picks: picks.iter().copied().collect(),
             asked: Vec::new(),
             offered: Vec::new(),
+            told: Vec::new(),
         };
         let identity =
             tokio::runtime::Runtime::new()
@@ -700,6 +717,7 @@ mod tests {
                     },
                 ));
         let key_file = fs::read_to_string(&key_path).ok();
+        let kept_aside = fs::read_to_string(key_path.with_extension("unreadable.pem")).ok();
         // A new key replaces the old file, never writes over it: half a key would stop every later signing.
         let old = fs::read_to_string(dir.join("old")).ok();
         assert_eq!(old.as_deref(), saved);
@@ -707,6 +725,8 @@ mod tests {
         Run {
             identity,
             key_file,
+            kept_aside,
+            told: answers.told,
             asked: answers.asked,
             offered: answers.offered,
             new_keys,
@@ -758,7 +778,7 @@ mod tests {
             assert_eq!(id.machine_id.as_deref(), Some("machine-of-S1"));
             let password = if export { "" } else { "machine-of-S1" };
             assert!(opens_with(&id, password) && !opens_with(&id, "wrong"));
-            assert!(run.asked.is_empty());
+            assert!(run.asked.is_empty() && run.told.is_empty());
         }
     }
 
@@ -788,6 +808,43 @@ mod tests {
             assert_eq!(run.key_file.as_ref(), Some(&written));
             assert_eq!(run.new_keys, 1);
             assert!(opens_with(&id, "new-machine"));
+            assert_eq!((run.told, run.kept_aside), (vec!["TEAM".into()], None));
+        }
+    }
+
+    /// Apple has made it by then: with its key lost, the next try asks for another, and a free team may have one.
+    #[test]
+    fn a_new_certificate_is_kept_though_the_team_list_fails() {
+        let apple = Apple {
+            lists: RefCell::new([vec![], vec![]].into()),
+            submits: RefCell::new([csr("C9", "S9")].into()),
+            ..Default::default()
+        };
+        let run = run(&apple, None, None, false);
+        assert!(matches!(run.identity, Err(Error::CertificatePemMissing)));
+        assert_eq!(calls(&apple), ["list", "submit AltStore", "list"]);
+        let made = key().to_pkcs8_pem(Default::default()).unwrap().to_string();
+        assert_eq!(run.key_file, Some(made));
+        assert_eq!(run.told, ["TEAM"]);
+    }
+
+    /// Every install and refresh of the team stopped on it for good. Its certificate can't be used either, so at Apple's
+    /// limit the usual question comes first.
+    #[test]
+    fn a_damaged_key_is_kept_aside_for_a_new_one() {
+        let made = key().to_pkcs8_pem(Default::default()).unwrap().to_string();
+        for damaged in ["not a key", "", &saved_key()[..200]] {
+            let apple = scripted(vec![too_many(), csr("C3", "S3")], vec!["S2"]);
+            let ran = run(&apple, Some(damaged), Some(true), false);
+            assert!(ran.identity.unwrap().new, "{damaged}");
+            assert_eq!(ran.asked, ["S2"]);
+            assert_eq!(ran.kept_aside.as_deref(), Some(damaged));
+            assert_eq!(ran.key_file.as_ref(), Some(&made));
+
+            let apple = scripted(vec![too_many()], vec!["S2"]);
+            let ran = run(&apple, Some(damaged), Some(false), false);
+            assert!(ran.identity.is_err() && calls(&apple).len() == 2);
+            assert_eq!(ran.kept_aside.as_deref(), Some(damaged));
         }
     }
 
@@ -1139,27 +1196,6 @@ mod tests {
             ran.identity.err().map(|e| e.to_string()).as_deref(),
             Some("Certificate error: Too many certificates, yet Apple listed none")
         );
-
-        // The new certificate missing from the team's list just after
-        let missing = Apple {
-            lists: RefCell::new([vec![], vec![]].into()),
-            submits: RefCell::new([csr("C9", "S9")].into()),
-            ..Default::default()
-        };
-        let ran = run(&missing, None, None, false);
-        assert_eq!(
-            ran.identity.err().map(|e| e.to_string()).as_deref(),
-            Some("Missing certificate PEM data")
-        );
-        assert_eq!(calls(&missing), ["list", "submit AltStore", "list"]);
-
-        let apple = Apple {
-            lists: RefCell::new([vec![]].into()),
-            ..Default::default()
-        };
-        let broken = run(&apple, Some("not a key"), None, false);
-        assert!(matches!(broken.identity, Err(Error::PKCS8(_))));
-        assert_eq!(calls(&apple), ["list"]);
     }
 }
 
