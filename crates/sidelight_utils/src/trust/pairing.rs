@@ -28,7 +28,7 @@ const LASTS: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
 const LARGEST_ANSWER: usize = 1 << 20;
 
 /// A root made for this pairing alone, and the computer's and the phone's certificates, both issued by it (PEM).
-struct Certificates {
+pub(super) struct Certificates {
     root: Vec<u8>,
     host: Vec<u8>,
     device: Vec<u8>,
@@ -47,7 +47,7 @@ impl Certificates {
         let time = |at| GeneralizedTime::from_unix_duration(at).map(Time::GeneralTime);
         let issued = |number: u8, profile, key: &RsaPublicKey| {
             let validity = Validity {
-                not_before: time(now - DAY)?, // a phone whose clock is behind this computer's takes it too
+                not_before: time(now.saturating_sub(DAY))?, // good for a phone whose clock is behind too
                 not_after: time(now + LASTS)?,
             };
             let certificate = CertificateBuilder::new(
@@ -82,9 +82,11 @@ impl Certificates {
     }
 }
 
-/// Raises the Trust box on the phone and waits for its answer: the pairing, once Trust is tapped.
+/// Raises the Trust box on the phone and waits for its answer: the pairing, once Trust is tapped. The certificates go
+/// in `made` for the next try: a locked phone is asked every 2 seconds, and a key can take a third of a second.
 pub(super) async fn pair(
     lockdown: &mut LockdownClient,
+    made: &mut Option<Certificates>,
     host_id: String,
     system_buid: String,
 ) -> Result<PairingFile, Error> {
@@ -99,21 +101,26 @@ pub(super) async fn pair(
         .ok_or_else(|| unexpected("no Wi-Fi address"))?
         .to_string();
 
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let now = now.map_err(|e| Error::Other(e.to_string()))?;
-    let key = device_key.clone();
-    let made = tokio::task::spawn_blocking(move || {
-        Certificates::new(&key, now).map_err(|e| Error::Other(e.to_string()))
-    });
-    let made = made.await.map_err(|e| Error::Other(e.to_string()))??;
+    let made = match made {
+        Some(made) => made,
+        None => {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            let now = now.map_err(|e| Error::Other(e.to_string()))?;
+            let key = device_key.clone();
+            let new = tokio::task::spawn_blocking(move || {
+                Certificates::new(&key, now).map_err(|e| Error::Other(e.to_string()))
+            });
+            made.insert(new.await.map_err(|e| Error::Other(e.to_string()))??)
+        }
+    };
 
-    let data = |bytes: Vec<u8>| Value::Data(bytes);
+    let data = |bytes: &[u8]| Value::Data(bytes.to_vec());
     // What the phone keeps; the private keys stay here.
     let mut record = Dictionary::from_iter([
-        ("DevicePublicKey".to_string(), data(device_key)),
-        ("DeviceCertificate".to_string(), data(made.device)),
-        ("HostCertificate".to_string(), data(made.host)),
-        ("RootCertificate".to_string(), data(made.root)),
+        ("DevicePublicKey".to_string(), data(&device_key)),
+        ("DeviceCertificate".to_string(), data(&made.device)),
+        ("HostCertificate".to_string(), data(&made.host)),
+        ("RootCertificate".to_string(), data(&made.root)),
         ("HostID".to_string(), host_id.into()),
         ("SystemBUID".to_string(), system_buid.into()),
     ]);
@@ -140,11 +147,11 @@ pub(super) async fn pair(
             Some(other) => return Err(Error::Other(format!("The phone refused to pair: {other}"))),
         }
     };
-    record.insert("RootPrivateKey".into(), data(made.root_key));
-    record.insert("HostPrivateKey".into(), data(made.host_key));
+    record.insert("RootPrivateKey".into(), data(&made.root_key));
+    record.insert("HostPrivateKey".into(), data(&made.host_key));
     record.insert("WiFiMACAddress".into(), wifi.into());
     if let Some(bag) = answer.get("EscrowBag").and_then(Value::as_data) {
-        record.insert("EscrowBag".into(), data(bag.to_vec()));
+        record.insert("EscrowBag".into(), data(bag));
     }
     Ok(PairingFile::from_value(&Value::Dictionary(record))?)
 }
@@ -230,6 +237,14 @@ mod tests {
         assert_eq!(numbers.len(), 3);
     }
 
+    /// A computer whose clock was reset still pairs.
+    #[test]
+    fn a_clock_at_1970_makes_certificates_too() {
+        let made = Certificates::new(&phone_key(), Duration::from_secs(60)).unwrap();
+        let from = read(&made.host).tbs_certificate.validity.not_before;
+        assert_eq!(from.to_unix_duration(), Duration::ZERO);
+    }
+
     async fn asked(phone: &mut DuplexStream) -> Dictionary {
         let mut sent = vec![0; phone.read_u32().await.unwrap() as usize];
         phone.read_exact(&mut sent).await.unwrap();
@@ -244,7 +259,8 @@ mod tests {
         phone.write_all(&sent).await.unwrap();
     }
 
-    /// A stand-in phone: Trust isn't tapped at first; then it is, and later, asked anew, Don't Trust is.
+    /// A stand-in phone: locked at first; asked again with the same certificates, Trust is tapped after a while; and
+    /// later, asked anew, Don't Trust is.
     #[tokio::test]
     async fn the_phone_is_asked_until_it_answers_and_never_given_a_private_key() {
         let (here, mut phone) = tokio::io::duplex(1 << 20);
@@ -252,7 +268,7 @@ mod tests {
         let key = phone_key();
         let phone = tokio::spawn(async move {
             let mut requests = Vec::new();
-            for last in ["", "UserDeniedPairing"] {
+            for last in ["PasswordProtected", "", "UserDeniedPairing"] {
                 for value in [Value::Data(key.clone()), "02:00:00:00:00:01".into()] {
                     asked(&mut phone).await;
                     answer(&mut phone, "Value", value).await;
@@ -267,10 +283,15 @@ mod tests {
             }
             requests
         });
-        let kept = pair(&mut lockdown, "HOST".into(), "BUID".into())
-            .await
-            .unwrap();
-        let refused = pair(&mut lockdown, "HOST".into(), "BUID".into()).await;
+        let mut made = None;
+        let mut ask = async || pair(&mut lockdown, &mut made, "HOST".into(), "BUID".into()).await;
+        let locked = ask().await;
+        assert!(matches!(
+            locked,
+            Err(Error::Idevice(IdeviceError::PasswordProtected))
+        ));
+        let kept = ask().await.unwrap();
+        let refused = ask().await;
         assert!(matches!(
             refused,
             Err(Error::Idevice(IdeviceError::UserDeniedPairing))
@@ -281,7 +302,7 @@ mod tests {
             .unwrap()
             .as_dictionary()
             .unwrap();
-        assert_eq!(requests[0], requests[1]); // the same pairing, asked again
+        assert!(requests[1..].iter().all(|r| *r == requests[0])); // the same pairing, asked again
         assert!(
             given.keys().all(|name| !name.contains("PrivateKey")),
             "{given:?}"

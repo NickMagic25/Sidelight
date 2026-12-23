@@ -51,7 +51,7 @@ use saving::Copies;
 pub use saving::{copy_file, save_file, stop_copies};
 pub use signer::Signer;
 pub use stage::{
-    Stage, ensure_room, free_space, free_space_at, remove_left_stages, room_to_copy,
+    Stage, ensure_room, free_space, free_space_at, remove_all, remove_left_stages, room_to_copy,
     room_to_download, work_dir,
 };
 pub use tweak::Tweak;

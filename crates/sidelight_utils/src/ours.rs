@@ -5,8 +5,14 @@ use std::{fs, io};
 
 /// Makes `path` ours, and everything in it when it's a folder, whatever marks came with it: read-only or no access at
 /// all, from an app's maker, or Locked in the Finder. The other marks stay, and a link isn't followed.
+/// Another user's is left alone: they could swap a link in meanwhile.
 pub fn make_ours(path: &Path) -> io::Result<()> {
     let marks = fs::symlink_metadata(path)?;
+    #[cfg(unix)]
+    // SAFETY: can't fail.
+    if std::os::unix::fs::MetadataExt::uid(&marks) != unsafe { libc::geteuid() } {
+        return Ok(());
+    }
     if marks.is_symlink() {
         return Ok(());
     }
@@ -105,6 +111,20 @@ pub(crate) mod tests {
         let modes = ["plain", "read", "none", "sub", "sub/run"].map(|n| mode(&app.join(n)));
         assert_eq!(modes, [0o644, 0o644, 0o600, 0o755, 0o755]);
         assert_eq!(mode(&outside), 0o444);
+    }
+
+    /// Another user's file stays as it is, and is no error.
+    #[test]
+    fn what_belongs_to_another_user_is_left_alone() {
+        use std::os::unix::fs::MetadataExt;
+        let ours = fs::metadata(Stage::new("test").unwrap().path()).unwrap();
+        let theirs = Path::new("/etc/sudoers"); // not on every Linux
+        if let Ok(marks) = fs::symlink_metadata(theirs)
+            && marks.uid() != ours.uid()
+        {
+            make_ours(theirs).unwrap();
+            assert_eq!(mode(theirs), marks.mode() & 0o777);
+        }
     }
 
     #[tokio::test]

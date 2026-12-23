@@ -33,7 +33,10 @@ impl Stage {
     pub fn new(kind: &str) -> Result<Self, Error> {
         let id = Uuid::new_v4().to_string().to_uppercase();
         let dir = work_dir().join(format!("plume_{kind}_{id}"));
-        fs::create_dir_all(&dir)?;
+        let mut folder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700); // Linux's temp folder is everyone's
+        folder.recursive(true).create(&dir)?;
         let mut stage = Self { dir, lock: None }; // from here, an error removes the folder
         // Locked under another name, then renamed: a `.in-use` is never seen unlocked while in use.
         let pending = stage.dir.join(".in-use.new");
@@ -284,7 +287,7 @@ fn left(dir: &Path) -> bool {
 }
 
 /// Removes `dir` and everything in it, locked and read-only files too.
-fn remove_all(dir: &Path) -> io::Result<()> {
+pub fn remove_all(dir: &Path) -> io::Result<()> {
     fs::remove_dir_all(dir).or_else(|_| {
         crate::make_ours(dir)?;
         fs::remove_dir_all(dir)
@@ -437,6 +440,13 @@ mod tests {
             remove(dir);
         }
         fs::remove_file(link).unwrap();
+    }
+
+    /// Linux's temp folder is everyone's: nobody else may look in a work folder, or put anything there.
+    #[test]
+    fn a_work_folder_is_this_user_s_alone() {
+        let stage = Stage::new("test").unwrap();
+        assert_eq!(crate::ours::tests::mode(stage.path()), 0o700);
     }
 
     #[test]

@@ -39,7 +39,7 @@ fn remove_folder(folder: &Path) {
     if !folder.exists() {
         return;
     }
-    match std::fs::remove_dir_all(folder) {
+    match sidelight_utils::remove_all(folder) {
         Ok(()) => log::info!("Deleted app at {folder:?}"),
         Err(e) => log::error!("Failed to delete app at {folder:?}: {e}"),
     }

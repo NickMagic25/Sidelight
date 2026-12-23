@@ -151,7 +151,7 @@ pub(crate) fn apply(
     })
     .map_err(|e| crate::screen::settings_trouble(&e))?;
     for folder in stopped {
-        let _ = std::fs::remove_dir_all(folder);
+        let _ = sidelight_utils::remove_all(&folder);
     }
     for file in released {
         super::let_go_in(list, &file);
@@ -192,7 +192,10 @@ fn kept_options(options: &SignerOptions, folder: &Path) -> Result<serde_json::Va
         if let Some(parent) = copy.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        sidelight_utils::copy_file(file, &copy).map_err(|e| format!("{}: {e}", file.display()))?;
+        let _ = sidelight_utils::make_ours(&copy); // one kept by 1.4.2 may be locked
+        // The one kept before stays until the new one is whole.
+        sidelight_utils::save_file(file, &copy, |_| ())
+            .map_err(|e| format!("{}: {e}", file.display()))?;
         Ok(copy)
     };
     let named = |file: &Path, or: &str| {
@@ -332,6 +335,41 @@ pub(crate) mod tests {
         );
         assert_eq!(app.last_sha256, "ab".repeat(32));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Up to 1.4.2 a Mac kept a read-only file read-only, and one Locked in the Finder locked: following again still
+    /// puts the new one in its place, and stopping removes it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_kept_file_that_was_locked_is_replaced_and_removed() {
+        let dir = scratch("locked");
+        let tweak = dir.join("Tweak.deb");
+        let options = SignerOptions {
+            tweaks: Some(vec![tweak.clone()]),
+            ..Default::default()
+        };
+        let (list, root) = (dir.join("app_updates.json"), dir.join("app_updates"));
+        let follow = |holds: &str| {
+            std::fs::write(&tweak, holds).unwrap();
+            apply(Following::Start(setup()), &install(&options), &list, &root)
+        };
+        follow("old").unwrap();
+        let app = AppUpdates::load(&list).apps.remove(0);
+        let saved: SignerOptions = serde_json::from_value(app.options).unwrap();
+        let kept = saved.tweaks.unwrap().remove(0);
+        let mark = |program: &str, mark: &str| {
+            let mut run = std::process::Command::new(program);
+            assert!(run.arg(mark).arg(&kept).status().unwrap().success());
+        };
+        for (program, on) in [("/bin/chmod", "444"), ("/usr/bin/chflags", "uchg")] {
+            mark(program, on);
+            assert_eq!(follow(on), Ok(()));
+            assert_eq!(std::fs::read_to_string(&kept).unwrap(), on);
+        }
+        mark("/usr/bin/chflags", "uchg");
+        apply(Following::Stop, &install(&options), &list, &root).unwrap();
+        assert!(!root.join(&app.id).exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Two apps given one ID (typed, or a one-app profile's) can't both be on the device: the first's updates would

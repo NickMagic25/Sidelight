@@ -10,6 +10,9 @@ Newest first. Most entries link to the document that explains how the change wor
   ([work-folders.md](docs/work-folders.md#files-made-ours))
 - **An app file Locked in the Finder no longer leaves a copy of itself behind** in the Mac's temporary folder. Copies left
   by earlier versions are removed too.
+- **Mac: an app followed for updates can be installed again when its tweak, icon or entitlements file was read-only or
+  Locked.** The copy kept from the first install couldn't be replaced, and could be lost.
+- **Linux: the temporary copy of an app can be read by you alone,** not by the computer's other users.
 - **Windows: the pairing Sidelight makes with a phone is now made as Apple's own are**, with certificates good for ten
   years rather than thousands. ([trust.md](docs/trust.md))
 - **sidelight-cli's `--udid` takes a phone's UDID** on every system, as its help says.

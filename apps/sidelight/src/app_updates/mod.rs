@@ -405,7 +405,7 @@ fn stop_in(list: &Path, root: &Path, id: &str) {
     if let Err(e) = changed {
         return crate::screen::not_saved(&e);
     }
-    let _ = std::fs::remove_dir_all(root.join(id));
+    let _ = sidelight_utils::remove_all(&root.join(id));
     if let Some(file) = released {
         let_go_in(list, &file);
     }

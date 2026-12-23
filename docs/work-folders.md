@@ -34,7 +34,8 @@ Impactor used the same names for the first four kinds, so the sweep below also f
 ### One type: `Stage`
 
 All five kinds use `Stage` (`crates/sidelight_utils/src/stage.rs`). `Stage::new(kind)` makes `plume_<kind>_<id>` in the
-temp folder, where `<id>` is an upper-case UUID, and dropping the `Stage` removes the folder. Every exit path drops it:
+temp folder, where `<id>` is an upper-case UUID, open to this user alone (0700: Linux's temp folder is everyone's).
+Dropping the `Stage` removes the folder. Every exit path drops it:
 normal completion, an error returned with `?`, or a cancelled task.
 
 `Package` holds its stage as `Arc<Stage>`, shared by every clone of the package, so the folder is deleted when the
@@ -50,8 +51,10 @@ An app's files come with the marks its maker gave them: read-only, or in some .i
 same Mac disk also keeps the Finder's Locked box. Signing rewrites Info.plist, the seal, the profile and every program, and
 a locked file can't even be removed, so each file is made ours to read, change and remove as it comes in: unpacking an
 .ipa adds the owner's read and write, and `make_ours` (`ours.rs`) does the same for a copied file or folder, an unpacked
-`.deb`, and an app folder sidelight-cli signs in place. The original keeps its marks. Removing a work folder makes it
-ours first if it has to, so one left by an earlier version goes too.
+`.deb`, and an app folder sidelight-cli signs in place, once it's known to be one. The original keeps its marks, and a
+file belonging to another user is left alone. `remove_all` (`stage.rs`) makes a folder ours first if it has to, so a work
+folder, or an app or tweak kept for its updates, goes even when an earlier version left a locked file in it. A file kept
+for an app's updates stays until the new one is whole.
 
 ### Room on the disk
 

@@ -120,6 +120,13 @@ fn addons_to_remove(args: &SignArgs, bundle: &Bundle) -> Vec<String> {
     named
 }
 
+/// The app folder at `path`, its files made ours to sign where they are.
+fn app_in_place(path: &Path) -> Result<Bundle> {
+    let app = Bundle::new(path)?; // first: a folder named by mistake stays as it is
+    make_ours(&path.canonicalize()?)?; // the folder itself, when `path` is a link to it
+    Ok(app)
+}
+
 pub async fn execute(args: SignArgs) -> Result<()> {
     let in_place = args.package.is_dir();
     if !in_place && !args.apple_id && args.output.is_none() {
@@ -136,8 +143,7 @@ pub async fn execute(args: SignArgs) -> Result<()> {
                 "Note: -o/--output flag is ignored for .app bundles (in-place signing only)"
             );
         }
-        make_ours(&args.package)?;
-        (Bundle::new(&args.package)?, None)
+        (app_in_place(&args.package)?, None)
     } else {
         let package = Package::new(args.package.clone())?;
         (package.get_package_bundle()?, Some(package))
@@ -526,6 +532,28 @@ mod tests {
             refusal_words(&Refusal::NotListed, None),
             "This device isn't on this certificate's profiles"
         );
+    }
+
+    /// A read-only file in the app folder can be changed, through a link to the folder too; one in a folder that turns
+    /// out not to be an app stays as it was.
+    #[cfg(unix)]
+    #[test]
+    fn only_an_app_s_files_are_made_ours() {
+        use std::fs::{self, Permissions};
+        use std::os::unix::fs::PermissionsExt;
+        let work = sidelight_utils::Stage::new("test").unwrap();
+        let (app, link) = (work.path().join("A.app"), work.path().join("Link.app"));
+        let file = app.join("file");
+        fs::create_dir(&app).unwrap();
+        fs::write(&file, "").unwrap();
+        fs::set_permissions(&file, Permissions::from_mode(0o444)).unwrap();
+        let mode = || fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert!(app_in_place(&app).is_err());
+        assert_eq!(mode(), 0o444, "not an app: no Info.plist");
+        fs::write(app.join("Info.plist"), "").unwrap();
+        std::os::unix::fs::symlink(&app, &link).unwrap();
+        app_in_place(&link).unwrap();
+        assert_eq!(mode(), 0o644);
     }
 
     /// The recorded list's two certificates, made by "iloader" and by a tool Apple keeps no name for.

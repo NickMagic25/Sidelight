@@ -853,7 +853,8 @@ pub(crate) async fn put_on_mac(root: &Path, app_path: &Path) -> Result<(), Error
     fs::create_dir_all(root).await?;
     let info: Dictionary = plist::from_file(app_path.join("Info.plist"))?;
     let installed = mac_place(root, name, id_of(&info))?;
-    fs::remove_dir_all(&installed).await.ok();
+    let old = installed.clone();
+    let _ = tokio::task::spawn_blocking(move || crate::remove_all(&old)).await;
     let failed = |_| Error::BundleFailedToCopy(installed.to_string_lossy().into_owned());
     fs::rename(&wrapped, &installed).await.map_err(failed)?;
     Ok(())
@@ -953,6 +954,8 @@ mod tests {
         };
         put("Runner.app", "com.example.one", "1").await;
         put("Runner.app", "com.example.two", "1").await;
+        // One a tweak Locked in the Finder went into, up to 1.4.2.
+        crate::ours::tests::lock(&root.join("Runner.app/Wrapper/Runner.app/Info.plist"), true);
         put("Runner-kept.app", "com.example.one", "2").await;
         let mut there: Vec<_> = mac_apps(&root)
             .unwrap()
