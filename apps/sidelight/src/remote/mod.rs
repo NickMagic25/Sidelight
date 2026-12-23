@@ -7,7 +7,7 @@ pub mod tailnet;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
 use rust_i18n::t;
@@ -70,7 +70,7 @@ pub struct Hub {
     /// Phones whose last refresh pass reached them through Tailscale (the tray's " · away").
     pub away: HashSet<String>,
     /// When each key's "runs out" notice was last shown.
-    pub key_noticed: HashMap<String, Instant>,
+    pub key_noticed: HashMap<String, SystemTime>,
     /// The switch as last applied (`apply_switch`): the helper runs only while it's on.
     on: bool,
     /// A helper is being started on some thread, outside the lock.
@@ -501,15 +501,14 @@ pub const KEY_NOTICE_GAP: Duration = Duration::from_secs(24 * 60 * 60);
 /// The key warnings to show as notices now: those not shown in the last `KEY_NOTICE_GAP`.
 pub fn notices_due(
     warnings: Vec<(String, String)>,
-    shown: &HashMap<String, Instant>,
-    now: Instant,
+    shown: &HashMap<String, SystemTime>,
 ) -> Vec<(String, String)> {
     warnings
         .into_iter()
         .filter(|(key, _)| {
             shown
                 .get(key)
-                .is_none_or(|at| now.duration_since(*at) >= KEY_NOTICE_GAP)
+                .is_none_or(|at| crate::background::passed(*at, KEY_NOTICE_GAP))
         })
         .collect()
 }
@@ -528,10 +527,9 @@ pub async fn notice_keys(store: &AccountStore) {
     note_status(&status);
     let Ok(status) = status else { return };
     let warnings = crate::screen::remote::key_warnings(&status, store.refreshes(), Utc::now());
-    let now = Instant::now();
-    let due = notices_due(warnings, &hub_lock().key_noticed, now);
+    let due = notices_due(warnings, &hub_lock().key_noticed);
     for (key, text) in due {
-        hub_lock().key_noticed.insert(key, now);
+        hub_lock().key_noticed.insert(key, SystemTime::now());
         notice(&text);
     }
 }
@@ -951,21 +949,23 @@ mod tests {
 
     #[test]
     fn notices_wait_a_day() {
-        let start = std::time::Instant::now();
         let warnings = vec![
             ("this computer".to_string(), "computer".to_string()),
             ("ipad".to_string(), "ipad".to_string()),
         ];
         let mut shown = HashMap::new();
-        assert_eq!(notices_due(warnings.clone(), &shown, start), warnings);
-        shown.insert("this computer".to_string(), start);
-        let an_hour = start + std::time::Duration::from_secs(3600);
+        assert_eq!(notices_due(warnings.clone(), &shown), warnings);
+        shown.insert(
+            "this computer".to_string(),
+            SystemTime::now() - KEY_NOTICE_GAP / 24,
+        );
         assert_eq!(
-            notices_due(warnings.clone(), &shown, an_hour),
+            notices_due(warnings.clone(), &shown),
             vec![warnings[1].clone()]
         );
-        let a_day = start + KEY_NOTICE_GAP;
-        assert_eq!(notices_due(warnings.clone(), &shown, a_day), warnings);
+        let a_day_ago = SystemTime::now() - KEY_NOTICE_GAP;
+        shown.insert("this computer".to_string(), a_day_ago);
+        assert_eq!(notices_due(warnings.clone(), &shown), warnings);
     }
 
     #[cfg(target_os = "macos")]
