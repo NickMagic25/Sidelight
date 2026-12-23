@@ -21,6 +21,7 @@ use crate::appearance::{self, Align, Look, MENU_GAP_NEAR, Symbol, popover, ringe
 use crate::background::{Threads, task};
 use crate::defaults::get_data_path;
 use crate::install::long_date;
+use crate::picker::{self, Choose};
 
 const MENU_W: f32 = 190.0;
 const DAY: Duration = Duration::from_secs(24 * 3600);
@@ -385,19 +386,22 @@ fn certificate_menu(look: Look, fingerprint: &str) -> Element<'static, Message> 
 
 /// The .p12, or the profiles, chosen in the computer's own file window.
 async fn pick(p12: bool) -> Vec<PathBuf> {
-    let picker = rfd::AsyncFileDialog::new();
+    let (what, title, kinds) = match p12 {
+        true => (Choose::File, t!("certificate_add"), &["p12", "pfx"][..]),
+        false => (
+            Choose::Files,
+            t!("certificate_field_profiles"),
+            &["mobileprovision"][..],
+        ),
+    };
+    let only = Some((kinds[0], kinds));
+    if let Some(picked) = picker::without_desktop(what, &title, only, None).await {
+        return picked;
+    }
+    let picker = rfd::AsyncFileDialog::new().add_filter(kinds[0], kinds);
     let picked = match p12 {
-        true => picker
-            .add_filter("p12", &["p12", "pfx"])
-            .pick_file()
-            .await
-            .into_iter()
-            .collect(),
-        false => picker
-            .add_filter("mobileprovision", &["mobileprovision"])
-            .pick_files()
-            .await
-            .unwrap_or_default(),
+        true => picker.pick_file().await.into_iter().collect(),
+        false => picker.pick_files().await.unwrap_or_default(),
     };
     picked
         .into_iter()
