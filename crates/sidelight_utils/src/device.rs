@@ -710,7 +710,7 @@ async fn write_into_app(
 ) -> Result<(), Error> {
     let mut documents = HouseArrestClient::connect(provider)
         .await?
-        .vend_documents(identifier.clone())
+        .vend_documents(identifier)
         .await?;
     write_file(&mut documents, path, bytes).await
 }

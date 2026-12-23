@@ -1895,20 +1895,22 @@ impl Sidelight {
             Screen::Settings(_) | Screen::Device(_) => parts::middle(self.view_top_bar()),
             _ => self.view_top_bar(),
         };
+        let over = self.view_box();
+        let free = over.is_none();
         let mut page = vec![parts::gutter(top)];
         page.push(match &self.screen {
-            Screen::Main(main) if !self.main_lines().is_empty() => responsive(|room| {
+            Screen::Main(main) if !self.main_lines().is_empty() => responsive(move |room| {
                 let left = room.height - appearance::GAP;
                 under_lines(
                     self.look(),
                     left,
                     main.room(),
                     self.main_lines(),
-                    self.view_page(),
+                    self.view_page(free),
                 )
             })
             .into(),
-            _ => self.view_page(),
+            _ => self.view_page(free),
         });
         let margins = iced::Padding::new(appearance::MARGIN)
             .top(match self.screen {
@@ -1917,9 +1919,15 @@ impl Sidelight {
                 _ => appearance::PAGE_TOP_GEAR,
             })
             .right(appearance::MARGIN - appearance::GUTTER);
-        let base: Element<'_, Message> = container(column(page).spacing(appearance::GAP))
-            .padding(margins)
-            .into();
+        let base = container(column(page).spacing(appearance::GAP)).padding(margins);
+        match over {
+            Some(over) => stack![base, over].into(),
+            None => base.into(),
+        }
+    }
+
+    /// The box open over the page, if any.
+    fn view_box(&self) -> Option<Element<'_, Message>> {
         // An install to a phone finishes first.
         let installing = matches!(&self.screen, Screen::Progress(p) if p.installing);
         // It waits for any other box (a pairing code half typed) to close.
@@ -1935,37 +1943,33 @@ impl Sidelight {
             && !other_box
             && let Some(email) = &self.sign_in_again
         {
-            return stack![base, self.view_sign_in_again(email)].into();
+            return Some(self.view_sign_in_again(email));
         }
         if self.questions.is_empty()
             && let Some(add) = &self.add_certificate
         {
             let add = add.view(self.look(), &self.certificates);
-            return stack![base, add.map(Message::Certificates)].into();
+            return Some(add.map(Message::Certificates));
         }
         if let Some(link) = &self.github_link {
-            return stack![base, link.view(self.look()).map(Message::GitHubLink)].into();
+            return Some(link.view(self.look()).map(Message::GitHubLink));
         }
         if let Some(open) = &self.sidestore {
-            return stack![base, open.view(self.look()).map(Message::SideStore)].into();
+            return Some(open.view(self.look()).map(Message::SideStore));
         }
         match (self.questions.front(), &self.tv_pairing, &self.update) {
-            (Some(question), _, _) => stack![base, self.view_question(question)].into(),
-            (None, Some(pairing), _) => {
-                stack![base, pairing.view(self.look()).map(Message::TvPairing)].into()
-            }
+            (Some(question), _, _) => Some(self.view_question(question)),
+            (None, Some(pairing), _) => Some(pairing.view(self.look()).map(Message::TvPairing)),
             (None, None, Some(offer)) if !installing => {
-                stack![base, offer.view(self.look()).map(Message::Update)].into()
+                Some(offer.view(self.look()).map(Message::Update))
             }
             _ => match &self.screen {
                 Screen::Settings(page) if let Some(guide) = page.guide => {
-                    stack![base, guide::view(self.look(), guide).map(Message::Settings)].into()
+                    Some(guide::view(self.look(), guide).map(Message::Settings))
                 }
                 // Behind every other box.
-                _ if !installing && let Some(reminder) = self.view_reminder() => {
-                    stack![base, reminder].into()
-                }
-                _ => base,
+                _ if !installing => self.view_reminder(),
+                _ => None,
             },
         }
     }
@@ -1987,7 +1991,8 @@ impl Sidelight {
             .collect()
     }
 
-    fn view_page(&self) -> Element<'_, Message> {
+    /// `free` false: a box is open over it.
+    fn view_page(&self, free: bool) -> Element<'_, Message> {
         let look = self.look();
         let page = match &self.screen {
             // Runs its list into the scroll handle's gutter itself.
@@ -1997,7 +2002,6 @@ impl Sidelight {
                 return page.view(look, device, &row).map(Message::Install);
             }
             Screen::Main(page) => {
-                let free = self.github_link.is_none() && self.sidestore.is_none();
                 let sidestore = self.selected_device.as_ref().is_some_and(phone_or_ipad);
                 page.view(look, free, sidestore).map(Message::Main)
             }
