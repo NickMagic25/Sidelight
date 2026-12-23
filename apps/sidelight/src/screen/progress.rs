@@ -211,7 +211,7 @@ impl ProgressScreen {
         let device = self.device_name();
         let centre = match (&self.failure, self.progress >= 100) {
             (Some(failure), _) => self.failed(look, failure),
-            (None, true) if let Some((steps, codes)) = &self.phone_steps => {
+            (None, true) if let Some((steps, codes)) = self.on_phone() => {
                 self.finish_on_phone(look, steps, codes)
             }
             (None, true) => column![
@@ -236,6 +236,11 @@ impl ProgressScreen {
         column![container(centre).center(Fill), self.back(look)]
             .spacing(appearance::GAP)
             .into()
+    }
+
+    /// What's left on the phone, for a store installed there (not saved to a file).
+    fn on_phone(&self) -> Option<&(PhoneSteps, Vec<Qr>)> {
+        self.phone_steps.as_ref().filter(|_| !self.to_file)
     }
 
     /// The finished page's line: where the app is now.
@@ -476,6 +481,19 @@ mod tests {
         assert_eq!(page.done(""), "Tiny is saved.");
         let _ = page.update(Message::Step("Error: no room".into(), -1));
         assert_eq!(page.failure.unwrap().title, "Export Failed");
+        // Back from a store's install that failed, then saved to a file instead: nothing is on the phone.
+        let steps = PhoneSteps {
+            store: crate::screen::sidestore::Store::SideStore,
+            tablet: false,
+            developer_mode: None,
+            asks_trust: false,
+            tunnel: None,
+            udid: String::new(),
+        };
+        let mut page = export().with_phone_steps(Some(steps));
+        assert!(page.on_phone().is_none());
+        page.to_file = false;
+        assert!(page.on_phone().is_some());
     }
 
     #[test]

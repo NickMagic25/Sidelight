@@ -21,6 +21,9 @@ Newest first. Most entries link to the document that explains how the change wor
   Already have SideStore? Press Just send a new pairing file.
   ([without-the-cable.md](docs/without-the-cable.md#the-pairing-file-switch))
 - **A cancelled SideStore download that had stalled** no longer ends the next one with its own late error.
+- **An app updated from anywhere** no longer says each time that its pairing file didn't go in. It keeps the one it has.
+- **SideStore saved to a file after its install had failed** no longer shows the steps left on the phone, as if it were
+  installed there.
 
 ## [1.4.2] - 2026-12-23
 

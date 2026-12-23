@@ -404,15 +404,18 @@ impl Device {
     }
 
     /// Like `install_pairing_record`, with the phone's remote pairing (iOS 17 and later) made or read from
-    /// `path_to_store`.
+    /// `path_to_store`; `asking` is called as the phone starts to ask for Trust.
     pub async fn install_remote_pairing_record(
         &self,
         identifier: &String,
         path: &str,
         path_to_store: PathBuf,
+        asking: impl FnOnce(),
     ) -> Result<(), Error> {
+        let _awake = self.kept_awake().await?;
         let provider = self.lockdown(HOUSE_ARREST_LABEL, NOT_ON_USB)?;
-        let pairing = self.remote_pairing(&*provider, path_to_store).await?;
+        let pairing = self.remote_pairing(&*provider, path_to_store, asking);
+        let pairing = pairing.await?;
         write_into_app(&*provider, identifier, path, &pairing.to_bytes()).await
     }
 
@@ -440,7 +443,7 @@ impl Device {
     /// (the phone asks to Trust this computer), readable only by this user either way.
     pub async fn ensure_remote_pairing(&self, dir: PathBuf) -> Result<RpPairingFile, Error> {
         let provider = self.lockdown(INSTALLATION_LABEL, NOT_CONNECTED)?;
-        let pairing = self.remote_pairing(&*provider, dir.clone()).await?;
+        let pairing = self.remote_pairing(&*provider, dir.clone(), || ()).await?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -456,6 +459,7 @@ impl Device {
         &self,
         provider: &dyn IdeviceProvider,
         dir: PathBuf,
+        asking: impl FnOnce(),
     ) -> Result<RpPairingFile, Error> {
         let saved = dir.join(format!("plume_{}.plist", self.udid));
         if saved.exists() {
@@ -474,6 +478,7 @@ impl Device {
             .get("com.apple.internal.dt.coredevice.untrusted.tunnelservice")
             .ok_or_else(|| Error::Other("Tunnel service not found".into()))?;
 
+        asking();
         let id: String = uuid::Uuid::new_v4()
             .simple()
             .to_string()
@@ -643,8 +648,8 @@ impl StoreApps {
             let after = id.strip_prefix("com.kdt.livecontainer");
             if after.is_some_and(|team| team.is_empty() || team.starts_with('.')) {
                 found.livecontainer = copy;
-                // Its makers add this key only to the file with SideStore inside.
-                found.sidestore_inside = keys.contains_key("ALTAppGroups");
+                // Its makers have only the one with SideStore inside open `sidestore` links.
+                found.sidestore_inside = opens(keys, "sidestore");
             } else if SignerApp::from_bundle_identifier_or_name(Some(id), shown_name(info))
                 == SignerApp::SideStore
             {
@@ -653,6 +658,16 @@ impl StoreApps {
         }
         found
     }
+}
+
+/// Whether an app opens links that start with `scheme`.
+fn opens(info: &Dictionary, scheme: &str) -> bool {
+    let kinds = info.get("CFBundleURLTypes").and_then(Value::as_array);
+    let schemes = kinds
+        .into_iter()
+        .flatten()
+        .filter_map(|kind| kind.as_dictionary()?.get("CFBundleURLSchemes")?.as_array());
+    schemes.flatten().any(|s| s.as_string() == Some(scheme))
 }
 
 pub(crate) fn shown_name(info: &Value) -> Option<String> {
@@ -958,13 +973,18 @@ mod tests {
 
     #[test]
     fn sidestore_and_livecontainer_are_told_apart_on_the_device() {
-        let app = |id: &str, name: &str, groups: bool| {
-            let mut keys = Dictionary::new();
-            keys.insert("CFBundleDisplayName".into(), name.into());
-            keys.insert("CFBundleShortVersionString".into(), "3.8.0".into());
-            if groups {
-                keys.insert("ALTAppGroups".into(), Value::Array(Vec::new()));
-            }
+        // SideStore and AltStore write `ALTAppGroups` and a link of their own into every app they install.
+        let app = |id: &str, name: &str, links: &[&str]| {
+            let links = links.iter().map(|link| {
+                let schemes = Value::Array(vec![(*link).into()]);
+                Value::Dictionary(Dictionary::from_iter([("CFBundleURLSchemes", schemes)]))
+            });
+            let keys = Dictionary::from_iter([
+                ("CFBundleDisplayName", name.into()),
+                ("CFBundleShortVersionString", "3.8.0".into()),
+                ("ALTAppGroups", Value::Array(Vec::new())),
+                ("CFBundleURLTypes", Value::Array(links.collect())),
+            ]);
             (id.to_string(), Value::Dictionary(keys))
         };
         let id = |copy: Option<(String, String)>| copy.map(|(id, _)| id);
@@ -972,8 +992,8 @@ mod tests {
         let live = "com.kdt.livecontainer.ABCDE12345";
 
         let both = [
-            app(side, "SideStore", true),
-            app(live, "LiveContainer", true),
+            app(side, "SideStore", &["sidestore"]),
+            app(live, "LiveContainer", &["livecontainer", "sidestore"]),
         ];
         let found = StoreApps::among(&both.into());
         assert_eq!(id(found.sidestore).as_deref(), Some(side));
@@ -982,9 +1002,13 @@ mod tests {
 
         let second = "com.kdt.LiveContainer2.ABCDE12345";
         let plain = [
-            app(live, "LiveContainer", false),
-            app(second, "LiveContainer2", true),
-            app("com.example.game", "Game", false),
+            app(
+                live,
+                "LiveContainer",
+                &["livecontainer", "sidestore-com.kdt.livecontainer"],
+            ),
+            app(second, "LiveContainer2", &["sidestore"]),
+            app("com.example.game", "Game", &[]),
         ];
         let found = StoreApps::among(&plain.into());
         assert_eq!(id(found.livecontainer).as_deref(), Some(live));

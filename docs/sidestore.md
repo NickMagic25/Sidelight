@@ -63,7 +63,7 @@ The box says which version is there.
 - **LiveContainer without SideStore:** installing puts the version with SideStore over it. Your apps and data are kept.
 - **Just send a new pairing file:** for when SideStore says its pairing file is missing or has stopped working.
   Sidelight makes a new one and puts it into the one you chose, without installing anything. Unlock the device and keep
-  it close while it does.
+  it close while it does. LiveContainer without SideStore has no use for one, so the button isn't there for it.
 
 ## Keeping it up to date
 

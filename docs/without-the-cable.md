@@ -38,9 +38,13 @@ from iOS 17.4.
 It is remembered between launches (`newer_pairing_files` in the settings file), and the pairing file sent
 automatically after an app is installed follows it too. The newer file is sent on a thread of its own, so an
 install never waits for a Trust tap. It waits for any pairing that refresh from anywhere is making for the same phone,
-so the phone is asked to trust the computer only once. If the newer file can't be made (iOS before 17.4, Don't Trust,
-or no answer within 3 minutes), the app gets the computer's own pairing record instead, except an app that can't use
-that one: then Sidelight says the file didn't go in. Both outcomes are logged.
+so the phone is asked to trust the computer only once, and a notice on the computer says when it asks. If the newer
+file can't be made (iOS before 17.4, Don't Trust, or no answer within 3 minutes), the app gets the computer's own
+pairing record instead, except an app that can't use that one: then Sidelight says the file didn't go in. Both outcomes
+are logged.
+
+An automatic update never asks for Trust, as nobody may be there to tap it: without a pairing made before, the app keeps
+the pairing file it has. It keeps it too when the update goes on from anywhere, where no pairing file can be sent.
 
 ## How it works
 

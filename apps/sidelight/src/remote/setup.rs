@@ -179,11 +179,21 @@ pub async fn kind_for(device: &Device, app: SignerApp) -> Kind {
     kind(app, system.as_deref(), newer_pairing_files())
 }
 
+/// Whether an automatic update leaves an app the pairing file it has: nobody's there to tap Trust, or the device is
+/// away, where none can be sent.
+fn leaves(kind: Kind, paired: bool, near: bool) -> bool {
+    !near || (kind != Kind::Record && !paired)
+}
+
 /// The pairing file sent to `app` after it's installed as `id`: this computer's record, or the newer kind on its own
 /// thread (Trust may be asked; if none goes in, the finished page's note comes as a notice). False if the record didn't
 /// go in.
 pub async fn send_pairing_file(device: &Device, id: String, app: SignerApp) -> bool {
     let kind = kind_for(device, app).await;
+    let near = device.usbmuxd_device.is_some();
+    if crate::certificate_reset::is_unattended() && leaves(kind, paired(&device.udid), near) {
+        return true;
+    }
     let note = t!("progress_no_pairing", device = device.shown_name()).to_string();
     let device = device.clone();
     let work = async move { send(&device, &id, app, kind).await };
@@ -245,8 +255,12 @@ async fn newer_pairing_file(device: &Device, app: &String, path: &str) -> Result
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         };
+        let asking = || {
+            let device = if device.tablet { "iPad" } else { "iPhone" };
+            super::notice(&t!("sidestore_step_pair", device = device));
+        };
         device
-            .install_remote_pairing_record(app, path, get_data_path())
+            .install_remote_pairing_record(app, path, get_data_path(), asking)
             .await
             .map_err(|e| e.to_string())
     });
@@ -565,6 +579,21 @@ mod tests {
         for (app, system) in [(Feather, Some("27.2.1")), (SideStore, None)] {
             assert_eq!(kind(app, system, false), Kind::Record);
             assert_eq!(kind(app, system, true), Kind::Newer);
+        }
+    }
+
+    #[test]
+    fn an_automatic_update_never_asks_for_trust() {
+        for (kind, paired, near, left) in [
+            (Kind::NewerOnly, false, true, true),
+            (Kind::Newer, false, true, true),
+            (Kind::NewerOnly, true, true, false),
+            (Kind::Record, false, true, false),
+            (Kind::Record, true, false, true),
+            (Kind::NewerOnly, true, false, true),
+        ] {
+            let case = format!("{kind:?}, paired {paired}, near {near}");
+            assert_eq!(leaves(kind, paired, near), left, "{case}");
         }
     }
 

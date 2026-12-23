@@ -132,24 +132,24 @@ pub enum Message {
 }
 
 /// The box `message` is for, if it's still open: what's clicked, the one open; an answer, the one that asked for it.
-/// A download that finished as its box closed is let go.
-pub fn taken(
-    open: &mut Option<SideStoreBox>,
+/// Everything goes to the device the box was opened for, so another `chosen` since closes it. A download that finished
+/// as its box closed is let go.
+pub fn taken<'a>(
+    open: &'a mut Option<SideStoreBox>,
     message: Message,
-) -> Option<(&mut SideStoreBox, Message)> {
+    chosen: Option<&str>,
+) -> Option<(&'a mut SideStoreBox, Message)> {
     let (asked, message) = match message {
         Message::Answer(id, message) => (Some(id), *message),
         clicked => (None, clicked),
     };
-    match open {
-        Some(open) if asked.is_none_or(|id| id == open.id) => Some((open, message)),
-        _ => {
-            if let Message::Downloaded(Ok(file)) = message {
-                crate::app_updates::let_go(&file);
-            }
-            None
-        }
+    let open = open.as_mut();
+    let open = open.filter(|open| asked.is_none_or(|id| id == open.id));
+    let stays = open.as_ref().is_some_and(|open| chosen == Some(&open.udid));
+    if let (false, Message::Downloaded(Ok(file))) = (stays, &message) {
+        crate::app_updates::let_go(file);
     }
+    open.map(|open| (open, if stays { message } else { Message::Cancel }))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -392,7 +392,9 @@ impl SideStoreBox {
                 };
             }
             Message::SendPairing if self.stage == Stage::Ready => {
-                if let Some((bundle_id, _)) = self.installed(self.picked).cloned() {
+                let copy = self.installed(self.picked).cloned();
+                // A LiveContainer without SideStore has nothing in it to read one.
+                if let Some((bundle_id, _)) = copy.filter(|_| !self.first_install()) {
                     self.refusal = None;
                     self.stage = Stage::Sending;
                     return Action::SendPairing(bundle_id, self.picked.app());
@@ -477,7 +479,7 @@ impl SideStoreBox {
             Stage::Reading => (t!("github_box_reading").to_string(), None),
             Stage::Ready => {
                 body = body.push(self.rows(look));
-                if self.installed(self.picked).is_some() {
+                if !self.first_install() {
                     body = body.push(
                         column![
                             parts::small(
@@ -868,11 +870,12 @@ mod tests {
             assert_eq!(b.against(b.picked), against, "{on:?}");
             assert_eq!(b.first_install(), first, "{on:?}");
             match b.update(Message::SendPairing, |_| None) {
-                Action::SendPairing(id, app) => {
+                Action::SendPairing(id, app) if on.1 => {
                     assert_eq!(id, "com.kdt.livecontainer.ABCDE12345");
                     assert_eq!(app, SignerApp::LiveContainerAndSideStore);
                 }
-                other => panic!("{other:?}"),
+                Action::Nothing if !on.1 => {} // no SideStore in it to read one
+                other => panic!("{on:?}: {other:?}"),
             }
         }
     }
@@ -1039,11 +1042,20 @@ mod tests {
         let mut open = Some(new());
         let second = open.as_ref().unwrap().id;
         let failed = |by| Message::Answer(by, Message::Downloaded(Err("stalled".into())).into());
-        assert!(taken(&mut open, failed(first)).is_none());
-        let (b, answer) = taken(&mut open, failed(second)).unwrap();
+        let here = Some("UDID");
+        assert!(taken(&mut open, failed(first), here).is_none());
+        let (b, answer) = taken(&mut open, failed(second), here).unwrap();
         assert!(b.id == second && matches!(answer, Message::Downloaded(Err(_))));
-        assert!(taken(&mut open, Message::Install).is_some());
-        assert!(taken(&mut None, failed(second)).is_none());
+        let (_, clicked) = taken(&mut open, Message::Install, here).unwrap();
+        assert!(matches!(clicked, Message::Install));
+        assert!(taken(&mut None, failed(second), here).is_none());
+        // Another device chosen since, or none: whatever comes closes the box.
+        for chosen in [Some("OTHER"), None] {
+            for message in [Message::Install, failed(second)] {
+                let (_, message) = taken(&mut open, message, chosen).unwrap();
+                assert!(matches!(message, Message::Cancel), "{chosen:?}");
+            }
+        }
     }
 
     #[test]

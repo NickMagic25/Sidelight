@@ -1531,13 +1531,8 @@ impl Sidelight {
         use crate::background::{Threads, task};
         use sidestore::{Action, Message as Box};
         let chosen = self.selected_device.as_ref().map(|d| d.udid.as_str());
-        let Some((open, message)) = sidestore::taken(&mut self.sidestore, message) else {
+        let Some((open, message)) = sidestore::taken(&mut self.sidestore, message, chosen) else {
             return Task::none(); // an answer after Cancel
-        };
-        // Everything goes to the device the box was opened for: another chosen since closes it.
-        let message = match chosen == Some(open.udid.as_str()) {
-            true => message,
-            false => Box::Cancel,
         };
         let asked = open.id;
         let next = match open.update(message, crate::app_updates::no_room) {
