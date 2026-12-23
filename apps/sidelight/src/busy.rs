@@ -5,7 +5,7 @@
 use rust_i18n::t;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// What holds a device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
