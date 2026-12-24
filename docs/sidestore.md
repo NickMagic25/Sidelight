@@ -102,5 +102,8 @@ before it runs out, as it does every app.
   sign in again: `<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>`
 - **Refresh All in LiveContainer's SideStore works for LiveContainer but not for SideStore:** you also have SideStore as an app of its
   own, signed with another certificate. The two share one list, so it shows in both. Nothing is lost: refresh that one in Sidelight.
+- **SideStore wants you to sign in again after you opened another one:** you have SideStore as an app of its own and inside
+  LiveContainer. The two share one list, with its account in it, and SideStore signs that account out the first time it's
+  opened. Sign in again in the one you use.
 - **LiveContainer asks for a certificate:** sign in to the SideStore inside it and refresh there first, then import the
   certificate in LiveContainer's Settings.
