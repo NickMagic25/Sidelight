@@ -59,7 +59,16 @@ async function manage(page, origin, first, second) {
   await detail(first);
   await page.locator('[data-key=options]').click();
   await page.locator('dialog[open] input[type=text]').fill('Test App');
-  await page.getByRole('switch', { name: /Remove all add-ons/ }).click();
+  const strip = page.getByRole('switch', { name: /Remove all add-ons/ });
+  const share = page.getByRole('checkbox', { name: /Share/ });
+  const widget = page.getByRole('checkbox', { name: /Widget/ });
+  await share.uncheck();
+  await strip.click();
+  assert(await share.isDisabled());
+  await strip.click();
+  assert(!await share.isChecked());
+  assert(await widget.isChecked());
+  await page.getByRole('switch', { name: /Register only the main app/ }).click();
   await page.getByRole('button', { name: 'Apply options' }).click();
   async function act(name) {
     const response = page.waitForResponse(r =>
@@ -70,7 +79,9 @@ async function manage(page, origin, first, second) {
     assert.equal(reply.status(), 202);
     const op = await reply.json();
     assert.equal(op.options.name, 'Test App');
-    assert.equal(op.options.stripAddons, true);
+    assert(!op.options.stripAddons);
+    assert.deepEqual(op.options.removedAddons, ['Share.appex']);
+    assert.equal(op.options.singleProfile, true);
     await page.waitForFunction(async id => {
       const outcome = await (await fetch('/api/v1/operations/' + id)).json();
       return outcome.status === 'succeeded';
@@ -107,6 +118,12 @@ async function exercise() {
     await page.locator('#sources-open').waitFor();
     if (first) {
       await signIn(page);
+      await page.locator('[data-key=inventory]').click();
+      const inventory = page.locator('#inventory');
+      await inventory.getByText(/Fixture Phone.*iOS 18.0.*Developer Mode off/).waitFor();
+      await inventory.getByText(/Expired and replaced/).waitFor();
+      await inventory.getByText(/Team ABCDE12345.*Until/).waitFor();
+      await page.keyboard.press('Escape');
       await manage(page, origin, first, second);
       console.log('PASS  Chrome through Caddy, simulated Apple SMS and code retry, install options, update and refresh');
     } else {

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -285,7 +286,7 @@ func TestS3RestoresOnAFreshDisk(t *testing.T) {
 	fresh := t.TempDir()
 	s = f.open(fresh)
 	wantIDs(t, s, apps[3].ID, apps[1].ID, apps[0].ID)
-	if got, err := s.Get(apps[0].ID); err != nil || got != apps[0] {
+	if got, err := s.Get(apps[0].ID); err != nil || !reflect.DeepEqual(got, apps[0]) {
 		t.Fatalf("got %+v, %v, want %+v", got, err, apps[0])
 	}
 	if !bytes.Equal(readArchive(t, s, apps[0].ID), ipa(t, "1.0")) {

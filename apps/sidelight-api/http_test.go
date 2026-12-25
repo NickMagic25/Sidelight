@@ -190,6 +190,11 @@ func TestDeviceActionsNeverClaimSuccess(t *testing.T) {
 }
 
 func fakeIPA(t *testing.T) []byte {
+	return ipaWithFolders(t)
+}
+
+func ipaWithFolders(t *testing.T, folders ...string) []byte {
+	t.Helper()
 	var b bytes.Buffer
 	z := zip.NewWriter(&b)
 	f, err := z.Create("Payload/ServerTest.app/Info.plist")
@@ -210,6 +215,11 @@ func fakeIPA(t *testing.T) []byte {
 	}
 	if _, err = z.Create("Payload/ServerTest.app/ServerTest"); err != nil {
 		t.Fatal(err)
+	}
+	for _, folder := range folders {
+		if _, err = z.Create("Payload/ServerTest.app/" + folder + "/Info.plist"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err = z.Close(); err != nil {
 		t.Fatal(err)

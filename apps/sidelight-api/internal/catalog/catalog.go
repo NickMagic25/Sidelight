@@ -53,15 +53,21 @@ const (
 // App describes one stored archive. Name, BundleID, Version and Build come from
 // the upload: treat them as untrusted text.
 type App struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	BundleID  string `json:"bundleId"`
-	Version   string `json:"version"`
-	Build     string `json:"build"`
-	SizeBytes int64  `json:"sizeBytes"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	BundleID  string   `json:"bundleId"`
+	Version   string   `json:"version"`
+	Build     string   `json:"build"`
+	Addons    []string `json:"addons,omitzero"` // nil for unknown, [] for an app with none
+	SizeBytes int64    `json:"sizeBytes"`
 	// UploadedAt is in UTC and whole seconds, which every RFC 3339 reader
 	// takes. Swift's standard one refuses fractions.
 	UploadedAt time.Time `json:"uploadedAt"`
+}
+
+func (app App) clone() App {
+	app.Addons = slices.Clone(app.Addons)
+	return app
 }
 
 // record is what an archive's app.json holds.
@@ -209,7 +215,7 @@ func (s *Store) List() ([]App, error) {
 	})
 	apps := make([]App, len(records))
 	for i, rec := range records {
-		apps[i] = rec.App
+		apps[i] = rec.App.clone()
 	}
 	return apps, nil
 }
@@ -220,7 +226,7 @@ func (s *Store) Get(id string) (App, error) {
 	if !ok {
 		return App{}, ErrNotFound
 	}
-	return rec.App, nil
+	return rec.App.clone(), nil
 }
 
 // Archive is ArchiveContext for a caller that never gives up.
@@ -294,7 +300,7 @@ func (s *Store) AddChecked(body io.Reader, limit int64, check func(App) error) (
 	now := time.Now().UTC()
 	app.UploadedAt = now.Truncate(time.Second)
 	if check != nil {
-		if err := check(app); err != nil {
+		if err := check(app.clone()); err != nil {
 			return App{}, err
 		}
 	}
@@ -310,7 +316,7 @@ func (s *Store) AddChecked(body io.Reader, limit int64, check func(App) error) (
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.apps[app.ID] = rec
-	return app, nil
+	return app.clone(), nil
 }
 
 // receive writes body to name and returns what the archive says about itself.
@@ -425,6 +431,8 @@ func parseRecord(data []byte, id string, size int64) (record, error) {
 		return rec, errors.New("its record is for another archive")
 	case rec.App.SizeBytes != size:
 		return rec, errors.New("its size doesn't match its record")
+	case !ValidAddons(rec.App.Addons):
+		return rec, errors.New("its add-on list is invalid")
 	}
 	return rec, nil
 }

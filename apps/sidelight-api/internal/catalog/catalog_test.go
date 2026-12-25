@@ -14,6 +14,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -127,6 +129,89 @@ func wantClean(t testing.TB, dir string, count int) {
 	}
 }
 
+func TestAddonFolders(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	const root = "Payload/Example.app/"
+	data := zipOf(t,
+		entry{root + "Info.plist", xmlPlist("CFBundleIdentifier", "org.example", "CFBundleVersion", "1")},
+		entry{root + "Watch/Sport.app/PlugIns/Inner.appex/Info.plist", nil},
+		entry{root + "Watch/Sport.app/Info.plist", nil},
+		entry{root + "AppClips/Clip.app/Info.plist", nil},
+		entry{root + "PlugIns/🌎.appex/Program", nil},
+		entry{root + "PlugIns/🌎.appex/Info.plist", nil},
+		entry{root + "Other/PlugIns/Hidden.appex/Info.plist", nil},
+		entry{root + "PlugIns/Other.app/Info.plist", nil},
+	)
+	want := []string{"AppClips/Clip.app", "Watch/Sport.app", "🌎.appex"}
+	app := add(t, s, data)
+	if !slices.Equal(app.Addons, want) {
+		t.Fatal(app.Addons)
+	}
+	app.Addons[0] = "Changed.appex"
+	list, err := s.List()
+	if err != nil || !slices.Equal(list[0].Addons, want) {
+		t.Fatal("caller modified saved record", err)
+	}
+	list[0].Addons[1] = "Other.appex"
+	check := func() {
+		got, err := s.Get(app.ID)
+		if err != nil || !slices.Equal(got.Addons, want) {
+			t.Fatal(got, err)
+		}
+	}
+	check()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open(t, dir)
+	defer s.Close()
+	check()
+}
+
+func TestAddonSetLimits(t *testing.T) {
+	for _, name := range []string{".appex", "a/b.appex", "Watch/.app", "AppClips/a.appex", "a\\b.appex", "a\nb.appex", strings.Repeat("x", 250) + ".appex"} {
+		if ValidAddons([]string{name}) {
+			t.Errorf("accepted %q", name)
+		}
+	}
+	var names []string
+	var files []*zip.File
+	for i := range 65 {
+		name := fmt.Sprintf("Widget%02d.appex", i)
+		names = append(names, name)
+		files = append(files, &zip.File{FileHeader: zip.FileHeader{Name: "Payload/Test.app/PlugIns/" + name + "/Info.plist"}})
+	}
+	if !ValidAddons(names[:64]) || ValidAddons(names) || addonFolders(files, "Test") != nil {
+		t.Fatal("a list must fit in full or be omitted")
+	}
+	for i := range names[:64] {
+		names[i] = strings.Repeat("x", 115) + names[i]
+	}
+	if !ValidAddons(names[:63]) || ValidAddons(names[:64]) {
+		t.Fatal("wrong total byte limit")
+	}
+}
+
+func TestAddonFolderEncoding(t *testing.T) {
+	const folder = "Café.appex"
+	file := &zip.File{FileHeader: zip.FileHeader{Name: "Payload/Test.app/PlugIns/" + folder + "/Info.plist"}}
+	if addonFolders([]*zip.File{file}, "Test") != nil {
+		t.Fatal("unflagged non-ASCII folder was offered for removal")
+	}
+	file.Flags = 0x800
+	if !slices.Equal(addonFolders([]*zip.File{file}, "Test"), []string{folder}) {
+		t.Fatal("missing UTF-8 folder")
+	}
+	// A newly inspected app with no extensions can be a safe update.
+	// Records from before add-on discovery must remain distinguishable.
+	found := addonFolders(nil, "Test")
+	data, err := json.Marshal(App{Addons: found})
+	if err != nil || !bytes.Contains(data, []byte(`"addons":[]`)) {
+		t.Fatal("empty folder list lost", err)
+	}
+}
+
 func TestStoresAndDescribesAnUpload(t *testing.T) {
 	s := open(t, t.TempDir())
 	data := ipa(t, "1.2")
@@ -137,14 +222,15 @@ func TestStoresAndDescribesAnUpload(t *testing.T) {
 	want := App{
 		ID: hex.EncodeToString(sum[:]), Name: "Example", BundleID: "org.example.app",
 		Version: "1.2", Build: "15", SizeBytes: int64(len(data)), UploadedAt: app.UploadedAt,
+		Addons: []string{"Side.appex"},
 	}
-	if app != want {
+	if !reflect.DeepEqual(app, want) {
 		t.Fatalf("got %+v, want %+v", app, want)
 	}
 	if app.UploadedAt.Before(before) || app.UploadedAt.Location() != time.UTC || app.UploadedAt.Nanosecond() != 0 {
 		t.Fatalf("unexpected upload time %v", app.UploadedAt)
 	}
-	if got, err := s.Get(app.ID); err != nil || got != app {
+	if got, err := s.Get(app.ID); err != nil || !reflect.DeepEqual(got, app) {
 		t.Fatalf("Get returned %+v, %v", got, err)
 	}
 	file, err := s.Archive(app.ID)
@@ -158,7 +244,8 @@ func TestStoresAndDescribesAnUpload(t *testing.T) {
 }
 
 func TestJSONMatchesTheInterface(t *testing.T) {
-	app := App{"ab", "Example", "org.example.app", "1.2", "15", 123, time.Date(2026, 12, 25, 1, 2, 3, 0, time.UTC)}
+	app := App{ID: "ab", Name: "Example", BundleID: "org.example.app", Version: "1.2", Build: "15",
+		SizeBytes: 123, UploadedAt: time.Date(2026, 12, 25, 1, 2, 3, 0, time.UTC)}
 	got, err := json.Marshal(app)
 	want := `{"id":"ab","name":"Example","bundleId":"org.example.app","version":"1.2","build":"15","sizeBytes":123,"uploadedAt":"2026-12-25T01:02:03Z"}`
 	if err != nil || string(got) != want {
@@ -370,7 +457,7 @@ func TestRefusesTheSameArchiveTwice(t *testing.T) {
 	if _, err := s.Add(bytes.NewReader(ipa(t, "1.2")), testLimit); !errors.Is(err, ErrDuplicate) {
 		t.Fatalf("got %v, want ErrDuplicate", err)
 	}
-	if got, err := s.Get(app.ID); err != nil || got != app {
+	if got, err := s.Get(app.ID); err != nil || !reflect.DeepEqual(got, app) {
 		t.Fatalf("the first upload changed: %+v, %v", got, err)
 	}
 	wantClean(t, dir, 1)
@@ -392,7 +479,7 @@ func TestVersionsAreSeparateAndSurviveReopening(t *testing.T) {
 	s = open(t, dir)
 	wantIDs(t, s, third.ID, first.ID)
 	wantClean(t, dir, 2)
-	if got, err := s.Get(first.ID); err != nil || got != first {
+	if got, err := s.Get(first.ID); err != nil || !reflect.DeepEqual(got, first) {
 		t.Fatalf("got %+v, %v, want %+v", got, err, first)
 	}
 	if again := add(t, s, ipa(t, "2.0")); again.ID != second.ID {

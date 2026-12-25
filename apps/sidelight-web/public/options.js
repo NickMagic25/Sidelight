@@ -1,16 +1,32 @@
 // These switches affect the signed copy on the device. The original IPA in the library stays intact.
 const flags = [
   ['stripAddons', 'Remove all add-ons',
-    'Leave out app extensions, Apple Watch apps and App Clips, including those added in later versions. This saves App IDs but can disable features like widgets.'],
+    'Leaves out every app extension, Apple Watch app and App Clip, including new ones in later versions. Features like widgets won’t be there.'],
+  ['singleProfile', 'Register only the main app',
+    'The app and the add-ons you keep share one App ID. Add-ons don’t get permissions of their own, so widgets, keyboards and others may not work. Sidelight on a computer calls this Only Register Main Bundle. When it’s off, the server uses its usual setting for this app.'],
   ['fileSharing', 'Force file sharing', 'Make this app’s documents available for file sharing.'],
   ['gameMode', 'Force Game Mode'],
   ['proMotion', 'Force ProMotion'],
   ['ipadFullScreen', 'Force full screen on iPad'],
 ];
 
+const removedBy = (options) => Array.isArray(options?.removedAddons) ? options.removedAddons.filter((folder) => typeof folder === 'string') : [];
+// A character that turns the reading direction could make one folder read as another.
+const seen = (folder) => folder.replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '\uFFFD');
+/** The folder is what the server goes by. Its name without the ending is what people read first. */
+function addon(folder) {
+  const kind = folder.startsWith('Watch/') ? 'Apple Watch app' : folder.startsWith('AppClips/') ? 'App Clip' : 'App extension';
+  return { kind, title: seen(folder).slice(folder.lastIndexOf('/') + 1).replace(/\.(appex|app)$/i, '') };
+}
+
 const nameOf = (options) => typeof options?.name === 'string' ? options.name : '';
 function summary(options) {
   const selected = flags.filter(([key]) => options?.[key] === true).map(([, text]) => text);
+  const removed = removedBy(options);
+  if (removed.length) {
+    const names = removed.slice(0, 3).map((folder) => `\u2068${seen(folder)}\u2069`).join(', ');
+    selected.unshift(`${removed.length === 1 ? 'Add-on' : `${removed.length} add-ons`} removed: ${names}${removed.length > 3 ? ` and ${removed.length - 3} more` : ''}`);
+  }
   if (nameOf(options)) selected.unshift(`“${options.name}”`);
   return selected.join(' · ');
 }
@@ -43,6 +59,24 @@ export function installOptions({ el, icon, changed }) {
     }, el('span', {}, 'Install options', el('bdi', { class: 'fine' }, detail || 'Use the app’s defaults')), icon('chev'));
   }
 
+  /** One tick for each add-on to keep. */
+  function addons(app, saved) {
+    const gone = removedBy(saved);
+    // The server takes only folders it lists for this copy.
+    const ticks = (app.addons ?? []).map((folder, index) => {
+      const { kind, title } = addon(folder);
+      const tick = el('input', { type: 'checkbox', 'aria-describedby': `addon-${index}` });
+      tick.checked = !gone.includes(folder);
+      return { folder, tick, row: el('label', { class: 'pick' }, tick,
+        el('span', {}, el('bdi', {}, title), el('small', { id: `addon-${index}` }, `${kind} · `, el('bdi', { class: 'mono' }, seen(folder))))) };
+    });
+    const about = ticks.length ? 'Each add-on you keep usually needs its own App ID. A free Apple Account gets 10 a week. What you remove stays out in later versions too. New add-ons are kept.'
+      : app.addons ? 'This version has none.' : 'The server lists no add-ons for this copy. If it has any, you can only keep them all or remove them all.';
+    const box = el('fieldset', { class: 'addons', 'aria-describedby': 'addons-about' },
+      el('legend', {}, 'Add-ons to keep'), el('p', { class: 'fine', id: 'addons-about' }, about), ...ticks.map(({ row }) => row));
+    return { box, removed: () => ticks.filter(({ tick }) => !tick.checked).map(({ folder }) => folder) };
+  }
+
   function edit(app, saved) {
     const owner = document.getElementById('device');
     const close = () => dialog.close();
@@ -52,19 +86,25 @@ export function installOptions({ el, icon, changed }) {
     name.value = nameOf(saved);
     const error = el('p', { class: 'error', id: 'name-error', role: 'alert', hidden: true });
     const inputs = new Map();
-    const choices = flags.map(([key, label, description]) => {
+    const picks = addons(app, saved);
+    const choices = new Map(flags.map(([key, label, description]) => {
       const id = `option-${key}`;
       const field = el('input', { type: 'checkbox', role: 'switch', 'aria-describedby': description ? id : undefined });
       field.checked = saved?.[key] === true;
       inputs.set(key, field);
-      return el('div', {}, el('label', { class: 'toggle' }, label, field),
-        description ? el('p', { class: 'fine', id }, description) : null);
-    });
+      return [key, el('div', {}, el('label', { class: 'toggle' }, label, field),
+        description ? el('p', { class: 'fine', id }, description) : null)];
+    }));
+    // Removing all of them says more than any list, so the list waits, with its ticks, in case this is turned off again.
+    const strip = inputs.get('stripAddons');
+    const hold = () => { picks.box.disabled = strip.checked; };
+    strip.addEventListener('change', hold);
+    hold();
 
     const form = el('form', {},
       el('label', { class: 'field' }, 'Name on the Home Screen', name),
       el('p', { class: 'fine', id: 'name-help' }, 'Leave blank to keep the original name.'),
-      error, ...choices,
+      error, choices.get('stripAddons'), picks.box, ...flags.slice(1).map(([key]) => choices.get(key)),
       el('button', { type: 'submit', class: 'btn primary wide' }, 'Apply options'),
       el('button', { type: 'button', class: 'btn quiet wide', on: { click: close } }, 'Cancel'));
     form.addEventListener('submit', (event) => {
@@ -79,6 +119,8 @@ export function installOptions({ el, icon, changed }) {
       }
       const next = text ? { name: text } : {};
       for (const [key, input] of inputs) if (input.checked) next[key] = true;
+      const removed = strip.checked ? [] : picks.removed();
+      if (removed.length) next.removedAddons = removed;
       // Recording an explicit reset also overrides any settings from a failed attempt.
       close();
       // The user might have navigated back, or another client installed this app while the sheet was open.

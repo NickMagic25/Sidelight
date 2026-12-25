@@ -127,7 +127,7 @@ func (a *api) retryDeferredUpdates(now time.Time) {
 			}
 			continue
 		}
-		if !d.Ready || d.ID != item.DeviceID || now.Before(p.After) || item.Attention != "" {
+		if p.Skipped || !d.Ready || d.ID != item.DeviceID || now.Before(p.After) || item.Attention != "" {
 			continue
 		}
 		if _, code := a.sourceUpdateLocked(item.Generation, item.AppID, p.AppID); code == "" {

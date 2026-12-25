@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -62,8 +63,8 @@ func TestServerManagedLifetime(t *testing.T) {
 		must(t, json.Unmarshal(request(t, h, "POST", "/api/v1/apps", fakeToken, raw, b, 201).Body.Bytes(), &a))
 		return a.ID
 	}
-	first := fakeIPA(t)
-	second := append(bytes.Clone(first), 0)
+	first := ipaWithFolders(t, "PlugIns/Share.appex", "PlugIns/Keep.appex", "Watch/Game.app")
+	second := ipaWithFolders(t, "PlugIns/Keep.appex", "PlugIns/New.appex")
 	id, other := upload(first), upload(second)
 	send := func(action, id string, status int) {
 		b, _ := json.Marshal(map[string]any{"deviceId": device.ID, "action": action, "appId": id})
@@ -78,7 +79,22 @@ func TestServerManagedLifetime(t *testing.T) {
 	send("install", id, 409)
 	pulse()
 	send("update", id, 409)
-	send("install", id, 202)
+	options := func(action, options string, status int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"deviceId":"target","action":"%s","appId":"%s","options":%s}`, action, id, options)
+		request(t, h, "POST", ops, fakeToken, kind, []byte(body), status)
+	}
+	for _, bad := range []string{
+		`{"stripAddons":true,"removedAddons":["Share.appex"]}`,
+		`{"removedAddons":["Share.appex","Share.appex"]}`,
+		`{"removedAddons":["Missing.appex"]}`,
+		`{"removedAddons":["Watch/../Share.appex"]}`,
+		`{"removedAddons":["share.appex"]}`,
+	} {
+		options("install", bad, 400)
+	}
+	options("update", `{"singleProfile":true}`, 400)
+	options("install", `{"removedAddons":["Watch/Game.app","Share.appex"],"singleProfile":true}`, 202)
 	send("install", id, 409)
 	restart()
 	request(t, h, "DELETE", "/api/v1/apps/"+id, fakeToken, "", nil, 409)
@@ -91,6 +107,17 @@ func TestServerManagedLifetime(t *testing.T) {
 		step()
 		var req jobs.Request
 		must(t, jobs.Read(filepath.Join(ready, "request.json"), &req))
+		if req.Options == nil || !req.Options.SingleProfile || req.Options.StripAddons ||
+			!slices.Equal(req.Options.RemovedAddons, []string{"Share.appex", "Watch/Game.app"}) {
+			t.Fatalf("lost add-on choices during %s: %+v", action, req.Options)
+		}
+		folders := []string{"Keep.appex", "New.appex"}
+		if req.AppID == id {
+			folders = []string{"Keep.appex", "Share.appex", "Watch/Game.app"}
+		}
+		if !slices.Equal(req.ExpectedAddons, folders) {
+			t.Fatalf("wrong add-ons for %s: %v", action, req.ExpectedAddons)
+		}
 		if req.Action != action || req.Automatic != m.Operations[0].Automatic || (action != "install" && req.InstalledBundleID != signed) {
 			t.Fatal(req)
 		}
@@ -116,6 +143,16 @@ func TestServerManagedLifetime(t *testing.T) {
 		}
 	}
 	complete("install", "installed", first)
+	unknown := upload(ipaWithFolders(t, "PlugIns/"+strings.Repeat("A", 251)+".appex"))
+	send("update", unknown, 202)
+	step()
+	if m.Operations[0].Status != "needs_attention" || m.Operations[0].Code != "addons_unconfirmed" ||
+		m.Installations[0].Next == nil || m.Installations[0].AppID != id {
+		t.Fatal("an update with unreadable add-ons must stop without affecting renewal", m.ledger)
+	}
+	if _, err := os.Stat(ready); !os.IsNotExist(err) {
+		t.Fatal("unverified add-on list sent to worker")
+	}
 	send("install", other, 409)
 	send("refresh", other, 409)
 	send("update", other, 202)

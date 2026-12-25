@@ -59,13 +59,15 @@ cancels the step.
 
 1. **Pair over USB.** Pairing can allow more than refreshing apps, so use only a server you control. On the computer, plug in only
    this device, unlock it and tap Trust if asked. In Sidelight, open **Settings → Self-hosted library → Set up iOS device**. On the
-   page, choose **Get a code**. Enter the address, [owner token](server-store.md#start-locally) and code in Sidelight within
-   three minutes, press **Allow pairing**, then approve the prompt on the device.
+   page, choose **Get a code**. In Sidelight, enter the address shown on the page, the [owner token](server-store.md#start-locally)
+   and the code within three minutes, press **Allow pairing**, then approve the prompt on the device.
 2. **Connect to Tailscale.** Choose **Connect to Tailscale**, then **Open Tailscale**, and sign in **as the same Tailscale user as the
-   device**. Don't give the server a tag.
+   device**. Don't give the server a tag. If the page later says this sign-in ended or needs approval, fix what it says and choose
+   **Connect again**.
 3. **Check the connection.** Unplug the device and keep it on Wi-Fi. Enter its address from the Tailscale app and choose **Check
-   connection**. This installs nothing. The server remembers the address if the check passes. **Then shut down the computer
-   and choose Check again.** Go on only if it still passes.
+   connection**. This installs nothing. If it passes, the server saves the address. **Then shut down the computer and
+   check again.** Go on only if it still passes. After you reload the page, this step no longer shows as done, but the address is
+   still saved.
 4. **Sign in with an Apple Account.** Read [step 4](#4-sign-in-to-apple) first. It explains who can see your password and how several
    accounts work.
 
@@ -189,12 +191,13 @@ marks them **Paused**. [Back up first](#keep-it-safe).
 | **Refresh** | This exact version is managed | Renews it so that it keeps opening |
 | **Stop managing** | The app is managed | Ends refreshes and lets you delete that IPA from the library. The app stays on the device until it expires |
 
-**Install options** are set before an app's first install: its name, whether to remove all its add-ons, file sharing, Game Mode,
-ProMotion and iPad full screen. The server keeps them for every later update and refresh. **They can't be changed afterwards**
-while the app stays on the device.
+Before the first install, open **Install options** to choose a name, [add-ons](#choose-which-add-ons-to-keep), file sharing,
+Game Mode, ProMotion or iPad full screen. The server keeps those settings for every update and refresh.
+**You can't change them afterwards** while the app stays on the device. The original IPA in the library stays unchanged.
 
-To see everything sideloaded on the device, including apps the server didn't install, open **Apps and profiles on the
-device**. It only shows what's there.
+Open **Apps and profiles on the device** to see sideloaded apps, their expiry dates and the current, expired and replaced
+profiles. The page shows the model, system version and Developer Mode when the device reports them. The list is read-only.
+It includes apps installed outside the server. The server can manage only its own installations.
 
 The server does one thing at a time. With **Refresh automatically** on, it normally renews an app 2 days before it expires. For profiles with fewer than 6 days left, it schedules renewal after two thirds of the remaining time. The
 library shows when that is. If a refresh doesn't work:
@@ -207,6 +210,22 @@ library shows when that is. If a refresh doesn't work:
 **Going back to an older version isn't always safe.** The device may refuse it, and the older app may not be able to read data
 saved by the newer one. Back up anything important first. **Set as default** is different: it only changes which file
 other clients download, and never touches the device.
+
+### Choose which add-ons to keep
+
+Under **Add-ons to keep**, uncheck the extensions, Watch apps or App Clips you don't use. For example, keep the widget
+checked and uncheck a share extension to save an App ID. Leaving out a Watch app also removes its own extensions.
+
+- The server matches folders by their exact names. A later update keeps any new or renamed add-ons. If an omitted
+  folder goes away and then returns, the server still leaves it out.
+- **Remove all add-ons** leaves out even new ones. You can still use this switch if no individual list is available,
+  including for older uploads, ambiguous file names or very large lists. Uploading an existing file again doesn't
+  replace its saved details.
+- If you chose individual add-ons, the worker checks the names it unpacked against the library before signing.
+  When the list is missing or the names disagree, the server leaves the installed copy alone. Choose a version with
+  a readable list. A version that has no add-ons is fine.
+- **Register only the main app** uses one provisioning profile for the app and every add-on you keep. An extension may
+  need its own permissions to work, so leave this off unless you know the app supports it.
 
 ### When the app is in use
 
@@ -252,7 +271,10 @@ change your device. You can follow up to 64 apps. Old versions are never deleted
 - The server queues an update when the worker is free. If the device is asleep or the app is in use, the server
   checks again after about 30 minutes. Turning off device updates or unfollowing the source cancels deferred attempts.
   An update already in progress can still finish. A result marked **uncertain** needs your attention.
-- If something doesn't match, device updates turn off for that app and the page says why. Check it, then turn them on again.
+- If an imported IPA can't be read or its add-ons can't be verified, the worker skips that version. The installed copy
+  keeps its renewal schedule. The next verified release can still update it.
+- If the source checksum or app identity doesn't match during import, device updates turn off for that app and the page says why.
+  Check it, then turn them on again.
 
 [ADR 0008](adr/0008-apps-from-links.md) explains these limits.
 
@@ -314,8 +336,9 @@ Common reasons for needing attention:
   [isn't enough](refresh-from-anywhere.md).
 - **Apple ended the sign-in.** Choose **Apple Account** on the page and sign in again with the account
   that signed the app, then start the action again.
-- **The Tailscale sign-in ran out.** It lasts 180 days by default. Renew the server's node or turn off its key expiry in the
-  Tailscale admin console.
+- **The Tailscale sign-in ran out.** It lasts 180 days by default. If web setup is on, run **Check connection** in **Server setup**, then
+  choose **Connect again**. Otherwise, run the `link` command from [step 3](#3-connect-the-server-to-tailscale) again. To stop it
+  running out, turn off key expiry for the server's node in the Tailscale admin console.
 - **The app on the device isn't one the server can recognize as its own** (`app_conflict`, or `version_mismatch` after a refresh).
   The server changes nothing. What to do depends on what happened:
   - **An automatic refresh stopped, and the version is the same:** choose **Refresh** if the server should look after the app.

@@ -461,6 +461,7 @@ const ADVICE = {
   // The app
   ipa_invalid: 'This IPA can’t be installed on this device. It may be damaged, or made for another kind of device, such as an iPad-only app on an iPhone. Import a copy made for this one.',
   ipa_mismatch: 'The file doesn’t match its details in your library. Import it again.',
+  addons_unconfirmed: 'The server couldn’t check this version’s add-ons against your saved choices. The installed copy was left alone. Choose a version that lists its add-ons.',
   archive_unavailable: 'The server couldn’t read this IPA from its library. Check the library’s storage, then try again.',
   app_conflict: 'The app is already on the device, and the server can’t confirm that copy as its own, so it left it alone. Keep using whatever installed it.',
   app_missing: 'The app isn’t on the device any more. To put it back, choose Stop managing, then Install.',

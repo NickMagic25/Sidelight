@@ -47,6 +47,10 @@ def ipa(build, fmt):
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("Payload/Test.app/Info.plist", plistlib.dumps(metadata, fmt=fmt))
         z.writestr("Payload/Test.app/Test", b"test data only")
+        addon = "Share" if build == "1" else "New"
+        for name in ["Widget", addon]:
+            z.writestr("Payload/Test.app/PlugIns/" + name + ".appex/Info.plist",
+                       plistlib.dumps({"CFBundleIdentifier": "org.example.test." + name}, fmt=fmt))
         z.writestr("Payload/Test.app/Fixture", bytes(4 * 1024 * 1024))
     return buf.getvalue()
 
@@ -133,6 +137,8 @@ def smoke():
     updated = ipa("2", plistlib.FMT_BINARY)
     first = request("POST", path, 201, original, auth=False, headers=web)
     second = request("POST", path, 201, updated)
+    check(first.get("addons") == ["Share.appex", "Widget.appex"], "first add-on list")
+    check(second.get("addons") == ["New.appex", "Widget.appex"], "updated add-on list")
     check(second["id"] == hashlib.sha256(updated).hexdigest(), "incorrect IPA digest")
     check(second["sizeBytes"] == len(updated), "incorrect size")
     request("POST", path, 409, updated)

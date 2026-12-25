@@ -9,6 +9,49 @@ import (
 	"sidelight-api/internal/jobs"
 )
 
+func TestSkipUnreadableRelease(t *testing.T) {
+	for _, code := range []string{"addons_unconfirmed", "ipa_invalid", "ipa_mismatch"} {
+		for _, scenario := range []string{"later", "waiting", "manual"} {
+			t.Run(code+"/"+scenario, func(t *testing.T) {
+				f := newSourceFixture(t)
+				src := f.followDemo()
+				f.deviceReady(src)
+				f.post(200, fmt.Sprintf(`{"action":"autoUpdate","id":%q,"autoUpdate":true}`, src.ID))
+				publish := func(version string) sourceInfo {
+					f.publish(version, true)
+					return f.check(src.ID)
+				}
+				skipped := publish("2")
+				var newer sourceInfo
+				if scenario == "waiting" {
+					newer = publish("3")
+				}
+				now := time.Now().UTC()
+				refused := jobs.Result{Status: "needs_attention", Code: code}
+				f.finish(refused, now)
+				if scenario == "manual" {
+					f.submit(httptest.NewRecorder(), "update", "device", skipped.AppID, nil, nil)
+					if !f.active() || f.Operations[0].Automatic {
+						t.Fatal("manual retry did not start")
+					}
+					f.finish(refused, now)
+				}
+				if scenario != "waiting" {
+					f.retryDeferredUpdates(now.Add(time.Hour))
+					if f.active() {
+						t.Fatal("retried the refused release")
+					}
+					newer = publish("3")
+				}
+				f.retryDeferredUpdates(now.Add(time.Hour))
+				if !newer.AutoUpdate || !f.active() || !f.Operations[0].Automatic || f.Operations[0].AppID != newer.AppID {
+					t.Fatal("newer verified release was dropped", f.ledger)
+				}
+			})
+		}
+	}
+}
+
 func TestSourceDeferral(t *testing.T) {
 	for _, scenario := range []string{"manual_retry", "manual_failure", "new_during_retry", "new_during_success", "new_during_unknown", "busy", "refresh_waiting", "new_release", "offline", "sleeping", "in_use", "unconfirmed", "declined", "opt_out", "reinstall"} {
 		t.Run(scenario, func(t *testing.T) {

@@ -41,6 +41,7 @@ type Target struct {
 // by the worker. The request only selects the operation and the pinned release.
 type Request struct {
 	Options           *InstallOptions `json:"options,omitempty"`
+	ExpectedAddons    []string        `json:"expectedAddons,omitzero"`
 	Automatic         bool            `json:"automatic,omitempty"`
 	ID                string          `json:"id"`
 	Action            string          `json:"action"`
@@ -54,12 +55,14 @@ type Request struct {
 // InstallOptions are part of the installation identity and cannot change
 // during an upgrade or a refresh.
 type InstallOptions struct {
-	Name           string `json:"name,omitempty"`
-	StripAddons    bool   `json:"stripAddons,omitempty"`
-	FileSharing    bool   `json:"fileSharing,omitempty"`
-	GameMode       bool   `json:"gameMode,omitempty"`
-	ProMotion      bool   `json:"proMotion,omitempty"`
-	IPadFullScreen bool   `json:"ipadFullScreen,omitempty"`
+	Name           string   `json:"name,omitempty"`
+	StripAddons    bool     `json:"stripAddons,omitempty"`
+	RemovedAddons  []string `json:"removedAddons,omitempty"`
+	SingleProfile  bool     `json:"singleProfile,omitempty"`
+	FileSharing    bool     `json:"fileSharing,omitempty"`
+	GameMode       bool     `json:"gameMode,omitempty"`
+	ProMotion      bool     `json:"proMotion,omitempty"`
+	IPadFullScreen bool     `json:"ipadFullScreen,omitempty"`
 }
 
 type Result struct {
@@ -87,6 +90,8 @@ func (r Result) Checked(action string, now time.Time) Result {
 		}
 	case "needs_attention":
 		switch r.Code {
+		case "addons_unconfirmed":
+			return r
 		case "invalid_request", "not_configured", "writes_not_allowed", "enrollment_invalid", "device_identity_mismatch", "pairing_refused", "sign_in_required", "team_unavailable", "certificate_consent_required", "certificate_limit", "signing_blocked", "apple_refused", "ipa_invalid", "ipa_mismatch", "app_conflict", "app_missing", "version_mismatch", "too_large_for_route", "install_refused", "worker_unavailable", "target_changed", "expiry_unchanged":
 			valid = true
 		}
@@ -108,6 +113,11 @@ func (r Result) Checked(action string, now time.Time) Result {
 }
 
 func Read(path string, value any) error {
+	return ReadBounded(path, value, 4<<20)
+}
+
+// ReadBounded also serves the API ledger, which holds many jobs at once.
+func ReadBounded(path string, value any, limit int64) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -117,10 +127,10 @@ func Read(path string, value any) error {
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Size() > 4<<20 {
+	if !info.Mode().IsRegular() || info.Size() > limit {
 		return errors.New("invalid worker record")
 	}
-	dec := json.NewDecoder(io.LimitReader(f, 4<<20))
+	dec := json.NewDecoder(io.LimitReader(f, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(value); err != nil {
 		return err

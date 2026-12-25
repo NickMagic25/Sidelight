@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Sidelight Server",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "description": "A private IPA library shared by web and native clients. An app ID identifies one immutable archive. Always check capabilities before offering device actions."
   },
   "servers": [{"url":"/api/v1"}],
@@ -396,7 +396,22 @@
         "type": "object",
         "required": ["status"],
         "additionalProperties": false,
-        "properties": {"status":{"type":"string","enum":["ok","error","challenge"]},"code":{"type":"string"},"challengeId":{"type":"string","pattern":"^[0-9a-f]{64}$"},"method":{"type":"string","enum":["device","sms"]},"phones":{"type":"array","items":{"type":"object","required":["id","ending"],"additionalProperties":false,"properties":{"id":{"type":"string"},"ending":{"type":"string"}}}},"accounts":{"type":"array","items":{"type":"object","required":["id","email","teamId","selected","expired"],"additionalProperties":false,"properties":{"id":{"type":"string"},"email":{"type":"string"},"teamId":{"type":"string"},"selected":{"type":"boolean"},"expired":{"type":"boolean"}}}},"teams":{"type":"array","items":{"type":"object","required":["id","name","selected"],"additionalProperties":false,"properties":{"id":{"type":"string"},"name":{"type":"string"},"selected":{"type":"boolean"}}}},"certificates":{"type":"array","items":{"type":"object","required":["id","name","machine","expiresAt","server"],"additionalProperties":false,"properties":{"id":{"type":"string"},"name":{"type":"string"},"machine":{"type":"string"},"expiresAt":{"type":"string"},"server":{"type":"boolean"}}}},"appIds":{"type":"array","items":{"type":"object","required":["id","name","bundleId"],"additionalProperties":false,"properties":{"id":{"type":"string"},"name":{"type":"string"},"bundleId":{"type":"string"}}}},"apps":{"type":"array","items":{"type":"object","required":["bundleId","name","version","build","teamId","server"],"additionalProperties":false,"properties":{"bundleId":{"type":"string"},"name":{"type":"string"},"version":{"type":"string"},"build":{"type":"string"},"teamId":{"type":"string"},"server":{"type":"boolean"}}}},"profiles":{"type":"array","items":{"type":"object","required":["name","bundleId","teamId","expiresAt"],"additionalProperties":false,"properties":{"name":{"type":"string"},"bundleId":{"type":"string"},"teamId":{"type":"string"},"expiresAt":{"type":"string"}}}}}
+        "properties": {
+          "status": {"type":"string","enum":["ok","error","challenge"]},
+          "code": {"type":"string"},
+          "challengeId": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "method": {"type":"string","enum":["device","sms"]},
+          "phones": {"type":"array","items":{"type":"object","required":["id","ending"],"additionalProperties":false,"properties":{"id":{"type":"string"},"ending":{"type":"string"}}}},
+          "accounts": {"type":"array","items":{"type":"object","required":["id","email","teamId","selected","expired"],"additionalProperties":false,"properties":{"id":{"type":"string"},"email":{"type":"string"},"teamId":{"type":"string"},"selected":{"type":"boolean"},"expired":{"type":"boolean"}}}},
+          "teams": {"type":"array","items":{"type":"object","required":["id","name","selected"],"additionalProperties":false,"properties":{"id":{"type":"string"},"name":{"type":"string"},"selected":{"type":"boolean"}}}},
+          "certificates": {"type":"array","items":{"type":"object","required":["id","name","machine","expiresAt","server"],"additionalProperties":false,"properties":{"id":{"type":"string"},"name":{"type":"string"},"machine":{"type":"string"},"expiresAt":{"type":"string"},"server":{"type":"boolean"}}}},
+          "appIds": {"type":"array","items":{"type":"object","required":["id","name","bundleId"],"additionalProperties":false,"properties":{"id":{"type":"string"},"name":{"type":"string"},"bundleId":{"type":"string"}}}},
+          "apps": {"type":"array","items":{"type":"object","required":["bundleId","name","version","build","teamId","server"],"additionalProperties":false,"properties":{"bundleId":{"type":"string"},"name":{"type":"string"},"version":{"type":"string"},"build":{"type":"string"},"teamId":{"type":"string"},"server":{"type":"boolean"},"expiresAt":{"type":"string","format":"date-time","description":"Expiration of the matching provisioning profile, when available."}}}},
+          "profiles": {"type":"array","items":{"type":"object","required":["name","bundleId","teamId","expiresAt"],"additionalProperties":false,"properties":{"name":{"type":"string"},"bundleId":{"type":"string"},"teamId":{"type":"string"},"expiresAt":{"type":"string"},"old":{"type":"boolean","description":"Already expired or replaced by a later profile for the same App ID and certificates."}}}},
+          "model": {"type":"string"},
+          "system": {"type":"string"},
+          "developerMode": {"type":"boolean","description":"Omitted when unavailable."}
+        }
       },
       "SetupRequest": {
         "oneOf": [{"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["status","link"]}}},{"type":"object","required":["action","host"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["receive"]},"host":{"type":"string"}}},{"type":"object","required":["action","address"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["probe"]},"address":{"type":"string"}}},{"type":"object","required":["action","setupId"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["status","cancel"]},"setupId":{"type":"string","pattern":"^[0-9a-f]{64}$"}}}]
@@ -407,11 +422,28 @@
         "additionalProperties": false,
         "properties": {"status":{"type":"string","enum":["ok","error"]},"code":{"type":"string"},"enabled":{"type":"boolean"},"enrolled":{"type":"boolean"},"linked":{"type":"boolean"},"address":{"type":"string"},"deviceWrites":{"type":"boolean"},"newCertificate":{"type":"boolean"},"step":{"type":"string"},"setupId":{"type":"string","pattern":"^[0-9a-f]{64}$"},"pairingCode":{"type":"string"},"loginUrl":{"type":"string"},"outcome":{"type":"string","enum":["working","succeeded","failed","cancelled"]}}
       },
+      "AddonFolders": {
+        "type": "array",
+        "description": "Add-on folder names within the app, up to 255 UTF-8 bytes each and 8192 total. Use the exact strings returned by the API, such as Widget.appex, Watch/Sport.app and AppClips/Preview.app.",
+        "maxItems": 64,
+        "uniqueItems": true,
+        "items": {"type":"string","minLength":1,"maxLength":255}
+      },
       "InstallOptions": {
         "type": "object",
         "description": "First install only. Updates and refreshes reuse the saved settings. Use the same settings for recovery.",
         "additionalProperties": false,
-        "properties": {"name":{"type":"string","minLength":1,"maxLength":60},"stripAddons":{"type":"boolean"},"fileSharing":{"type":"boolean"},"gameMode":{"type":"boolean"},"proMotion":{"type":"boolean"},"ipadFullScreen":{"type":"boolean"}}
+        "properties": {
+          "name":{"type":"string","minLength":1,"maxLength":60},
+          "stripAddons":{"type":"boolean","description":"Remove all add-ons, including new ones in updates. Cannot be combined with a nonempty removedAddons list."},
+          "removedAddons":{"description":"A subset of this archive's addons to omit by folder on every install, update or refresh. An absent folder in a later version is ignored.","allOf":[{"$ref":"#/components/schemas/AddonFolders"}]},
+          "singleProfile":{"type":"boolean","description":"Use the main app's profile for all parts. This can break extensions. Leave off for normal app-specific defaults."},
+          "fileSharing":{"type":"boolean"},
+          "gameMode":{"type":"boolean"},
+          "proMotion":{"type":"boolean"},
+          "ipadFullScreen":{"type":"boolean"}
+        },
+        "not":{"type":"object","required":["stripAddons","removedAddons"],"properties":{"stripAddons":{"type":"boolean","enum":[true]},"removedAddons":{"type":"array","minItems":1,"items":{"type":"string"}}}}
       },
       "SourceChoice": {
         "type": "object",
@@ -443,6 +475,7 @@
           "bundleId": {"type":"string"},
           "version": {"type":"string"},
           "build": {"type":"string"},
+          "addons": {"$ref":"#/components/schemas/AddonFolders"},
           "sizeBytes": {"type":"integer","format":"int64"},
           "uploadedAt": {"type":"string","format":"date-time"},
           "isDefault": {"type":"boolean","description":"Selected for download by bundle ID"}
@@ -473,7 +506,7 @@
           "deviceId":{"type":"string"},
           "bundleId":{"type":"string"},
           "generation":{"type":"string"},
-          "pendingUpdate":{"type":"object","properties":{"appId":{"$ref":"#/components/schemas/AppId"},"after":{"type":"string","format":"date-time"}}},
+          "pendingUpdate":{"type":"object","properties":{"appId":{"$ref":"#/components/schemas/AppId"},"after":{"type":"string","format":"date-time"},"skipped":{"type":"boolean","description":"This archive was refused. Wait for a newer verified release instead of retrying this one."}}},
           "options":{"$ref":"#/components/schemas/InstallOptions"},
           "installedBundleId":{"type":"string"},
           "expiresAt":{"type":"string","format":"date-time"},

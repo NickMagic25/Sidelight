@@ -9,16 +9,17 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"sidelight-api/internal/catalog"
 	"sidelight-api/internal/jobs"
-	"unicode"
-	"unicode/utf8"
 )
 
 //go:embed openapi.json
@@ -304,7 +305,7 @@ func (a *api) operation(w http.ResponseWriter, r *http.Request) {
 		App     string               `json:"appId"`
 		Auto    *bool                `json:"autoRefresh"`
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&op) != nil || dec.Decode(new(any)) != io.EOF ||
 		(op.Action != "install" && op.Action != "refresh" && op.Action != "update") ||
@@ -317,7 +318,13 @@ func (a *api) operation(w http.ResponseWriter, r *http.Request) {
 			problem(w, 400, "invalid_option", "Choose options only on first install. Use a name of up to 60 characters without control characters or surrounding spaces.")
 			return
 		}
-		if *o == (jobs.InstallOptions{}) {
+		slices.Sort(o.RemovedAddons)
+		if !catalog.ValidAddons(o.RemovedAddons) || (o.StripAddons && len(o.RemovedAddons) != 0) {
+			problem(w, 400, "invalid_option", "Choose individual add-ons to omit or remove all add-ons.")
+			return
+		}
+		if o.Name == "" && len(o.RemovedAddons) == 0 && !o.StripAddons && !o.SingleProfile &&
+			!o.FileSharing && !o.GameMode && !o.ProMotion && !o.IPadFullScreen {
 			op.Options = nil
 		}
 	}

@@ -24,6 +24,8 @@ mod options;
 type Run<T> = std::result::Result<T, Code>;
 
 const TIME_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// Room for the two longest lists of add-ons, where JSON may take six bytes for one.
+const REQUEST_LIMIT: u64 = 128 * 1024;
 const DIRECT_LIMIT: u64 = 1_000_000_000;
 const RELAYED_LIMIT: u64 = 100_000_000;
 /// The name on the server's certificate. Not the desktop app's: at Apple's limit that app makes room by revoking the
@@ -175,6 +177,9 @@ struct Request {
     installed_bundle_id: Option<String>,
     #[serde(default)]
     options: options::Options,
+    /// Every add-on the library found in the file, sent when some are to be left out. Not part of the choice, so
+    /// not of its proof either.
+    expected_addons: Option<Vec<String>>,
     /// Asked for by the schedule, not a person.
     #[serde(default)]
     automatic: bool,
@@ -201,6 +206,10 @@ impl Request {
             && prior.is_some() == (request.action != Action::Install)
             && prior.is_none_or(bundle_id_ok)
             && request.options.valid()
+            && request.options.fits(
+                request.expected_addons.as_deref(),
+                request.action == Action::Install,
+            )
             && (!request.automatic || request.action != Action::Install);
         valid.then_some(request).ok_or(Code::InvalidRequest)
     }
@@ -341,6 +350,7 @@ fn open(ipa: &Path, request: &Request) -> Run<(Package, Bundle)> {
         return Err(Code::IpaInvalid);
     }
     let bundle = opened.get_package_bundle().map_err(|e| package(&e))?;
+    options::check_addons(&bundle, request.expected_addons.as_deref())?;
     Ok((opened, bundle))
 }
 
@@ -664,8 +674,8 @@ async fn work(
     get: impl Fn(&str) -> Option<String>,
     progress: &Progress,
 ) -> Run<Done> {
-    let bytes =
-        private_parent(request).and_then(|(dir, name)| state::read_private(dir, name, 16384));
+    let bytes = private_parent(request)
+        .and_then(|(dir, name)| state::read_private(dir, name, REQUEST_LIMIT));
     let request = Request::parse(&bytes.map_err(|_| Code::InvalidRequest)?)?;
     let config = Config::read(get)?;
     request.signed_id(&config.team)?;
@@ -786,6 +796,8 @@ mod tests {
             json!({"name": "x".repeat(61)}),
             json!({"name": 0}),
             json!({"stripAddons": "yes"}),
+            json!({"removedAddons": ["../A.appex"]}),
+            json!({"stripAddons": true, "removedAddons": ["A.appex"]}),
             json!({"fileSharing": 1}),
             json!({"tweaks": ["/etc/passwd"]}),
             json!({"customIdentifier": "example.other"}),
@@ -816,6 +828,11 @@ mod tests {
 
     /// A library file that isn't an app anyone could run.
     fn ipa(file: &Path, platform: &str) -> String {
+        ipa_with(file, platform, &[])
+    }
+
+    /// The same with these add-ons.
+    fn ipa_with(file: &Path, platform: &str, addons: &[&str]) -> String {
         use std::io::Write;
         let info = plist::Dictionary::from_iter(
             [
@@ -837,6 +854,11 @@ mod tests {
             zip.start_file(format!("Payload/App.app/{name}"), options)
                 .unwrap();
             zip.write_all(bytes).unwrap();
+        }
+        for addon in addons {
+            zip.start_file(format!("Payload/App.app/{addon}/Info.plist"), options)
+                .unwrap();
+            zip.write_all(&xml).unwrap();
         }
         zip.finish().unwrap();
         sha256(file).unwrap()
@@ -868,6 +890,98 @@ mod tests {
         assert_eq!(open(&wanted).err(), Some(Code::IpaInvalid));
         std::fs::write(&file, "not an archive").unwrap();
         assert_eq!(open(&wanted).err(), Some(Code::IpaInvalid));
+    }
+
+    #[test]
+    fn leaving_out_addons_needs_the_list_of_all() {
+        let ask = |action: &str, options: Value, expected: Option<Value>| {
+            let prior = (action != "install").then_some("org.example.app.ABCDE12345");
+            let mut asked = request(action, prior);
+            asked["options"] = options;
+            if let Some(expected) = expected {
+                asked["expectedAddons"] = expected;
+            }
+            parse(&asked).map(|request| request.options.digest())
+        };
+        let chosen = || json!({"removedAddons": ["A.appex"]});
+        let refused = Err(Code::InvalidRequest);
+        for action in ["install", "update", "refresh"] {
+            assert_eq!(ask(action, chosen(), None), refused);
+            assert_eq!(ask(action, chosen(), Some(Value::Null)), refused);
+            for bad in [json!(["B.appex", "A.appex"]), json!(["../A.appex"])] {
+                assert_eq!(ask(action, chosen(), Some(bad)), refused);
+            }
+            let both = ask(action, chosen(), Some(json!(["A.appex", "B.appex"])));
+            let one = ask(action, chosen(), Some(json!(["A.appex"])));
+            assert!(one.is_ok());
+            assert_eq!(one, both, "the list is no part of the choice");
+            assert_eq!(ask(action, json!({}), None), Ok(None));
+            // An add-on that isn't there: only a later version may have dropped it.
+            for without in [json!([]), json!(["B.appex"])] {
+                let asked = ask(action, chosen(), Some(without));
+                assert_eq!(
+                    asked,
+                    if action == "install" {
+                        refused.clone()
+                    } else {
+                        one.clone()
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_whose_addons_read_differently_is_refused() {
+        let dir = scratch().unwrap();
+        let file = dir.path().join("app.ipa");
+        let mut asked = request("update", Some("org.example.app.ABCDE12345"));
+        asked["options"] = json!({"removedAddons": ["Café.appex"]});
+        let open = |asked: &Value| {
+            super::open(&file, &parse(asked).unwrap())
+                .map(|(_package, bundle)| sidelight_utils::addons::folders(bundle.bundle_dir()))
+        };
+        let there = ["PlugIns/B.appex", "PlugIns/Café.appex", "Watch/C.app"];
+        asked["appId"] = ipa_with(&file, "iphoneos", &there).into();
+        let all = ["B.appex", "Café.appex", "Watch/C.app"];
+        asked["expectedAddons"] = json!(all);
+        assert_eq!(open(&asked), Ok(all.map(str::to_owned).to_vec()));
+        for other in [
+            json!([]),
+            json!(["B.appex", "Café.appex"]),
+            json!(["B.appex", "Café.appex", "D.appex", "Watch/C.app"]),
+            json!(["B.appex", "Cafe\u{301}.appex", "Watch/C.app"]),
+        ] {
+            asked["expectedAddons"] = other;
+            assert_eq!(open(&asked), Err(Code::IpaMismatch));
+        }
+
+        // Without the mark that its names are UTF-8, the zip's "é" is read as two other letters.
+        let mut bytes = std::fs::read(&file).unwrap();
+        for (header, flags) in [(b"PK\x03\x04", 7), (b"PK\x01\x02", 9)] {
+            for at in 0..bytes.len() - 46 {
+                if bytes[at..].starts_with(header) {
+                    bytes[at + flags] &= !0x08;
+                }
+            }
+        }
+        std::fs::write(&file, bytes).unwrap();
+        asked["appId"] = sha256(&file).unwrap().into();
+        asked["expectedAddons"] = json!(all);
+        assert_eq!(open(&asked), Err(Code::IpaMismatch));
+        let mut unchosen = asked.clone();
+        unchosen["options"] = json!({});
+        unchosen.as_object_mut().unwrap().remove("expectedAddons");
+        let read = open(&unchosen).unwrap();
+        assert!(read.contains(&"Caf├⌐.appex".to_owned()), "{read:?}");
+
+        // A later version that dropped it still goes on.
+        asked["appId"] = ipa_with(&file, "iphoneos", &["PlugIns/B.appex"]).into();
+        asked["expectedAddons"] = json!(["B.appex"]);
+        assert_eq!(open(&asked), Ok(vec!["B.appex".to_owned()]));
+        asked["appId"] = ipa(&file, "iphoneos").into();
+        asked["expectedAddons"] = json!([]);
+        assert_eq!(open(&asked), Ok(vec![]));
     }
 
     #[test]
@@ -1029,6 +1143,17 @@ mod tests {
         let mut kept = proof(&first);
         kept.copy = Copy::Is(Some("1 /a".into()));
         assert_eq!(kept.options_digest.as_ref().unwrap().len(), 64);
+        for added in [
+            json!({"name": "My App", "removedAddons": ["A.appex"]}),
+            json!({"name": "My App", "stripAddons": true, "singleProfile": true}),
+        ] {
+            let mut other = install.clone();
+            other["options"] = added;
+            other["expectedAddons"] = json!(["A.appex"]);
+            let other = parse(&other).unwrap();
+            let answer = recovered(&other, &id, Some(&kept));
+            assert_eq!(answer.err(), Some(Code::AppConflict));
+        }
         assert!(recovered(&first, &id, Some(&kept)).is_ok());
         install["options"] = json!({"stripAddons": true, "name": "Other"});
         assert_eq!(

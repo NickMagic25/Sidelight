@@ -19,13 +19,14 @@ You can use either one, or both. The desktop app never needs a server.
 | Use test versions from GitHub | Yes | Yes. Turn on **Include GitHub pre-releases** before previewing a repository |
 | Wait until you've stopped using an app before updating it automatically | Yes, for up to a day | Yes, for as long as it takes |
 | Warn you before an app runs out | Yes, with a notification | Yes, within 48 hours. Optional browser notifications need an open, awake tab |
-| Leave out widgets, keyboards and other add-ons | [Yes, each one](add-ons.md) | All or none |
+| Leave out widgets, keyboards and other add-ons | [Yes, each one](add-ons.md) | [Yes, each one](server-worker.md#choose-which-add-ons-to-keep) when the library lists them, or remove all |
+| Register only the main app with Apple | Yes | Yes. Add-ons share its profile and may stop working |
 | See every sideloaded app and profile on the device | [Yes](apps-and-profiles.md) | Yes, to look at only |
 | Remove old profiles from the device | [Yes](apps-and-profiles.md) | No |
 | Keep several versions and share one download link | No | [Yes](server-store.md) |
 
-**With a free Apple ID, add-ons matter.** Each one uses one of the 10 App IDs you get a week. If an app has many, turn on **Remove all
-add-ons** in **Install options** before its first install.
+**With a free Apple ID, add-ons matter.** Each typically uses one of the 10 App IDs you get a week.
+In **Install options**, leave the ones you need checked before the first install.
 
 ## Devices
 
@@ -51,7 +52,7 @@ add-ons** in **Install options** before its first install.
 | Change an app's name | Yes | Yes, before its first install |
 | Turn on file sharing, Game Mode, ProMotion or iPad full screen | Yes | Yes, before its first install |
 | Change an app's identifier or version number | Yes | No |
-| Add tweaks, change entitlements, or use the other advanced options | Yes | No |
+| Add tweaks or change entitlements | Yes | No |
 | Save a signed app as a file | Yes | No |
 | Give SideStore or AltStore the signing key, so they can sign apps with it | Yes | No, never |
 

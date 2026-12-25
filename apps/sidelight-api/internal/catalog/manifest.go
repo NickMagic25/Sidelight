@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -65,7 +66,85 @@ func describe(archive io.ReaderAt, size int64) (App, error) {
 	if err := plist.Unmarshal(data, &info); err != nil {
 		return App{}, invalid("its Info.plist can't be read")
 	}
-	return info.app(folder)
+	app, err := info.app(folder)
+	if err != nil {
+		return App{}, err
+	}
+	app.Addons = addonFolders(contents.File, folder)
+	return app, nil
+}
+
+// Match the desktop signer's folder keys. Nested widgets in a Watch app go
+// with that app. Read only the ZIP directory, never an extension's contents.
+// Omit the list altogether if it cannot be offered as one bounded choice.
+func addonFolders(files []*zip.File, folder string) []string {
+	root := "Payload/" + folder + ".app/"
+	names := []string{}
+	seen := make(map[string]bool)
+	for _, file := range files {
+		inside, ok := strings.CutPrefix(file.Name, root)
+		if !ok {
+			continue
+		}
+		parent, rest, _ := strings.Cut(inside, "/")
+		child, _, ok := strings.Cut(rest, "/")
+		if !ok {
+			continue
+		}
+		var name string
+		switch {
+		case parent == "PlugIns" && strings.HasSuffix(child, ".appex"):
+			name = child
+		case (parent == "Watch" || parent == "AppClips") && strings.HasSuffix(child, ".app"):
+			name = parent + "/" + child
+		default:
+			continue
+		}
+		// Without the UTF-8 flag, ZIP readers can interpret the same
+		// non-ASCII bytes as different folder names (including CP437).
+		if file.Flags&0x800 == 0 && strings.IndexFunc(name, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
+			return nil
+		}
+		if !seen[name] {
+			if len(names) >= maxAddons || len(name) > 255 {
+				return nil
+			}
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	if !ValidAddons(names) {
+		return nil
+	}
+	return names
+}
+
+const maxAddons = 64
+
+// ValidAddons checks a canonical sorted set of add-on identifiers. A request
+// must also be a subset of the selected app's own list on first install.
+func ValidAddons(names []string) bool {
+	if len(names) > maxAddons {
+		return false
+	}
+	total := 0
+	for i, name := range names {
+		total += len(name)
+		if total > 8192 || len(name) > 255 || (i > 0 && names[i-1] >= name) ||
+			!utf8.ValidString(name) || strings.ContainsFunc(name, unicode.IsControl) {
+			return false
+		}
+		base, suffix := name, ".appex"
+		if strings.HasPrefix(name, "Watch/") || strings.HasPrefix(name, "AppClips/") {
+			_, base, _ = strings.Cut(name, "/")
+			suffix = ".app"
+		}
+		if strings.ContainsAny(base, "/\\") || len(base) <= len(suffix) || !strings.HasSuffix(base, suffix) {
+			return false
+		}
+	}
+	return true
 }
 
 // findManifest returns the Info.plist of the archive's only app, and the app's

@@ -1,6 +1,6 @@
 # Run the Sidelight library in Docker
 
-Keep several builds of an app, give other clients one authenticated download link and switch that link back to an older IPA when needed. The web client and API run in separate containers. A native client can use the API with the web service stopped.
+Keep several builds of an app, give other clients one authenticated download link and switch that link back to an older IPA when needed. The web client and API run together in separate containers. The web proxy serves both the page and the API at one address, including for native clients. See also the [Kubernetes deployment](../deploy/kubernetes/README.md).
 
 **The server can also install, update and refresh apps on your iPhone or iPad, with every desktop computer switched off.** That is done by a third container, the worker, which you [set up once](server-worker.md). This page covers the library, which also works without the worker. The web and API containers never store your Apple sign-in, the device's pairing or a Tailscale login. See the [architecture decisions](adr/README.md) for why.
 
@@ -124,7 +124,16 @@ Build the web image separately with `docker build -t sidelight-web:local apps/si
 
 To move local builds between trusted hosts without a registry, run `docker image save -o sidelight-images.tar sidelight-api:local sidelight-web:local` on the build host and `docker image load -i sidelight-images.tar` on the target. Use images matching the target architecture. To include device operations, build the [worker](server-worker.md) and append `sidelight-worker:local` to the save command. Transfer the Compose files separately. The archive contains no library data.
 
-For a remote client, arrange a private HTTPS endpoint before sending any token or archive. A gateway can route `/api/*` directly to the API and `/` to the web service, or send both to the web proxy. Preserve the API path, Authorization header, request body size and transfer timeouts. To [enroll an iOS device](server-worker.md#2-enroll-the-iphone-or-ipad), it must also pass HTTP/1.1 upgrades for `/api/v1/enrollment`. The default HTTP listener is for local use. [HTTP Basic](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Authentication) sends reusable credentials, so keep the proxy-to-API network private too. An iPhone's loopback address refers to the phone itself.
+For remote access, put a trusted HTTPS gateway in front of the web proxy. Route both `/` and `/api/*` to that proxy.
+Only the web service needs to be reachable. The default HTTP listener is for local use.
+
+- Preserve the original `Host` including any port, `Origin`, `Sec-Fetch-Site`, `Authorization` and `X-Sidelight-Client` headers.
+  A different host can cause the API to reject Apple sign-in and setup with HTTP 403.
+- Preserve the API path, upload size and transfer timeouts. [Enrollment](server-worker.md#2-enroll-the-iphone-or-ipad)
+  needs HTTP/1.1 upgrades for `/api/v1/enrollment`.
+- Keep the proxy-to-API network private. [HTTP Basic](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Authentication)
+  sends reusable credentials, and Apple sign-in goes through the same gateway. Disable logging of credentials and request
+  and response bodies.
 
 ## Contract for web and native clients
 
@@ -156,6 +165,14 @@ All other requests, including the web assets, require authentication. A native c
 | `DELETE /installations/{appId}` | Stop managing the app and allow its IPA to be deleted. Returns 204. The app stays on the device. |
 
 `autoRefresh` defaults to true for an install. An update or refresh keeps the current choice unless you send one.
+
+On first install, use `"options":{"removedAddons":["Share.appex"]}` to leave out one [add-on](server-worker.md#choose-which-add-ons-to-keep).
+Use exact entries from this release's `addons` array. The list is optional and limited to 64 entries, 255 UTF-8 bytes each and
+8192 bytes in total. A known empty list is `[]`. The API omits it for older uploads, unsupported folder names or oversized lists.
+To leave out everything, including new extensions in future versions, send `"options":{"stripAddons":true}` on its own.
+`singleProfile` is a separate option that registers only the main app. Omit `options` on update and refresh.
+An update with individual exclusions stops with `addons_unconfirmed` when this version has no usable list.
+Use matching web, API and worker builds so all three understand the same settings.
 
 An operation has `id`, `action`, `deviceId`, `appId`, `bundleId`, `status`, `createdAt`, `automatic`, `autoRefresh` and sometimes `code`. Its `status` is `queued`, `running`, `succeeded`, `needs_attention` or `uncertain`. **Never retry an `uncertain` operation automatically.** Ask the user to [check the device first](server-worker.md#if-something-needs-you). An installation has `appId`, `bundleId`, `installedBundleId`, `deviceId`, `expiresAt`, `autoRefresh` and sometimes `nextRefreshAt` and `attention`. Times use RFC 3339.
 

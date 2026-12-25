@@ -24,10 +24,66 @@ pub(super) struct Options {
     game_mode: bool,
     pro_motion: bool,
     ipad_full_screen: bool,
+    /// Add-ons left out by their folder, as `addons::folders` names them, in byte order.
+    removed_addons: Vec<String>,
+    /// Only the app itself is registered with Apple, and its profile signs every part.
+    single_profile: bool,
+}
+
+/// `Widget.appex`, `Watch/Name.app` or `AppClips/Name.app`: one plain name in one of the places add-ons are kept.
+fn addon_folder(folder: &str) -> bool {
+    let clip_or_watch = ["Watch/", "AppClips/"]
+        .iter()
+        .find_map(|place| folder.strip_prefix(place));
+    let stem = match clip_or_watch {
+        Some(name) => name.strip_suffix(".app"),
+        None => folder.strip_suffix(".appex"),
+    };
+    folder.len() <= 255
+        && stem.is_some_and(|stem| {
+            !stem.is_empty() && !stem.contains(['/', '\\']) && !stem.chars().any(char::is_control)
+        })
+}
+
+fn addon_list(folders: &[String]) -> bool {
+    folders.len() <= 64
+        && folders.iter().map(String::len).sum::<usize>() <= 8192
+        && folders.iter().all(|folder| addon_folder(folder))
+        && folders.is_sorted_by(|a, b| a < b)
+}
+
+/// Whether the unpacked app has exactly the add-ons the library lists. A name read differently here would leave
+/// in an add-on that was meant to go.
+pub(super) fn check_addons(bundle: &Bundle, expected: Option<&[String]>) -> Run<()> {
+    match expected {
+        Some(all) if addons::folders(bundle.bundle_dir()) != all => Err(Code::IpaMismatch),
+        _ => Ok(()),
+    }
 }
 
 impl Options {
     pub(super) fn valid(&self) -> bool {
+        self.valid_name() && self.valid_addons()
+    }
+
+    fn valid_addons(&self) -> bool {
+        addon_list(&self.removed_addons) && !(self.strip_addons && !self.removed_addons.is_empty())
+    }
+
+    /// Whether these choices may go with `expected`, the add-ons the library says the file has. Choosing among them
+    /// needs that list, to be checked against the file. A `first` install can only leave out what is in it; a later
+    /// version may have dropped an add-on.
+    pub(super) fn fits(&self, expected: Option<&[String]>, first: bool) -> bool {
+        match expected {
+            None => self.removed_addons.is_empty(),
+            Some(all) => {
+                let there = |gone: &String| all.contains(gone);
+                addon_list(all) && (!first || self.removed_addons.iter().all(there))
+            }
+        }
+    }
+
+    fn valid_name(&self) -> bool {
         self.name.as_deref().is_none_or(|name| {
             !name.is_empty()
                 && name.trim() == name
@@ -42,16 +98,35 @@ impl Options {
         if *self == Self::default() {
             return None;
         }
+        let name = self.name.as_deref().unwrap_or_default();
+        let flags = [
+            self.strip_addons,
+            self.file_sharing,
+            self.game_mode,
+            self.pro_motion,
+            self.ipad_full_screen,
+        ]
+        .map(u8::from);
         let mut hash = Sha256::new();
-        hash.update(b"sidelight-install-options-v1");
-        hash.update([
-            self.strip_addons as u8,
-            self.file_sharing as u8,
-            self.game_mode as u8,
-            self.pro_motion as u8,
-            self.ipad_full_screen as u8,
-        ]);
-        hash.update(self.name.as_deref().unwrap_or_default().as_bytes());
+        // The later options have an encoding of their own, so installs without them keep the digest they have.
+        if self.removed_addons.is_empty() && !self.single_profile {
+            hash.update(b"sidelight-install-options-v1");
+            hash.update(flags);
+            hash.update(name.as_bytes());
+        } else {
+            hash.update(b"sidelight-install-options-v2");
+            hash.update(flags);
+            hash.update([self.single_profile.into()]);
+            // Each text after its length, so no two choices read the same.
+            let mut text = |text: &str| {
+                hash.update((text.len() as u32).to_be_bytes());
+                hash.update(text.as_bytes());
+            };
+            text(name);
+            for folder in &self.removed_addons {
+                text(folder);
+            }
+        }
         Some(hex(hash.finalize()))
     }
 
@@ -63,15 +138,22 @@ impl Options {
         options.features.support_game_mode = self.game_mode;
         options.features.support_pro_motion = self.pro_motion;
         options.features.support_ipad_fullscreen = self.ipad_full_screen;
-        if self.strip_addons {
-            options.removed_addons = addons::folders(bundle.bundle_dir());
-        }
+        options.removed_addons = match self.strip_addons {
+            true => addons::folders(bundle.bundle_dir()),
+            false => self.removed_addons.clone(), // those this version doesn't have are passed over
+        };
+        // Some apps, such as LiveContainer, have one profile without being asked.
+        options.embedding.single_profile |= self.single_profile;
     }
 
     /// The signer leaves links alone. Never register an add-on that should have gone.
     pub(super) fn check_removed(&self, bundle: &Bundle) -> Run<()> {
         if !self.strip_addons {
-            return Ok(());
+            let left = addons::folders(bundle.bundle_dir());
+            return match self.removed_addons.iter().any(|gone| left.contains(gone)) {
+                true => Err(Code::IpaInvalid),
+                false => Ok(()),
+            };
         }
         let parts = bundle
             .collect_bundles_sorted()
@@ -227,5 +309,173 @@ mod tests {
         let mut settings = SignerOptions::default();
         chosen.apply(&app, &mut settings);
         assert_eq!(settings.removed_addons, ["New.appex"]);
+    }
+
+    fn parse(value: serde_json::Value) -> Options {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_removed_addon_is_one_plain_folder() {
+        let ok = |folders: &[&str]| parse(json!({ "removedAddons": folders })).valid();
+        let long = |bytes: usize| format!("{}.appex", "é".repeat((bytes - 6) / 2));
+        for good in [
+            "Widget.appex",
+            "A & B.appex",
+            "Watch/Sport.app",
+            "AppClips/Preview.app",
+            &long(254),
+        ] {
+            assert!(ok(&[good]), "{good}");
+        }
+        for bad in [
+            "",
+            ".appex",
+            "Watch/.app",
+            "AppClips/.app",
+            "Widget",
+            "Widget.app",
+            "Widget.APPEX",
+            "Watch/Widget.appex",
+            "watch/Sport.app",
+            "PlugIns/Widget.appex",
+            "Frameworks/A.app",
+            "/Widget.appex",
+            "../Widget.appex",
+            "Watch/../Sport.app",
+            "Watch//Sport.app",
+            "Watch/A/B.app",
+            "A\\B.appex",
+            "A\nB.appex",
+            "A\0.appex",
+            "A\u{85}.appex",
+            &long(256),
+        ] {
+            assert!(!ok(&[bad]), "{bad:?}");
+        }
+        assert!(ok(&["A.appex", "B.appex", "Watch/A.app", "a.appex"]));
+        assert!(!ok(&["B.appex", "A.appex"]), "not in order");
+        assert!(!ok(&["A.appex", "A.appex"]), "twice");
+        let many = |count: usize, bytes: usize| {
+            let name = |n| format!("{n:03}{}.appex", "x".repeat(bytes - 9));
+            let folders: Vec<_> = (0..count).map(name).collect();
+            parse(json!({ "removedAddons": folders })).valid()
+        };
+        assert!(many(64, 128), "8192 bytes in all");
+        assert!(!many(65, 10));
+        assert!(!many(64, 129));
+        let both = json!({"stripAddons": true, "removedAddons": ["A.appex"]});
+        assert!(!parse(both).valid());
+        assert!(parse(json!({"stripAddons": true, "removedAddons": []})).valid());
+        for wrong in [
+            json!({"removedAddons": "A.appex"}),
+            json!({"removedAddons": null}),
+            json!({"removedAddons": [1]}),
+            json!({"singleProfile": 1}),
+        ] {
+            assert!(serde_json::from_value::<Options>(wrong).is_err());
+        }
+    }
+
+    /// The expected digests were worked out apart from this code. Changing one disowns apps already installed.
+    #[test]
+    fn digests_never_change() {
+        let digest = |value| parse(value).digest();
+        for (options, expected) in [
+            (
+                json!({"name": "My App", "stripAddons": true}),
+                "c6860d7fefdfaa0900bd0aa3b05dea3c103a1ffa47892872e956b3505274ef8a",
+            ),
+            (
+                json!({"fileSharing": true, "gameMode": true, "proMotion": true,
+                    "ipadFullScreen": true, "removedAddons": [], "singleProfile": false}),
+                "d3219efa1b4a7a33643c6336f362ff68fd94fa169efbf293bd05362c9d83dd7f",
+            ),
+            (
+                json!({"name": "My App", "fileSharing": true, "singleProfile": true,
+                    "removedAddons": ["A.appex", "Watch/B.app"]}),
+                "a10080c22776b188209803b4b2ca96ff6f5fc325e839f9c7067729f226cced5c",
+            ),
+        ] {
+            assert_eq!(digest(options).as_deref(), Some(expected));
+        }
+        assert_eq!(
+            digest(json!({"removedAddons": [], "singleProfile": false})),
+            None
+        );
+        let different = [
+            json!({}),
+            json!({"stripAddons": true}),
+            json!({"singleProfile": true}),
+            json!({"stripAddons": true, "singleProfile": true}),
+            json!({"removedAddons": ["A.appex"]}),
+            json!({"removedAddons": ["A.appex"], "singleProfile": true}),
+            json!({"removedAddons": ["A.appex", "B.appex"]}),
+            json!({"removedAddons": ["A.appexB.appex"]}),
+            json!({"name": "A.appex"}),
+            json!({"name": "A.appex", "singleProfile": true}),
+        ];
+        let all: std::collections::HashSet<_> = different.iter().cloned().map(digest).collect();
+        assert_eq!(all.len(), different.len());
+    }
+
+    #[tokio::test]
+    async fn only_the_chosen_addons_go_and_absent_ones_are_passed_over() {
+        let tmp = scratch().unwrap();
+        let app = bundle(tmp.path());
+        let add = |folder: &str| fs::create_dir_all(app.bundle_dir().join(folder)).unwrap();
+        for folder in [
+            "PlugIns/A.appex",
+            "PlugIns/B.appex",
+            "Watch/C.app/PlugIns/Inner.appex",
+            "AppClips/D.app",
+        ] {
+            add(folder);
+        }
+        let chosen = parse(json!({"removedAddons": ["A.appex", "Gone.appex", "Watch/C.app"]}));
+        assert!(chosen.valid());
+        assert_eq!(chosen.check_removed(&app), Err(Code::IpaInvalid));
+        let sign = async || {
+            let mut settings = SignerOptions::default();
+            chosen.apply(&app, &mut settings);
+            let mut signer = Signer::new(None, settings);
+            signer.modify_bundle(&app, &None).await.unwrap();
+        };
+        sign().await;
+        assert_eq!(chosen.check_removed(&app), Ok(()));
+        assert_eq!(
+            addons::folders(app.bundle_dir()),
+            ["AppClips/D.app", "B.appex"]
+        );
+        // A later version: its new add-on stays, and the one left out before goes again.
+        add("PlugIns/A.appex");
+        add("PlugIns/New.appex");
+        sign().await;
+        assert_eq!(chosen.check_removed(&app), Ok(()));
+        assert_eq!(
+            addons::folders(app.bundle_dir()),
+            ["AppClips/D.app", "B.appex", "New.appex"]
+        );
+        // The signer passes over a link, so the app isn't taken any further.
+        let link = app.bundle_dir().join("PlugIns/A.appex");
+        std::os::unix::fs::symlink(tmp.path(), link).unwrap();
+        sign().await;
+        assert_eq!(chosen.check_removed(&app), Err(Code::IpaInvalid));
+    }
+
+    #[test]
+    fn one_profile_is_added_to_an_apps_own_default() {
+        let tmp = scratch().unwrap();
+        let app = bundle(tmp.path());
+        for (kind, asked, expected) in [
+            (SignerApp::Default, false, false),
+            (SignerApp::Default, true, true),
+            (SignerApp::LiveContainer, false, true),
+            (SignerApp::LiveContainer, true, true),
+        ] {
+            let mut settings = SignerOptions::new_for_app(kind);
+            parse(json!({ "singleProfile": asked })).apply(&app, &mut settings);
+            assert_eq!(settings.embedding.single_profile, expected);
+        }
     }
 }

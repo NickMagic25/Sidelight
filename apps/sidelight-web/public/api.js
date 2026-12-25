@@ -40,6 +40,11 @@ function errorFrom(status, text) {
   return new ApiError(status, code, said || `The server couldn’t do that (error ${status}).`);
 }
 
+/** The folders of an app's add-ons, all of them or undefined: part of a list would pass for the whole. */
+function readAddons(value) {
+  return Array.isArray(value) && value.every((folder) => typeof folder === 'string' && folder && folder.length <= 255) ? value : undefined;
+}
+
 function readApp(value) {
   if (!value || !APP_ID.test(value.id)) throw unexpected();
   const text = (field) => (typeof field === 'string' ? field : '');
@@ -52,6 +57,7 @@ function readApp(value) {
     sizeBytes: Number.isFinite(value.sizeBytes) ? value.sizeBytes : 0,
     uploadedAt: text(value.uploadedAt),
     isDefault: value.isDefault === true,
+    addons: readAddons(value.addons),
   };
 }
 
@@ -108,9 +114,12 @@ const ACCOUNT_REPLIES = {
     name: words(item.name), machine: words(item.machine), expiresAt: words(item.expiresAt), server: item.server === true })) }),
   appIds: (value) => ({ appIds: list(value.appIds, (item) => ({ name: words(item.name), bundleId: words(item.bundleId) })) }),
   inventory: (value) => ({
+    model: words(value.model), system: words(value.system),
+    developerMode: typeof value.developerMode === 'boolean' ? value.developerMode : null,
     apps: list(value.apps, (item) => ({ name: words(item.name), bundleId: words(item.bundleId), version: words(item.version),
-      build: words(item.build), teamId: words(item.teamId), server: item.server === true })),
-    profiles: list(value.profiles, (item) => ({ name: words(item.name), bundleId: words(item.bundleId), teamId: words(item.teamId), expiresAt: words(item.expiresAt) })),
+      build: words(item.build), teamId: words(item.teamId), server: item.server === true, expiresAt: words(item.expiresAt) })),
+    profiles: list(value.profiles, (item) => ({ name: words(item.name), bundleId: words(item.bundleId), teamId: words(item.teamId),
+      expiresAt: words(item.expiresAt), old: item.old === true })),
   }),
   cancel: () => ({}),
 };

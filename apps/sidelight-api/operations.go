@@ -35,8 +35,9 @@ type operation struct {
 	AutoRefresh bool                 `json:"autoRefresh"`
 }
 type pendingUpdate struct {
-	AppID string    `json:"appId"`
-	After time.Time `json:"after"`
+	AppID   string    `json:"appId"`
+	After   time.Time `json:"after"`
+	Skipped bool      `json:"skipped,omitempty"`
 }
 type installation struct {
 	Pending     *pendingUpdate       `json:"pendingUpdate,omitempty"`
@@ -80,7 +81,9 @@ type manager struct {
 
 func openManager(root, spool string) (*manager, error) {
 	m := &manager{file: filepath.Join(root, "operations.json"), spool: spool}
-	if err := jobs.Read(m.file, &m.ledger); err != nil && !errors.Is(err, os.ErrNotExist) {
+	// 512 installations + 100 operations, each with up to 8 KiB of
+	// add-on names that may expand sixfold when JSON-escaped.
+	if err := jobs.ReadBounded(m.file, &m.ledger, 32<<20); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	if spool != "" {
@@ -180,6 +183,14 @@ func (a *api) submit(w http.ResponseWriter, action, device, id string, auto *boo
 		if action != "install" {
 			problem(w, 409, "app_missing", "Install this app on the server first.")
 			return
+		}
+		if options != nil {
+			for _, name := range options.RemovedAddons {
+				if !slices.Contains(app.Addons, name) {
+					problem(w, 400, "invalid_option", "Choose add-ons from this version of the app.")
+					return
+				}
+			}
 		}
 		if len(next.Installations) >= 512 {
 			problem(w, 409, "limit", "Stop managing an app before adding another.")
@@ -316,13 +327,25 @@ func (l *ledger) finish(result jobs.Result, now time.Time) {
 	}
 	prev := &l.Installations[idx]
 	if op.Action == "update" {
-		if r.Status == "retry" || r.Code == "worker_unavailable" {
+		switch {
+		case r.Status == "retry" || r.Code == "worker_unavailable":
 			if prev.Pending != nil {
-				prev.Pending = &pendingUpdate{AppID: prev.Pending.AppID, After: now.Add(30 * time.Minute)}
+				wait := *prev.Pending
+				wait.After = now.Add(30 * time.Minute)
+				prev.Pending = &wait
 			} else if op.Automatic {
 				prev.Pending = &pendingUpdate{AppID: op.AppID, After: now.Add(30 * time.Minute)}
 			}
-		} else {
+		case r.Status == "needs_attention" &&
+			(r.Code == "addons_unconfirmed" || r.Code == "ipa_invalid" || r.Code == "ipa_mismatch"):
+			// The device was not changed. Remember which verified release the
+			// source advanced to without retrying this file. A newer waiting
+			// release keeps its place and still needs current authorization.
+			// A manual retry cannot create or cancel a source subscription.
+			if op.Automatic && (prev.Pending == nil || prev.Pending.AppID == op.AppID) {
+				prev.Pending = &pendingUpdate{AppID: op.AppID, After: now, Skipped: true}
+			}
+		default:
 			prev.Pending = nil
 		}
 	}
@@ -478,6 +501,9 @@ func (m *manager) step(ctx context.Context, now time.Time) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if errors.Is(err, errAddonList) {
+			return finish(jobs.Result{Status: "needs_attention", Code: "addons_unconfirmed"})
+		}
 		return errors.Join(fmt.Errorf("prepare IPA: %w", err), finish(jobs.Result{Status: "retry", Code: "archive_unavailable"}))
 	}
 	next := m.ledger.clone()
@@ -491,6 +517,8 @@ func (m *manager) step(ctx context.Context, now time.Time) error {
 	return jobs.SyncDir(m.spool)
 }
 
+var errAddonList = errors.New("cannot verify the release's add-on list")
+
 func (m *manager) prepare(ctx context.Context, op operation, previous, staging string) error {
 	app, err := m.api.catalog.Get(op.AppID)
 	if err != nil {
@@ -498,6 +526,16 @@ func (m *manager) prepare(ctx context.Context, op operation, previous, staging s
 	}
 	if app.BundleID != op.BundleID {
 		return errors.New("IPA metadata changed")
+	}
+	req := jobs.Request{Options: op.Options, Automatic: op.Automatic, ID: op.ID, Action: op.Action, AppID: app.ID, BundleID: app.BundleID, Version: app.Version, Build: app.Build, InstalledBundleID: previous}
+	if op.Options != nil && len(op.Options.RemovedAddons) > 0 {
+		// Use this release's folders, not the original release's. The
+		// worker checks the actual extraction against this list before
+		// signing. An empty list is valid, but an unknown list is not.
+		if app.Addons == nil {
+			return errAddonList
+		}
+		req.ExpectedAddons = app.Addons
 	}
 	src, err := m.api.catalog.ArchiveContext(ctx, op.AppID)
 	if err != nil {
@@ -524,7 +562,6 @@ func (m *manager) prepare(ctx context.Context, op operation, previous, staging s
 	if err = errors.Join(err, file.Close()); err != nil {
 		return err
 	}
-	req := jobs.Request{Options: op.Options, Automatic: op.Automatic, ID: op.ID, Action: op.Action, AppID: app.ID, BundleID: app.BundleID, Version: app.Version, Build: app.Build, InstalledBundleID: previous}
 	if err = jobs.Write(filepath.Join(staging, "request.json"), req); err != nil {
 		return err
 	}

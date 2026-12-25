@@ -106,14 +106,16 @@ type AppID struct {
 	BundleID string `json:"bundleId"`
 }
 type InstalledApp struct {
-	BundleID string `json:"bundleId"`
-	Name     string `json:"name"`
-	Version  string `json:"version"`
-	Build    string `json:"build"`
-	TeamID   string `json:"teamId"`
-	Server   bool   `json:"server"`
+	ExpiresAt string `json:"expiresAt,omitempty"`
+	BundleID  string `json:"bundleId"`
+	Name      string `json:"name"`
+	Version   string `json:"version"`
+	Build     string `json:"build"`
+	TeamID    string `json:"teamId"`
+	Server    bool   `json:"server"`
 }
 type Profile struct {
+	Old       bool   `json:"old"`
 	Name      string `json:"name"`
 	BundleID  string `json:"bundleId"`
 	TeamID    string `json:"teamId"`
@@ -123,17 +125,20 @@ type Profile struct {
 // A closed reply type prevents raw session data, Apple errors or helper
 // diagnostics from passing through the relay. Distinguish [] from absent.
 type AccountReply struct {
-	Status       string          `json:"status"`
-	Code         string          `json:"code,omitempty"`
-	ChallengeID  string          `json:"challengeId,omitempty"`
-	Method       string          `json:"method,omitempty"`
-	Phones       *[]Phone        `json:"phones,omitempty"`
-	Accounts     *[]Account      `json:"accounts,omitempty"`
-	Teams        *[]Team         `json:"teams,omitempty"`
-	Certificates *[]Certificate  `json:"certificates,omitempty"`
-	AppIDs       *[]AppID        `json:"appIds,omitempty"`
-	Apps         *[]InstalledApp `json:"apps,omitempty"`
-	Profiles     *[]Profile      `json:"profiles,omitempty"`
+	Status        string          `json:"status"`
+	Code          string          `json:"code,omitempty"`
+	ChallengeID   string          `json:"challengeId,omitempty"`
+	Method        string          `json:"method,omitempty"`
+	Phones        *[]Phone        `json:"phones,omitempty"`
+	Accounts      *[]Account      `json:"accounts,omitempty"`
+	Teams         *[]Team         `json:"teams,omitempty"`
+	Certificates  *[]Certificate  `json:"certificates,omitempty"`
+	AppIDs        *[]AppID        `json:"appIds,omitempty"`
+	Apps          *[]InstalledApp `json:"apps,omitempty"`
+	Profiles      *[]Profile      `json:"profiles,omitempty"`
+	Model         string          `json:"model,omitempty"`
+	System        string          `json:"system,omitempty"`
+	DeveloperMode *bool           `json:"developerMode,omitempty"`
 }
 
 func AccountError(code string) AccountReply { return AccountReply{Status: "error", Code: code} }
@@ -175,6 +180,7 @@ func (r AccountReply) Valid(action string) bool {
 			return r == want && r.AppIDs != nil
 		case "inventory":
 			want.Apps, want.Profiles = r.Apps, r.Profiles
+			want.Model, want.System, want.DeveloperMode = r.Model, r.System, r.DeveloperMode
 			return r == want && r.Apps != nil && r.Profiles != nil
 		case "accounts", "login", "code", "sms", "cancel", "select", "logout", "team":
 			want.Accounts = r.Accounts

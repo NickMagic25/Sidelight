@@ -29,6 +29,10 @@ env = dict(store["ENV"], SIDELIGHT_DEVICE_ADDRESS="100.64.0.1",
 # the binary for this test project only. Each simulated result has a new expiry.
 STAND_IN = r"""#!/bin/sh
 set -eu
+if [ "$1" = inventory ]; then
+    echo '{"status":"ok","model":"Fixture Phone","system":"iOS 18.0","developerMode":false,"apps":[{"bundleId":"org.example.test","name":"Sidelight Test","teamId":"ABCDE12345","version":"1.1","build":"1","server":false,"expiresAt":"2030-06-15T00:00:00Z"}],"profiles":[{"name":"Previous profile","bundleId":"org.example.test","teamId":"ABCDE12345","expiresAt":"2025-01-01T00:00:00Z","old":true}]}'
+    exit 0
+fi
 if [ "$1" = control ]; then
     IFS= read -r request
     case "$request" in
@@ -52,6 +56,14 @@ fi
 [ "$1" = execute ] && [ "$2" = /state/enrollment ] && [ -s "$4" ]
 [ "$SIDELIGHT_TEAM_ID" = ABCDE12345 ]
 grep -Fq "$(sha256sum "$4" | cut -d' ' -f1)" "$3"
+if grep -Fq '"removedAddons"' "$3"; then
+    grep -Fq '"removedAddons":["Share.appex"]' "$3"
+    if grep -Fq '"action":"install"' "$3"; then
+        grep -Fq '"expectedAddons":["Share.appex","Widget.appex"]' "$3"
+    else
+        grep -Fq '"expectedAddons":["New.appex","Widget.appex"]' "$3"
+    fi
+fi
 if grep -Fq '"action":"install"' "$3"; then
     code=installed
 else
@@ -187,8 +199,10 @@ def smoke(tmp, browser=None, setup_browser=None):
     def device():
         return request("GET", "devices")["devices"][0]
 
-    def run(action, app_id, code, status="succeeded"):
+    def run(action, app_id, code, status="succeeded", options=None):
         params = {"action": action, "appId": app_id, "deviceId": target}
+        if options:
+            params["options"] = options
         job = request("POST", "operations", 202, params, "browser")
         finished = wait_for(lambda: request("GET", "operations/" + job["id"]),
                             lambda op: op["status"] not in ("queued", "running"),
@@ -230,7 +244,8 @@ def smoke(tmp, browser=None, setup_browser=None):
         check(repeat.get("code") == "not_configured", "receiver offered to replace existing pairing")
         first = request("POST", "apps", 201, ipa("1", plistlib.FMT_XML))["id"]
         second = request("POST", "apps", 201, ipa("2", plistlib.FMT_BINARY))["id"]
-        run("install", first, "enrollment_invalid", "needs_attention")
+        run("install", first, "enrollment_invalid", "needs_attention",
+            options={"removedAddons": ["Share.appex"], "singleProfile": True})
         check(not request("GET", "operations")["installations"], "bad pairing accepted")
         check_logs()
         print("PASS  Private routes, API-first volume, worker setup and real Rust enrollment refusal")

@@ -119,6 +119,7 @@ func TestAccountsRejectInvalidControlBeforeDial(t *testing.T) {
 }
 
 func TestAccountListsAreSpecificToEachAction(t *testing.T) {
+	off := false
 	for _, tc := range []struct {
 		action string
 		result jobs.AccountReply
@@ -127,6 +128,7 @@ func TestAccountListsAreSpecificToEachAction(t *testing.T) {
 		{"appIds", jobs.AccountReply{Status: "ok", AppIDs: &[]jobs.AppID{}}},
 		{"certificates", jobs.AccountReply{Status: "ok", Certificates: &[]jobs.Certificate{}}},
 		{"inventory", jobs.AccountReply{Status: "ok", Apps: &[]jobs.InstalledApp{}, Profiles: &[]jobs.Profile{}}},
+		{"inventory", jobs.AccountReply{Status: "ok", Apps: &[]jobs.InstalledApp{{ExpiresAt: "2030-06-15T00:00:00Z"}}, Profiles: &[]jobs.Profile{{Old: true}}, Model: "iPhone", System: "iOS 18", DeveloperMode: &off}},
 	} {
 		if !tc.result.Valid(tc.action) || tc.result.Valid("login") {
 			t.Errorf("wrong result shape for %s", tc.action)
@@ -163,6 +165,7 @@ func TestAccountsRelayWithholdsCredentialsAndMalformedReplies(t *testing.T) {
 		{"unknown field", `{"status":"ok","accounts":[{"session":"fake-password-marker"}]}`, 502},
 		{"raw error", `{"status":"error","code":"fake-password-marker"}`, 502},
 		{"success with code", `{"status":"ok","accounts":[],"code":"fake-password-marker"}`, 502},
+		{"device details with login", `{"status":"ok","accounts":[],"model":"fake-password-marker"}`, 502},
 		{"error with method", `{"status":"error","code":"busy","method":"fake-password-marker"}`, 502},
 		{"missing challenge ID", challenge + "}", 502},
 		{"short challenge ID", challenge + `,"challengeId":"short"}`, 502},
