@@ -7,7 +7,6 @@ asked for the Apple ID and password
 > POST https://another-server/v3/get_headers
   | {"identifier":"AgICAgICAgICAgICAgICAg==","adi_pb":"AQID"}
 < 200
-asked for the Apple ID and password
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200
 asked for the Apple ID and password
@@ -16,7 +15,6 @@ asked for the Apple ID and password
 > POST https://another-server/v3/get_headers
   | {"identifier":"AwMDAwMDAwMDAwMDAwMDAw==","adi_pb":"AQID"}
 < 200
-asked for the Apple ID and password
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200
 asked for the Apple ID and password
@@ -25,7 +23,6 @@ asked for the Apple ID and password
 > POST https://another-server/v3/get_headers
   | {"identifier":"BAQEBAQEBAQEBAQEBAQEBA==","adi_pb":"AQID"}
 < 200
-asked for the Apple ID and password
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200
 asked for the Apple ID and password
@@ -34,17 +31,14 @@ asked for the Apple ID and password
 > POST https://another-server/v3/get_headers
   | {"identifier":"BQUFBQUFBQUFBQUFBQUFBQ==","adi_pb":"AQID"}
 < 200
-asked for the Apple ID and password
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200
-asked for the Apple ID and password
 asked for the Apple ID and password
 > GET https://another-server/v3/client_info
 < 200 (identity 6 set up, the old one gone: true)
 > POST https://another-server/v3/get_headers
   | {"identifier":"BgYGBgYGBgYGBgYGBgYGBg==","adi_pb":"AQID"}
 < 200
-asked for the Apple ID and password
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200
 asked for the Apple ID and password
@@ -53,7 +47,6 @@ asked for the Apple ID and password
 > POST https://another-server/v3/get_headers
   | {"identifier":"BwcHBwcHBwcHBwcHBwcHBw==","adi_pb":"AQID"}
 < 200
-asked for the Apple ID and password
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200
 asked for the Apple ID and password
@@ -62,7 +55,6 @@ asked for the Apple ID and password
 > POST https://another-server/v3/get_headers
   | {"identifier":"CAgICAgICAgICAgICAgICA==","adi_pb":"AQID"}
 < 200
-asked for the Apple ID and password
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200
 asked for the Apple ID and password
@@ -71,7 +63,6 @@ asked for the Apple ID and password
 > POST https://another-server/v3/get_headers
   | {"identifier":"CQkJCQkJCQkJCQkJCQkJCQ==","adi_pb":"AQID"}
 < 200
-asked for the Apple ID and password
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200
 asked for the Apple ID and password
@@ -80,28 +71,650 @@ asked for the Apple ID and password
 > POST https://another-server/v3/get_headers
   | {"identifier":"CgoKCgoKCgoKCgoKCgoKCg==","adi_pb":"AQID"}
 < 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
 asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 11 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"CwsLCwsLCwsLCwsLCwsLCw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 12 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"DAwMDAwMDAwMDAwMDAwMDA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 13 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"DQ0NDQ0NDQ0NDQ0NDQ0NDQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 14 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"Dg4ODg4ODg4ODg4ODg4ODg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 15 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"Dw8PDw8PDw8PDw8PDw8PDw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 16 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"EBAQEBAQEBAQEBAQEBAQEA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 17 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"EREREREREREREREREREREQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 18 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"EhISEhISEhISEhISEhISEg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 19 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"ExMTExMTExMTExMTExMTEw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 20 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"FBQUFBQUFBQUFBQUFBQUFA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 21 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"FRUVFRUVFRUVFRUVFRUVFQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 22 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"FhYWFhYWFhYWFhYWFhYWFg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 23 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"FxcXFxcXFxcXFxcXFxcXFw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 24 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"GBgYGBgYGBgYGBgYGBgYGA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 25 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"GRkZGRkZGRkZGRkZGRkZGQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 26 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"GhoaGhoaGhoaGhoaGhoaGg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 27 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"GxsbGxsbGxsbGxsbGxsbGw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 28 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"HBwcHBwcHBwcHBwcHBwcHA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 29 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"HR0dHR0dHR0dHR0dHR0dHQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 30 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"Hh4eHh4eHh4eHh4eHh4eHg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 31 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"Hx8fHx8fHx8fHx8fHx8fHw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 32 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"ICAgICAgICAgICAgICAgIA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 33 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"ISEhISEhISEhISEhISEhIQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 34 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"IiIiIiIiIiIiIiIiIiIiIg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 35 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"IyMjIyMjIyMjIyMjIyMjIw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 36 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"JCQkJCQkJCQkJCQkJCQkJA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 37 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"JSUlJSUlJSUlJSUlJSUlJQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 38 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"JiYmJiYmJiYmJiYmJiYmJg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 39 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"JycnJycnJycnJycnJycnJw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 40 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"KCgoKCgoKCgoKCgoKCgoKA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 41 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"KSkpKSkpKSkpKSkpKSkpKQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 42 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"KioqKioqKioqKioqKioqKg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 43 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"KysrKysrKysrKysrKysrKw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 44 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"LCwsLCwsLCwsLCwsLCwsLA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 45 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"LS0tLS0tLS0tLS0tLS0tLQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 46 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"Li4uLi4uLi4uLi4uLi4uLg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 47 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"Ly8vLy8vLy8vLy8vLy8vLw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 48 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"MDAwMDAwMDAwMDAwMDAwMA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 49 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"MTExMTExMTExMTExMTExMQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 50 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"MjIyMjIyMjIyMjIyMjIyMg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 51 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"MzMzMzMzMzMzMzMzMzMzMw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 52 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"NDQ0NDQ0NDQ0NDQ0NDQ0NA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 53 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"NTU1NTU1NTU1NTU1NTU1NQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 54 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"NjY2NjY2NjY2NjY2NjY2Ng==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 55 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"Nzc3Nzc3Nzc3Nzc3Nzc3Nw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 56 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"ODg4ODg4ODg4ODg4ODg4OA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 57 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"OTk5OTk5OTk5OTk5OTk5OQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 58 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"Ojo6Ojo6Ojo6Ojo6Ojo6Og==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 59 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"Ozs7Ozs7Ozs7Ozs7Ozs7Ow==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 60 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"PDw8PDw8PDw8PDw8PDw8PA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 61 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"PT09PT09PT09PT09PT09PQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 62 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"Pj4+Pj4+Pj4+Pj4+Pj4+Pg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 63 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"Pz8/Pz8/Pz8/Pz8/Pz8/Pw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 64 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"QEBAQEBAQEBAQEBAQEBAQA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 65 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"QUFBQUFBQUFBQUFBQUFBQQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 66 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"QkJCQkJCQkJCQkJCQkJCQg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 67 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"Q0NDQ0NDQ0NDQ0NDQ0NDQw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 68 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"RERERERERERERERERERERA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 69 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"RUVFRUVFRUVFRUVFRUVFRQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 70 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"RkZGRkZGRkZGRkZGRkZGRg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 71 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"R0dHR0dHR0dHR0dHR0dHRw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 72 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"SEhISEhISEhISEhISEhISA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 73 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"SUlJSUlJSUlJSUlJSUlJSQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 74 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"SkpKSkpKSkpKSkpKSkpKSg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 75 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"S0tLS0tLS0tLS0tLS0tLSw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 76 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"TExMTExMTExMTExMTExMTA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 77 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"TU1NTU1NTU1NTU1NTU1NTQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 78 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"Tk5OTk5OTk5OTk5OTk5OTg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 79 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"T09PT09PT09PT09PT09PTw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 80 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"UFBQUFBQUFBQUFBQUFBQUA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 81 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"UVFRUVFRUVFRUVFRUVFRUQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 82 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"UlJSUlJSUlJSUlJSUlJSUg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 83 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"U1NTU1NTU1NTU1NTU1NTUw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 84 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"VFRUVFRUVFRUVFRUVFRUVA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 85 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"VVVVVVVVVVVVVVVVVVVVVQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 86 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"VlZWVlZWVlZWVlZWVlZWVg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 87 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"V1dXV1dXV1dXV1dXV1dXVw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 88 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"WFhYWFhYWFhYWFhYWFhYWA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 89 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"WVlZWVlZWVlZWVlZWVlZWQ==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+asked for the Apple ID and password
+> GET https://another-server/v3/client_info
+< 200 (identity 90 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"WlpaWlpaWlpaWlpaWlpaWg==","adi_pb":"AQID"}
+< 200
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200
 asked for the Apple ID and password
 = StillRefused(-29004, "This action could not be completed due to possible environment mismatch.")
 server 1's identity now: None
 results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"anisette reset"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"anisette reset"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"anisette reset"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"anisette reset"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"anisette reset"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"anisette reset"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"anisette reset"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"anisette reset"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"anisette reset"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
+results.log: {"outcome":"apple -29004","step":"identity search"}

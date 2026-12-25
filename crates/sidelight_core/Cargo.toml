@@ -15,6 +15,7 @@ test-helpers = []
 
 [dependencies]
 tokio = { workspace = true, features = ["time"] }
+futures.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true

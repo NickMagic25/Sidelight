@@ -30,6 +30,10 @@ Newest first. Most entries link to the document that explains how the change wor
   installed with one of them keeps it through Auto Refresh, and loses it when it's next updated or installed again.
 
 ### Fixed
+- **First sign-ins get through again.** Since 25 December Apple refuses about 19 of every 20 newly set-up computers
+  (-29004, "possible environment mismatch"), so ten tries were rarely enough. Sidelight now tries up to 90, several at
+  once, says so while it does, and doesn't send your Apple ID again until one is accepted.
+  ([apple-changes.md](docs/apple-changes.md#a-refused-machine-identity--29004))
 - **On a Mac, Sidelight opens again after updating itself** when Launch on Startup had started it. The update to this
   version can still leave it closed, once: open it yourself.
 - **On Linux, Sidelight opens again after updating itself on older systems too**, such as Ubuntu 22.04, when Launch on

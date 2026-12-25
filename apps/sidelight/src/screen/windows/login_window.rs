@@ -62,6 +62,8 @@ pub enum Message {
     Verify,
     /// A code sent by text to the phone with this number.
     TextCode(u32),
+    /// Apple has refused this many new machine identities, and others are being tried.
+    Searching(u32),
     /// The account, and the route to keep once it is saved.
     SignedIn(GsaAccount, Route),
     Failed(String),
@@ -89,6 +91,8 @@ pub struct LoginWindow {
     waiting: bool,
     /// Once Apple asks for a code.
     asked: Option<Asked>,
+    /// The sign-in's `Searching`, while it lasts.
+    searching: Option<u32>,
     /// To the sign-in under way, for the code step's answers.
     answer: Option<mpsc::Sender<Answer>>,
     height: f32,
@@ -127,6 +131,7 @@ impl LoginWindow {
             error: None,
             waiting: false,
             asked: None,
+            searching: None,
             answer: None,
             height: HEIGHT,
             full: HEIGHT,
@@ -185,6 +190,7 @@ impl LoginWindow {
             Message::Cancel => return self.close(),
             Message::AskCode { sms, phones, error } => {
                 self.asked = Some(Asked { sms, phones });
+                self.searching = None;
                 self.waiting = false;
                 self.password.clear();
                 self.code.clear();
@@ -206,6 +212,7 @@ impl LoginWindow {
                 self.error = None;
                 self.waiting = true;
             }
+            Message::Searching(refused) => self.searching = Some(refused),
             Message::SignedIn(account, route) => {
                 let file = crate::defaults::get_data_path().join("accounts.json");
                 return self.save(&file, account, &route);
@@ -213,6 +220,7 @@ impl LoginWindow {
             // The sign-in has ended, so back to the first screen, where Next starts a new one
             Message::Failed(error) => {
                 self.asked = None;
+                self.searching = None;
                 self.waiting = false;
                 self.code.clear();
                 self.password.clear();
@@ -344,6 +352,7 @@ impl LoginWindow {
     }
 
     fn start(&mut self) -> Task<Message> {
+        self.searching = None;
         let (answer, answers) = mpsc::channel();
         self.answer = Some(answer);
         let ready = self.ready.take().filter(|r| r.as_ref().map_or(true, fresh));
@@ -455,6 +464,12 @@ impl LoginWindow {
             .map(|e| help(e.clone(), look.red).width(Fill).align_x(Center).into())
     }
 
+    /// What's said while the sign-in tries new machine identities.
+    fn searching(&self) -> Option<String> {
+        let refused = self.searching.filter(|_| self.waiting)?;
+        Some(t!("login_searching", count = refused).to_string())
+    }
+
     fn view_login(&self, look: Look) -> (Element<'_, Message>, Element<'_, Message>) {
         let field = |label: String,
                      id: &'static str,
@@ -495,11 +510,12 @@ impl LoginWindow {
             ),
         ]
         .spacing(12);
-        // Apple's limits, said once before the first sign-in step (docs/troubleshooting.md, "Apple ID and Apple's limits").
-        let limits = help(t!("login_apple_limits"), look.dim)
-            .width(Fill)
-            .align_x(Center);
-        body = body.push(limits);
+        // Apple's limits, said once before the first sign-in step (docs/troubleshooting.md, "Apple ID and Apple's limits"),
+        // unless the sign-in has something of its own to say
+        let words = self
+            .searching()
+            .unwrap_or_else(|| t!("login_apple_limits").into());
+        body = body.push(help(words, look.dim).width(Fill).align_x(Center));
         if let Some(error) = Self::error(look, &self.error) {
             body = body.push(error);
         }
@@ -541,6 +557,9 @@ impl LoginWindow {
         .spacing(12);
         if let Some(error) = Self::error(look, &self.error) {
             body = body.push(error);
+        }
+        if let Some(words) = self.searching() {
+            body = body.push(help(words, look.dim).width(Fill).align_x(Center));
         }
 
         if !asked.phones.is_empty() {
@@ -619,7 +638,10 @@ fn sign_in(
         };
         let accounts = crate::defaults::get_data_path().join("accounts.json");
         let saved = AccountStore::accounts_saved(&accounts);
-        let end = match Account::login(details, ask, anisette(), ready, saved).await {
+        let searching = |refused| {
+            let _ = tell.unbounded_send(Message::Searching(refused));
+        };
+        let end = match Account::login(details, ask, anisette(), ready, saved, searching).await {
             Ok(session) => {
                 match sidelight_store::account_from_session(email.clone(), session).await {
                     Ok((account, route)) => Message::SignedIn(account, route),
@@ -732,6 +754,29 @@ mod tests {
             assert_eq!(up, 0.0);
             let foot = top + FRAME + height * SCALE;
             assert!(height == HEIGHT || foot <= screen - PANEL + 0.5);
+        }
+    }
+
+    /// How many were refused shows only while the sign-in is looking: not on the code step, nor beside an error.
+    #[test]
+    fn it_says_it_is_still_trying_until_apple_answers() {
+        let ends = [
+            Message::AskCode {
+                sms: false,
+                phones: vec![],
+                error: None,
+            },
+            Message::Failed("No.".into()),
+        ];
+        for end in ends {
+            let (mut window, _) = LoginWindow::new();
+            window.preview_busy();
+            assert_eq!(window.searching(), None);
+            let _ = window.update(Message::Searching(12));
+            assert!(window.searching().unwrap().contains("12"));
+            let _ = window.update(end);
+            window.preview_busy(); // the code typed, or Next again
+            assert_eq!(window.searching(), None);
         }
     }
 

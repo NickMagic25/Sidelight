@@ -25,6 +25,9 @@ const CPD: [(&str, &str); 6] = [
     ("svct", "iCloud"),
 ];
 
+/// One set-up at a time: a cancelled sign-in's would replace the next one's identity.
+pub(crate) static SET_UP: Mutex<()> = Mutex::const_new(());
+
 #[derive(Debug, Clone)]
 pub struct AnisetteData {
     pub base_headers: HashMap<String, String>,
@@ -42,12 +45,19 @@ impl AnisetteData {
     }
 
     pub async fn with_route(config: AnisetteConfiguration, route: Route) -> Result<Self, Error> {
-        // One set-up at a time: a cancelled sign-in's would replace the identity the next sign-in is using
-        static SET_UP: Mutex<()> = Mutex::const_new(());
         let applied = routes::apply(&config, &route);
         let state = applied.configuration_path().join("state.plist");
         let new = plist::from_file::<_, plist::Value>(state).is_err();
         let _one = if new { Some(SET_UP.lock().await) } else { None };
+        Self::made(applied, config, route).await
+    }
+
+    /// The identity in `applied`'s folder, set up if there's none.
+    pub(crate) async fn made(
+        applied: AnisetteConfiguration,
+        config: AnisetteConfiguration,
+        route: Route,
+    ) -> Result<Self, Error> {
         let mut server = AnisetteHeaders::get_anisette_headers_provider(applied)?;
         let mut base_headers = server.provider.get_authentication_headers().await?;
         let user_agent = base_headers

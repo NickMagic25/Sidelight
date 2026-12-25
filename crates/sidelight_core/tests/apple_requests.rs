@@ -123,6 +123,7 @@ fn apple() -> &'static Apple {
         std::fs::write(&file, root).unwrap();
         // Safe here: every test holds ONE_AT_A_TIME, so no other thread reads the environment meanwhile.
         unsafe {
+            std::env::set_var("SIDELIGHT_TEST_AT_ONCE", "1");
             std::env::set_var(
                 "SIDELIGHT_TEST_APPLE",
                 format!("{address} {}", file.display()),
@@ -655,7 +656,10 @@ where
     // These send the same requests over and over: only which identity asked is kept
     if name.starts_with("refused-identit") {
         let kept = |l: &&str| !l.starts_with("  ") || l.starts_with("  | {");
-        log = log.lines().filter(kept).map(|l| format!("{l}\n")).collect();
+        let mut lines: Vec<_> = log.lines().filter(kept).collect();
+        // A search asks whether the sign-in is still wanted as often as it looks, which depends on the computer
+        lines.dedup_by(|a, b| a == b && a.starts_with("asked for the Apple ID"));
+        log = lines.into_iter().map(|l| format!("{l}\n")).collect();
     }
     let named = apple.address.replace("127.0.0.1", "localhost");
     let log = log.replace(&apple.address, "another-server");
@@ -819,6 +823,7 @@ async fn sign_in_with(
         },
         anisette,
         accounts_saved,
+        |_| {},
     )
     .await;
     note(signed_in(&result));
@@ -997,7 +1002,8 @@ fn cancelled_between_tries() {
                 false => Err("Cancelled".into()),
             };
             let never = |_| Err("never asked".into());
-            let result = Account::login_with_anisette(details, never, anisette(&dir), None).await;
+            let result =
+                Account::login_with_anisette(details, never, anisette(&dir), None, |_| {}).await;
             note(signed_in(&result));
         },
     );
@@ -1137,6 +1143,28 @@ mod refused_identity {
         vec![Step::SetUp(state.into(), identity), headers]
     }
 
+    /// Where the search's set-up number `n` goes (test builds know its folder), `first` being a route's own folder.
+    fn trial(first: &Path, n: u32) -> PathBuf {
+        let dir = first
+            .ancestors()
+            .find(|dir| dir.join("sign-in-routes.json").exists())
+            .expect("the data folder");
+        dir.join("anisette").join(".trial-test").join(n.to_string())
+    }
+
+    /// The search's set-up `n`, identity `identity`, which Apple refuses or accepts.
+    fn tried(data: &Path, n: u32, identity: u8, accepted: bool) -> Vec<Step> {
+        let answer = if accepted {
+            let unknown = dict([("ec", (-20970).into()), ("em", "Unknown.".into())]);
+            Step::Answer(INIT, 200, "text/x-xml-plist", response(unknown))
+        } else {
+            mismatch()
+        };
+        let mut steps = new_identity(&trial(data, n), identity);
+        steps.push(answer);
+        steps
+    }
+
     #[test]
     fn a_new_one_is_made_until_one_is_accepted() {
         refused(
@@ -1147,27 +1175,143 @@ mod refused_identity {
             |state| {
                 steps([
                     vec![mismatch()],
-                    new_identity(&state[0], 2),
-                    vec![mismatch()],
-                    new_identity(&state[0], 3),
+                    tried(&state[0], 1, 2, false),
+                    tried(&state[0], 2, 3, true),
                     password(code_status(&[])).into(),
                 ])
             },
         );
     }
 
-    /// The only server there is gives all ten.
+    /// Ninety in all, then no more: nothing is left in the folder but what was there.
     #[test]
-    fn ten_on_one_server_then_the_sign_in_ends() {
+    fn ninety_refused_then_the_sign_in_ends() {
         refused(
             "refused-identities-one-server",
             &["127.0.0.1"],
             false,
             vec![],
             |state| {
-                let tried = (2..=10)
-                    .flat_map(|n| new_identity(&state[0], n).into_iter().chain([mismatch()]));
-                [mismatch()].into_iter().chain(tried).collect()
+                let more = (1..=89).flat_map(|n| tried(&state[0], n, n as u8 + 1, false));
+                [mismatch()].into_iter().chain(more).collect()
+            },
+        );
+    }
+
+    #[test]
+    fn the_servers_take_turns() {
+        refused(
+            "refused-identities-everywhere",
+            &["127.0.0.1", "localhost"],
+            false,
+            vec![],
+            |state| {
+                steps([
+                    vec![mismatch()],
+                    tried(&state[0], 1, 2, false),
+                    tried(&state[0], 2, 3, false),
+                    tried(&state[0], 3, 4, true),
+                    password(code_status(&[])).into(),
+                ])
+            },
+        );
+    }
+
+    /// Losing the identity would end every saved account's sign-in, whatever came of this one.
+    #[test]
+    fn the_saved_accounts_one_is_left_to_them() {
+        refused(
+            "refused-identity-of-saved-accounts",
+            &["127.0.0.1", "localhost"],
+            true,
+            vec![],
+            |state| {
+                steps([
+                    vec![mismatch()],
+                    tried(&state[0], 1, 2, false),
+                    tried(&state[0], 2, 3, true),
+                    password(code_status(&[])).into(),
+                ])
+            },
+        );
+        refused(
+            "refused-identity-of-saved-accounts-one-server",
+            &["127.0.0.1"],
+            true,
+            vec![],
+            |_| vec![mismatch()],
+        );
+    }
+
+    #[test]
+    fn a_server_that_cant_make_one_is_passed_over() {
+        refused(
+            "refused-identity-server-fails",
+            &["127.0.0.1", "localhost"],
+            false,
+            vec![],
+            |state| {
+                let fails = Step::Answer("GET /v3/client_info", 404, "text/plain", vec![]);
+                steps([
+                    vec![mismatch(), fails],
+                    tried(&state[0], 2, 2, true),
+                    password(code_status(&[])).into(),
+                ])
+            },
+        );
+    }
+
+    /// The reset after two accepted codes makes a new identity too: refused, others are tried.
+    #[test]
+    fn the_one_made_after_two_codes_may_be_refused() {
+        let codes = vec![code("111111"), code("222222"), code("333333")];
+        refused(
+            "refused-identity-after-codes",
+            &["127.0.0.1"],
+            true,
+            codes,
+            |state| {
+                let coded = |phones: Vec<Step>| {
+                    let sent = json_answer("GET /auth/verify/trusteddevice", 200, "");
+                    steps([
+                        password(device_code()).into(),
+                        vec![sent],
+                        phones,
+                        vec![validated(0, "")],
+                    ])
+                };
+                steps([
+                    coded(vec![json_answer("GET /auth", 201, PHONES)]),
+                    coded(vec![]),
+                    password(device_code()).into(),
+                    new_identity(&state[0], 2),
+                    vec![mismatch()],
+                    tried(&state[0], 1, 3, true),
+                    coded(vec![]),
+                    password(code_status(&[])).into(),
+                ])
+            },
+        );
+    }
+
+    /// The identity made in place of the accounts' own belongs to none of them, so it can go too.
+    #[test]
+    fn the_one_made_after_a_reset_may_be_refused() {
+        refused(
+            "refused-identity-after-a-reset",
+            &["127.0.0.1", "localhost"],
+            true,
+            vec![],
+            |state| {
+                let stale = dict([("ec", (-22410).into()), ("em", "Try again.".into())]);
+                let stale = Step::Answer(INIT, 200, "text/x-xml-plist", response(stale));
+                steps([
+                    vec![stale],
+                    new_identity(&state[0], 2),
+                    vec![mismatch()],
+                    tried(&state[0], 1, 3, true),
+                    password(code_status(&[])).into(),
+                ])
             },
         );
     }
@@ -1193,129 +1337,12 @@ mod refused_identity {
                     ..anisette(&dir)
                 };
                 let never = |_| Err("never asked".into());
-                let result = Account::login_with_anisette(details, never, data, None).await;
+                let result = Account::login_with_anisette(details, never, data, None, |_| {}).await;
                 note(signed_in(&result));
                 note(format!(
                     "identity kept: {}",
                     state.join("state.plist").exists()
                 ));
-            },
-        );
-    }
-
-    /// The identity made in place of the accounts' own belongs to none of them, so it can go too.
-    #[test]
-    fn the_one_made_after_a_reset_may_be_refused() {
-        refused(
-            "refused-identity-after-a-reset",
-            &["127.0.0.1", "localhost"],
-            true,
-            vec![],
-            |state| {
-                let stale = dict([("ec", (-22410).into()), ("em", "Try again.".into())]);
-                let stale = Step::Answer(INIT, 200, "text/x-xml-plist", response(stale));
-                steps([
-                    vec![stale],
-                    new_identity(&state[0], 2),
-                    vec![mismatch()],
-                    new_identity(&state[0], 3),
-                    password(code_status(&[])).into(),
-                ])
-            },
-        );
-    }
-
-    #[test]
-    fn five_on_each_server_then_the_sign_in_ends_with_none_kept() {
-        refused(
-            "refused-identities-everywhere",
-            &["127.0.0.1", "localhost"],
-            false,
-            vec![],
-            |state| {
-                let tried = (2..=10).flat_map(|n| {
-                    let server = &state[usize::from(n > 5)];
-                    new_identity(server, n).into_iter().chain([mismatch()])
-                });
-                [mismatch()].into_iter().chain(tried).collect()
-            },
-        );
-    }
-
-    /// Losing the identity would end every saved account's sign-in, whatever came of this one.
-    #[test]
-    fn the_saved_accounts_one_is_left_to_them() {
-        refused(
-            "refused-identity-of-saved-accounts",
-            &["127.0.0.1", "localhost"],
-            true,
-            vec![],
-            |state| {
-                steps([
-                    vec![mismatch()],
-                    new_identity(&state[1], 2),
-                    vec![mismatch()],
-                    new_identity(&state[1], 3),
-                    password(code_status(&[])).into(),
-                ])
-            },
-        );
-        refused(
-            "refused-identity-of-saved-accounts-one-server",
-            &["127.0.0.1"],
-            true,
-            vec![],
-            |_| vec![mismatch()],
-        );
-    }
-
-    #[test]
-    fn a_server_that_cant_make_one_is_passed_over() {
-        refused(
-            "refused-identity-server-fails",
-            &["127.0.0.1", "localhost"],
-            false,
-            vec![],
-            |state| {
-                let fails = Step::Answer("GET /v3/client_info", 404, "text/plain", vec![]);
-                steps([
-                    vec![mismatch(), fails],
-                    new_identity(&state[1], 2),
-                    password(code_status(&[])).into(),
-                ])
-            },
-        );
-    }
-
-    /// The reset after two accepted codes makes a new identity too: refused, it ended the sign-in.
-    #[test]
-    fn the_one_made_after_two_codes_may_be_refused() {
-        let codes = vec![code("111111"), code("222222"), code("333333")];
-        refused(
-            "refused-identity-after-codes",
-            &["127.0.0.1"],
-            true,
-            codes,
-            |state| {
-                let coded = |phones: Vec<Step>| {
-                    let sent = json_answer("GET /auth/verify/trusteddevice", 200, "");
-                    steps([
-                        password(device_code()).into(),
-                        vec![sent],
-                        phones,
-                        vec![validated(0, "")],
-                    ])
-                };
-                steps([
-                    coded(vec![json_answer("GET /auth", 201, PHONES)]),
-                    coded(vec![]),
-                    password(device_code()).into(),
-                    new_identity(&state[0], 2),
-                    vec![mismatch()],
-                    new_identity(&state[0], 3),
-                    coded(vec![]),
-                    password(code_status(&[])).into(),
-                ])
             },
         );
     }
@@ -1333,6 +1360,7 @@ fn cancelled() {
                 |_| Err("never asked".into()),
                 anisette(&dir),
                 None,
+                |_| {},
             )
             .await;
             note(signed_in(&result));
@@ -1544,6 +1572,7 @@ fn anisette_server_unreachable_at_the_code() {
                 },
                 aged,
                 None,
+                |_| {},
             )
             .await;
             note(signed_in(&result));
@@ -1770,6 +1799,7 @@ fn refused_after_an_accepted_code() {
                 |_| code("111111"),
                 anisette(&dir),
                 None,
+                |_| {},
             )
             .await;
             let words = result.err().unwrap().to_string();

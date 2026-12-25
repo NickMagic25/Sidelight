@@ -53,8 +53,8 @@ one that already has settings keeps them.
   the device is refused by Apple at the moment, with error -45063 among others
   ([SideStore #1745](https://github.com/SideStore/SideStore/issues/1745)). So On-Device Anisette is off, and SideStore uses
   `mac-ani.jkcoxson.com`, a server from SideStore's own list, run by one of its developers. It also says it is the same Mac as
-  Sidelight does, as Apple has refused the version SideStore uses, with error -20970. You can change both in SideStore's Settings. Apple can
-  still refuse a new device by chance, with -29004: see [If it doesn't work](#if-it-doesnt-work).
+  Sidelight does, as Apple has refused the version SideStore uses, with error -20970. You can change both in SideStore's Settings. Apple
+  still refuses most new devices, with -29004: see [If it doesn't work](#if-it-doesnt-work).
 
 ## When it's already on the device
 
@@ -89,10 +89,11 @@ before it runs out, as it does every app.
 - **SideStore can't refresh on the device:** check WireGuard is on, and that EMProxy (WireGuard) Server is on in SideStore's
   Settings › User Customizations. If SideStore was put on by an older Sidelight, press Just send a new pairing file: from
   iOS 26.4 it needs a newer kind.
-- **SideStore won't sign in, with error -29004** ("possible environment mismatch"): since 22 December 2026 Apple refuses about
-  half of all newly set-up devices ([apple-changes.md](apple-changes.md#a-refused-machine-identity--29004)), and SideStore
-  keeps trying with the refused one. In its Settings › User Customizations tap Reset adi.pb, leave Keep header
-  customizations ticked, and sign in again. Each try has an even chance, so it can take a few.
+- **SideStore won't sign in, with error -29004** ("possible environment mismatch"): Apple refuses most newly set-up devices,
+  since 25 December 2026 about 19 of every 20 ([apple-changes.md](apple-changes.md#a-refused-machine-identity--29004)), and
+  SideStore keeps trying with the refused one. In its Settings › User Customizations tap Reset adi.pb, leave Keep header
+  customizations ticked, and sign in again. Each try is a new chance, but it can take many. A SideStore that is already
+  signed in isn't affected, and Sidelight can refresh your apps meanwhile.
 - **SideStore won't sign in, with error -45063:** a SideStore that has been opened before keeps its old settings. In its
   Settings › User Customizations, turn On-Device Anisette off, then use Reset adi.pb, close it, open it again and sign in.
   If it then says 503, or -20970 as below, change the Mac it says it is.

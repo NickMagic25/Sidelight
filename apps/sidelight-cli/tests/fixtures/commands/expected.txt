@@ -214,9 +214,10 @@ err|
 err| Usage: sidelight-cli check <COMMAND>
 err| 
 err| Commands:
-err|   sign-in  Apple's first sign-in step with a fake address: does Apple let this computer in, route by route?
-err|   routes   The routes Sidelight would sign in through, as it reads them from a data folder
-err|   profile  The week's test profile on a device, through the saved sign-in: Apple still issues one, and the device still takes it. Replaces the last week's
+err|   sign-in       Apple's first sign-in step with a fake address: does Apple let this computer in, route by route?
+err|   routes        The routes Sidelight would sign in through, as it reads them from a data folder
+err|   new-identity  A brand-new computer, as a first sign-in sets one up: how many tries until Apple accepts one, and how long
+err|   profile       The week's test profile on a device, through the saved sign-in: Apple still issues one, and the device still takes it. Replaces the last week's
 err| 
 err| Options:
 err|   -h, --help  Print help
@@ -227,9 +228,10 @@ out|
 out| Usage: sidelight-cli check <COMMAND>
 out| 
 out| Commands:
-out|   sign-in  Apple's first sign-in step with a fake address: does Apple let this computer in, route by route?
-out|   routes   The routes Sidelight would sign in through, as it reads them from a data folder
-out|   profile  The week's test profile on a device, through the saved sign-in: Apple still issues one, and the device still takes it. Replaces the last week's
+out|   sign-in       Apple's first sign-in step with a fake address: does Apple let this computer in, route by route?
+out|   routes        The routes Sidelight would sign in through, as it reads them from a data folder
+out|   new-identity  A brand-new computer, as a first sign-in sets one up: how many tries until Apple accepts one, and how long
+out|   profile       The week's test profile on a device, through the saved sign-in: Apple still issues one, and the device still takes it. Replaces the last week's
 out| 
 out| Options:
 out|   -h, --help  Print help

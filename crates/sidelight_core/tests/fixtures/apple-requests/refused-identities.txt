@@ -7,7 +7,6 @@ asked for the Apple ID and password
 > POST https://another-server/v3/get_headers
   | {"identifier":"AgICAgICAgICAgICAgICAg==","adi_pb":"AQID"}
 < 200
-asked for the Apple ID and password
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200
 asked for the Apple ID and password
@@ -15,6 +14,8 @@ asked for the Apple ID and password
 < 200 (identity 3 set up, the old one gone: true)
 > POST https://another-server/v3/get_headers
   | {"identifier":"AwMDAwMDAwMDAwMDAwMDAw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
 < 200
 asked for the Apple ID and password
 > POST https://gsa.apple.com/grandslam/GsService2
@@ -24,7 +25,5 @@ asked for the Apple ID and password
 = signed in: data ["GsIdmsToken", "adsid", "appleId", "c", "fn", "ln", "sk"], appleId Some("name@example.com"), pet None, name ("Test", "Person")
 server 1's identity now: Some(3)
 results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"anisette reset"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"anisette reset"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"ok","server":"another-server","step":"identity search"}
 results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"signed in","server":"another-server","step":"password step"}
