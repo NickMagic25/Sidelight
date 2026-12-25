@@ -12,49 +12,51 @@ use sha2::{Digest, Sha256};
 use srp::groups::G2048;
 
 use super::check_error;
+use super::new_identity;
 use super::two_factor_auth::SmsSent;
 use crate::auth::anisette_data::AnisetteData;
 use crate::auth::{
     Account, LoginState, Said, TrustedPhoneNumber, TwoFactorAction, TwoFactorMethod,
     TwoFactorRequest, VerifyBody,
 };
-use crate::routes::Route;
+use crate::routes::{Route, Routes};
 use crate::{AnisetteConfiguration, Error, asked_again, results, routes};
 
 /// Apple's answers at the password step that mean stale anisette data: -22410 ("could not be completed"), -45061.
 const STALE_ANISETTE: [i64; 2] = [-22410, -45061];
-/// "Possible environment mismatch": about half of all new machine identities, each for good (docs/apple-changes.md).
-const REFUSED_IDENTITY: i64 = -29004;
-/// The most identities one sign-in tries, and the most on one server before the next.
-const IDENTITIES: u32 = 10;
-const ON_ONE_SERVER: u32 = 5;
+/// "Possible environment mismatch": nearly every new machine identity, each for good (docs/apple-changes.md).
+pub(super) const REFUSED_IDENTITY: i64 = -29004;
 
-#[derive(Default)]
-struct Tries {
+struct Tries<'a> {
     /// When the saved accounts were last written, if there are any
     accounts_saved: Option<SystemTime>,
     reset: bool,
     faults: u32,
     refused: u32,
+    /// Told of each refusal
+    searching: &'a dyn Fn(u32),
 }
 
 impl Account {
     /// A sign-in with the anisette data fetched `ahead`, else through the first route whose anisette server answers
     /// (after the one that failed ahead), its outcome added to the result log. `accounts_saved`: when the file of saved
     /// accounts was last written, if it has any, so the machine identity they sign in with isn't thrown away.
+    /// `searching` is told how many new identities Apple has refused so far.
     pub async fn login(
         appleid: impl Fn() -> Result<(String, String), String>,
         code: impl Fn(TwoFactorRequest) -> Result<TwoFactorAction, String>,
         config: AnisetteConfiguration,
         ahead: Option<Result<AnisetteData, Route>>,
         accounts_saved: Option<SystemTime>,
+        searching: impl Fn(u32),
     ) -> Result<Account, Error> {
         let anisette = match ahead {
             Some(Ok(data)) => data,
             Some(Err(failed)) => AnisetteData::first_answering(&config, Some(&failed)).await?,
             None => AnisetteData::first_answering(&config, None).await?,
         };
-        let account = Self::login_with_anisette(appleid, code, anisette, accounts_saved).await;
+        let account =
+            Self::login_with_anisette(appleid, code, anisette, accounts_saved, searching).await;
         let outcome = account
             .as_ref()
             .map_or_else(results::outcome, |_| "ok".into());
@@ -69,6 +71,7 @@ impl Account {
         code: impl Fn(TwoFactorRequest) -> Result<TwoFactorAction, String>,
         anisette: AnisetteData,
         accounts_saved: Option<SystemTime>,
+        searching: impl Fn(u32),
     ) -> Result<Account, Error> {
         let details = || {
             appleid().map_err(|e| {
@@ -78,7 +81,10 @@ impl Account {
         let (email, password) = details()?;
         let mut tries = Tries {
             accounts_saved,
-            ..Tries::default()
+            reset: false,
+            faults: 0,
+            refused: 0,
+            searching: &searching,
         };
         let account = Account::new_with_anisette(anisette)?;
         let (mut account, mut state) = account
@@ -231,7 +237,7 @@ impl Account {
         email: &str,
         password: &str,
         details: &impl Fn() -> Result<(String, String), Error>,
-        tries: &mut Tries,
+        tries: &mut Tries<'_>,
     ) -> Result<(Account, LoginState), Error> {
         loop {
             self = match self.login_email_pass(email, password).await {
@@ -268,13 +274,13 @@ impl Account {
         }
     }
 
-    /// After -29004: the refused identity goes, unless saved accounts sign in with it, and a new one is made, here or on
-    /// the next server.
+    /// After -29004: the refused identity goes, unless saved accounts sign in with it, and new ones are tried until
+    /// Apple accepts one (`new_identity`).
     async fn another_identity(
         &self,
         words: String,
         details: &impl Fn() -> Result<(String, String), Error>,
-        tries: &mut Tries,
+        tries: &mut Tries<'_>,
     ) -> Result<Account, Error> {
         let tried = self.anisette.lock().await.clone();
         let kept = tries
@@ -284,19 +290,25 @@ impl Account {
             routes::forget(&tried.config, &tried.route);
         }
         tries.refused += 1;
-        if tries.refused == IDENTITIES {
+        (tries.searching)(tries.refused);
+        // None of them may be the folder of the identity kept
+        let folder = |route: &Route| {
+            routes::apply(&tried.config, route)
+                .configuration_path()
+                .clone()
+        };
+        let mut open = Routes::load(tried.config.configuration_path()).candidates();
+        open.retain(|route| !(kept && folder(route) == folder(&tried.route)));
+        let left = new_identity::MOST.saturating_sub(tries.refused);
+        if open.is_empty() || left == 0 {
             return Err(Error::StillRefused(REFUSED_IDENTITY, words));
         }
-        if kept || tries.refused.is_multiple_of(ON_ONE_SERVER) {
-            let why = Error::AuthSrpWithMessage(REFUSED_IDENTITY, words);
-            let next = self.next_route(why).await;
-            if kept || next.is_ok() {
-                return next;
-            }
-            details()?;
-        }
-        self.fresh_anisette(&format!("apple {REFUSED_IDENTITY}"))
-            .await
+        let wanted = || details().map(drop);
+        let found = new_identity::find(&tried.config, &open, left, wanted, || {
+            tries.refused += 1;
+            (tries.searching)(tries.refused);
+        });
+        Account::new_with_anisette(found.await?)
     }
 
     /// The password step again, which signs in once a code is accepted. The code belongs to this route's machine
@@ -394,7 +406,11 @@ impl Account {
 
     /// SRP-6a over 2048 bits as Apple runs it: the address left out of the password's key, the password hashed first
     /// (`s2k`, or `s2k_fo`: the hash in hex), and Apple's proof checked before its account data is read.
-    async fn password_step(&mut self, username: &str, password: &str) -> Result<LoginState, Error> {
+    pub(super) async fn password_step(
+        &mut self,
+        username: &str,
+        password: &str,
+    ) -> Result<LoginState, Error> {
         let username = username.to_lowercase();
         let srp = srp::Client::<G2048, Sha256>::new_with_options(false);
         let a: [u8; 32] = rand::random();

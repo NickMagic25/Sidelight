@@ -2,6 +2,7 @@
 //! and the app token (`token.rs`).
 
 mod login;
+pub mod new_identity;
 mod token;
 mod two_factor_auth;
 

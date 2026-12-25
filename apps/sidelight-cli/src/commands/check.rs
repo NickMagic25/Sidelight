@@ -2,14 +2,15 @@
 //! tab-separated line per result.
 
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
 
+use sidelight_core::auth::account::new_identity;
 use sidelight_core::auth::{Account, anisette_data::AnisetteData};
 use sidelight_core::developer::Platform;
-use sidelight_core::routes::{Identity, Route, Routes, forget};
+use sidelight_core::routes::{Identity, Route, Routes, apply, forget, host};
 use sidelight_core::{AnisetteConfiguration, Error, MobileProvision, results};
 use sidelight_utils::Device;
 
@@ -28,6 +29,8 @@ pub enum CheckCommands {
     SignIn(SignInArgs),
     /// The routes Sidelight would sign in through, as it reads them from a data folder
     Routes(RoutesArgs),
+    /// A brand-new computer, as a first sign-in sets one up: how many tries until Apple accepts one, and how long
+    NewIdentity(NewIdentityArgs),
     /// The week's test profile on a device, through the saved sign-in: Apple still issues one, and the device still
     /// takes it. Replaces the last week's.
     Profile(ProfileArgs),
@@ -46,6 +49,13 @@ pub struct ProfileArgs {
 #[derive(Debug, Args)]
 pub struct RoutesArgs {
     /// Sidelight's data folder (read only)
+    #[arg(long, value_name = "FOLDER")]
+    pub data: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct NewIdentityArgs {
+    /// A data folder of the check's own, never Sidelight's: the computer accepted is set up there
     #[arg(long, value_name = "FOLDER")]
     pub data: PathBuf,
 }
@@ -70,6 +80,7 @@ pub struct SignInArgs {
 pub async fn execute(args: CheckArgs) -> Result<()> {
     match args.command {
         CheckCommands::SignIn(args) => sign_in(args).await,
+        CheckCommands::NewIdentity(args) => new_computer(args).await,
         CheckCommands::Profile(args) => {
             match profile(&args).await {
                 Ok((expires, removed)) => println!("installed\t{expires}\t{removed} old removed"),
@@ -91,9 +102,6 @@ pub async fn execute(args: CheckArgs) -> Result<()> {
         }
     }
 }
-
-/// How many new identities a route gets, as Apple refuses about half with -29004 (docs/apple-changes.md).
-const IDENTITIES: u32 = 10;
 
 /// One line per route: server, Mac, verdict (accepted, refused, server failed, apple <code>, other), detail.
 async fn sign_in(args: SignInArgs) -> Result<()> {
@@ -122,23 +130,70 @@ async fn sign_in(args: SignInArgs) -> Result<()> {
         }
     };
     for route in routes {
-        let (mut verdict, mut detail) = (String::new(), String::new());
-        for refused in 0..IDENTITIES {
-            let email = args
-                .email
-                .clone()
-                .unwrap_or_else(|| format!("sidelight-check-{}@gmail.com", random()));
-            (verdict, detail) = first_step(&config, &route, &email).await;
-            if verdict != "apple -29004" {
-                if refused > 0 {
-                    detail = format!("{detail} (after {refused} refused with -29004)");
-                }
-                break;
-            }
+        let email = args
+            .email
+            .clone()
+            .unwrap_or_else(|| format!("sidelight-check-{}@gmail.com", random()));
+        let saved = apply(&config, &route)
+            .configuration_path()
+            .join("state.plist")
+            .exists();
+        let (mut verdict, mut detail) = first_step(&config, &route, &email).await;
+        if verdict == "apple -29004" {
             forget(&config, &route);
+            let mut refused = 1;
+            let found = new_identity::find(
+                &config,
+                std::slice::from_ref(&route),
+                new_identity::MOST,
+                || Ok(()),
+                || refused += 1,
+            )
+            .await;
+            let which = if saved { ", the saved one refused" } else { "" };
+            (verdict, detail) = match found {
+                Ok(_) => (
+                    "accepted".into(),
+                    format!("after {refused} refused with -29004{which}"),
+                ),
+                Err(Error::StillRefused(_, words)) => {
+                    (verdict, format!("{words} ({refused} tries{which})"))
+                }
+                Err(e @ Error::Anisette(_)) => ("server failed".into(), e.to_string()),
+                Err(e) => ("other".into(), e.to_string()),
+            };
         }
         let detail = detail.replace(['\t', '\n'], " ");
         println!("{}\t{}\t{verdict}\t{detail}", route.server, route.mac());
+    }
+    Ok(())
+}
+
+/// One line: accepted or none, tries, seconds, then the server that took one, or why none was.
+async fn new_computer(args: NewIdentityArgs) -> Result<()> {
+    let config = AnisetteConfiguration::default().set_configuration_path(args.data.clone());
+    let routes = Routes::load(&args.data).candidates();
+    let began = Instant::now();
+    let mut refused = 0;
+    let found = new_identity::find(
+        &config,
+        &routes,
+        new_identity::MOST,
+        || Ok(()),
+        || refused += 1,
+    )
+    .await;
+    let seconds = began.elapsed().as_secs();
+    match found {
+        Ok(data) => println!(
+            "accepted\t{}\t{seconds}\t{}",
+            refused + 1,
+            host(&data.route.server)
+        ),
+        Err(e) => println!(
+            "none\t{refused}\t{seconds}\t{}",
+            e.to_string().replace(['\t', '\n'], " ")
+        ),
     }
     Ok(())
 }

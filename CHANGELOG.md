@@ -2,6 +2,14 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
+## [Unreleased]
+
+### Fixed
+- **First sign-ins get through again.** Since 25 December Apple refuses about 19 of every 20 newly set-up computers
+  (-29004, "possible environment mismatch"), so ten tries were rarely enough. Sidelight now tries up to 90, several at
+  once, says so while it does, and doesn't send your Apple ID again until one is accepted.
+  ([apple-changes.md](docs/apple-changes.md#a-refused-machine-identity--29004))
+
 ## [1.4.2] - 2026-12-23
 
 ### Added

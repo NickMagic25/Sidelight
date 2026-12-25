@@ -494,6 +494,14 @@ impl Sidelight {
                 {
                     window.preview_busy();
                 }
+                // While new machine identities are tried (`SIDELIGHT_PREVIEW_SEARCHING`: how many refused so far).
+                let tried = std::env::var("SIDELIGHT_PREVIEW_SEARCHING").ok();
+                if let Some(refused) = tried.and_then(|n| n.parse().ok())
+                    && let Some(window) = self.login_windows.get_mut(&id)
+                {
+                    window.preview_busy();
+                    let _ = window.update(Login::Searching(refused));
+                }
                 let fill = if again {
                     Task::none()
                 } else if board == 18 {

@@ -237,6 +237,13 @@ async fn login(args: LoginArgs) -> Result<()> {
         anisette,
         None,
         AccountStore::accounts_saved(&accounts_file()),
+        |tries| match tries {
+            1 => println!(
+                "Apple is turning most new computers away just now, so Sidelight is trying new set-ups. This can take a minute or so."
+            ),
+            n if n % 10 == 0 => println!("Tries so far: {n}"),
+            _ => {}
+        },
     )
     .await
     .map_err(|e| anyhow!("{}", Said::of(&e)))?;

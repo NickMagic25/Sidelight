@@ -7200,6 +7200,7 @@ dependencies = [
  "base64 0.22.1",
  "bcder",
  "cbc 0.2.0",
+ "futures",
  "goblin",
  "hex",
  "hmac 0.13.0",
