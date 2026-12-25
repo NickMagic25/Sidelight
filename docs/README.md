@@ -6,9 +6,9 @@ How each part of Sidelight works: what it does, how to use it, the design behind
 | Page | What it covers |
 |---|---|
 | [Quick start](quick-start.md) | From nothing to your first app on your phone, switching on Auto Refresh and Developer Mode, and fixes for the problems people hit most |
-| [Self-hosted library](server-store.md) | Run the library in Docker, manage IPA versions and connect a native client to the API |
-| [Install and refresh from the server](server-worker.md) | Optional: set up a Linux worker that installs, updates and refreshes apps with every desktop switched off |
-| [Architecture decisions](adr/README.md) | Why the library, clients and device access are separate, how authentication works and when to revisit storage |
+| [Self-hosted library](server-store.md) | Run the server's library in Docker, manage IPA versions and connect a native client to the API |
+| [Install and refresh from the server](server-worker.md) | Optional: a Linux server that installs, updates and refreshes apps on several iPhones, iPads and Apple TVs with every desktop switched off |
+| [Architecture decisions](adr/README.md) | Why the server is built the way it is, how authentication works and when to revisit storage |
 | [The server compared with the desktop app](server-and-desktop.md) | What each one can do, and what still needs a terminal |
 | [Enrollment and the physical trial](server-enrollment.md) | Rehearse pairing an iPhone or iPad with the server, and what a trial on a real device must prove |
 | [Auto Refresh](auto-refresh.md) | Renewing apps before they stop opening: timing, warnings and retries |

@@ -13,7 +13,7 @@ without help, but it does support HTTP Basic sign-in.
 
 ## Decision
 
-**Only GET and HEAD on two exact paths are public.** The [API](../../apps/sidelight-api/auth.go) and
+**Only GET and HEAD on two exact paths are public.** The [API](../../apps/sidelight-server/src/auth.rs) and
 [web proxy](../../apps/sidelight-web/Caddyfile) expose the same exceptions.
 
 | Path | What a caller can learn |

@@ -1,10 +1,15 @@
 # 0005: A headless worker does the device work
 
-- Status: Accepted. Not yet proved on a physical device
+- Status: Accepted. Partly superseded by [0010](0010-one-rust-server.md). Not yet proved on a physical device
 - Date: 2026-12-24
 - Supersedes [0004](0004-separate-device-operations.md)
 - Changed by [0006](0006-apple-sign-in-through-the-web.md), which lets the API pass an Apple sign-in to the worker,
   and [0009](0009-setup-through-the-web.md), which allows setup from the web page
+- Changed by [0011](0011-several-devices.md), which allows several devices, and [0012](0012-full-signing-features.md), which allows
+  replacing an app, sharing the signing key and revoking a certificate when a person confirms it
+
+> The separate worker container, the `/jobs` volume and the table of who holds what below are history. The rules about proof, uncertain
+> results, retries and one refresher for each app still apply.
 
 ## Context
 

@@ -17,9 +17,9 @@ const WORDS = {
   apple_refused: 'Apple turned down the sign-in. Wait a while, then try again.',
   apple_unavailable: 'The server couldn’t reach Apple. Check its internet connection and try again.',
   anisette_unavailable: 'The server couldn’t reach the Anisette service that signing in needs. Check its internet connection and try again.',
-  save_failed: 'The server couldn’t save the change. Check the worker’s storage, then try again.',
+  save_failed: 'The server couldn’t save the change. Check its storage, then try again.',
   no_space: 'The server is out of space. Free some, then try again.',
-  accounts_damaged: 'The server’s saved accounts can’t be read. Check the worker’s storage, or restore it from a backup.',
+  accounts_damaged: 'The server’s saved accounts can’t be read. Check its storage, or restore it from a backup.',
   // The code step
   code_refused: 'Apple didn’t accept that code. Check it and type it again.',
   code_empty: 'Type the code Apple sent.',
@@ -33,18 +33,21 @@ const WORDS = {
   sms_number_refused: 'Apple can’t text that number. Choose another.',
   push_failed: 'Apple couldn’t send a code to your devices. Get it by text instead.',
   challenge_expired: 'The time for that code ran out. Type your password to get a new one.',
+  // Revoking
+  certificate_not_found: 'Apple no longer lists that certificate.',
+  revoke_unconfirmed: 'Apple didn’t confirm this, so the certificate may be revoked. Cancel, then open the account’s details again to check.',
   // The server
   secure_origin_required: INSECURE,
   account_not_found: 'The server no longer has that account.',
   team_unavailable: 'This account has no team the server can sign with.',
-  team_pinned: 'The server’s SIDELIGHT_TEAM_ID setting fixes the team, and this account or team doesn’t match it. To use it, change or remove that setting and restart the worker.',
+  team_pinned: 'The server’s SIDELIGHT_TEAM_ID setting fixes the team, and this account or team doesn’t match it. To use it, change or remove that setting for the server (the api service), then start it again.',
   busy: 'The server is busy with something else. Try again in a moment.',
-  worker_unavailable: 'The server’s device worker isn’t answering. Check that its container is running.',
-  worker_interrupted: 'The server’s device worker stopped partway. Try again.',
-  not_configured: 'The server’s device setup isn’t finished. Complete it with the worker setup guide.',
-  invalid_request: 'The server didn’t accept the request. The web, API and worker versions may not match.',
-  internal_error: 'Something went wrong in the worker. Check its log on the server, then try again.',
-  offline: 'The server’s device worker isn’t answering. Check that its container is running.',
+  worker_unavailable: 'The server didn’t answer in time. Check that the api service is running, then try again.',
+  worker_interrupted: 'The server stopped partway. Try again.',
+  not_configured: 'The server’s device setup isn’t finished. The server guide explains how.',
+  invalid_request: 'The server didn’t accept the request. The web page and the server may be different versions.',
+  internal_error: 'Something went wrong on the server. Check the api service’s log, then try again.',
+  offline: 'The server isn’t answering. Check that the api service is running.',
   time_limit: 'It took too long. Try again.',
   timeout: 'It took too long. Try again.',
   cancelled: 'The sign-in was cancelled.',
@@ -61,7 +64,7 @@ const PATIENCE = 195_000;
 const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /** `page` lends what the rest of the page already has: its helpers, the session, and the device it is showing. */
-export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, session, device, changed }) {
+export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, session, device, changed, hasCertificate }) {
   const dialog = $('account');
   const body = $('account-body');
   let list = null;         // the accounts, once the server has said
@@ -75,6 +78,7 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
   let about = null;        // { account, teams, certificates, appIds, error } for the one whose details are open
   let job = null;          // the controller of a sign-in request under way
   let turn = 0;            // so an old answer never replaces a newer one
+  let latest = null;       // { turn, answer }: the newest read of the list
 
   const inUse = () => list?.find((account) => account.selected);
   const clearFields = () => { for (const input of body.querySelectorAll('input')) input.value = ''; };
@@ -84,6 +88,7 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
   /** Why the server can't sign apps yet, or '' if as far as this page knows it can. */
   function need() {
     if (!list || !supported) return null;
+    if (!list.length && hasCertificate()) return null; // the owner's own certificate signs without Apple
     if (!list.length) return { text: 'Sign in with an Apple Account so the server can sign and install apps.', label: 'Sign in' };
     const account = inUse();
     if (!account) return { text: 'Choose the Apple Account the server should sign apps with.', label: 'Choose account' };
@@ -110,24 +115,32 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
     return now?.ready ? `The server can install and refresh apps on ${plain(now.name)}.` : now?.reason ?? '';
   }
 
-  async function load() {
+  /** A read overtaken by a newer one answers with that one, so whoever waits never shows the older list. */
+  function load() {
+    latest = { turn: turn + 1, answer: read() };
+    return latest.answer;
+  }
+
+  async function read() {
     const current = session();
     if (!current || !supported || !isSecureContext) return false; // the server refuses it over plain HTTP
     const mine = ++turn;
     try {
       const reply = await current.account({ action: 'accounts' });
-      if (current !== session() || mine !== turn) return false;
+      if (current !== session() || mine !== turn) return overtaken(mine);
       if (reply.status !== 'ok') { if (dialog.open && !list) problem = wordsFor(reply.code); return false; }
       list = reply.accounts;
       return true;
     } catch (error) {
-      if (current !== session() || mine !== turn) return false;
+      if (current !== session() || mine !== turn) return overtaken(mine);
       if ([404, 405, 501].includes(error.status)) { supported = false; if (dialog.open) problem = 'This server has no Apple Account sign-in. It may only be keeping your library.'; } else if (dialog.open) problem = said(error);
       return false;
     } finally {
       if (current === session()) changed(false);
     }
   }
+
+  const overtaken = (mine) => (latest && latest.turn !== mine ? latest.answer : false);
 
   /* The dialog */
 
@@ -460,6 +473,32 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
     redrawAbout();
   }
 
+  /** Apple can't undo this, and every app the certificate signed stops with it, on every device and from any computer. */
+  function revoke(account, item) {
+    const mine = about;
+    const name = plain(item.machine || item.name || 'this certificate');
+    confirmThen({ title: `Revoke ${name}?`,
+      body: `Apps signed with this certificate can stop opening until they’re installed again. That includes SideStore and AltStore, and apps signed with it on any computer.${item.server
+        ? '\n\nThis is the certificate this server signs with. Every app it installed with this account is affected, and it needs a new certificate before it can sign again.' : '\n\nMake sure nothing else still uses it.'}\n\nThis can’t be undone.`,
+      copy: [item.name, item.expiresAt && `until ${when(item.expiresAt)}`].filter(Boolean).join(', '),
+      yes: 'Revoke', waiting: 'Revoking…', deletes: true,
+      run: async () => {
+        const current = session();
+        let why = '';
+        try {
+          const reply = await current.account({ action: 'revoke', accountId: account.id, certificateId: item.id, confirm: true }, { timeout: PATIENCE });
+          if (reply.status !== 'ok') why = wordsFor(reply.code);
+        } catch (error) { why = mayHaveHappened(error) ? WORDS.revoke_unconfirmed : said(error); }
+        if (current !== session()) return null;
+        if (why) throw new Error(why);
+        return () => {
+          toast(`Revoked ${name}`);
+          if (about === mine) showAbout(account);
+          changed(true);
+        };
+      } });
+  }
+
   function drawAbout() {
     const { account, teams, certificates, appIds, error } = about;
     const lines = (title, items, none, line) => (items ? el('section', {}, el('h3', {}, title, items.length ? el('span', { class: 'count' }, String(items.length)) : null),
@@ -477,11 +516,12 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
         })) : teams.length ? el('p', {}, el('bdi', {}, teams[0].name || teams[0].id), ` (${teams[0].id})`) : el('p', { class: 'fine' }, 'Apple lists no team for this account, so it can’t sign apps.')) : null,
       lines('Certificates', certificates, 'None.', (item) => [
         el('div', {}, el('bdi', {}, item.machine || item.name || 'Unnamed'), item.server ? el('span', { class: 'badge on' }, 'This server') : null),
+        item.id ? el('button', { class: 'link bad', type: 'button', 'aria-disabled': busy && 'true', 'aria-label': `Revoke ${plain(item.machine || item.name || 'Unnamed')}`, on: { click: () => { if (!busy) revoke(account, item); } } }, 'Revoke') : null,
         el('small', {}, [item.machine && item.name, item.expiresAt && (Date.parse(item.expiresAt) < Date.now() ? `expired ${when(item.expiresAt)}` : `until ${when(item.expiresAt)}`)].filter(Boolean).join(' · '))]),
       lines('App IDs', appIds, 'None.', (item) => [el('bdi', {}, item.name || item.bundleId || 'Unnamed'), el('small', {}, item.bundleId)]),
       status(),
       problem || error ? el('p', { class: 'error', role: 'alert' }, problem || error) : null,
-      certificates || appIds ? el('p', { class: 'fine' }, 'Certificates and App IDs can’t be changed here.') : null,
+      appIds ? el('p', { class: 'fine' }, 'App IDs can’t be changed here.') : null,
       back(),
     ];
   }
@@ -492,7 +532,7 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
   addEventListener('pagehide', () => { if (dialog.open) close(); });
 
   /** True once the server has an account it can sign with. */
-  const ready = () => Boolean(list?.length) && !need();
+  const ready = () => (Boolean(list?.length) && !need()) || hasCertificate();
 
   return { open, close, load, reset, need, ready, showButton, isOpen: () => dialog.open };
 }

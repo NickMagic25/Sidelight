@@ -15,6 +15,7 @@ import uuid
 import yaml
 
 HERE = Path(__file__).resolve().parent
+SERVER = "/usr/local/bin/sidelight-server"
 PRIVATE = ["--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
            "--user=65532:65532", "--pull=never"]
 
@@ -50,37 +51,33 @@ def render(s3):
     assert "emptyDir" in volumes["web-tmp"]
     init, = pod["initContainers"]
     services = named(pod["containers"])
-    assert set(services) == {"web", "api", "worker"} and len(pod["containers"]) == 3
-    web, api, worker = (services[key] for key in ("web", "api", "worker"))
-    assert init["image"] == worker["image"]
-    for c in [init, web, api, worker]:
+    assert set(services) == {"web", "api"} and len(pod["containers"]) == 2
+    web, api = services["web"], services["api"]
+    assert init["image"] == api["image"] == "sidelight-server:local"
+    assert web["image"] == "sidelight-web:local"
+    for c in [init, web, api]:
         assert c["securityContext"] == {"allowPrivilegeEscalation": False,
                                         "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}
         assert c["imagePullPolicy"] == "Never"
-        if c is not init:
-            assert c["image"] == "sidelight-" + c["name"] + ":local"
         if c is not web:
             assert "ports" not in c
     assert web["ports"] == [{"name": "web", "containerPort": 8081}]
     assert web["readinessProbe"]["httpGet"] == {"path": "/healthz", "port": "web"}
     assert environment(web) == {"SIDELIGHT_WEB_PORT": "8081", "SIDELIGHT_API_UPSTREAM": "127.0.0.1:8080"}
-    assert environment(api)["SIDELIGHT_API_LOOPBACK"] == "1"
-    assert environment(api)["SIDELIGHT_JOBS_DIR"] == "/jobs"
+    env = environment(api)
+    assert env["SIDELIGHT_LISTEN"] == "127.0.0.1:8080"
+    assert not env["SIDELIGHT_DEVICE_ADDRESS"] and not env["SIDELIGHT_TEAM_ID"]
+    assert "SIDELIGHT_JOBS_DIR" not in env
     for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
-        assert api[probe]["exec"]["command"] == ["/sidelight-api", "healthcheck"]
-    assert environment(worker)["SIDELIGHT_ENROLL_SOCKET_PATH"] == "/jobs/enroll.sock"
+        assert api[probe]["exec"]["command"] == [SERVER, "healthcheck"]
     for flag in ("SIDELIGHT_ALLOW_WEB_SETUP", "SIDELIGHT_ALLOW_DEVICE_WRITES", "SIDELIGHT_ALLOW_NEW_CERTIFICATE"):
-        assert environment(worker)[flag] == "0"
-        assert flag not in environment(api)
-    assert not any("S3" in key for key in environment(worker))
+        assert env[flag] == "0"
     assert web["volumeMounts"] == [{"name": "web-tmp", "mountPath": "/tmp"}]
     assert init["volumeMounts"] == [{"name": "storage", "mountPath": "/volume"}]
-    for c, expected in [(api, {"jobs", "data"}), (worker, {"jobs", "state"})]:
-        mounts = [m for m in c["volumeMounts"] if m["name"] == "storage"]
-        assert {m["subPath"] for m in mounts} == expected
-        assert all(m["mountPath"] == "/" + m["subPath"] for m in mounts)
-        assert len(c["volumeMounts"]) == len(expected) + int(s3 and c is api)
-    env = environment(api)
+    mounts = [m for m in api["volumeMounts"] if m["name"] == "storage"]
+    assert {m["subPath"] for m in mounts} == {"data", "state"}
+    assert all(m["mountPath"] == "/" + m["subPath"] for m in mounts)
+    assert len(api["volumeMounts"]) == 2 + int(s3)
     if s3:
         assert env["SIDELIGHT_STORAGE"] == "s3" and "SIDELIGHT_S3_ALLOW_HTTP" not in env
         for field in ("endpoint", "region", "bucket"):
@@ -111,19 +108,26 @@ def check_compose(s3):
         env.update(SIDELIGHT_S3_BUCKET="fixture", SIDELIGHT_S3_REGION="fixture",
                    SIDELIGHT_S3_ENDPOINT="https://storage.example.invalid", SIDELIGHT_ALLOW_WEB_SETUP="1",
                    SIDELIGHT_S3_ACCESS_KEY_FILE="/unused/access-key", SIDELIGHT_S3_SECRET_KEY_FILE="/unused/secret-key")
-    config.extend(["-f", "compose.worker.yaml", "config", "--format", "json"])
+    config.extend(["config", "--format", "json"])
     model = json.loads(docker(*config, cwd=HERE.parents[1], env=env))
-    api, web, worker = (model["services"][name] for name in ("api", "web", "worker"))
-    assert "ports" not in worker and "ports" not in api
+    assert set(model["services"]) == {"api", "web"}
+    api, web = model["services"]["api"], model["services"]["web"]
+    assert "ports" not in api and api["image"] == "sidelight-server:local"
+    assert web["image"] == "sidelight-web:local"
+    assert {v["target"]: v["source"] for v in api["volumes"]} == {"/data": "library", "/state": "worker-state"}
+    assert set(model["volumes"]) == {"library", "worker-state"} and not web.get("volumes")
     port, = web["ports"]
     assert port["host_ip"] == "127.0.0.1" and port["target"] == 8080
-    assert all(c["pull_policy"] == "never" and c["read_only"] for c in (api, web, worker))
+    assert all(c["pull_policy"] == "never" and c["read_only"] for c in (api, web))
     assert "storage" in api["networks"] and not model["networks"]["storage"].get("internal")
-    assert "SIDELIGHT_ALLOW_WEB_SETUP" not in api["environment"]
-    assert worker["environment"]["SIDELIGHT_ALLOW_WEB_SETUP"] == ("1" if s3 else "0")
-    assert not worker["environment"]["SIDELIGHT_TEAM_ID"]
-    assert not worker.get("secrets") and not web.get("secrets") and bool(api.get("secrets")) == s3
-    print("PASS Compose", "S3" if s3 else "local", "loopback port, API egress and worker setup settings")
+    assert api["environment"]["SIDELIGHT_LISTEN"] == "0.0.0.0:8080"
+    assert api["environment"]["SIDELIGHT_ALLOW_WEB_SETUP"] == ("1" if s3 else "0")
+    assert not api["environment"]["SIDELIGHT_TEAM_ID"] and not api["environment"]["SIDELIGHT_DEVICE_ADDRESS"]
+    assert "SIDELIGHT_JOBS_DIR" not in api["environment"]
+    for flag in ("SIDELIGHT_ALLOW_DEVICE_WRITES", "SIDELIGHT_ALLOW_NEW_CERTIFICATE"):
+        assert api["environment"][flag] == "0"
+    assert not web.get("secrets") and bool(api.get("secrets")) == s3
+    print("PASS Compose", "S3" if s3 else "local", "loopback port, API egress and server permissions")
 
 
 def wait_for(container, *command):
@@ -136,8 +140,16 @@ def wait_for(container, *command):
     raise RuntimeError("Timed out waiting for " + container)
 
 
-def exercise(web, api, worker):
-    token = docker("exec", api, "/sidelight-api", "token")
+def exercise(web, api):
+    assert docker("exec", api, "printenv", "HOME", "XDG_CONFIG_HOME", "TMPDIR",
+                  "SIDELIGHT_ENROLL_SOCKET_PATH").splitlines() == [
+        b"/state", b"/state/config", b"/state/tmp", b"/state/enroll.sock"]
+    for tool in ("sidelight-server", "sidelight-enroll", "sidelight-cli", "sidelight-tailnet"):
+        docker("exec", api, "test", "-x", "/usr/local/bin/" + tool)
+    docker("exec", api, "test", "-s", "/etc/ssl/certs/ca-certificates.crt")
+    assert b"--for-server" in docker("exec", api, "sidelight-cli", "apple-tv", "pair", "--help")
+    print("PASS private server image paths, system trust store and offline TV command")
+    token = docker("exec", api, SERVER, "token")
     bearer = "Bearer " + token.decode()
     basic = "Basic " + base64.b64encode(b"sidelight:" + token).decode()
 
@@ -181,19 +193,21 @@ def exercise(web, api, worker):
     expect("POST", path, 400, headers, '{"action":"wrong","password":"unlogged-test-value"}')
     data = expect("POST", path, 200, headers, '{"action":"accounts"}')
     assert json.loads(data.split(b"\r\n\r\n", 1)[1])["accounts"] == []
-    data = expect("POST", "/api/v1/setup", 200, headers, '{"action":"receive","host":"store.example"}')
+    data = expect("POST", "/api/v1/setup", 200, headers,
+                  '{"deviceId":"default","action":"receive","host":"store.example"}')
     assert json.loads(data.split(b"\r\n\r\n", 1)[1])["code"] == "not_configured"
-    print("PASS private assets, public exceptions, HTTPS and loopback origins, account socket and disabled web setup")
+    print("PASS private assets, public exceptions, HTTPS and loopback origins, accounts and disabled web setup")
 
     path = "/api/v1/enrollment"
     upgrade = {"Authorization": bearer, "Connection": "Upgrade", "Upgrade": "sidelight-enrollment-v1"}
     expect("POST", path, 403, dict(upgrade, Origin=headers["Origin"]))
     expect("POST", path, 409, upgrade)
-    # Open a real receiver on an empty, offline worker. Discard its single-use code.
-    docker("exec", "-dit", worker, "sidelight-enroll", "receive", "/state/enrollment", "store.example")
-    wait_for(worker, "test", "-S", "/jobs/enroll.sock")
+    # Open a real receiver on an empty, offline server. Discard its single-use code.
+    docker("exec", "-dit", api,
+           "sidelight-enroll", "receive", "/state/enrollment", "store.example")
+    wait_for(api, "test", "-S", "/state/enroll.sock")
     expect("POST", path, 101, upgrade)
-    for name in (web, api, worker):
+    for name in (web, api):
         logs = docker("logs", name, stderr=subprocess.STDOUT)
         assert all(value not in logs for value in (token, basic.encode(), b"unlogged-test-value"))
     print("PASS authenticated enrollment Upgrade and no test secrets in container logs")
@@ -208,24 +222,25 @@ def smoke(init, services, tag):
         volume = docker("volume", "create", prefix).decode()
         cleanup.callback(docker, "volume", "rm", volume)
         run = ["run", "--rm", *PRIVATE, "--network=none", "--entrypoint=/bin/sh"]
-        # Seed a disposable, group-writable root from the worker image's owned directory.
+        # Seed a disposable, group-writable root from the server image's owned directory.
         docker(*run, "-v", volume + ":/state", image(init), "-ec", "chmod 2770 /state")
         prepare = [*run, "-v", volume + ":/volume", image(init), *init["command"][1:]]
-        docker(*prepare, "ln -s /tmp /volume/jobs")
+        docker(*prepare, "ln -s /tmp /volume/data")
         invalid = subprocess.run(["docker", *prepare, *init["args"]], capture_output=True, timeout=10)
-        assert invalid.returncode != 0 and b"Unsafe storage path jobs" in invalid.stderr
-        docker(*prepare, "unlink /volume/jobs")
+        assert invalid.returncode != 0 and b"Unsafe storage path data" in invalid.stderr
+        docker(*prepare, "unlink /volume/data")
         docker(*prepare, *init["args"])
-        docker(*prepare, "touch /volume/state/tmp/keep && chmod 775 /volume/jobs")
+        docker(*prepare, "touch /volume/state/tmp/keep && chmod 775 /volume/state/devices /volume/state/assets /volume/state/exports")
         docker(*prepare, *init["args"])
         docker(*prepare, "test -f /volume/state/tmp/keep")
-        paths = "data jobs state state/config state/config/Sidelight state/enrollment state/enrollment/apps state/tmp"
+        paths = ("data state state/config state/config/Sidelight state/devices state/enrollment "
+                 "state/enrollment/apps state/assets state/exports state/tmp")
         modes = docker(*prepare, "cd /volume && stat -c '%u:%g:%a' " + paths)
         assert modes.splitlines() == [b"65532:65532:700"] * len(paths.split())
         print("PASS unsafe path rejected, repeated non-root initialization preserved data and restored private modes")
 
         containers = {}
-        for name in ("api", "worker", "web"):
+        for name in ("api", "web"):
             c = services[name]
             net = "none" if name == "api" else "container:" + containers["api"]
             args = ["run", "-d", *PRIVATE, "--network", net]
@@ -241,8 +256,7 @@ def smoke(init, services, tag):
             cid = docker(*args, image(c)).decode()
             containers[name] = cid
             cleanup.callback(docker, "rm", "-f", cid)
-        for name in ("api", "worker"):
-            wait_for(containers[name], *services[name]["livenessProbe"]["exec"]["command"])
+        wait_for(containers["api"], *services["api"]["livenessProbe"]["exec"]["command"])
         wait_for(containers["web"], "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz")
         tcp = docker("exec", containers["web"], "cat", "/proc/net/tcp", "/proc/net/tcp6")
         api_listeners = [line.split()[1] for line in tcp.splitlines()
@@ -255,12 +269,14 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Assertions required. Disable Python optimization.")
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compose", action="store_true", help="Also render local and S3 Compose models")
     parser.add_argument("--docker", action="store_true")
-    parser.add_argument("--tag", default="local", help="Use this local Docker image tag for all three services")
+    parser.add_argument("--tag", default="local", help="Use this local Docker image tag for both services")
     args = parser.parse_args()
     manifest = render(False)
     render(True)
-    if args.docker:
+    if args.compose or args.docker:
         check_compose(False)
         check_compose(True)
+    if args.docker:
         smoke(*manifest, args.tag)

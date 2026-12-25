@@ -1,16 +1,26 @@
 name: sidelight
 services:
   api:
-    image: sidelight-api:local
+    image: sidelight-server:local
     pull_policy: never
     restart: unless-stopped
-    build: ./apps/sidelight-api
+    build:
+      context: .
+      dockerfile: apps/sidelight-server/Dockerfile
+    environment:
+      SIDELIGHT_LISTEN: "0.0.0.0:8080"
+      SIDELIGHT_ALLOW_WEB_SETUP: "${SIDELIGHT_ALLOW_WEB_SETUP:-0}"
+      SIDELIGHT_DEVICE_ADDRESS: "${SIDELIGHT_DEVICE_ADDRESS:-}"
+      SIDELIGHT_TEAM_ID: "${SIDELIGHT_TEAM_ID:-}"
+      SIDELIGHT_ALLOW_DEVICE_WRITES: "${SIDELIGHT_ALLOW_DEVICE_WRITES:-0}"
+      SIDELIGHT_ALLOW_NEW_CERTIFICATE: "${SIDELIGHT_ALLOW_NEW_CERTIFICATE:-0}"
     volumes:
       - "${SIDELIGHT_LIBRARY:-library}:/data"
+      - worker-state:/state
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    stop_grace_period: 20s
+    stop_grace_period: 60s
     networks: [library, storage]
   web:
     image: sidelight-web:local
@@ -32,8 +42,10 @@ services:
 networks:
   library:
     internal: true
-  # API outbound access for HTTPS source downloads and optional S3.
+  # Outbound access for source downloads, S3 and device services.
   storage: {}
 
 volumes:
   library: {}
+  # Keep the previous name so upgrades retain enrollment and signing state.
+  worker-state: {}

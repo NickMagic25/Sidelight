@@ -1,16 +1,34 @@
-//! A single trial device. Its identity belongs to the server even with zero apps.
+//! One device per state directory. Its identity belongs to the server even with zero apps.
 use super::Result;
 use idevice::remote_pairing::RpPairingFile;
 use plist::{Dictionary, Value};
+pub(super) use sidelight_core::developer::Platform;
+pub(super) use sidelight_utils::enrollment::valid_device;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
-/// Both device types use the original path so upgrades keep existing pairings.
+/// All device types use the original path so upgrades keep existing pairings.
 pub const RECORD: &str = "ipad.plist";
 const INVALID: &str = "invalid enrollment record";
 const PRIVATE: &str = "use a private directory you own (mode 0700)";
+
+pub(super) fn platform() -> Result<Platform> {
+    match std::env::var("SIDELIGHT_DEVICE_PLATFORM") {
+        Err(std::env::VarError::NotPresent) => Ok(Platform::Ios),
+        Ok(platform) if platform == "ios" => Ok(Platform::Ios),
+        Ok(platform) if platform == "tvos" => Ok(Platform::Tvos),
+        _ => Err("invalid device platform"),
+    }
+}
+
+pub(super) fn usb_only() -> Result<()> {
+    match platform()? {
+        Platform::Ios => Ok(()),
+        Platform::Tvos => Err("use pair-tv and import-tv for an Apple TV"),
+    }
+}
 
 // Refuse shared paths instead of changing permissions on an owner directory.
 fn private(metadata: &fs::Metadata) -> bool {
@@ -34,26 +52,26 @@ pub fn vacant(dir: &Path) -> Result<()> {
     }
 }
 
-pub fn valid_device(id: &str) -> bool {
-    if let Some((left, right)) = id.split_once('-') {
-        left.len() == 8
-            && right.len() == 16
-            && left
-                .bytes()
-                .chain(right.bytes())
-                .all(|b| b.is_ascii_hexdigit())
-    } else {
-        matches!(id.len(), 24 | 40) && id.bytes().all(|b| b.is_ascii_hexdigit())
-    }
+pub fn save(dir: &Path, id: &str, pairing: &RpPairingFile) -> Result<()> {
+    usb_only()?;
+    save_record(dir, id, pairing, Platform::Ios)
 }
 
-pub fn save(dir: &Path, id: &str, pairing: &RpPairingFile) -> Result<()> {
+pub(super) fn save_record(
+    dir: &Path,
+    id: &str,
+    pairing: &RpPairingFile,
+    kind: Platform,
+) -> Result<()> {
     const FAILED: &str = "could not save the confirmed enrollment without replacing data";
     vacant(dir)?;
     if !valid_device(id) {
         return Err(INVALID);
     }
     let mut record = Dictionary::new();
+    if kind == Platform::Tvos {
+        record.insert("platform".into(), Value::String("tvos".into()));
+    }
     record.insert("device".into(), Value::String(id.into()));
     record.insert("pairing".into(), Value::Data(pairing.to_bytes()));
     let mut bytes = Vec::new();
@@ -113,8 +131,18 @@ pub(super) fn read_private(dir: &Path, name: &str, limit: u64) -> Result<Vec<u8>
 }
 
 pub fn load(dir: &Path) -> Result<(String, RpPairingFile)> {
+    load_for(dir, platform()?)
+}
+
+fn load_for(dir: &Path, kind: Platform) -> Result<(String, RpPairingFile)> {
     let bytes = read_private(dir, RECORD, 16384)?;
     let record: Dictionary = plist::from_bytes(&bytes).map_err(|_| INVALID)?;
+    // Pre-TV records (including every existing USB enrollment) have no marker.
+    match (kind, record.get("platform")) {
+        (Platform::Ios, None) => (),
+        (Platform::Tvos, Some(Value::String(s))) if s == "tvos" => (),
+        _ => return Err(INVALID),
+    }
     let id = record
         .get("device")
         .and_then(Value::as_string)
@@ -132,6 +160,24 @@ pub fn load(dir: &Path) -> Result<(String, RpPairingFile)> {
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn tv_and_legacy_usb_records_cannot_be_used_as_each_other() {
+        let tv = super::super::scratch().unwrap();
+        let phone = super::super::scratch().unwrap();
+        let mut pairing = RpPairingFile::generate("offline");
+        pairing.alt_irk = Some(vec![7; 16]);
+        let id = "00000000-1111111111111111";
+        save_record(tv.path(), id, &pairing, Platform::Tvos).unwrap();
+        save(phone.path(), id, &pairing).unwrap();
+        assert!(load_for(tv.path(), Platform::Ios).is_err());
+        assert!(load_for(phone.path(), Platform::Tvos).is_err());
+        assert_eq!(load_for(phone.path(), Platform::Ios).unwrap().0, id);
+        let (device, saved) = load_for(tv.path(), Platform::Tvos).unwrap();
+        assert_eq!(device, id);
+        assert_eq!(saved.identifier(), pairing.identifier());
+        assert!(saved.to_bytes() == pairing.to_bytes());
+    }
 
     #[test]
     fn another_process_can_load_the_record_without_the_bridge() {

@@ -1,8 +1,8 @@
 > **Self-hosted Sidelight** · [Set up the Linux server](../docs/server-worker.md) · [Run just the IPA library](../docs/server-store.md) · [Kubernetes](../deploy/kubernetes/README.md) · [Compared with the desktop app](../docs/server-and-desktop.md) · [Architecture decisions](../docs/adr/README.md)
 >
-> This branch adds an optional server for wireless installs, updates and scheduled refreshes. Use the desktop app from this branch once for USB enrollment. After that, use the web page or API with the desktop off, including to sign in to Apple. You can also keep using the standalone desktop app. Use one automatic refresher per app.
+> This branch adds an optional Linux server that installs, updates and refreshes apps on several iPhones, iPads and Apple TVs. You need a computer once to pair each device: the desktop app from this branch and a cable for an iPhone or iPad, or `sidelight-cli` for an Apple TV. After that, use the web page or API with your computers off. You can also keep using the standalone desktop app. Use one automatic refresher per app.
 >
-> Build the images locally. This is experimental. It manages one iPhone or iPad and has only been tested with simulated devices. The desktop downloads below are upstream releases.
+> Build the two images locally. **This is experimental and has only been tested with simulated devices.** One owner token controls every device, so keep the server private. The desktop downloads below are upstream releases.
 
 <div align="center">
 

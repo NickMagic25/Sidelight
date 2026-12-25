@@ -4,6 +4,7 @@ members = [
     "apps/sidelight",
     "apps/sidelight-cli",
     "apps/sidelight-enroll",
+    "apps/sidelight-server",
     "crates/sidelight_core",
     "crates/sidelight_gestalt",
     "crates/sidelight_store",

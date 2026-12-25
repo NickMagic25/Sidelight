@@ -3,6 +3,8 @@
 - Status: Accepted. Not yet proved with a real device or Tailscale network
 - Date: 2026-12-24
 - Changes [0005](0005-headless-device-worker.md): enrollment and Tailscale no longer have to be started in a terminal
+- Changed by [0010](0010-one-rust-server.md), where the worker's settings belong to the server, and
+  [0011](0011-several-devices.md), where each device is set up separately
 
 ## Context
 

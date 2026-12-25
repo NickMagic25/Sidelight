@@ -37,6 +37,12 @@ when it isn't on the computer's network: a laptop taken on a trip, or a TV in an
 The pairing made with the code is the one used, so there is nothing more to set up. New apps and Refresh Now still need
 the TV and the computer on the same Wi-Fi.
 
+### From a server
+
+A self-hosted server can look after a TV with every computer off. It uses a pairing of its own, made with
+`sidelight-cli apple-tv pair --for-server TV.sltv` on macOS or Linux. See
+[Pair an Apple TV](server-worker.md#pair-an-apple-tv). Sidelight's own pairing with the TV isn't touched.
+
 ## How it works
 
 - **Finding the TV.** On its pairing page the TV advertises `_remotepairing-manual-pairing._tcp` over Bonjour, with

@@ -5,6 +5,7 @@
 const BASE = `${location.origin}/api/v1`;
 const CLIENT = ['X-Sidelight-Client', 'web']; // on every request: the API expects it from this page
 const REPLY_TIMEOUT = 20_000;
+const UPLOAD_TIMEOUT = 930_000;
 const INVENTORY_TIMEOUT = 195_000; // the worker may have to reach the device first
 const APP_ID = /^[0-9a-f]{64}$/;
 
@@ -77,6 +78,7 @@ function readOperation(value) {
     status: STATES.includes(value.status) ? value.status : 'uncertain',
     code: words(value.code),
     createdAt: words(value.createdAt),
+    exportUntil: words(value.exportUntil),
     automatic: value.automatic === true,
     autoRefresh: value.autoRefresh !== false,
   };
@@ -98,7 +100,14 @@ function readInstallation(value) {
 
 function readDevice(value) {
   if (!value || typeof value.id !== 'string' || !value.id) throw unexpected();
-  return { id: value.id, name: words(value.name) || 'Your device', ready: value.ready === true, reason: words(value.reason) };
+  return { id: value.id, name: words(value.name) || 'Your device', platform: value.platform === 'tvos' ? 'tvos' : 'ios',
+    ready: value.ready === true, reason: words(value.reason), signingTeam: words(value.signingTeam) };
+}
+
+const ASSETS = ['certificate', 'tweak', 'entitlements', 'icon'];
+function readAsset(value) {
+  if (!value || typeof value.id !== 'string' || !value.id || !ASSETS.includes(value.kind)) throw unexpected();
+  return { id: value.id, name: words(value.name) || 'Unnamed file', kind: value.kind, teamId: words(value.teamId), expiresAt: words(value.expiresAt) };
 }
 
 const list = (value, read) => {
@@ -110,7 +119,7 @@ const identified = (value) => { if (typeof value !== 'string' || !value) throw u
 /** What each account request answers when it works. Every one can also end in an error, and a sign-in in a challenge. */
 const ACCOUNT_REPLIES = {
   teams: (value) => ({ teams: list(value.teams, (team) => ({ id: identified(team.id), name: words(team.name), selected: team.selected === true })) }),
-  certificates: (value) => ({ certificates: list(value.certificates, (item) => ({
+  certificates: (value) => ({ certificates: list(value.certificates, (item) => ({ id: words(item.id),
     name: words(item.name), machine: words(item.machine), expiresAt: words(item.expiresAt), server: item.server === true })) }),
   appIds: (value) => ({ appIds: list(value.appIds, (item) => ({ name: words(item.name), bundleId: words(item.bundleId) })) }),
   inventory: (value) => ({
@@ -122,6 +131,7 @@ const ACCOUNT_REPLIES = {
       expiresAt: words(item.expiresAt), old: item.old === true })),
   }),
   cancel: () => ({}),
+  revoke: () => ({}),
 };
 const readAccounts = (value) => ({ accounts: list(value.accounts, (item) => ({ id: identified(item.id), email: words(item.email) || item.id,
   teamId: words(item.teamId), selected: item.selected === true, expired: item.expired === true })) });
@@ -206,8 +216,9 @@ export class Session {
     try {
       reply = await fetch(BASE + path, {
         method,
-        headers: body ? [CLIENT, ['Content-Type', 'application/json']] : [CLIENT],
-        body: body && JSON.stringify(body),
+        // The browser writes a form's own content type, with its boundary.
+        headers: !body || body instanceof FormData ? [CLIENT] : [CLIENT, ['Content-Type', body instanceof Blob ? 'application/octet-stream' : 'application/json']],
+        body: body instanceof Blob || body instanceof FormData ? body : body && JSON.stringify(body),
         credentials: 'same-origin',
         cache: 'no-store',
         redirect: 'error',
@@ -248,6 +259,7 @@ export class Session {
       install: value.install === true,
       refresh: value.refresh === true,
       update: value.update === true,
+      export: value.export === true,
       reason: typeof value.reason === 'string' ? value.reason : '',
     };
   }
@@ -269,7 +281,7 @@ export class Session {
     await this.#ask(`/apps/${id}/default`, on ? 'PUT' : 'DELETE');
   }
 
-  /** What the server knows about its device: the device, what it put there, and what it did lately (newest first). */
+  /** What the server knows about its devices: each one, what it put there, and what it did lately (newest first). */
   async fleet() {
     const [devices, work] = await Promise.all([this.#ask('/devices'), this.#ask('/operations').catch((error) => {
       // An API from before device work has no such list.
@@ -284,23 +296,46 @@ export class Session {
     };
   }
 
-  /** Asks the server to install, update or refresh. It answers once the work is queued, not once it's done. */
   async sources(body) {
     const timeout = ['import', 'check'].includes(body?.action) ? 930_000 : 45_000;
     return this.#ask('/sources', body ? 'POST' : 'GET', body, { timeout });
   }
 
-  async operate(action, deviceId, appId, autoRefresh, options) {
-    return readOperation(await this.#ask('/operations', 'POST', { action, deviceId, appId, autoRefresh, options }));
+  /** Asks the server to install, update, refresh or export. It answers once the work is queued, not once it's done. */
+  async operate(request) {
+    return readOperation(await this.#ask('/operations', 'POST', request));
   }
 
-  async setAutoRefresh(appId, autoRefresh) {
-    return readInstallation(await this.#ask(`/installations/${appId}`, 'PUT', { autoRefresh }));
+  async addDevice(name, platform) {
+    return readDevice(await this.#ask('/devices', 'POST', { name, platform }));
+  }
+
+  /** The file holds the keys to the TV. It goes straight into one request. */
+  async pairTv(deviceId, file) {
+    await this.#ask(`/devices/${encodeURIComponent(deviceId)}/tv-pairing`, 'POST', file, { timeout: 60_000 });
+  }
+
+  async assets() {
+    const value = await this.#ask('/assets');
+    // A kind this page doesn't know is left out. The rest still works.
+    return list(value?.assets, (item) => item).filter((item) => ASSETS.includes(item.kind)).map(readAsset);
+  }
+
+  async addAsset(form, signal) {
+    return readAsset(await this.#ask('/assets', 'POST', form, { signal, timeout: UPLOAD_TIMEOUT }));
+  }
+
+  async removeAsset(id) {
+    await this.#ask(`/assets/${encodeURIComponent(id)}`, 'DELETE');
+  }
+
+  async setAutoRefresh(appId, deviceId, autoRefresh) {
+    return readInstallation(await this.#ask(`/installations/${appId}?deviceId=${encodeURIComponent(deviceId)}`, 'PUT', { autoRefresh }));
   }
 
   /** Stops looking after an installed app. The app stays on the device. */
-  async forget(appId) {
-    await this.#ask(`/installations/${appId}`, 'DELETE');
+  async forget(appId, deviceId) {
+    await this.#ask(`/installations/${appId}?deviceId=${encodeURIComponent(deviceId)}`, 'DELETE');
   }
 
   /** Everything about the server's Apple Accounts goes through one address, in the body and never in the URL. The reply is
@@ -309,14 +344,14 @@ export class Session {
     return readAccountReply(await this.#ask('/accounts', 'POST', request, options), request.action);
   }
 
-  /** Pairing, Tailscale and the connection check. The reply can hold a one-time code or a sign-in link: never store it. */
+  /** Pairing, Tailscale and the connection check for one device. The reply can hold a one-time code or a sign-in link: never store it. */
   async setup(request, options) {
     return readSetup(await this.#ask('/setup', 'POST', request, options));
   }
 
   /** The sideloaded apps and the profiles on the device, as they are now. */
-  async inventory(signal) {
-    return this.account({ action: 'inventory' }, { signal, timeout: INVENTORY_TIMEOUT });
+  async inventory(deviceId, signal) {
+    return this.account({ action: 'inventory', deviceId }, { signal, timeout: INVENTORY_TIMEOUT });
   }
 
   /** XMLHttpRequest, because fetch can't report how much of an upload has been sent. onSent means the whole file has
@@ -344,19 +379,30 @@ export class Session {
   }
 
   /** Read here and handed over as a Blob, so a lost sign-in or a cut-off file is an error and not a broken IPA. */
-  async download(app, { signal, onProgress }) {
+  async download(app, options) {
+    return this.#save(`/apps/${app.id}/ipa`, app.sizeBytes, options);
+  }
+
+  /** The signed IPA an export left on the server. Only its reply says how long it is. */
+  async downloadExport(id, options) {
+    return this.#save(`/operations/${encodeURIComponent(id)}/ipa`, null, options);
+  }
+
+  async #save(path, bytes, { signal, onProgress }) {
     const { controller, release } = this.#linked(signal);
     const chunks = [];
     let received = 0;
+    let expected = bytes;
     try {
-      const reply = await this.#fetch(`/apps/${app.id}/ipa`, 'GET', controller);
+      const reply = await this.#fetch(path, 'GET', controller);
+      expected ??= Number(reply.headers.get('Content-Length')) || null;
       const reader = reply.body.getReader();
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
         chunks.push(value);
         received += value.byteLength;
-        onProgress(received);
+        onProgress(received, expected);
       }
     } catch (error) {
       if (error instanceof ApiError || isAbort(error)) throw error;
@@ -364,8 +410,8 @@ export class Session {
     } finally {
       release();
     }
-    if (received !== app.sizeBytes) {
-      throw new ApiError(0, 'incomplete', 'The download didn’t match the size in your library, so it wasn’t saved. Try again.');
+    if (expected === null ? !received : received !== expected) {
+      throw new ApiError(0, 'incomplete', 'The download didn’t have the size the server gave, so it wasn’t saved. Try again.');
     }
     return new Blob(chunks, { type: 'application/octet-stream' });
   }

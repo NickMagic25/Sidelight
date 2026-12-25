@@ -2,10 +2,11 @@
 
 import { said, wordsFor } from './account.js';
 
-export function deviceInventory({ $, el, icon, plain, when, session, deviceName, advice }) {
+export function deviceInventory({ $, el, icon, plain, when, session, device, deviceName, advice }) {
   const dialog = $('inventory');
   const body = $('inventory-body');
   let job = null;
+  let deviceId = '';     // the device this was opened for
 
   function draw(...content) {
     const kept = body.contains(document.activeElement);
@@ -31,7 +32,7 @@ export function deviceInventory({ $, el, icon, plain, when, session, deviceName,
     let reply;
     let why = '';
     try {
-      reply = await current.inventory(mine.signal);
+      reply = await current.inventory(deviceId, mine.signal);
       if (reply.status !== 'ok') why = advice(reply.code) || wordsFor(reply.code);
     } catch (error) { why = (error.code && advice(error.code)) || said(error); }
     if (job !== mine || current !== session()) return;
@@ -60,7 +61,8 @@ export function deviceInventory({ $, el, icon, plain, when, session, deviceName,
   }
 
   function open() {
-    if (dialog.open || !session()) return;
+    if (dialog.open || !session() || !device()) return;
+    deviceId = device().id;
     draw();
     dialog.showModal();
     read();

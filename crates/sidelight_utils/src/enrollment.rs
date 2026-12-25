@@ -20,6 +20,35 @@ use serde::Serialize;
 use tokio::time::timeout;
 
 use crate::device::CONNECTION_LABEL;
+use sidelight_core::developer::Platform;
+
+/// The UDID formats accepted by the server, including older Apple TVs.
+pub fn valid_device(id: &str) -> bool {
+    if let Some((left, right)) = id.split_once('-') {
+        left.len() == 8
+            && right.len() == 16
+            && left
+                .bytes()
+                .chain(right.bytes())
+                .all(|b| b.is_ascii_hexdigit())
+    } else {
+        matches!(id.len(), 24 | 40) && id.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+}
+
+/// A hardware product type, including newer models absent from the display-name table.
+pub fn matches_product(kind: Platform, product: &str) -> bool {
+    let version = match kind {
+        Platform::Tvos => product.strip_prefix("AppleTV"),
+        Platform::Ios => product
+            .strip_prefix("iPad")
+            .or_else(|| product.strip_prefix("iPhone")),
+    };
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    version
+        .and_then(|v| v.split_once(','))
+        .is_some_and(|(a, b)| digits(a) && digits(b))
+}
 
 /// The only device service that `UsbIosDevice::open` reaches.
 const PAIRING_SERVICE: &str = "com.apple.internal.dt.coredevice.untrusted.tunnelservice";

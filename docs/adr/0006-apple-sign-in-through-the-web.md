@@ -3,6 +3,8 @@
 - Status: Accepted. Not yet proved with a real Apple account
 - Date: 2026-12-24
 - Changes [0005](0005-headless-device-worker.md): signing in no longer needs a terminal
+- Changed by [0010](0010-one-rust-server.md), which puts the API and worker in one container, and
+  [0012](0012-full-signing-features.md), which allows revoking a certificate
 
 ## Context
 

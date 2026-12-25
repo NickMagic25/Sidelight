@@ -17,20 +17,21 @@ the owner's network.
 **The API can import from a public link.** It accepts an IPA file, a GitHub repository's latest release, or an AltStore-style
 source. A preview comes first, and importing only adds the app to the library.
 
-**Only public HTTPS addresses are contacted.** The [code](../../apps/sidelight-api/sources_http.go) allows port 443 and public
+**Only public HTTPS addresses are contacted.** The [code](../../apps/sidelight-server/src/sources/network.rs) allows port 443 and public
 IP addresses only, and connects to the same address it checked. It checks every redirect and listed download the same way. It
 never sends the owner token, and never logs or shows the address a download was redirected to.
 
 **Following an app is one choice, and changing the device is another.**
 
 1. Following checks every 6 hours and imports newer versions into the library.
-2. Device updates are off until the owner turns them on for that app, after installing the followed version.
+2. Device updates are off until the owner turns them on for that app on each device, after installing the followed version there.
 
 **A device update needs all of this:**
 
 - a SHA-256 checksum published by the source, matching the file
 - a plain numeric version that is higher than the installed one and every other copy in the library
-- the same app, installed by this server and unchanged since
+- the same app, installed by this server on that device and unchanged since
+- an app that doesn't contain the signing key, because [each copy of the key needs a person's yes](0012-full-signing-features.md)
 
 **When in doubt, device updates turn off.** This happens if a release changes, doesn't match or can't be compared. The owner
 checks it and turns them on again. A source that can't be reached is tried again later.

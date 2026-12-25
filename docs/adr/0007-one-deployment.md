@@ -1,7 +1,10 @@
 # 0007: Deploy the web, API and worker together
 
-- Status: Accepted. Not yet run on a cluster
+- Status: Superseded by [0010](0010-one-rust-server.md)
 - Date: 2026-12-24
+
+> Kept for its history. The server is still one Compose project or one Pod with one running copy, but it has two images and no
+> `/jobs` volume.
 
 ## Context
 
@@ -13,7 +16,7 @@ the private `/jobs` volume, including a socket, and their versions must match.
 
 **Three images, deployed as one unit.** They are built from the same revision and upgraded together.
 
-- **Docker:** [`compose.yaml`](../../compose.yaml) with [`compose.worker.yaml`](../../compose.worker.yaml).
+- **Docker:** [`compose.yaml`](../../compose.yaml) with `compose.worker.yaml` (removed since).
 - **Kubernetes:** one Deployment with one Pod holding all three containers, in
   [`deploy/kubernetes`](../../deploy/kubernetes/README.md).
 

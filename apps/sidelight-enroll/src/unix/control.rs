@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sidelight_core::auth::{Account, Said, TwoFactorAction, TwoFactorMethod, TwoFactorRequest};
 use sidelight_core::developer::DeveloperSession;
+use sidelight_core::developer::qh::certs::Cert;
 use sidelight_core::routes::Route;
 use sidelight_core::{Error, Saved, asked_again};
 use sidelight_store::{AccountStore, GsaAccount};
@@ -50,6 +51,9 @@ pub enum Why {
     AppleRefused,
     DeveloperRefused,
     AccountNotFound,
+    CertificateNotFound,
+    /// Apple didn't say whether it was revoked.
+    RevokeUnconfirmed,
     TeamUnavailable,
     TeamPinned,
     AccountsDamaged,
@@ -70,13 +74,35 @@ pub enum Why {
 )]
 enum Ask {
     Accounts {},
-    Login { email: String, password: String },
-    Select { account_id: String },
-    Logout { account_id: String },
-    Teams { account_id: String },
-    Team { account_id: String, team_id: String },
-    Certificates { account_id: String },
-    AppIds { account_id: String },
+    Login {
+        email: String,
+        password: String,
+    },
+    Select {
+        account_id: String,
+    },
+    Logout {
+        account_id: String,
+    },
+    Teams {
+        account_id: String,
+    },
+    Team {
+        account_id: String,
+        team_id: String,
+    },
+    Certificates {
+        account_id: String,
+    },
+    AppIds {
+        account_id: String,
+    },
+    /// Ends one certificate at Apple, and only the one named.
+    Revoke {
+        account_id: String,
+        certificate_id: String,
+        confirm: bool,
+    },
 }
 
 #[derive(Deserialize)]
@@ -257,6 +283,7 @@ trait Apple {
     async fn teams(&self, account: &GsaAccount) -> Run<Vec<Named>>;
     async fn certificates(&self, account: &GsaAccount) -> Run<Vec<Value>>;
     async fn app_ids(&self, account: &GsaAccount) -> Run<Vec<Value>>;
+    async fn revoke(&self, account: &GsaAccount, certificate_id: &str) -> Run<()>;
 }
 
 struct Live(PathBuf);
@@ -330,6 +357,33 @@ impl Apple for Live {
             .iter()
             .map(|id| json!({"id": id.app_id_id, "name": id.name, "bundleId": id.identifier}));
         Ok(shown.collect())
+    }
+
+    async fn revoke(&self, account: &GsaAccount, certificate_id: &str) -> Run<()> {
+        let session = self.session(account).await?;
+        let listed = session.qh_list_certs(account.team_id()).await;
+        let listed = listed.map_err(|e| fault(&e))?.certificates;
+        let serial = serial_of(&listed, certificate_id)?;
+        let revoked = session.qh_revoke_cert(account.team_id(), serial).await;
+        revoked.map_err(|e| revoke_fault(&e))?;
+        Ok(())
+    }
+}
+
+/// Apple revokes by serial number, so the certificate chosen must still be the one listed under its ID.
+fn serial_of<'a>(listed: &'a [Cert], id: &str) -> Run<&'a str> {
+    let mut found = listed.iter().filter(|cert| cert.certificate_id == id);
+    match (found.next(), found.next()) {
+        (Some(cert), None) if !cert.serial_number.is_empty() => Ok(&cert.serial_number),
+        _ => Err(Why::CertificateNotFound),
+    }
+}
+
+/// Without a clear answer the certificate may be gone.
+fn revoke_fault(error: &Error) -> Why {
+    match fault(error) {
+        Why::AppleUnavailable | Why::InternalError => Why::RevokeUnconfirmed,
+        refused => refused,
     }
 }
 
@@ -510,6 +564,21 @@ impl<A: Apple> Desk<'_, A> {
                 let listed = self.apple.app_ids(&account).await?;
                 return Ok(json!({"status": "ok", "appIds": listed}));
             }
+            Ask::Revoke {
+                account_id,
+                certificate_id,
+                confirm,
+            } => {
+                if !confirm || certificate_id.is_empty() {
+                    return Err(Why::InvalidRequest);
+                }
+                let account = self.with_team(&account_id)?;
+                if self.pinned_to_another(account.team_id()) {
+                    return Err(Why::TeamPinned);
+                }
+                self.apple.revoke(&account, &certificate_id).await?;
+                return Ok(json!({"status": "ok"}));
+            }
         }
         self.accounts()
     }
@@ -623,6 +692,11 @@ mod tests {
         async fn app_ids(&self, account: &GsaAccount) -> Run<Vec<Value>> {
             Ok(vec![json!(account.team_id())])
         }
+        async fn revoke(&self, account: &GsaAccount, certificate_id: &str) -> Run<()> {
+            let asked = format!("revoke {} {certificate_id}", account.team_id());
+            self.given.borrow_mut().push(asked);
+            self.end.map_or(Ok(()), Err)
+        }
     }
 
     /// Every line said for these lines heard.
@@ -660,6 +734,82 @@ mod tests {
 
     fn error(code: &str) -> Value {
         json!({"status": "error", "code": code})
+    }
+
+    #[tokio::test]
+    async fn only_the_named_certificate_goes_and_only_when_confirmed() {
+        let dir = scratch().unwrap();
+        let mut apple = Fake::default();
+        talk(dir.path(), &apple, None, &[login(A)]).await;
+        apple.given.borrow_mut().clear();
+        let revoke =
+            json!({"action": "revoke", "accountId": A, "certificateId": "C1", "confirm": true});
+        for (key, value) in [
+            ("confirm", json!(false)),
+            ("confirm", Value::Null),
+            ("certificateId", json!("")),
+            ("certificateId", json!(["C1"])),
+        ] {
+            let mut wrong = revoke.clone();
+            wrong[key] = value;
+            assert_eq!(
+                talk(dir.path(), &apple, None, &[wrong]).await,
+                [error("invalid_request")]
+            );
+        }
+        let mut unsaid = revoke.clone();
+        unsaid.as_object_mut().unwrap().remove("confirm");
+        assert_eq!(
+            talk(dir.path(), &apple, None, &[unsaid]).await,
+            [error("invalid_request")]
+        );
+        let pinned = talk(dir.path(), &apple, Some(TWO), std::slice::from_ref(&revoke)).await;
+        assert_eq!(pinned, [error("team_pinned")]);
+        assert!(apple.given.borrow().is_empty(), "Apple was asked");
+
+        let done = talk(dir.path(), &apple, None, std::slice::from_ref(&revoke)).await;
+        assert_eq!(done, [json!({"status": "ok"})]);
+        assert_eq!(*apple.given.borrow(), [format!("revoke {ONE} C1")]);
+        apple.end = Some(Why::RevokeUnconfirmed);
+        let lost = talk(dir.path(), &apple, None, &[revoke]).await;
+        assert_eq!(lost, [error("revoke_unconfirmed")]);
+    }
+
+    #[test]
+    fn a_certificate_is_revoked_by_the_serial_number_listed_for_it() {
+        let cert = |id: &str, serial: &str| Cert {
+            name: "Apple Development".into(),
+            certificate_id: id.into(),
+            serial_number: serial.into(),
+            status: "Issued".into(),
+            status_code: 1.into(),
+            expiration_date: plist::Date::from_xml_format("2999-01-01T00:00:00Z").unwrap(),
+            certificate_platform: None,
+            cert_type: None,
+            cert_content: None,
+            machine_id: None,
+            machine_name: None,
+        };
+        let listed = [
+            cert("C1", "S1"),
+            cert("C2", "S2"),
+            cert("C3", ""),
+            cert("C4", "S4"),
+            cert("C4", "S5"),
+        ];
+        assert_eq!(serial_of(&listed, "C2"), Ok("S2"));
+        for unclear in ["S2", "C3", "C4", "C5"] {
+            assert_eq!(serial_of(&listed, unclear), Err(Why::CertificateNotFound));
+        }
+        let lost = Error::DeveloperSessionRequestFailed;
+        assert_eq!(revoke_fault(&lost), Why::RevokeUnconfirmed);
+        let said_no = Error::DeveloperApi {
+            url: String::new(),
+            result_code: 9120,
+            http_code: Some(200),
+            message: String::new(),
+        };
+        assert_eq!(revoke_fault(&said_no), Why::DeveloperRefused);
     }
 
     #[tokio::test]

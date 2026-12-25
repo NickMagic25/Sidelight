@@ -1,0 +1,41 @@
+[package]
+name = "sidelight-server"
+description = "Private Sidelight app store, device API and signing worker"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["multipart"] }
+base64.workspace = true
+bytes = "1"
+chrono = { workspace = true, features = ["clock"] }
+futures = { workspace = true, features = ["std"] }
+hex.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+libc = "0.2"
+object_store = { version = "0.12.5", default-features = false, features = ["aws", "tls-webpki-roots"] }
+plist.workspace = true
+rand.workspace = true
+regex.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
+reqwest12 = { package = "reqwest", version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
+rustls.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2.workspace = true
+subtle = "2"
+tempfile = "3"
+tokio = { workspace = true, features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+url = "2"
+zip.workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

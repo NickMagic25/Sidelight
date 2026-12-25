@@ -352,6 +352,6 @@ h3 { font-size: 15px; font-weight: 600; }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
 @media (forced-colors: active) {
   .row[aria-current]::before { background: Highlight; }
-  .btn, .badge, .find input, .sheet, .toggle input { border: 1px solid; }
+  .btn, .badge, .picker label, .find input, .sheet, .toggle input { border: 1px solid; }
   .toggle input:checked { background: Highlight; forced-color-adjust: none; }
 }

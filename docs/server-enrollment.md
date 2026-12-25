@@ -1,8 +1,8 @@
 # Enrollment and the physical trial
 
-The self-hosted server is meant to install, update and refresh apps with every desktop computer switched off. For that it needs its own trusted connection to your iPhone or iPad. The desktop app helps create it once over USB. `sidelight-enroll` receives it on the server and checks that the server can use it alone.
+The self-hosted server is meant to install, update and refresh apps with every desktop computer switched off. For that it needs its own trusted connection to each device. For an iPhone or iPad, the desktop app helps create it once over USB. `sidelight-enroll` receives it on the server and checks that the server can use it alone.
 
-**To set up a server, follow [Install and refresh from the server](server-worker.md).** There, the desktop app does the USB step and no SSH is needed. This page is the manual way, with a Mac, SSH and separate binaries. Use it to test each step and record the result, or if you can't use the desktop app. The commands here don't sign or install anything, and never read the desktop Auto Refresh list.
+**To set up a server, or pair an Apple TV, follow [Install and refresh from the server](server-worker.md).** There, the desktop app does the USB step and no SSH is needed. This page is the manual way, with a Mac, SSH and separate binaries. Use it to test each step and record the result, or if you can't use the desktop app. The commands here don't sign or install anything, and never read the desktop Auto Refresh list.
 
 **Physical result pending.** The offline rehearsal uses stand-in streams. It cannot prove that iOS or iPadOS will accept a second computer's identity over the bridge, report the identifier through both tunnels or permit the three remote services.
 
@@ -75,10 +75,10 @@ The Mac selects a single trusted USB iPhone or iPad, checks its identity against
 
 5. **Close the SSH forward with Ctrl-C on every outcome**, including refusal, timeout or cancellation. Continue only if both programs confirm enrollment. The Linux record is named `ipad.plist` for an iPhone too. It contains the expected device ID and the server's pairing key. Keep it and the helper's `tailnet/` directory private. Never include them in an IPA, logs, Git, an image or a support bundle.
 
-   To use this pairing with the [Docker worker](server-worker.md) instead of the separate binaries, copy it in from the repository root on the server. This won't replace a saved pairing. Then delete the first copy, because anyone who has it can use the server's pairing, and continue with [Tailscale in the worker guide](server-worker.md#3-connect-the-server-to-tailscale).
+   To use this pairing with the [Docker server](server-worker.md) instead of the separate binaries, copy it in from the repository root on the server. This won't replace a saved pairing. Then delete the first copy, because anyone who has it can use the server's pairing, and continue with [the link step in the server guide](server-worker.md#set-up-in-a-terminal). This fills the place for the server's first device.
 
    ```sh
-   docker compose -f compose.yaml -f compose.worker.yaml exec -T worker \
+   docker compose exec -T api \
      sh -c 'set -eC; umask 077; mkdir -p /state/enrollment; cat > /state/enrollment/ipad.plist' \
      < /home/trial/device/ipad.plist
    ```
@@ -110,4 +110,4 @@ A route marked unknown without corroboration is inconclusive. Missing or mismatc
 
 A go requires the second probe to match the device and open all three services unaided. Separate an unreachable route from refused trust. For an inconclusive result, stop and consider a separately approved single-host control or direct Linux USB enrollment. Do not import another machine's trust. Even a pass says nothing about later removal of Mac trust, signing, or app updates.
 
-After that pass, and with separate permission to change the device, use a test app to check a first installation, an update that keeps its data, and an automatic refresh with a later expiry, all with the Mac off. The [worker](server-worker.md#what-has-been-tested) has the list. Don't rely on the server for apps you care about before then.
+After that pass, and with separate permission to change the device, use a test app to check a first installation, an update that keeps its data, and an automatic refresh with a later expiry, all with the Mac off. The [server guide](server-worker.md#what-has-been-tested) has the list. Don't rely on the server for apps you care about before then.

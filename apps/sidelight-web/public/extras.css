@@ -39,6 +39,29 @@
 .edit-options .fine { display: block; margin-top: 2px; overflow-wrap: anywhere; font-weight: 400; }
 .device .options-saved { border-top: 1px solid var(--ln); padding-top: 10px; margin-top: 12px; }
 
+.picker { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; padding-bottom: 14px; border-bottom: 1px solid var(--ln); }
+.picker label { position: relative; display: flex; align-items: center; gap: 10px; flex: 1 1 150px; min-width: 0; min-height: 56px; padding: 8px 14px; border-radius: 16px;
+  background: var(--rs2); font-size: 15px; font-weight: 500; cursor: pointer; }
+.picker input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.picker label:has(:checked) { background: var(--spill); box-shadow: inset 0 0 0 2px var(--amber); }
+.picker label:has(:focus-visible) { outline: 2px solid var(--acc); outline-offset: 2px; }
+.picker span { min-width: 0; overflow-wrap: anywhere; }
+.picker small { display: block; font-size: 13px; font-weight: 400; color: var(--dim); }
+.picker .late { color: var(--amber); font-weight: 600; } .picker .good { color: var(--good); }
+.badge.off { color: var(--dim); background: var(--rs2); overflow-wrap: anywhere; flex: 0 1 auto; }
+.changes { min-width: 0; padding: 0; border: 0; }
+.changes:disabled { opacity: .5; }
+.field select { display: block; width: 100%; height: 50px; margin-top: 6px; padding: 0 12px; border: 1px solid var(--dim); border-radius: 14px; background: var(--bg); color: var(--tx); font: inherit; font-size: 17px; font-weight: 400; }
+.field select:disabled { color: var(--dim); }
+.file input { height: auto; padding: 12px; font-size: 15px; }
+.assets section { margin-top: 22px; }
+.assets section > .btn { margin-top: 10px; }
+.bad.link { color: var(--bad); }
+.lines .link { padding: 0; }
+.export { margin-top: 6px; }
+.export .btn { width: 100%; margin-top: 10px; background: var(--sf); }
+.setup .cmd { margin-top: 6px; }
+#confirm-body { white-space: pre-line; }
 .reminders { background: var(--sf); border-radius: 20px; padding: 12px 16px; margin-bottom: 16px; }
 .reminders h2 { font-size: 15px; color: var(--amber); font-weight: 600; margin-bottom: 6px; }
 .reminders li { border-bottom: 1px solid var(--ln); overflow-wrap: anywhere; font-size: 15px; }

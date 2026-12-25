@@ -1,18 +1,31 @@
 //! The settings a server install may accept. Never deserialize SignerOptions from a job:
-//! it also accepts file paths, replacement identities and modes that skip signing.
+//! it also accepts file paths. Uploaded files are named by their IDs alone.
+use super::super::assets::Assets;
 use super::super::proof::hex;
+use super::super::scratch;
 use super::{Code, Run};
-use plist::Value;
+use plist::{Dictionary, Value};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use sidelight_core::CertificateIdentity;
-use sidelight_utils::{Bundle, Device, Signer, SignerOptions, addons};
+use sidelight_core::{CertificateIdentity, MobileProvision};
+use sidelight_utils::{Bundle, Device, Signer, SignerMode, SignerOptions, addons};
+use std::collections::HashSet;
+use std::path::PathBuf;
 
 /// The desktop can embed its PKCS#12 in a signing app. The server uses the key
 /// to sign, but never hands the exportable copy to an app from the library.
-pub(super) fn server_signer(mut identity: CertificateIdentity, options: SignerOptions) -> Signer {
-    identity.p12_data = None;
-    Signer::new(Some(identity), options)
+/// unless the owner has confirmed it for this very run.
+pub(super) fn server_signer(
+    mut identity: CertificateIdentity,
+    options: SignerOptions,
+    share: bool,
+) -> Run<Signer> {
+    if !share {
+        identity.p12_data = None;
+    } else if identity.p12_data.is_none() || identity.serial_number.is_none() {
+        return Err(Code::InternalError); // it would be left out without a word
+    }
+    Ok(Signer::new(Some(identity), options))
 }
 
 #[derive(Default, Deserialize, PartialEq)]
@@ -28,6 +41,68 @@ pub(super) struct Options {
     removed_addons: Vec<String>,
     /// Only the app itself is registered with Apple, and its profile signs every part.
     single_profile: bool,
+    /// The exact bundle ID the app gets, in place of its own with the team after it.
+    pub(super) identifier: Option<String>,
+    /// Both its version and its build.
+    pub(super) version: Option<String>,
+    older_versions: bool,
+    liquid_glass: bool,
+    ellekit: bool,
+    pub(super) signing: Signing,
+    /// Uploaded files, by their IDs.
+    pub(super) certificate_id: Option<String>,
+    entitlements_id: Option<String>,
+    icon_id: Option<String>,
+    tweaks: Vec<String>,
+    /// The server's signing key goes into the app, for a SideStore or an AltStore to sign with.
+    pub(super) share_key: bool,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Signing {
+    #[default]
+    Certificate,
+    Adhoc,
+    /// Exactly as it came.
+    Keep,
+}
+
+/// Private copies of the uploaded files a signing uses, gone with it.
+#[derive(Default)]
+pub(super) struct Files {
+    _dir: Option<tempfile::TempDir>,
+    tweaks: Vec<PathBuf>,
+    icon: Option<PathBuf>,
+    entitlements: Option<(PathBuf, Dictionary)>,
+}
+
+impl Files {
+    pub(super) fn apply(&self, options: &mut SignerOptions) {
+        options.tweaks = (!self.tweaks.is_empty()).then(|| self.tweaks.clone());
+        options.custom_icon.clone_from(&self.icon);
+        options.custom_entitlements = self.entitlements.as_ref().map(|(path, _)| path.clone());
+    }
+
+    /// The App ID that chosen entitlements sign the app as. They stand in for the profile's, so the device takes the
+    /// app only if they name an App ID the profile allows and its team.
+    pub(super) fn signed_as(&self, team: &str, profile: &MobileProvision) -> Run<Option<String>> {
+        let Some((_, chosen)) = &self.entitlements else {
+            return Ok(None);
+        };
+        let text = |key| chosen.get(key).and_then(Value::as_string);
+        let app_id = text("application-identifier").filter(|id| profile.allows(id));
+        match text("com.apple.developer.team-identifier") == Some(team) {
+            true => app_id.map(|id| Some(id.into())),
+            false => None,
+        }
+        .ok_or(Code::EntitlementsInvalid)
+    }
+}
+
+fn asset_id(id: &str) -> bool {
+    let hash = |c: u8| c.is_ascii_digit() || (b'a'..=b'f').contains(&c);
+    id.len() == 64 && id.bytes().all(hash)
 }
 
 /// `Widget.appex`, `Watch/Name.app` or `AppClips/Name.app`: one plain name in one of the places add-ons are kept.
@@ -63,7 +138,84 @@ pub(super) fn check_addons(bundle: &Bundle, expected: Option<&[String]>) -> Run<
 
 impl Options {
     pub(super) fn valid(&self) -> bool {
-        self.valid_name() && self.valid_addons()
+        self.valid_name() && self.valid_addons() && self.valid_change() && self.valid_signing()
+    }
+
+    fn valid_change(&self) -> bool {
+        let version =
+            |v: &str| (1..=64).contains(&v.len()) && v.bytes().all(|c| c.is_ascii_graphic());
+        let ids = [&self.certificate_id, &self.entitlements_id, &self.icon_id];
+        let once = |(i, id): (usize, &String)| asset_id(id) && !self.tweaks[..i].contains(id);
+        self.identifier.as_deref().is_none_or(super::bundle_id_ok)
+            && self.version.as_deref().is_none_or(version)
+            && ids.into_iter().flatten().all(|id| asset_id(id))
+            && self.tweaks.len() <= 32
+            && self.tweaks.iter().enumerate().all(once)
+    }
+
+    /// Choices the signer would pass over without a word are refused.
+    fn valid_signing(&self) -> bool {
+        let certificate = self.signing == Signing::Certificate;
+        let as_it_came = Self {
+            signing: Signing::Keep,
+            ..Self::default()
+        };
+        (self.entitlements_id.is_none() || certificate && self.single_profile)
+            && (!self.share_key || self.by_apple_id())
+            && (self.certificate_id.is_none() || certificate)
+            && (self.signing != Signing::Keep || *self == as_it_came)
+    }
+
+    /// Whether the server's Apple sign-in and certificate are used.
+    pub(super) fn by_apple_id(&self) -> bool {
+        self.signing == Signing::Certificate && self.certificate_id.is_none()
+    }
+
+    fn uses_later_options(&self) -> bool {
+        self.identifier.is_some()
+            || self.version.is_some()
+            || self.older_versions
+            || self.liquid_glass
+            || self.ellekit
+            || self.signing != Signing::Certificate
+            || self.certificate_id.is_some()
+            || self.entitlements_id.is_some()
+            || self.icon_id.is_some()
+            || !self.tweaks.is_empty()
+            || self.share_key
+    }
+
+    /// Copies of the uploaded files these choices name.
+    pub(super) fn files(&self, assets: Option<&Assets>) -> Run<Files> {
+        let named = [&self.entitlements_id, &self.icon_id];
+        if self.tweaks.is_empty() && named.iter().all(|id| id.is_none()) {
+            return Ok(Files::default());
+        }
+        let assets = assets.ok_or(Code::NotConfigured)?;
+        let dir = scratch().map_err(|_| Code::InternalError)?;
+        let mut names = HashSet::new();
+        let mut tweaks = Vec::new();
+        for (i, id) in self.tweaks.iter().enumerate() {
+            let into = dir.path().join(i.to_string());
+            std::fs::create_dir(&into).map_err(|_| Code::InternalError)?;
+            let tweak = assets.tweak(id, &into)?;
+            // Two of one name would take each other's place in the app. Packages are unpacked instead.
+            let package = tweak.extension().is_some_and(|kind| kind == "deb");
+            if !package && !names.insert(tweak.file_name().map(ToOwned::to_owned)) {
+                return Err(Code::TweakInvalid);
+            }
+            tweaks.push(tweak);
+        }
+        let entitlements = self.entitlements_id.as_deref();
+        let icon = self.icon_id.as_deref();
+        Ok(Files {
+            tweaks,
+            icon: icon.map(|id| assets.icon(id, dir.path())).transpose()?,
+            entitlements: entitlements
+                .map(|id| assets.entitlements(id, dir.path()))
+                .transpose()?,
+            _dir: Some(dir),
+        })
     }
 
     fn valid_addons(&self) -> bool {
@@ -109,7 +261,44 @@ impl Options {
         .map(u8::from);
         let mut hash = Sha256::new();
         // The later options have an encoding of their own, so installs without them keep the digest they have.
-        if self.removed_addons.is_empty() && !self.single_profile {
+        if self.uses_later_options() {
+            hash.update(b"sidelight-install-options-v3");
+            hash.update(flags);
+            let later = [
+                self.single_profile,
+                self.older_versions,
+                self.liquid_glass,
+                self.ellekit,
+                self.share_key,
+            ];
+            hash.update(later.map(u8::from));
+            hash.update([match self.signing {
+                Signing::Certificate => 0,
+                Signing::Adhoc => 1,
+                Signing::Keep => 2,
+            }]);
+            let number = |n: usize| (n as u32).to_be_bytes();
+            let mut text = |text: &str| {
+                hash.update(number(text.len()));
+                hash.update(text.as_bytes());
+            };
+            // None of these may be chosen empty, so an empty one is one not chosen.
+            for chosen in [
+                &self.name,
+                &self.identifier,
+                &self.version,
+                &self.certificate_id,
+                &self.entitlements_id,
+                &self.icon_id,
+            ] {
+                text(chosen.as_deref().unwrap_or_default());
+            }
+            // Asset IDs aren't add-on folders, so where one list ends and the other starts is plain.
+            self.removed_addons
+                .iter()
+                .chain(&self.tweaks)
+                .for_each(|item| text(item));
+        } else if self.removed_addons.is_empty() && !self.single_profile {
             hash.update(b"sidelight-install-options-v1");
             hash.update(flags);
             hash.update(name.as_bytes());
@@ -138,6 +327,16 @@ impl Options {
         options.features.support_game_mode = self.game_mode;
         options.features.support_pro_motion = self.pro_motion;
         options.features.support_ipad_fullscreen = self.ipad_full_screen;
+        options.features.support_minimum_os_version = self.older_versions;
+        options.features.support_liquid_glass = self.liquid_glass;
+        options.features.support_ellekit = self.ellekit;
+        options.custom_version.clone_from(&self.version);
+        options.custom_identifier.clone_from(&self.identifier);
+        options.mode = match self.signing {
+            Signing::Certificate => SignerMode::Pem,
+            Signing::Adhoc => SignerMode::Adhoc,
+            Signing::Keep => SignerMode::None,
+        };
         options.removed_addons = match self.strip_addons {
             true => addons::folders(bundle.bundle_dir()),
             false => self.removed_addons.clone(), // those this version doesn't have are passed over
@@ -175,14 +374,18 @@ pub(super) fn check_device(bundle: &Bundle, device: &Device) -> Run<()> {
     let info =
         Value::from_file(bundle.bundle_dir().join("Info.plist")).map_err(|_| Code::IpaInvalid)?;
     let info = info.as_dictionary().ok_or(Code::IpaInvalid)?;
-    if device.apple_tv || device.is_mac {
-        return Err(Code::IpaInvalid);
+    if device.is_mac {
+        return Err(Code::PlatformMismatch);
     }
     if let Some(family) = info.get("UIDeviceFamily") {
         let families = family.as_array().ok_or(Code::IpaInvalid)?;
         let has = |id| families.iter().any(|v| v.as_unsigned_integer() == Some(id));
-        if has(3) || !(has(1) || device.tablet && has(2)) {
-            return Err(Code::IpaInvalid);
+        let runs = match device.apple_tv {
+            true => has(3),
+            false => !has(3) && (has(1) || device.tablet && has(2)),
+        };
+        if !runs {
+            return Err(Code::PlatformMismatch);
         }
     }
     Ok(())
@@ -220,20 +423,22 @@ mod tests {
         let phone = Device::saved("Phone", "test", false, false);
         let mut tablet = phone.clone();
         tablet.tablet = true;
+        let tv = Device::saved("TV", "test", false, true);
         assert_eq!(check_device(&app, &phone), Ok(()));
-        for (family, phone_ok, tablet_ok) in [
-            (vec![1], true, true),
-            (vec![2], false, true),
-            (vec![1, 2], true, true),
-            (vec![3], false, false),
-            (vec![4], false, false),
-            (vec![], false, false),
+        for (family, phone_ok, tablet_ok, family_is_tv) in [
+            (vec![1], true, true, false),
+            (vec![2], false, true, false),
+            (vec![1, 2], true, true, false),
+            (vec![3], false, false, true),
+            (vec![4], false, false, false),
+            (vec![], false, false, false),
         ] {
             let values = family.into_iter().map(Value::from).collect();
             app.set_info_plist_key("UIDeviceFamily", Value::Array(values))
                 .unwrap();
             assert_eq!(check_device(&app, &phone).is_ok(), phone_ok);
             assert_eq!(check_device(&app, &tablet).is_ok(), tablet_ok);
+            assert_eq!(check_device(&app, &tv).is_ok(), family_is_tv);
         }
     }
 
@@ -259,10 +464,23 @@ mod tests {
             let mut identity = CertificateIdentity::new_with_paths(None).await.unwrap();
             identity.p12_data = Some(b"synthetic data".to_vec());
             identity.serial_number = Some("dummy".into());
-            let mut signer = server_signer(identity, SignerOptions::new_for_app(kind));
+            let mut signer =
+                server_signer(identity, SignerOptions::new_for_app(kind), false).unwrap();
             signer.modify_bundle(&app, &None).await.unwrap();
             assert!(!holder.bundle_dir().join("ALTCertificate.p12").exists());
             assert_eq!(holder.info_string("ALTCertificateID"), None);
+            // Only in a run it was confirmed for, and never left out without a word.
+            let identity = async |p12: Option<&[u8]>| {
+                let mut identity = CertificateIdentity::new_with_paths(None).await.unwrap();
+                identity.p12_data = p12.map(Into::into);
+                identity.serial_number = Some("dummy".into());
+                identity
+            };
+            let with = |identity| server_signer(identity, SignerOptions::new_for_app(kind), true);
+            assert_eq!(with(identity(None).await).err(), Some(Code::InternalError));
+            let mut signer = with(identity(Some(b"synthetic data")).await).unwrap();
+            signer.modify_bundle(&app, &None).await.unwrap();
+            assert!(holder.bundle_dir().join("ALTCertificate.p12").exists());
         }
     }
 
@@ -416,6 +634,41 @@ mod tests {
             json!({"name": "A.appex", "singleProfile": true}),
         ];
         let all: std::collections::HashSet<_> = different.iter().cloned().map(digest).collect();
+        assert_eq!(all.len(), different.len());
+    }
+
+    /// Worked out apart from this code too.
+    #[test]
+    fn later_options_have_digests_of_their_own() {
+        let digest = |value| parse(value).digest();
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        assert_eq!(
+            digest(
+                json!({"name": "My App", "fileSharing": true, "singleProfile": true,
+                "identifier": "com.example.mine", "version": "2.0", "ellekit": true,
+                "certificateId": a, "removedAddons": ["A.appex"], "tweaks": [b, a]})
+            ),
+            Some("0f47d7fee5b6ceae3c5e5771f621d909c2e22c8e2a38d654baf9afa5cb040b00".into())
+        );
+        let different = [
+            json!({"singleProfile": true}),
+            json!({"identifier": "a.b"}),
+            json!({"version": "a.b"}),
+            json!({"name": "a.b", "ellekit": true}),
+            json!({"ellekit": true}),
+            json!({"olderVersions": true}),
+            json!({"liquidGlass": true}),
+            json!({"shareKey": true}),
+            json!({"signing": "adhoc"}),
+            json!({"signing": "keep"}),
+            json!({"certificateId": a}),
+            json!({"iconId": a}),
+            json!({"singleProfile": true, "entitlementsId": a}),
+            json!({"tweaks": [a]}),
+            json!({"tweaks": [a, b]}),
+            json!({"tweaks": [b, a]}),
+        ];
+        let all: HashSet<_> = different.iter().cloned().map(digest).collect();
         assert_eq!(all.len(), different.len());
     }
 

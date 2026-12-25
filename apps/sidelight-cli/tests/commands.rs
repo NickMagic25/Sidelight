@@ -179,6 +179,38 @@ fn a_damaged_settings_file_is_said_in_plain_words() {
     assert_eq!(kept.unwrap(), "torn");
 }
 
+#[cfg(unix)]
+#[test]
+fn server_pairing_leaves_desktop_settings_and_existing_files_alone() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("server-pairing");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("TV.sltv");
+    fs::write(&path, b"keep this file").unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_sidelight-cli"))
+            .env_clear()
+            .env("RUST_LOG", "trace")
+            .current_dir(&dir)
+            .args(["apple-tv", "pair"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let help = run(&["--help"]);
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--for-server <FILE>"));
+    let refused = run(&["--for-server", "TV.sltv"]);
+    assert!(!refused.status.success() && refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("Choose a new name"));
+    assert_eq!(fs::read(&path).unwrap(), b"keep this file");
+    assert!(!run(&["--for-server"]).status.success());
+    let unattended = run(&["--for-server", "unused.sltv"]);
+    assert!(!unattended.status.success());
+    assert!(String::from_utf8_lossy(&unattended.stderr).contains("private terminal"));
+    assert!(!dir.join("unused.sltv").exists());
+    assert!(!dir.join(".config").exists());
+}
+
 #[test]
 fn commands_answer_as_recorded() {
     let signing = fixtures().join("signing");

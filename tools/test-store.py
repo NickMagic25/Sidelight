@@ -14,6 +14,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SERVER = "/usr/local/bin/sidelight-server"
 PROJECT = "sidelight-test-" + uuid.uuid4().hex[:14]
 ENV = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "SIDELIGHT_"))}
 ENV.update(COMPOSE_DISABLE_ENV_FILE="true", SIDELIGHT_PORT="0", SIDELIGHT_LIBRARY="library")
@@ -22,8 +23,9 @@ UP = ["up", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "60"]
 
 def compose(*args, capture_error=False):
     result = subprocess.run(
-        ["docker", "compose", "-f", "compose.yaml", "-p", PROJECT, *args],
-        cwd=ROOT, env=ENV, check=True, text=True, stdout=subprocess.PIPE,
+        ["docker", "compose", "-f", "compose.yaml", "-f", "-", "-p", PROJECT, *args],
+        cwd=ROOT, env=ENV, check=True, text=True, timeout=100, stdout=subprocess.PIPE,
+        input=json.dumps({"networks": {"storage": {"internal": True}}}),
         stderr=subprocess.PIPE if capture_error else None,
     )
     return result.stdout.strip()
@@ -34,11 +36,11 @@ def check(condition, label):
         raise RuntimeError(label)
 
 
-def ipa(build, fmt):
+def ipa(build, fmt, bundle="org.example.test"):
     buf = io.BytesIO()
     metadata = {
         "CFBundleDisplayName": "Sidelight Test",
-        "CFBundleIdentifier": "org.example.test",
+        "CFBundleIdentifier": bundle,
         "CFBundleShortVersionString": "1." + build,
         "CFBundleVersion": build,
         "CFBundlePackageType": "APPL",
@@ -50,7 +52,7 @@ def ipa(build, fmt):
         addon = "Share" if build == "1" else "New"
         for name in ["Widget", addon]:
             z.writestr("Payload/Test.app/PlugIns/" + name + ".appex/Info.plist",
-                       plistlib.dumps({"CFBundleIdentifier": "org.example.test." + name}, fmt=fmt))
+                       plistlib.dumps({"CFBundleIdentifier": bundle + "." + name}, fmt=fmt))
         z.writestr("Payload/Test.app/Fixture", bytes(4 * 1024 * 1024))
     return buf.getvalue()
 
@@ -63,14 +65,14 @@ def web_port():
 
 def smoke():
     compose(*UP, "api")
-    compose("exec", "-T", "-e", "SIDELIGHT_TOKEN_FILE=/missing", "api", "/sidelight-api", "healthcheck")
-    token = compose("exec", "-T", "api", "/sidelight-api", "token")
+    compose("exec", "-T", "-e", "SIDELIGHT_TOKEN_FILE=/missing", "api", SERVER, "healthcheck")
+    token = compose("exec", "-T", "api", SERVER, "token")
     check(len(token) == 64, "token length")
     # A second process must fail before opening the same library.
     try:
-        compose("exec", "-T", "api", "/sidelight-api", "serve", capture_error=True)
+        compose("exec", "-T", "api", SERVER, capture_error=True)
     except subprocess.CalledProcessError as exc:
-        check("lock library" in exc.stderr, "second process failed for the wrong reason")
+        check("run only one server" in exc.stderr, "second process failed for the wrong reason")
     else:
         raise RuntimeError("a second writer started")
 
@@ -88,7 +90,8 @@ def smoke():
             conn.request(method, path, body, h)
             res = conn.getresponse()
             data = res.read()
-            check(res.status == expected, f"{method} {path}: got {res.status}, wanted {expected}")
+            allowed = expected if isinstance(expected, tuple) else (expected,)
+            check(res.status in allowed, f"{method} {path}: got {res.status}, wanted {expected}")
             check(token.encode() not in data, "token leaked in response")
             if expected == 401:
                 check(res.getheader("WWW-Authenticate"), "missing auth challenge")
@@ -120,19 +123,25 @@ def smoke():
     check(request("GET", "/healthz", auth=False) == {"status": "ok"}, "anonymous health check")
     request("GET", "/api/v1/session", 204, auth=False, headers=browser)
     spec = request("GET", "/api/v1/openapi.json", auth=False)
-    check(spec == json.loads((ROOT / "apps/sidelight-api/openapi.json").read_text()), "API spec")
+    check(spec == json.loads((ROOT / "apps/sidelight-server/openapi.json").read_text()), "API spec")
     path = "/api/v1/apps"
     request("GET", path, 401, auth=False)
     request("POST", path, 401, b"bad", auth=False)
     request("POST", path, 403, b"bad", auth=False, headers=browser)
-    web = {**browser, "X-Sidelight-Client": "web"}
+    web = {**browser, "X-Sidelight-Client": "web", "Origin": f"http://127.0.0.1:{port}"}
     request("POST", path, 403, b"bad", auth=False, headers={**web, "Sec-Fetch-Site": "cross-site"})
     request("POST", path, 422, b"broken")
     check(request("GET", path) == {"apps": []}, "empty library")
     caps = request("GET", "/api/v1/capabilities")
     check(caps["version"] == "v1" and caps["uploadLimitBytes"] == 1073741824 and caps["reason"],
           "capability metadata")
-    check(request("GET", "/api/v1/devices") == {"devices": []}, "unexpected device")
+    device, = request("GET", "/api/v1/devices")["devices"]
+    check(device["id"] == "default" and device["platform"] == "ios" and not device["ready"],
+          "expected a fresh, unpaired default iOS device")
+    for folder in ("/data", "/state", "/state/devices", "/state/config", "/state/tmp", "/state/enrollment",
+                   "/state/assets", "/state/exports"):
+        check(compose("exec", "-T", "api", "stat", "-c", "%u:%g:%a", folder) == "65532:65532:700",
+              "unexpected ownership or permissions on " + folder)
     original = ipa("1", plistlib.FMT_XML)
     updated = ipa("2", plistlib.FMT_BINARY)
     first = request("POST", path, 201, original, auth=False, headers=web)
@@ -143,13 +152,13 @@ def smoke():
     check(second["sizeBytes"] == len(updated), "incorrect size")
     request("POST", path, 409, updated)
     check(request("GET", path)["apps"] == [second, first], "ordering or metadata")
-    for action in ("install", "refresh", "update"):
-        check(caps[action] is False, "unexpected device capability")
-        job = json.dumps({"action": action, "appId": second["id"], "deviceId": "fixture"})
-        response = request("POST", "/api/v1/operations", 501, job.encode(),
+    for action in ("install", "refresh", "update", "export"):
+        job = json.dumps({"action": action, "appId": second["id"], "deviceId": "default"})
+        response = request("POST", "/api/v1/operations", (403, 409, 422), job.encode(),
                            headers={"Content-Type": "application/json"})
-        check(response["error"]["code"] == "device_unavailable", "device operation appeared to start")
-    print("PASS  Standalone API, matching assets, private proxy, browser writes and disabled operations")
+        check(response["error"]["code"], "disabled operation did not explain the refusal")
+    check(not request("GET", "/api/v1/operations")["installations"], "unexpected installation")
+    print("PASS  Rust server, matching assets, private proxy, browser writes and disabled operations")
     first_path = path + "/" + first["id"]
     second_path = path + "/" + second["id"]
     stable = "/api/v1/bundles/org.example.test/ipa"
@@ -167,7 +176,7 @@ def smoke():
           "mixed versions across a resumed download")
 
     # Replace both containers, including their writable layers. Reuse only
-    # this test project's named volume and the token from the first process.
+    # this test project's named volumes and the token from the first process.
     compose(*UP, "--force-recreate")
     port = web_port()
     check(request("GET", path)["apps"] == [second, first], "library or token lost")

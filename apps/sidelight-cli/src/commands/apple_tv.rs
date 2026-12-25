@@ -2,6 +2,7 @@
 //! takes installs like any device (`sign --register-and-install --udid <its UDID>`).
 
 use std::io::{self, Write};
+use std::path::PathBuf;
 
 use anyhow::{Result, anyhow};
 use clap::{Args, Subcommand};
@@ -17,10 +18,25 @@ pub struct AppleTvArgs {
     command: AppleTvCommand,
 }
 
+impl AppleTvArgs {
+    pub(super) fn for_server(&self) -> bool {
+        matches!(
+            &self.command,
+            AppleTvCommand::Pair {
+                for_server: Some(_)
+            }
+        )
+    }
+}
+
 #[derive(Subcommand)]
 enum AppleTvCommand {
     /// Pair with an Apple TV showing Settings > Remotes and Devices > Remote App and Devices (it then shows a code)
-    Pair,
+    Pair {
+        /// Pair for a Sidelight server and save the pairing to a new private file. This computer's pairings stay separate.
+        #[arg(long, value_name = "FILE")]
+        for_server: Option<PathBuf>,
+    },
     /// The Apple TVs paired with this computer, and which are on this network now
     List,
     /// Forget a paired Apple TV
@@ -31,9 +47,42 @@ enum AppleTvCommand {
 }
 
 pub async fn execute(args: AppleTvArgs) -> Result<()> {
-    let dir = data_folder();
     match args.command {
-        AppleTvCommand::Pair => {
+        AppleTvCommand::Pair {
+            for_server: Some(path),
+        } => {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            {
+                use apple_tv::server;
+                let path = path.as_path();
+                server::pair(
+                    path,
+                    |prompt, names| {
+                        dialoguer::Select::new()
+                            .with_prompt(prompt)
+                            .items(names)
+                            .interact_opt()
+                            .ok()
+                            .flatten()
+                    },
+                    |prompt| {
+                        dialoguer::Password::new()
+                            .with_prompt(prompt)
+                            .interact()
+                            .ok()
+                    },
+                )
+                .await
+                .map_err(|reason| anyhow!(reason))
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            {
+                let _ = path;
+                Err(anyhow!("--for-server works on macOS and Linux only."))
+            }
+        }
+        AppleTvCommand::Pair { for_server: None } => {
+            let dir = data_folder();
             log::info!("Looking for Apple TVs on their pairing page...");
             let waiting = apple_tv::waiting(SEARCH).await?;
             let tv = match waiting.as_slice() {
@@ -65,6 +114,7 @@ pub async fn execute(args: AppleTvArgs) -> Result<()> {
             Ok(())
         }
         AppleTvCommand::List => {
+            let dir = data_folder();
             let here = apple_tv::present(&dir, SEARCH).await?;
             for tv in apple_tv::paired(&dir) {
                 let state = match here.contains(&tv.udid) {
@@ -76,6 +126,7 @@ pub async fn execute(args: AppleTvArgs) -> Result<()> {
             Ok(())
         }
         AppleTvCommand::Forget { udid } => {
+            let dir = data_folder();
             apple_tv::forget(&dir, &udid, |path| Ok(std::fs::remove_file(path)?))?;
             log::info!(
                 "Forgotten. Remove Sidelight on the TV too: Remote App and Devices lists it."

@@ -30,7 +30,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       initContainers:
         - name: prepare-storage
-          image: sidelight-worker:local
+          image: sidelight-server:local
           imagePullPolicy: Never
           securityContext: &restricted
             readOnlyRootFilesystem: true
@@ -45,7 +45,7 @@ spec:
             - |
               umask 077
               cd /volume
-              for dir in data jobs state state/config state/config/Sidelight state/enrollment state/enrollment/apps state/tmp; do
+              for dir in data state state/config state/config/Sidelight state/devices state/enrollment state/enrollment/apps state/assets state/exports state/tmp; do
                 if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then
                   echo "Unsafe storage path $dir" >&2
                   exit 1
@@ -86,41 +86,12 @@ spec:
               port: web
             periodSeconds: 15
         - name: api
-          image: sidelight-api:local
+          image: sidelight-server:local
           imagePullPolicy: Never
           securityContext: *restricted
           env:
-            - name: SIDELIGHT_API_LOOPBACK
-              value: "1"
-            - name: SIDELIGHT_JOBS_DIR
-              value: /jobs
-          volumeMounts:
-            - name: storage
-              mountPath: /data
-              subPath: data
-            - name: storage
-              mountPath: /jobs
-              subPath: jobs
-          startupProbe:
-            exec: &apiHealth
-              command: ["/sidelight-api", "healthcheck"]
-            timeoutSeconds: 3
-            periodSeconds: 10
-            failureThreshold: 60
-          readinessProbe:
-            exec: *apiHealth
-            timeoutSeconds: 3
-          livenessProbe:
-            exec: *apiHealth
-            timeoutSeconds: 3
-            periodSeconds: 20
-        - name: worker
-          image: sidelight-worker:local
-          imagePullPolicy: Never
-          securityContext: *restricted
-          env:
-            - name: SIDELIGHT_ENROLL_SOCKET_PATH
-              value: /jobs/enroll.sock
+            - name: SIDELIGHT_LISTEN
+              value: "127.0.0.1:8080"
             - name: SIDELIGHT_ALLOW_WEB_SETUP
               value: "0"
             - name: SIDELIGHT_DEVICE_ADDRESS
@@ -133,24 +104,24 @@ spec:
               value: "0"
           volumeMounts:
             - name: storage
+              mountPath: /data
+              subPath: data
+            - name: storage
               mountPath: /state
               subPath: state
-            - name: storage
-              mountPath: /jobs
-              subPath: jobs
-          # The API reports a stale worker. Keep serving the library while the
-          # worker recovers. Its heartbeat runs independently of long installs.
-          livenessProbe:
-            exec:
-              command:
-                - /bin/sh
-                - -ec
-                - |
-                  stamp=$(stat -c %Y /jobs/worker.json)
-                  test "$(( $(date +%s) - stamp ))" -lt 30
+          startupProbe:
+            exec: &apiHealth
+              command: ["/usr/local/bin/sidelight-server", "healthcheck"]
             timeoutSeconds: 3
-            periodSeconds: 30
-            failureThreshold: 10
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            exec: *apiHealth
+            timeoutSeconds: 3
+          livenessProbe:
+            exec: *apiHealth
+            timeoutSeconds: 3
+            periodSeconds: 20
       volumes:
         - name: storage
           persistentVolumeClaim:

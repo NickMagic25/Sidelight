@@ -21,7 +21,7 @@ function repository(link) {
 const result = {
   imported: 'Imported into the library.',
   current: 'No newer release at the source.',
-  update_waiting: 'Update waiting. The server will try when the worker is available.',
+  update_waiting: 'Update waiting. The server will install it when it’s free and the device is ready.',
   update_queued: 'Update queued. Check the device’s recent activity for the result.',
   invalid_source: 'Check the source format and link.',
   invalid_link: 'Use a public HTTPS link without a password, query or fragment.',
@@ -47,7 +47,7 @@ const result = {
 const message = (code) => Object.hasOwn(result, code) ? result[code] : 'The server couldn’t complete this request. Check the source and library.';
 const good = (code) => ['imported', 'current', 'update_queued', 'update_waiting'].includes(code);
 
-export function appSources({ $, el, icon, when, session, refresh, openApp, toast }) {
+export function appSources({ $, el, icon, when, session, refresh, openApp, toast, devices }) {
   const heading = el('h2', { id: 'sources-title', tabindex: '-1' });
   const close = () => dialog.close();
   const panel = el('div', {});
@@ -59,6 +59,9 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
   let cleared = false;
   let writing = '';
 
+  /** The devices this source updates. */
+  const updated = (source) => devices().filter(({ id }) => Array.isArray(source.autoUpdateDevices) && source.autoUpdateDevices.includes(id));
+  const called = (device) => `\u2068${device.name}\u2069`;
   const button = (label, click, kind = 'link') => el('button', { type: 'button', class: kind, on: { click } }, label);
   const busy = (label) => el('div', { role: 'status' }, el('p', {}, label), el('progress', { 'aria-label': label }));
   const notice = (words, error = false) => el('p', { class: error ? 'error' : 'said', role: error ? 'alert' : 'status' }, words);
@@ -166,7 +169,9 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
   }
 
   function row(source) {
-    const { id, autoUpdate, code } = source;
+    const { id, code } = source;
+    const on = updated(source);
+    const more = devices().length > on.length;
     return el('li', {},
       el('h3', {}, el('bdi', {}, text(source.name) || source.bundleId), ' ', el('bdi', {}, text(source.version)),
         source.prerelease ? el('span', { class: 'badge' }, 'Pre-release') : null),
@@ -175,27 +180,35 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
       code ? el('p', { class: good(code) ? 'fine' : 'error' }, message(code)) : null,
       source.kind === 'github' ? el('p', { class: 'fine' },
         source.includePrereleases ? 'Includes pre-releases. To switch to stable releases, stop following and add the link again.' : 'Stable releases only') : null,
-      el('p', { class: 'fine' }, autoUpdate === true ? 'Automatic device updates on' : 'Library imports only'),
+      el('p', { class: 'fine' }, on.length ? `Updates automatically on ${on.map(called).join(', ')}` : 'Library imports only'),
       el('div', { class: 'account-acts' },
         button('Check now', () => change({ action: 'check', id })), view(source.appId),
-        autoUpdate === true
-          ? button('Turn off device updates', () => change({ action: 'autoUpdate', id, autoUpdate: false }))
-          : button('Set up device updates', () => confirm(source, false)),
+        ...on.map((device) => button(`Turn off updates on ${called(device)}`, () => change({ action: 'autoUpdate', id, deviceId: device.id, autoUpdate: false }))),
+        more ? button('Set up device updates', () => confirm(source, false)) : null,
         button('Stop following', () => confirm(source, true), 'link bad')));
   }
 
   function confirm(source, remove) {
-    const action = remove ? { action: 'remove', id: source.id } : { action: 'autoUpdate', id: source.id, autoUpdate: true };
+    const free = devices().filter((device) => !updated(source).includes(device));
+    const which = remove || free.length < 2 ? null : el('fieldset', { class: 'addons' }, el('legend', {}, 'Which device?'), ...free.map((device) =>
+      el('label', { class: 'pick' }, el('input', { type: 'radio', name: 'update-device', value: device.id }), el('span', {}, el('bdi', {}, device.name)))));
+    const go = () => {
+      if (remove) { change({ action: 'remove', id: source.id }); return; }
+      const deviceId = which ? which.querySelector('input:checked')?.value : free[0]?.id;
+      if (deviceId) change({ action: 'autoUpdate', id: source.id, deviceId, autoUpdate: true });
+      else which?.querySelector('input').focus();
+    };
     show(remove ? 'Stop following?' : 'Update this app automatically?',
       el('p', {}, el('bdi', { class: 'whose' }, text(source.name)), ' ', el('bdi', {}, text(source.version)), ' · ', el('bdi', {}, source.bundleId)), origin(source.url),
       remove
         ? el('p', {}, 'This stops future checks and device updates from this source. Copies in your library, installed apps and work already queued stay in place.')
         : el('div', {},
-          el('p', {}, 'First install the followed version on your device. The server can then replace that app with newer releases from this source without asking each time.'),
+          el('p', {}, `First install the followed version on ${free.length === 1 ? called(free[0]) : 'the device'}. The server can then replace that app with newer releases from this source without asking each time.`),
+          which,
           source.includePrereleases ? el('p', { class: 'late' }, 'This includes pre-releases. Your device could automatically install a test build.') : null,
           el('p', { class: 'doubt' }, 'Only turn this on for a publisher you trust. A checksum matches the download to the source, but the publisher still controls what the app does.')),
       el('div', { class: 'two' }, button('Cancel', () => home(), 'btn'),
-        button(remove ? 'Stop following' : 'Turn on', () => change(action), remove ? 'btn danger' : 'btn primary')));
+        button(remove ? 'Stop following' : 'Turn on', go, remove ? 'btn danger' : 'btn primary')));
   }
 
   function choose(url, { kind, choices }, includePrereleases) {
@@ -273,7 +286,7 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
           warning = !good(data.source.code);
           if (!warning) appId = data.source.appId;
         } else {
-          if ((data.source.autoUpdate === true) !== request.autoUpdate) throw new Error();
+          if ((Array.isArray(data.source.autoUpdateDevices) && data.source.autoUpdateDevices.includes(request.deviceId)) !== request.autoUpdate) throw new Error();
           words = request.autoUpdate ? 'Automatic device updates are on.' : 'Automatic device updates are off. Library imports continue.';
         }
       }

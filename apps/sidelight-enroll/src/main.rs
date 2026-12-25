@@ -1,4 +1,4 @@
-//! One iPad enrolled with a server, and the server's installs, updates and refreshes. No desktop state is used.
+//! Enroll and manage one iPhone, iPad or Apple TV per server state directory. No desktop state is used.
 #[cfg(unix)]
 mod unix;
 
@@ -18,6 +18,6 @@ async fn main() -> std::process::ExitCode {
 
 #[cfg(not(unix))]
 fn main() {
-    eprintln!("The iPad enrollment experiment requires macOS and Linux.");
+    eprintln!("Sidelight enrollment requires macOS or Linux.");
     std::process::exit(1);
 }

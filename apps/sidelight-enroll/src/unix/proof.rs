@@ -37,6 +37,9 @@ pub struct Proof {
     /// The App ID, with its prefix.
     pub signed_as: String,
     pub version: Version,
+    /// The file's own version, when another was chosen for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_version: Option<Version>,
     /// The certificate it was signed with. None once the device has refused new profiles for it: it is signed again.
     pub certificate: Option<String>,
     /// The SHA-256 of each profile the device must hold.
@@ -154,6 +157,7 @@ mod tests {
             device: DEVICE.into(),
             signed_as: "ABCDE12345.org.example.app".into(),
             version: Version::new("1.0".into(), build.into()),
+            source_version: None,
             certificate: Some("01".into()),
             profiles: vec![hex(Sha256::digest(profile))],
             expires: "2999-01-01T00:00:00Z".into(),

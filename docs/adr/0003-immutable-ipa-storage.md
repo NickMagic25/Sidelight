@@ -18,9 +18,9 @@ duplicate, and different bytes always become a separate entry. Deleting one vers
 
 **Files and metadata stay together.** The administrator chooses one storage backend.
 
-- [A private folder](../../apps/sidelight-api/internal/catalog/disk.go) can use a Docker volume, a host path or a Kubernetes
+- [A private folder](../../apps/sidelight-server/src/catalog/disk.rs) can use a Docker volume, a host path or a Kubernetes
   persistent volume claim (PVC).
-- [An S3-compatible bucket](../../apps/sidelight-api/internal/catalog/s3.go), under a prefix used for nothing else. The
+- [An S3-compatible bucket](../../apps/sidelight-server/src/catalog/bucket.rs), under a prefix used for nothing else. The
   bucket holds the whole library, so a new API container can start from it with an empty data folder. The data folder
   still provides temporary space for uploads and downloads.
 
@@ -29,11 +29,11 @@ archive and the lengths match. It avoids reading every IPA at startup. The bucke
 download. For a local file, the client should check the digest against the ID to detect same-length corruption.
 
 **The owner chooses which version to hand out.** Each bundle ID can have one default, and
-`GET /api/v1/bundles/{bundleId}/ipa` always serves it. [Uploading never changes the default](../../apps/sidelight-api/distribution.go),
+`GET /api/v1/bundles/{bundleId}/ipa` always serves it. [Uploading never changes the default](../../apps/sidelight-server/src/catalog/http.rs),
 even if the new file claims a higher version. The default can't be deleted until another is chosen or it is cleared. A client that lost the response to a change can ask for a settled list. The API returns 503 while a selection or deletion is pending.
 
 **One API process writes to a library.** It keeps the list of apps in memory and orders its own changes. A lock in the
-data folder stops a second process from using the same folder. In S3 mode, the API also [marks the prefix](../../apps/sidelight-api/internal/catalog/writer.go) before recovery, checks for another writer and retires its own marker on a clean shutdown.
+data folder stops a second process from using the same folder. In S3 mode, the API also [marks the prefix](../../apps/sidelight-server/src/catalog/bucket.rs) before recovery, checks for another writer and retires its own marker on a clean shutdown.
 
 ## What a rollback changes
 
@@ -77,7 +77,7 @@ Consider storing metadata in PostgreSQL and keeping IPAs in the chosen backend w
 
 - More than one API process must write, for example to avoid the outage during upgrades.
 - There are several users with permissions, or a history of changes that people need to search.
-- Device work outgrows [one device and one operation at a time](0005-headless-device-worker.md).
+- Device work outgrows [one operation at a time](0011-several-devices.md).
 - The library is large enough that reading every record at startup, or holding the list in memory, is measurably slow.
 
 A large total size in gigabytes isn't a reason by itself, because a database wouldn't hold the IPAs.

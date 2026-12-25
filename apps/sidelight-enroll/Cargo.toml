@@ -1,6 +1,6 @@
 [package]
 name = "sidelight-enroll"
-description = "One iPad enrolled with a server, which installs and refreshes its apps"
+description = "Device enrollment, signing and wireless delivery for Sidelight Server"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -26,7 +26,8 @@ libc = "0.2"
 tempfile = "3"
 sha2.workspace = true
 x509-certificate = "0.24"
+zip.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
+sidelight_core = { path = "../../crates/sidelight_core", features = ["test-helpers"] }
 tokio = { workspace = true, features = ["test-util"] }
-zip.workspace = true

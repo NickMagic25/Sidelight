@@ -1,4 +1,5 @@
-// First-run setup of the server's device: USB pairing, Tailscale and a connection check. The one-time code and the sign-in
+// First-run setup of one device: pairing (over USB, or for an Apple TV with a file made on its own network), Tailscale and
+// a connection check. The one-time code and the sign-in
 // link live in this module's memory while their step runs. They are never stored, logged, announced or put in a message.
 
 import { mayHaveHappened } from './api.js';
@@ -10,25 +11,29 @@ const WORDS = {
   code_mismatch: 'The code or the server address didn’t match. That code is used up, so get a new one and enter the address exactly as shown.',
   trust_refused: 'The pairing was declined on the device. Get a new code, then approve the prompt this time.',
   pairing_failed: 'The pairing didn’t finish. Keep the device plugged in and unlocked, then get a new code.',
+  // Pairing a TV
+  pairing_invalid: 'That isn’t a pairing file for this Apple TV. Make a new one with the command above and choose it here.',
+  too_large: 'That file is too big to be a pairing file.',
+  enrollment_invalid: 'The server already holds a pairing for this device, or can’t read the one it has. A saved pairing is never replaced.',
   // Tailscale
   not_enrolled: 'Pair a device first.',
   owner_mismatch: 'The server and the device must belong to the same Tailscale user, and neither may have a tag. Check both in the Tailscale admin console. Also check that the address is the device’s, not the server’s.',
-  server_changed: 'The server’s Tailscale node or its user isn’t the one you connected before. Check it in the Tailscale admin console. The worker setup guide explains how to start over.',
+  server_changed: 'The server’s Tailscale node or its user isn’t the one you connected before. Check it in the Tailscale admin console. The server guide explains how to start over.',
   approval_required: 'Your tailnet has to approve the server. Approve it in the Tailscale admin console, then connect again.',
   sign_in_required: 'The server’s Tailscale sign-in has ended. Connect it to Tailscale again.',
   tailscale_unavailable: 'The server couldn’t use Tailscale. Check the server’s internet connection, then try again.',
   not_linked: 'Connect the server to Tailscale first.',
   // The check
   address_invalid: 'That isn’t a Tailscale address. It usually starts with 100.',
-  address_pinned: 'The server’s SIDELIGHT_DEVICE_ADDRESS setting fixes the address. Use that one, or remove the setting and restart the worker.',
+  address_pinned: 'The server’s SIDELIGHT_DEVICE_ADDRESS setting fixes the address. Use that one, or remove the setting for the server (the api service) and start it again.',
   device_not_found: 'No device in your tailnet has that address. Copy it from the Tailscale app on the paired device.',
   device_offline: 'Tailscale says the device is offline. Open the Tailscale app on it and connect, then check again.',
   device_unreachable: 'The device didn’t answer. Unlock it, join a Wi-Fi network and connect Tailscale, then check again.',
   device_identity_mismatch: 'A different device answered at that address. Copy the address from the Tailscale app on the paired device.',
-  pairing_refused: 'The device no longer accepts this server’s pairing. The worker setup guide explains how to start over.',
+  pairing_refused: 'The device no longer accepts this server’s pairing. A saved pairing is never replaced: stop managing its apps here, then use Add device to pair it as a new one.',
   service_unavailable: 'The server connected, but the device didn’t open everything it needs. Keep it unlocked, then check again.',
   route_unconfirmed: 'The device answered, but the server couldn’t confirm the connection was the right one. Check again.',
-  save_failed: 'The device answered, but the server couldn’t save its address. Check the worker’s storage, then check again.',
+  save_failed: 'The device answered, but the server couldn’t save its address. Check the server’s storage, then check again.',
   // Any step
   not_allowed: 'Setup from this page is turned off on the server.',
   not_configured: 'That step isn’t available now. What’s shown here is how things stand.',
@@ -61,7 +66,8 @@ export function isTailscaleAddress(text) {
   return /^fd7a:115c:a1e0:[0-9a-f:]{1,30}$/i.test(text);
 }
 
-export function serverSetup({ $, el, icon, copy, toast, session, accounts, changed }) {
+/** `device` answers with the device this one is for, as the server last described it. */
+export function serverSetup({ $, el, icon, copy, toast, session, accounts, changed, deviceId, device }) {
   const live = el('p', { class: 'sr', role: 'status' });
   const body = el('div', {});
   const dialog = el('dialog', { class: 'sheet setup', 'aria-labelledby': 'setup-title' }, body, live);
@@ -80,6 +86,9 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
   let turn = 0;
   let gone = false;
   let drawn = '';
+  let tvFile = null;     // the chosen pairing file, until it is sent
+  const isTv = () => device()?.platform === 'tvos';
+  const label = () => `\u2068${device()?.name ?? 'your device'}\u2069`;
 
   const off = () => sending || Boolean(run) || elsewhere();
   const elsewhere = () => !run && Boolean(state) && state.step !== 'idle';
@@ -89,7 +98,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
   function need() {
     if (!state?.enabled) return null;
     if (run) return { text: `${DOING[run.step]}…`, label: 'Show setup' };
-    if (!state.enrolled) return { text: 'Pair an iPhone or iPad with this server, so it can install and refresh apps with your computers off.', label: 'Set up device' };
+    if (!state.enrolled) return { text: `Pair ${isTv() ? 'the Apple TV' : 'an iPhone or iPad'} with this server, so it can install and refresh apps with your computers off.`, label: 'Set up device' };
     if (!state.linked) return { text: 'The device is paired. Next, connect the server to Tailscale so it can reach the device.', label: 'Continue setup' };
     if (!state.address) return { text: 'Next, check that the server can reach the device.', label: 'Continue setup' };
     return null;
@@ -108,7 +117,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
     if (!current || gone || !isSecureContext || run || sending) return false;
     const mine = ++turn;
     try {
-      const reply = await current.setup({ action: 'status' });
+      const reply = await current.setup({ action: 'status', deviceId });
       if (current !== session() || mine !== turn || gone) return false;
       if (reply.status === 'ok') keep(reply);
       else if (reply.code === 'not_configured') state = { enabled: false, step: 'idle' };
@@ -139,12 +148,12 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
     // What was already saved says nothing about how this step went.
     const before = { receive: state?.enrolled, link: state?.linked }[request.action] === true;
     try {
-      let reply = await current.setup(request);
+      let reply = await current.setup({ ...request, deviceId });
       // Reading the accounts holds the worker for a moment. Busy means nothing started, so asking again is safe.
       for (let tries = 0; tries < 3 && reply.code === 'busy' && reply.status === 'error'; tries += 1) {
         await new Promise((resolve) => { setTimeout(resolve, 800); });
         if (current !== session() || gone) return;
-        reply = await current.setup(request);
+        reply = await current.setup({ ...request, deviceId });
       }
       if (current !== session() || gone) return;
       if (reply.status !== 'ok') failed = why(reply.code);
@@ -182,7 +191,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
       else if (reply.outcome === 'cancelled') notice = 'Cancelled.';
       else problem = reply.code ? why(reply.code) : `${DOING[step]} didn’t finish. Try again.`;
       live.textContent = notice || problem;
-      if (!dialog.open) toast(notice || problem);
+      if (!dialog.open) toast(`${label()}: ${notice || problem}`);
       changed(true);
     }
     draw();
@@ -203,7 +212,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
     const mine = run;
     if (!mine || !current) return;
     try {
-      const reply = await current.setup({ action, setupId: mine.setupId });
+      const reply = await current.setup({ action, setupId: mine.setupId, deviceId });
       if (current !== session() || run !== mine || gone) return;
       if (reply.status === 'ok') { take(reply); return; }
       if (reply.code === 'setup_expired' || reply.code === 'invalid_request') { await forget(); return; }
@@ -251,6 +260,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
   }
 
   function close() {
+    tvFile = null;
     body.replaceChildren();
     drawn = '';
     if (dialog.open) dialog.close();
@@ -263,12 +273,12 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
   function draw() {
     if (!dialog.open) return;
     const signedIn = accounts.ready();
-    const key = JSON.stringify([state, run, sending, lost, relink, problem, notice, signedIn, accounts.need()?.text]);
+    const key = JSON.stringify([state, device()?.name, tvFile?.name, run, sending, lost, relink, problem, notice, signedIn, accounts.need()?.text]);
     if (key === drawn) return;
     drawn = key;
     const held = body.contains(document.activeElement) ? document.activeElement.id || document.activeElement.dataset.key : null;
     const steps = state?.enabled ? [
-      ['receive', 'Pair over USB', state.enrolled, pairing],
+      isTv() ? ['receive', 'Pair the Apple TV', state.enrolled, pairingTv] : ['receive', 'Pair over USB', state.enrolled, pairing],
       ['link', 'Connect to Tailscale', state.linked, linking],
       ['probe', 'Check the connection', checked, checking],
       ['account', 'Sign in with an Apple Account', signedIn, signing],
@@ -276,10 +286,10 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
     ] : [];
     const now = run ? steps.findIndex(([id]) => id === run.step) : steps.findIndex(([id, , done]) => !done && !(id === 'probe' && state.address && state.deviceWrites));
     body.replaceChildren(...[
-      el('div', { class: 'account-head' }, el('h2', { id: 'setup-title', tabindex: '-1' }, 'Server setup'),
+      el('div', { class: 'account-head' }, el('h2', { id: 'setup-title', tabindex: '-1' }, `Set up ${label()}`),
         el('button', { class: 'iconbtn', type: 'button', 'data-key': 'close', 'aria-label': 'Close', on: { click: close } }, icon('close'))),
       !state && !problem ? el('p', { class: 'fine' }, 'Asking the server…') : null,
-      state && !state.enabled ? el('p', {}, 'Setup from this page is turned off. Follow the worker setup guide on the server.') : null,
+      state && !state.enabled ? el('p', {}, 'Setup from this page is turned off. Follow the server guide instead.') : null,
       notice ? el('p', { class: 'said' }, icon('check'), el('span', {}, notice)) : null,
       problem ? el('p', { class: 'error', role: 'alert' }, problem) : null,
       elsewhere() || lost ? el('p', { class: 'doubt' }, `${elsewhere() ? 'A setup step is running that this page didn’t start or lost track of.' : 'The step may have started.'} It ends by itself within 4 minutes.`) : null,
@@ -331,6 +341,53 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
     ];
   }
 
+  /** An Apple TV has no USB port. A command on a computer beside it does the pairing and saves it as a file. */
+  function pairingTv(now, done) {
+    if (done) return [el('p', { class: 'fine' }, 'The server has its own pairing with the Apple TV.')];
+    if (!now) return [];
+    const command = el('code', { class: 'mono', tabindex: '0' }, 'sidelight-cli apple-tv pair --for-server TV.sltv');
+    return [
+      el('p', {}, 'You need a Mac or Linux computer with Sidelight’s command-line tool once, on the same network as the Apple TV.'),
+      el('ol', { class: 'todo' },
+        el('li', {}, 'On the Apple TV, open Settings, then Remotes and Devices, then Remote App and Devices. Stay on that screen.'),
+        el('li', {}, 'On the computer, run this command and follow what it says. If TV.sltv is already there, use another name.',
+          el('div', { class: 'cmd' }, command, el('button', { class: 'iconbtn', type: 'button', 'data-key': 'copy', 'aria-label': 'Copy command', on: { click: () => copy(command.textContent, 'Command copied', command) } }, icon('copy')))),
+        el('li', {}, 'Choose the file it made and send it.')),
+      el('p', { class: 'fine' }, 'The file lets whoever has it control the Apple TV. Don’t share it, and delete it from the computer once it’s sent.'),
+      el('label', { class: 'field file', for: 'setup-tv' }, 'Pairing file', el('input', { id: 'setup-tv', type: 'file', accept: '.sltv', on: { change: (event) => { tvFile = event.target.files[0] ?? null; problem = ''; draw(); } } })),
+      tvFile ? el('p', { class: 'fine' }, 'Chosen: ', el('bdi', {}, tvFile.name)) : null,
+      button('pair-tv', sending ? 'Sending…' : 'Send pairing file', sendTv, 'btn primary'),
+    ];
+  }
+
+  async function sendTv() {
+    if (off()) return;
+    if (!tvFile) { fail('Choose the pairing file first.', 'setup-tv'); return; }
+    if (!tvFile.size || tvFile.size > 16384) { tvFile = null; fail(WORDS.pairing_invalid, 'setup-tv'); return; }
+    const current = session();
+    const file = tvFile;
+    tvFile = null;
+    turn += 1;
+    sending = true;
+    problem = notice = live.textContent = '';
+    draw();
+    let failed = '';
+    try { await current.pairTv(deviceId, file); } catch (error) {
+      failed = error.code === 'invalid_request' ? WORDS.pairing_invalid : mayHaveHappened(error) ? 'The server didn’t confirm the pairing file. Try again.' : whyError(error);
+    }
+    if (current !== session() || gone) return;
+    sending = false;
+    await load();
+    if (current !== session() || gone) return;
+    // The server's own record decides, whatever became of the reply.
+    if (state?.enrolled) notice = 'Pairing saved. Now delete the file from the computer.';
+    else problem = failed || 'The server didn’t save the pairing. Try again.';
+    live.textContent = notice || problem;
+    if (!dialog.open) toast(`${label()}: ${notice || problem}`);
+    draw();
+    changed(true);
+  }
+
   function linking(now, done) {
     if (run?.step === 'link') {
       const { loginUrl, badLink } = run;
@@ -365,7 +422,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
   }
 
   function signing(now, done) {
-    if (done) return [el('p', { class: 'fine' }, 'The server can sign apps.')];
+    if (done) return [el('p', { class: 'fine' }, accounts.need() ? 'The server can sign apps with your own certificate.' : 'The server can sign apps.')];
     if (!now) return [];
     const wanted = accounts.need();
     return [el('p', {}, wanted?.text ?? 'The server signs your apps with it.'),
@@ -376,7 +433,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
     if (!now && !done) return [];
     return [
       done ? el('p', { class: 'fine' }, 'The server may install, update and refresh apps.')
-        : el('p', {}, 'This is set where the server is deployed, not here. Set SIDELIGHT_ALLOW_DEVICE_WRITES=1 for the worker and restart it.'),
+        : el('p', {}, 'This is set where the server is deployed, not here. Set SIDELIGHT_ALLOW_DEVICE_WRITES=1 for the server (the api service), then start it again.'),
       state.newCertificate ? el('p', { class: 'fine' }, 'It may also create a signing certificate. After the first install works, turn SIDELIGHT_ALLOW_NEW_CERTIFICATE off again.')
         : el('p', { class: 'fine' }, 'The first install for an Apple team also needs SIDELIGHT_ALLOW_NEW_CERTIFICATE=1.'),
     ];
@@ -400,17 +457,17 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
   // Leaving the page loses the step's ID, so end the step rather than leave it running unseen.
   addEventListener('pagehide', () => {
     if (!run || gone) return;
-    session()?.setup({ action: 'cancel', setupId: run.setupId }, { keepalive: true }).catch(() => {});
+    session()?.setup({ action: 'cancel', setupId: run.setupId, deviceId }, { keepalive: true }).catch(() => {});
     run = null;
     close();
   });
   addEventListener('pageshow', (event) => { if (event.persisted) load(); });
 
-  return { open, close, load, need, redraw: draw, enabled: () => state?.enabled === true, clear() {
+  return { open, close, load, need, redraw: draw, isOpen: () => dialog.open, enabled: () => state?.enabled === true, clear() {
     gone = true;
     clearTimeout(timer);
     state = run = null;
-    address = null;
+    address = tvFile = null;
     site = problem = notice = '';
     close();
     dialog.remove();

@@ -3,7 +3,7 @@
 - Status: Superseded by [0005](0005-headless-device-worker.md)
 - Date: 2026-12-24
 
-> Kept for its history. The web and API services still never contact a device, but the server now has a worker that does.
+> Kept for its history. The server now does device work itself. [0010](0010-one-rust-server.md) describes how.
 > Statements below that device work is unavailable no longer apply.
 
 ## Context
@@ -22,7 +22,7 @@ need no USB access. They also need no Tailscale identity.
 
 **The API says plainly what it can't do.** `capabilities` reports install, refresh and update as unavailable, the device
 list is empty, and a valid request to `POST /api/v1/operations` returns 501. Nothing is queued. The
-[request shape](../../apps/sidelight-api/http.go) is reserved so that clients can be designed around it.
+request shape is reserved so that clients can be designed around it.
 
 ## Proposed device worker
 

@@ -1,7 +1,10 @@
 # 0001: Separate web and API services
 
-- Status: Accepted
+- Status: Accepted. Partly superseded by [0010](0010-one-rust-server.md)
 - Date: 2026-12-24
+
+> The web page and HTTP API are still separate images, for the reasons below. The API is no longer a Go program: since 0010, one
+> Rust server holds the API and the device work.
 
 ## Context
 
@@ -14,12 +17,12 @@ Sidelight's code for Apple accounts, signing and devices is written in Rust. Sto
 
 Build two independently deployable images.
 
-- **sidelight-api** runs a [Go service](../../apps/sidelight-api/http.go) that owns the stored files, their metadata and every rule
+- **sidelight-api** runs a Go service that owns the stored files, their metadata and every rule
   about them. It has its own Go module and doesn't depend on the desktop app.
 - **sidelight-web** [serves static files with Caddy](../../apps/sidelight-web/Caddyfile) and passes `/api/*` to the API. It
   has no access to storage.
 
-All clients use the same HTTP API under `/api/v1`, described by an [OpenAPI document](../../apps/sidelight-api/openapi.json)
+All clients use the same HTTP API under `/api/v1`, described by an [OpenAPI document](../../apps/sidelight-server/openapi.json)
 built into the API image. It uses JSON and raw file bodies, with no cookies and no HTML to parse. An iOS app can call the
 API with the web service stopped.
 

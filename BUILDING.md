@@ -1,7 +1,20 @@
 # Building Sidelight
 
-For the self-hosted server, see [the library](docs/server-store.md) and [the worker that installs and refreshes apps](docs/server-worker.md).
+For the self-hosted server, see [the library](docs/server-store.md) and [installing and refreshing apps from it](docs/server-worker.md).
 The Docker build is independent of the desktop toolchain below.
+
+## Self-hosted server
+
+[The server](apps/sidelight-server) is its own Rust application in the workspace, alongside [the CLI](apps/sidelight-cli)
+and the desktop app. It serves the HTTP API and schedules device work. Its private Rust helper, [sidelight-enroll](apps/sidelight-enroll),
+uses the shared signing, storage and device libraries. The server image also includes the CLI and the Tailscale network helper.
+The build reads the desktop manifest for Cargo workspace resolution and leaves out the desktop source.
+
+From the repository root, build the two Linux images with `docker compose build`. To check the Rust programs separately
+on macOS or Linux, run `cargo check --locked -p sidelight-server -p sidelight-enroll`. For usage and offline checks, see
+[the setup guide](docs/server-worker.md).
+
+## Desktop and CLI
 
 Sidelight is written in Rust. Refresh from anywhere adds one small helper written in Go, `sidelight-tailnet`
 (`tools/sidelight-tailnet/`, built on Tailscale's `tsnet` library). It ships beside the app, and the app starts it only
@@ -95,7 +108,7 @@ text: add that to `tools/licences/`. It needs Go, and Rust's own files for Mac, 
 
 ## Tests
 
-The server's [iPad enrollment](docs/server-enrollment.md) has a separate offline rehearsal.
+The server's [iPhone and iPad enrollment](docs/server-enrollment.md) has a separate offline rehearsal.
 Run `tools/test-enrollment.sh` with Docker, or use the native commands in the guide.
 ```sh
 SIDELIGHT_TEST_SWITCHES=1 cargo test -p sidelight -p sidelight_utils -p sidelight_store -p sidelight_core

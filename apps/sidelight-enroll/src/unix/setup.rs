@@ -143,7 +143,7 @@ async fn work(
     // Each is boxed: together they are too large for a small stack.
     match ask {
         Ask::Receive { host } => {
-            if !name_ok(&host) {
+            if !name_ok(&host) || state::usb_only().is_err() {
                 return Err(Why::InvalidRequest);
             }
             let socket = super::receiver_socket(dir, get("SIDELIGHT_ENROLL_SOCKET_PATH"));

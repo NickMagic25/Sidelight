@@ -2,7 +2,7 @@
 const HOUR = 60 * 60 * 1000;
 const WARNING = 48 * HOUR;
 
-export function expiryReminders({ $, el, icon, when, appById, openApp, isElsewhere, recheck }) {
+export function expiryReminders({ $, el, icon, when, appById, openItem, whereIs, isElsewhere, recheck }) {
   const supported = window.isSecureContext && typeof Notification === 'function' && typeof Notification.requestPermission === 'function';
   const heading = el('h2', { 'aria-live': 'polite', tabindex: '-1' });
   const list = el('ul', {});
@@ -21,20 +21,21 @@ export function expiryReminders({ $, el, icon, when, appById, openApp, isElsewhe
   const key = (item) => [item.deviceId, item.appId, item.expiresAt].join('/');
 
   function draw() {
-    const held = list.contains(document.activeElement) ? document.activeElement.dataset.app : null;
+    const held = list.contains(document.activeElement) ? document.activeElement.dataset.item : null;
     const visible = expanded ? due : due.slice(0, 3);
-    list.replaceChildren(...visible.map(({ appId, bundleId, expiresAt }) => {
+    list.replaceChildren(...visible.map((item) => {
+      const { appId, bundleId, expiresAt } = item;
       const app = appById(appId);
       const details = el('span', {}, el('bdi', {}, app?.name || bundleId),
-        el('time', { datetime: expiresAt }, `Expires ${when(expiresAt, true)}`));
+        el('time', { datetime: expiresAt }, `Expires ${when(expiresAt, true)}${whereIs(item)}`));
       return el('li', {}, app
-        ? el('button', { type: 'button', 'data-app': appId, on: { click: () => openApp(appId) } }, details, icon('chev'))
+        ? el('button', { type: 'button', 'data-item': `${item.deviceId}/${appId}`, on: { click: () => openItem(item) } }, details, icon('chev'))
         : details);
     }));
     more.hidden = due.length <= 3;
     more.setAttribute('aria-expanded', String(expanded));
     more.textContent = expanded ? 'Show less' : `Show all ${due.length}`;
-    if (held) (list.querySelector(`[data-app="${CSS.escape(held)}"]`) ?? heading).focus({ preventScroll: true });
+    if (held) (list.querySelector(`[data-item="${CSS.escape(held)}"]`) ?? heading).focus({ preventScroll: true });
   }
   more.addEventListener('click', () => { expanded = !expanded; draw(); });
 
@@ -80,7 +81,7 @@ export function expiryReminders({ $, el, icon, when, appById, openApp, isElsewhe
       .sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
     section.hidden = !due.length && !(supported && (managed.length || active));
     // Preserve keyboard focus and announce changes only when the set or its dates change, not on every poll.
-    const state = JSON.stringify(due.map((item) => [key(item), appById(item.appId)?.name]));
+    const state = JSON.stringify(due.map((item) => [key(item), appById(item.appId)?.name, whereIs(item)]));
     if (shown !== state) {
       shown = state;
       heading.hidden = !due.length;

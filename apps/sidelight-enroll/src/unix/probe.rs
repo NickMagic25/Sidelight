@@ -1,7 +1,7 @@
 //! Use only a server-owned pairing and the helper's tailnet route.
-use super::{Result, state, tailnet::Route};
+use super::{Result, state, state::Platform, tailnet::Route};
 use idevice::remote_pairing::RpPairingFile;
-use sidelight_utils::{Error, link::DeviceLink, remote};
+use sidelight_utils::{Device, Error, enrollment::matches_product, link::DeviceLink, remote};
 use std::{net::IpAddr, path::Path, time::Duration};
 
 const TEST_BUNDLE: &str = "org.sidelight.enrollment-check";
@@ -23,6 +23,33 @@ pub(super) fn identity(expected: &str, reported: Option<&str>) -> Result<()> {
         return Err(ANOTHER);
     }
     Ok(())
+}
+
+fn verify(
+    expected: &str,
+    kind: Platform,
+    properties: &std::collections::HashMap<String, plist::Value>,
+) -> Result<()> {
+    let text = |k: &str| properties.get(k)?.as_string();
+    identity(expected, text("UniqueDeviceID"))?;
+    if !matches_product(kind, text("ProductType").ok_or(NO_IDENTITY)?) {
+        return Err(ANOTHER);
+    }
+    Ok(())
+}
+
+/// Check the independent handshake before giving our own ID to Device::away.
+async fn verified(expected: &str, tunnel: &remote::TunnelLink) -> Result<()> {
+    verify(
+        expected,
+        state::platform()?,
+        &tunnel.0.lock().await.1.properties,
+    )
+}
+
+pub(super) async fn device(expected: &str, tunnel: remote::TunnelLink) -> Result<Device> {
+    verified(expected, &tunnel).await?;
+    Ok(Device::away("".into(), expected, tunnel).await)
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -75,13 +102,12 @@ fn skipped(from: usize) {
 }
 
 async fn services(
-    expected: &str,
-    reported: Option<&str>,
+    verified: Result<()>,
     mut route: impl AsyncFnMut() -> Result<&'static str>,
     mut open: impl AsyncFnMut(Service) -> Result<()>,
 ) -> Result<()> {
-    identity(expected, reported).inspect_err(|_| skipped(0))?;
-    println!("Device identity matched the USB enrollment.");
+    verified.inspect_err(|_| skipped(0))?;
+    println!("Device identity and platform matched the enrollment.");
     for (index, service) in SERVICES.into_iter().enumerate() {
         let name = service.name();
         let transport = route().await.inspect_err(|_| {
@@ -149,22 +175,14 @@ pub(super) async fn handshake(
     Ok(tunnel)
 }
 
-/// The device's own identity. `Device::away` would take our own id as input. Only the handshake is independent.
-pub(super) async fn reported(tunnel: &remote::TunnelLink) -> Option<String> {
-    let open = tunnel.0.lock().await;
-    let id = open.1.properties.get("UniqueDeviceID")?.as_string()?;
-    Some(id.to_owned())
-}
-
 async fn probe(route: &Route, expected: &str, mut pairing: RpPairingFile) -> Result<()> {
     let tunnel = handshake(route, &mut pairing)
         .await
         .inspect_err(|_| skipped(0))?;
-    let reported = reported(&tunnel).await;
+    let checked = verified(expected, &tunnel).await;
     let link = DeviceLink::Tunnel(tunnel);
     services(
-        expected,
-        reported.as_deref(),
+        checked,
         async || route.check().await,
         async |service| service.open(&link).await,
     )
@@ -198,6 +216,97 @@ mod tests {
 
     const ID: &str = "00000000-1111111111111111";
 
+    #[tokio::test]
+    async fn wrong_family_or_missing_model_stops_before_any_service() {
+        let mut properties =
+            std::collections::HashMap::from([("UniqueDeviceID".into(), plist::Value::from(ID))]);
+        assert_eq!(verify(ID, Platform::Tvos, &properties), Err(NO_IDENTITY));
+        for (product, kind) in [
+            ("iPhone18,3", Platform::Ios),
+            ("iPad14,8", Platform::Ios),
+            ("AppleTV14,1", Platform::Tvos),
+            ("AppleTV99,3", Platform::Tvos),
+        ] {
+            properties.insert("ProductType".into(), product.into());
+            assert!(verify(ID, kind, &properties).is_ok());
+            let other = if kind == Platform::Tvos {
+                Platform::Ios
+            } else {
+                Platform::Tvos
+            };
+            let checked = verify(ID, other, &properties);
+            assert_eq!(
+                services(
+                    checked,
+                    async || panic!("checked route"),
+                    async |_| panic!("opened service")
+                )
+                .await,
+                Err(ANOTHER)
+            );
+            assert_eq!(
+                verify("00000000-2222222222222222", kind, &properties),
+                Err(ANOTHER)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn tv_tunnel_gives_signing_a_tv_device() {
+        use idevice::{rsd::RsdHandshake, tcp::adapter::Adapter};
+        use std::sync::Arc;
+        use tokio::sync::Mutex;
+        // Isolate the server's environment from the other tests.
+        const CHILD: &str = "SIDELIGHT_TV_TUNNEL_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .env_clear()
+                .env(CHILD, "1")
+                .env("SIDELIGHT_DEVICE_PLATFORM", "tvos")
+                .args([
+                    "--exact",
+                    "unix::probe::tests::tv_tunnel_gives_signing_a_tv_device",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                child.status.success()
+                    && String::from_utf8_lossy(&child.stdout).contains("1 passed")
+            );
+            return;
+        }
+        let (local, _peer) = tokio::io::duplex(1024);
+        let handle = Adapter::new(
+            Box::new(local),
+            [192, 0, 2, 1].into(),
+            [192, 0, 2, 2].into(),
+        )
+        .to_async_handle();
+        let rsd = RsdHandshake {
+            services: Default::default(),
+            protocol_version: 1,
+            properties: [
+                ("UniqueDeviceID".into(), ID.into()),
+                ("ProductType".into(), "AppleTV14,1".into()),
+            ]
+            .into(),
+            uuid: String::new(),
+        };
+        let tunnel = remote::TunnelLink(Arc::new(Mutex::new((handle, rsd))));
+        let tv = device(ID, tunnel.clone()).await.unwrap();
+        assert!(tv.apple_tv && !tv.tablet && tv.tunnel.is_some());
+        assert_eq!(tv.platform(), Platform::Tvos);
+        assert!(state::usb_only().is_err());
+        tunnel
+            .0
+            .lock()
+            .await
+            .1
+            .properties
+            .insert("ProductType".into(), "iPad14,8".into());
+        assert!(matches!(device(ID, tunnel).await, Err(ANOTHER)));
+    }
+
     #[test]
     fn only_the_optional_separator_and_hex_case_may_differ() {
         assert!(identity(ID, Some("000000001111111111111111")).is_ok());
@@ -216,8 +325,7 @@ mod tests {
         for id in [None, Some(""), Some("00000000-2222222222222222")] {
             assert!(
                 services(
-                    ID,
-                    id,
+                    identity(ID, id),
                     async || Ok("direct"),
                     async |_| panic!("opened a service")
                 )
@@ -233,8 +341,7 @@ mod tests {
         for fail in 0..=3 {
             let mut calls = Vec::new();
             let result = services(
-                ID,
-                Some(ID),
+                Ok(()),
                 async || Ok("direct"),
                 async |service| {
                     calls.push(service);
@@ -269,8 +376,7 @@ mod tests {
         let mut checks = [Ok("direct"), Err("peer disappeared")].into_iter();
         let mut calls = Vec::new();
         let result = services(
-            ID,
-            Some(ID),
+            Ok(()),
             async || checks.next().unwrap(),
             async |service| {
                 calls.push(service);
@@ -285,8 +391,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn stalled_service_times_out() {
         let result = services(
-            ID,
-            Some(ID),
+            Ok(()),
             async || Ok("direct"),
             async |service| {
                 assert_eq!(service, Service::Install);

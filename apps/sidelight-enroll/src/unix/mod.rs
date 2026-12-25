@@ -1,4 +1,5 @@
 mod account;
+mod assets;
 mod channel;
 mod control;
 mod deliver;
@@ -10,6 +11,7 @@ mod setup;
 mod simulation;
 mod state;
 mod tailnet;
+mod tv;
 
 use rand::{Rng, rngs::OsRng};
 use std::io::IsTerminal;
@@ -24,6 +26,7 @@ const HELP: &str = "sidelight-enroll simulate
 With explicit device-owner approval, in a private terminal:
   receive STATE SERVER   Linux: wait up to three minutes for one Mac
   bridge SOCKET SERVER   Mac: connect one trusted USB iPhone or iPad through SSH
+  pair-tv TV.sltv        Mac or Linux: create a new server pairing on the TV's LAN
   link STATE             Linux: sign in a dedicated Sidelight Tailscale node
   probe STATE            Linux: check the enrolled device without installing apps
 
@@ -31,12 +34,27 @@ For the server's worker, with no terminal:
   execute STATE REQUEST IPA RESULT
                          Linux: install, update or refresh one app
   control                Linux: one Apple account request, JSON lines on stdin
+  asset FOLDER           Linux: check and prepare one uploaded signing file
   inventory STATE        Linux: list the device's apps and profiles as JSON
+  import-tv STATE        Read one private .sltv file on stdin (up to 16384 bytes)
   setup STATE            Linux: one setup step from the web page, if allowed
   The desktop app keeps working by itself or beside a server. Let only one of
   them refresh a given install automatically.
 
-STATE is a dedicated mode-0700 directory. SERVER is the verified SSH host name.
+Apple TV setup:
+  1. On the TV open Settings > Remotes and Devices > Remote App and Devices.
+  2. On a Mac or Linux computer on the same network run
+     sidelight-cli apple-tv pair --for-server TV.sltv (or use pair-tv above).
+     Select the TV and enter its six-digit code. Desktop pairings stay separate.
+  3. Upload TV.sltv to that TV in your server's signed-in HTTPS page. Delete
+     the local file after confirmation. It grants access to the TV.
+  4. Connect to Tailscale with the same account on the TV and server, then
+     check the connection. If the pairing is revoked, stop managing its apps
+     in the old entry and pair again in a new one.
+
+STATE is one device's mode-0700 directory. Set SIDELIGHT_DEVICE_PLATFORM=tvos
+for import-tv and all server commands for a TV. The default is ios (iPhone
+or iPad). SERVER is the verified SSH host name.
 Press Ctrl-C to cancel. See docs/server-enrollment.md before live use.";
 
 fn scratch() -> Result<tempfile::TempDir> {
@@ -124,6 +142,7 @@ pub async fn run() -> Result<()> {
         }
         [cmd, dir, name] if cmd == "receive" && name_ok(name) => {
             server_terminal()?;
+            state::usb_only()?;
             let dir = Path::new(dir);
             state::vacant(dir)?;
             // In the container the API may relay this single consent session.
@@ -177,6 +196,13 @@ pub async fn run() -> Result<()> {
             .await?;
             println!("Server confirmed enrollment. Close the SSH forward.");
         }
+        [cmd, path] if cmd == "pair-tv" => {
+            interactive()?;
+            limited(180, tv::pair(Path::new(path))).await?;
+        }
+        [cmd, dir] if cmd == "import-tv" => {
+            tv::import(Path::new(dir), std::io::stdin().lock(), answers_only()?)?;
+        }
         [cmd, dir] if cmd == "link" => {
             server_terminal()?;
             limited(
@@ -217,6 +243,12 @@ pub async fn run() -> Result<()> {
                 return Err("run the server side in the isolated Linux environment");
             }
             control::run(answers_only()?).await?;
+        }
+        [cmd, folder] if cmd == "asset" => {
+            if !cfg!(target_os = "linux") {
+                return Err("run the server side in the isolated Linux environment");
+            }
+            assets::run(Path::new(folder), answers_only()?).await?;
         }
         [cmd, dir] if cmd == "inventory" => {
             if !cfg!(target_os = "linux") {

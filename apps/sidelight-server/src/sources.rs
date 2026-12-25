@@ -1,0 +1,805 @@
+//! Authenticated source previews and imports. A subscription tracks one
+//! bundle in the library. Automatic device updates require a separate,
+//! installation-specific authorization for each participating device.
+mod feed;
+mod network;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::Mutex as StdMutex,
+    time::Duration,
+};
+
+use axum::{
+    Json, Router,
+    body::to_bytes,
+    extract::{Request, State},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::{
+    io::AsyncReadExt,
+    sync::{Mutex, Semaphore},
+    time::timeout,
+};
+
+use crate::{
+    AppState, Shared,
+    catalog::{self, App},
+    ops, problem, valid_id as id,
+};
+use feed::Choice;
+
+const MAX_FOLLOWS: usize = 64;
+const AGE: chrono::Duration = chrono::Duration::hours(6);
+const DOWNLOAD: Duration = Duration::from_secs(15 * 60);
+const MAX_DOCUMENT: u64 = 4 << 20;
+
+pub struct Sources {
+    // Serialize source state transitions, never a network download. The
+    // device scheduler acquires its own gate only after checking consent.
+    mutations: Mutex<()>,
+    checking: StdMutex<BTreeSet<String>>,
+    transfers: Semaphore,
+}
+impl Default for Sources {
+    fn default() -> Self {
+        Self {
+            mutations: Mutex::new(()),
+            checking: StdMutex::default(),
+            transfers: Semaphore::new(2),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Error {
+    InvalidSource,
+    InvalidLink,
+    Unavailable,
+    SourceTooLarge,
+    NoApps,
+    AssetChanged,
+    InvalidIpa,
+    TooLarge,
+    BundleMismatch,
+    VersionMismatch,
+    DigestMismatch,
+    VersionConflict,
+    AlreadyFollowed,
+    NotFound,
+    NotManaged,
+    Limit,
+    Busy,
+    Storage,
+}
+type Result<T> = std::result::Result<T, Error>;
+
+impl Error {
+    fn details(self) -> (u16, &'static str, &'static str) {
+        use Error::*;
+        match self {
+            InvalidSource => (
+                400,
+                "invalid_source",
+                "Check the source format and choices.",
+            ),
+            InvalidLink => (
+                400,
+                "invalid_link",
+                "Use public HTTPS on port 443, without a password, query or fragment.",
+            ),
+            Unavailable => (
+                502,
+                "source_unavailable",
+                "Could not fetch this public source. Check the address or try later.",
+            ),
+            SourceTooLarge => (
+                413,
+                "source_too_large",
+                "The source exceeds 20 MB or lists too many entries.",
+            ),
+            NoApps => (
+                422,
+                "no_apps",
+                "No suitable apps were found in this release or feed.",
+            ),
+            AssetChanged => (
+                409,
+                "asset_changed",
+                "This release changed or disappeared. Preview the link again.",
+            ),
+            InvalidIpa => (422, "invalid_ipa", "This release is not a usable IPA."),
+            TooLarge => (413, "too_large", "The IPA exceeds the upload limit."),
+            BundleMismatch => (
+                422,
+                "bundle_mismatch",
+                "The downloaded app has a different bundle ID.",
+            ),
+            VersionMismatch => (
+                422,
+                "version_mismatch",
+                "The IPA version does not match the release.",
+            ),
+            DigestMismatch => (
+                422,
+                "digest_mismatch",
+                "The IPA does not match the published checksum.",
+            ),
+            VersionConflict => (
+                409,
+                "version_conflict",
+                "Review the versions in the library before updating.",
+            ),
+            AlreadyFollowed => (
+                409,
+                "already_followed",
+                "Already following this app. Check or remove its source first.",
+            ),
+            NotFound => (404, "not_found", "This app is no longer followed."),
+            NotManaged => (
+                409,
+                "not_managed",
+                "Choose a device and install this exact version on it before enabling updates.",
+            ),
+            Limit => (409, "limit", "Stop following an app before adding another."),
+            Busy => (
+                429,
+                "busy",
+                "A transfer or source check is in progress. Try again shortly.",
+            ),
+            Storage => (
+                500,
+                "storage_error",
+                "Could not read or save source settings. Check the library before trying again.",
+            ),
+        }
+    }
+}
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        let (status, code, message) = self.details();
+        problem(status, code, message)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Info {
+    id: String,
+    url: String,
+    kind: String,
+    key: String,
+    name: String,
+    bundle_id: String,
+    version: String,
+    app_id: String,
+    checked_at: DateTime<Utc>,
+    code: String,
+    #[serde(default)]
+    include_prereleases: bool,
+    #[serde(default)]
+    prerelease: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Subscription {
+    #[serde(flatten)]
+    info: Info,
+    selector: String,
+    auto_update: bool,
+    // Legacy subscriptions held only a generation. Resolve it to an existing
+    // installation, never to a new account or to every paired device.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    generation: String,
+    #[serde(default)]
+    bindings: BTreeMap<String, String>,
+}
+
+fn device(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+impl Subscription {
+    fn public(&self) -> Value {
+        let mut out = json!(&self.info);
+        out["autoUpdate"] = json!(!self.bindings.is_empty());
+        out["autoUpdateDevices"] = json!(self.bindings.keys().collect::<Vec<_>>());
+        out
+    }
+
+    fn permits(&self, device_id: &str, generation: &str, app_id: &str) -> bool {
+        !generation.is_empty()
+            && self.info.app_id == app_id
+            && self
+                .bindings
+                .get(device_id)
+                .is_some_and(|v| v == generation)
+    }
+
+    fn disable(&mut self) {
+        self.bindings.clear();
+        self.auto_update = false;
+    }
+
+    async fn set_device(
+        &mut self,
+        s: &AppState,
+        requested: Option<&str>,
+        enabled: bool,
+    ) -> Result<()> {
+        let target = match requested {
+            Some(value) if device(value) => value.to_owned(),
+            Some(_) => return Err(Error::InvalidSource),
+            None if !enabled && self.bindings.len() == 1 => {
+                self.bindings.keys().next().unwrap().clone()
+            }
+            None if !enabled && self.bindings.is_empty() => return Ok(()),
+            None if !enabled => return Err(Error::NotManaged),
+            None => ops::source_device(s, "", &self.info.app_id)
+                .await
+                .map_err(|_| Error::Storage)?
+                .ok_or(Error::NotManaged)?,
+        };
+        if enabled {
+            let generation = ops::enable(s, &target, &self.info.app_id)
+                .await
+                .map_err(|code| match code.as_str() {
+                    "busy" => Error::Busy,
+                    "storage_unavailable" | "storage_error" => Error::Storage,
+                    _ => Error::NotManaged,
+                })?;
+            if generation.is_empty() {
+                return Err(Error::NotManaged);
+            }
+            self.bindings.insert(target, generation);
+            self.info.code = "current".into();
+        } else {
+            self.bindings.remove(&target);
+        }
+        self.auto_update = !self.bindings.is_empty();
+        Ok(())
+    }
+}
+
+fn parse(bytes: &[u8]) -> Result<Vec<Subscription>> {
+    let rows: Vec<Subscription> = serde_json::from_slice(bytes).map_err(|_| Error::Storage)?;
+    let (mut ids, mut bundles) = (BTreeSet::new(), BTreeSet::new());
+    if rows.len() > MAX_FOLLOWS {
+        return Err(Error::Storage);
+    }
+    for row in &rows {
+        let info = &row.info;
+        if !id(&info.id)
+            || !id(&info.app_id)
+            || !id(&info.key)
+            || row.selector.is_empty()
+            || info.version.is_empty()
+            || network::link(&info.url, true).is_err()
+            || !feed::bundle(&info.bundle_id)
+            || !matches!(info.kind.as_str(), "feed" | "github")
+            || info.include_prereleases && info.kind != "github"
+            || info.prerelease && !info.include_prereleases
+            || !ids.insert(&info.id)
+            || !bundles.insert(&info.bundle_id)
+            || row.auto_update != (!row.bindings.is_empty() || !row.generation.is_empty())
+            || !row.bindings.is_empty() && !row.generation.is_empty()
+            || row
+                .bindings
+                .iter()
+                .any(|(key, generation)| !device(key) || generation.is_empty())
+        {
+            return Err(Error::Storage);
+        }
+    }
+    Ok(rows)
+}
+
+// Call under sources.mutations. Always re-read durable state after a write
+// with unknown outcome. Invalid state cannot authorize an update.
+async fn load(s: &AppState) -> Result<Vec<Subscription>> {
+    let file = match tokio::fs::File::open(s.data.join("sources.json")).await {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(Error::Storage),
+    };
+    let mut data = Vec::new();
+    file.take(MAX_DOCUMENT + 1)
+        .read_to_end(&mut data)
+        .await
+        .map_err(|_| Error::Storage)?;
+    if data.len() as u64 > MAX_DOCUMENT {
+        return Err(Error::Storage);
+    }
+    let mut rows = parse(&data)?;
+    for row in &mut rows {
+        if !row.generation.is_empty() {
+            let previous = std::mem::take(&mut row.generation);
+            if let Some(target) = ops::source_device(s, &previous, &row.info.app_id)
+                .await
+                .map_err(|_| Error::Storage)?
+            {
+                row.bindings.insert(target, previous);
+            } else {
+                row.disable();
+                row.info.code = "update_paused".into();
+            }
+        }
+    }
+    Ok(rows)
+}
+
+fn save(s: &AppState, rows: &[Subscription]) -> Result<()> {
+    crate::write_json(&s.data.join("sources.json"), &rows).map_err(|_| Error::Storage)
+}
+
+/// A failed read can be retried. Only a successful read may revoke consent.
+pub async fn authorized(
+    s: &AppState,
+    device_id: &str,
+    generation: &str,
+    app_id: &str,
+) -> std::result::Result<bool, ()> {
+    let _lock = s.sources.mutations.lock().await;
+    load(s).await.map_err(|_| ()).map(|rows| {
+        rows.iter()
+            .any(|r| r.permits(device_id, generation, app_id))
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum Action {
+    Preview {
+        url: String,
+        #[serde(default)]
+        include_prereleases: bool,
+    },
+    Import {
+        url: String,
+        key: String,
+        #[serde(default)]
+        follow: bool,
+        #[serde(default)]
+        auto_update: bool,
+        #[serde(default)]
+        include_prereleases: bool,
+        device_id: Option<String>,
+    },
+    Check {
+        id: String,
+    },
+    AutoUpdate {
+        id: String,
+        auto_update: bool,
+        device_id: Option<String>,
+    },
+    Remove {
+        id: String,
+    },
+}
+
+pub fn routes() -> Router<Shared> {
+    Router::new().route("/api/v1/sources", get(list).post(submit))
+}
+
+async fn list(State(s): State<Shared>) -> Result<Json<Value>> {
+    let _lock = s.sources.mutations.lock().await;
+    let rows = load(&s).await?;
+    Ok(Json(
+        json!({"sources":rows.iter().map(Subscription::public).collect::<Vec<_>>()}),
+    ))
+}
+
+async fn submit(State(s): State<Shared>, req: Request) -> Result<Response> {
+    let mime = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !mime
+        .split(';')
+        .next()
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
+    {
+        return Ok(problem(
+            415,
+            "unsupported_media_type",
+            "Send a JSON source request.",
+        ));
+    }
+    let data = to_bytes(req.into_body(), 8192)
+        .await
+        .map_err(|_| Error::InvalidSource)?;
+    let action: Action = serde_json::from_slice(&data).map_err(|_| Error::InvalidSource)?;
+    let answer = match action {
+        Action::Preview {
+            url,
+            include_prereleases,
+        } => {
+            let _slot = s.sources.transfers.try_acquire().map_err(|_| Error::Busy)?;
+            let (kind, choices) = feed::preview(url.trim(), include_prereleases).await?;
+            json!({"kind":kind,"choices":choices})
+        }
+        Action::Import {
+            url,
+            key,
+            follow,
+            auto_update,
+            include_prereleases,
+            device_id,
+        } => {
+            if !id(&key) || auto_update && !follow || device_id.is_some() && !auto_update {
+                return Err(Error::InvalidSource);
+            }
+            let _slot = s.sources.transfers.try_acquire().map_err(|_| Error::Busy)?;
+            let (kind, choices) = feed::preview(url.trim(), include_prereleases).await?;
+            let choice = choices
+                .into_iter()
+                .find(|c| c.key == key)
+                .ok_or(Error::AssetChanged)?;
+            if follow && kind == "ipa" {
+                return Err(Error::InvalidSource);
+            }
+            let candidate = download(&s.catalog.incoming(), &choice, None).await?;
+            let (app, duplicate) = publish(&s, &candidate, follow, auto_update).await?;
+            let mut data = json!({"app":app,"duplicate":duplicate});
+            if follow {
+                let mut row = Subscription {
+                    info: Info {
+                        id: crate::random_id(),
+                        url: url.trim().into(),
+                        kind: kind.into(),
+                        key,
+                        name: app.name,
+                        bundle_id: app.bundle_id,
+                        version: app.version,
+                        app_id: app.id,
+                        checked_at: Utc::now(),
+                        code: "imported".into(),
+                        include_prereleases,
+                        prerelease: choice.prerelease,
+                    },
+                    selector: choice.selector,
+                    generation: String::new(),
+                    auto_update: false,
+                    bindings: BTreeMap::new(),
+                };
+                let _lock = s.sources.mutations.lock().await;
+                let mut rows = load(&s).await?;
+                can_follow(&rows, &row.info.bundle_id)?;
+                if auto_update {
+                    row.set_device(&s, device_id.as_deref(), true).await?
+                }
+                data["source"] = row.public();
+                rows.push(row);
+                save(&s, &rows)?;
+            }
+            data
+        }
+        Action::Check { id } => json!({"source":check(&s,&id,false).await?}),
+        Action::Remove { id } => {
+            change(&s, &id, None).await?;
+            return Ok(StatusCode::NO_CONTENT.into_response());
+        }
+        Action::AutoUpdate {
+            id,
+            auto_update,
+            device_id,
+        } => {
+            json!({"source":change(&s,&id,Some((device_id.as_deref(),auto_update))).await?})
+        }
+    };
+    Ok(Json(answer).into_response())
+}
+
+async fn change(s: &AppState, key: &str, setting: Option<(Option<&str>, bool)>) -> Result<Value> {
+    if !id(key) {
+        return Err(Error::InvalidSource);
+    }
+    let _lock = s.sources.mutations.lock().await;
+    if s.sources
+        .checking
+        .lock()
+        .map_err(|_| Error::Storage)?
+        .contains(key)
+    {
+        return Err(Error::Busy);
+    }
+    let mut rows = load(s).await?;
+    let index = rows
+        .iter()
+        .position(|r| r.info.id == key)
+        .ok_or(Error::NotFound)?;
+    let result = if let Some((target, enabled)) = setting {
+        rows[index].set_device(s, target, enabled).await?;
+        rows[index].public()
+    } else {
+        rows.remove(index);
+        Value::Null
+    };
+    save(s, &rows)?;
+    Ok(result)
+}
+
+fn can_follow(rows: &[Subscription], bundle: &str) -> Result<()> {
+    if rows.iter().any(|r| r.info.bundle_id == bundle) {
+        return Err(Error::AlreadyFollowed);
+    }
+    if rows.len() >= MAX_FOLLOWS {
+        return Err(Error::Limit);
+    }
+    Ok(())
+}
+
+struct Candidate {
+    file: tempfile::TempPath,
+    app: App,
+}
+
+fn validate(c: &Choice, app: &App, prior: Option<&Info>) -> Result<()> {
+    if !c.digest.is_empty() && c.digest != app.id {
+        return Err(Error::DigestMismatch);
+    }
+    if !c.bundle_id.is_empty() && app.bundle_id != c.bundle_id
+        || prior.is_some_and(|p| p.bundle_id != app.bundle_id)
+    {
+        return Err(Error::BundleMismatch);
+    }
+    if !c.bundle_id.is_empty() && c.version != app.version {
+        return Err(Error::VersionMismatch);
+    }
+    if prior.is_some_and(|p| p.app_id != app.id && !feed::higher(&app.version, &p.version)) {
+        return Err(Error::VersionConflict);
+    }
+    Ok(())
+}
+
+async fn download(dir: &Path, c: &Choice, prior: Option<&Info>) -> Result<Candidate> {
+    if !c.digest.is_empty() && !id(&c.digest) {
+        return Err(Error::DigestMismatch);
+    }
+    let file = timeout(DOWNLOAD, network::archive(&c.link, dir))
+        .await
+        .map_err(|_| Error::Unavailable)??;
+    let candidate = tokio::task::spawn_blocking(move || {
+        let app = catalog::inspect(&file).map_err(|_| Error::InvalidIpa)?;
+        Ok::<_, Error>(Candidate { file, app })
+    })
+    .await
+    .map_err(|_| Error::Storage)??;
+    validate(c, &candidate.app, prior)?;
+    Ok(candidate)
+}
+
+async fn publish(
+    s: &AppState,
+    candidate: &Candidate,
+    follow: bool,
+    automatic: bool,
+) -> Result<(App, bool)> {
+    if follow {
+        let _lock = s.sources.mutations.lock().await;
+        can_follow(&load(s).await?, &candidate.app.bundle_id)?;
+    }
+    if let Ok(existing) = s.catalog.get(&candidate.app.id).await {
+        return Ok((existing, true));
+    }
+    if automatic {
+        return Err(Error::NotManaged);
+    }
+    let app = s
+        .catalog
+        .add(&candidate.file)
+        .await
+        .map_err(|_| Error::Storage)?;
+    if app.id != candidate.app.id {
+        return Err(Error::DigestMismatch);
+    }
+    Ok((app, false))
+}
+
+// Claiming a source is independent of the HTTP client. Dropping an unfinished
+// future releases its slot even when the client cancels a download.
+struct Claim<'a>(&'a Sources, &'a str);
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut set) = self.0.checking.lock() {
+            set.remove(self.1);
+        }
+    }
+}
+
+enum Latest {
+    Current(Choice),
+    Imported(Choice, App),
+}
+
+async fn latest(s: &AppState, old: &Subscription) -> Result<Latest> {
+    let prior = &old.info;
+    let (kind, choices) = feed::preview(&prior.url, prior.include_prereleases).await?;
+    let mut matched = choices
+        .into_iter()
+        .filter(|c| c.selector == old.selector && kind == prior.kind);
+    let choice = matched.next().ok_or(Error::AssetChanged)?;
+    if matched.next().is_some() {
+        return Err(Error::AssetChanged);
+    }
+    // A manual library deletion must not cause a scheduled re-download.
+    if choice.key == prior.key {
+        return Ok(Latest::Current(choice));
+    }
+    let candidate = download(&s.catalog.incoming(), &choice, Some(prior)).await?;
+    let (app, _) = publish(s, &candidate, false, false).await?;
+    if app.id == prior.app_id {
+        Ok(Latest::Current(choice))
+    } else {
+        Ok(Latest::Imported(choice, app))
+    }
+}
+
+// A digest only ties the binary to the publisher's metadata. It doesn't
+// establish trust in the publisher. Do not infer ordering from test tags.
+fn automatic_block(choice: &Choice, app: &App, apps: &[App]) -> Option<&'static str> {
+    if choice.digest != app.id {
+        return Some("unverified_release");
+    }
+    if choice.bundle_id.is_empty() && feed::tag_version(&choice.version) != app.version {
+        return Some("version_mismatch");
+    }
+    if apps.iter().any(|item| {
+        item.bundle_id == app.bundle_id
+            && item.id != app.id
+            && !feed::higher(&app.version, &item.version)
+    }) {
+        return Some("version_conflict");
+    }
+    None
+}
+
+async fn check(s: &AppState, key: &str, scheduled: bool) -> Result<Value> {
+    if !id(key) {
+        return Err(Error::InvalidSource);
+    }
+    let _slot = s.sources.transfers.try_acquire().map_err(|_| Error::Busy)?;
+    let prior = {
+        let _lock = s.sources.mutations.lock().await;
+        let selected = load(s)
+            .await?
+            .into_iter()
+            .find(|r| r.info.id == key)
+            .ok_or(Error::NotFound)?;
+        if scheduled && Utc::now() - selected.info.checked_at < AGE {
+            return Err(Error::Busy);
+        }
+        if !s
+            .sources
+            .checking
+            .lock()
+            .map_err(|_| Error::Storage)?
+            .insert(key.to_owned())
+        {
+            return Err(Error::Busy);
+        }
+        selected
+    };
+    let _claim = Claim(&s.sources, key);
+    let outcome = latest(s, &prior).await;
+    finish(s, &prior, outcome).await
+}
+
+async fn finish(s: &AppState, prior: &Subscription, outcome: Result<Latest>) -> Result<Value> {
+    // The catalog may need to contact object storage. Never do that under
+    // the subscription lock. Always recheck the same record before saving.
+    let blocked = if prior.auto_update
+        && let Ok(Latest::Imported(choice, app)) = &outcome
+    {
+        match s.catalog.list().await {
+            Ok(all) => automatic_block(choice, app, &all),
+            Err(_) => Some("storage_error"),
+        }
+    } else {
+        None
+    };
+    let _lock = s.sources.mutations.lock().await;
+    let mut rows = load(s).await?;
+    let index = rows.iter().position(|r| r == prior).ok_or(Error::Busy)?;
+    let row = &mut rows[index];
+    row.info.checked_at = Utc::now();
+    match outcome {
+        Err(err) => {
+            row.info.code = err.details().1.into();
+            if !matches!(err, Error::Unavailable | Error::Storage | Error::Busy) {
+                row.disable()
+            }
+        }
+        Ok(Latest::Current(offer)) => {
+            row.info.prerelease = offer.prerelease;
+            row.info.code = "current".into();
+            if row.auto_update && row.info.key != offer.key && offer.digest.is_empty() {
+                row.disable();
+                row.info.code = "unverified_release".into()
+            }
+            row.info.key = offer.key;
+        }
+        Ok(Latest::Imported(choice, app)) => {
+            row.info.key = choice.key.clone();
+            row.info.prerelease = choice.prerelease;
+            row.info.name = app.name.clone();
+            row.info.version = app.version.clone();
+            row.info.app_id = app.id.clone();
+            row.info.code = "imported".into();
+            if prior.auto_update {
+                row.disable();
+                if let Some(reason) = blocked {
+                    row.info.code = reason.into();
+                } else {
+                    // Persist the new release with consent off before the
+                    // first queue write. Never replay a partially queued batch.
+                    row.info.code = "update_paused".into();
+                    save(s, &rows)?;
+                    let row = &mut rows[index];
+                    let mut waiting = false;
+                    for (target, generation) in &prior.bindings {
+                        if let Ok(status) =
+                            ops::upgrade(s, target, generation, &prior.info.app_id, &app.id).await
+                            && matches!(status.as_str(), "update_queued" | "update_waiting")
+                        {
+                            row.bindings.insert(target.clone(), generation.clone());
+                            waiting |= status == "update_waiting";
+                        }
+                    }
+                    row.auto_update = !row.bindings.is_empty();
+                    if row.bindings.len() == prior.bindings.len() {
+                        row.info.code = if waiting {
+                            "update_waiting"
+                        } else {
+                            "update_queued"
+                        }
+                        .into();
+                    }
+                }
+            }
+        }
+    }
+    save(s, &rows)?;
+    Ok(rows[index].public())
+}
+
+pub async fn run(s: Shared) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(60));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        ticker.tick().await;
+        let rows = {
+            let _lock = s.sources.mutations.lock().await;
+            load(&s).await
+        };
+        let Ok(rows) = rows else {
+            eprintln!("Cannot read source subscriptions.");
+            continue;
+        };
+        for row in rows {
+            if Utc::now() - row.info.checked_at >= AGE
+                && matches!(check(&s, &row.info.id, true).await, Err(Error::Storage))
+            {
+                eprintln!("Cannot save source check.")
+            }
+        }
+    }
+}

@@ -11,7 +11,7 @@ use sidelight_utils::{Device, Error, signing_blocked};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 type Run<T> = Result<T, Code>;
 
@@ -199,6 +199,10 @@ pub struct App {
     pub version: Version,
     /// Its own profile first, then its extensions'.
     pub profiles: Vec<MobileProvision>,
+    /// The App ID the device will show for it, with the prefix.
+    pub signed_as: String,
+    /// When the person's own certificate ends, if one signed it.
+    pub until: Option<SystemTime>,
 }
 
 impl App {
@@ -216,7 +220,7 @@ impl App {
             .position(|p| p.fits(&id))
             .ok_or(Code::AppleRefused)?;
         profiles.swap(0, own);
-        let now = std::time::SystemTime::now();
+        let now = SystemTime::now();
         let usable = |p: &MobileProvision| {
             p.team() == Some(team.as_str()) && p.lists(udid) && p.expires() > now
         };
@@ -225,10 +229,12 @@ impl App {
         }
         Ok(Self {
             folder,
+            signed_as: profiles[0].signed_as(&id).unwrap_or_default(),
             id,
             team,
             version,
             profiles,
+            until: None,
         })
     }
 
@@ -238,7 +244,7 @@ impl App {
         ipa: &str,
         options_digest: Option<String>,
         device: &str,
-        certificate: &str,
+        certificate: Option<&str>,
         sent: &[MobileProvision],
         copy: Copy,
     ) -> Proof {
@@ -248,23 +254,21 @@ impl App {
             options_digest,
             team: self.team.clone(),
             device: device.into(),
-            signed_as: self.signed_as(),
+            signed_as: self.signed_as.clone(),
             version: self.version.clone(),
-            certificate: Some(certificate.into()),
+            source_version: None,
+            certificate: certificate.map(Into::into),
             profiles: profiles.collect(),
             expires: self.expires(),
             copy,
         }
     }
 
-    fn signed_as(&self) -> String {
-        self.profiles[0].signed_as(&self.id).unwrap_or_default()
-    }
-
-    /// When the first of its profiles ends, as RFC 3339 in UTC.
+    /// When the first of its profiles ends, or its certificate if sooner, as RFC 3339 in UTC.
     pub fn expires(&self) -> String {
-        let first = self.profiles.iter().min_by_key(|p| p.expires());
-        first.map_or_else(String::new, |p| p.expiration_date().to_xml_format())
+        let ends = self.profiles.iter().map(MobileProvision::expires);
+        let first = ends.chain(self.until).min();
+        first.map_or_else(String::new, |at| plist::Date::from(at).to_xml_format())
     }
 }
 
@@ -366,14 +370,13 @@ pub async fn send_profiles(ipad: &impl Ipad, app: &App, progress: &Progress) -> 
 
 /// Reads back from the device that `app` is there as signed, with `profiles`. Only reads, so asked again if it fails.
 pub async fn verify(ipad: &impl Ipad, app: &App, profiles: &[MobileProvision]) -> Run<Installed> {
-    let expected = app.signed_as();
     for wait in [0, 2, 5] {
         tokio::time::sleep(Duration::from_secs(wait)).await;
         let Ok(Some(found)) = ipad.installed(&app.id).await else {
             continue;
         };
         if found.team.as_deref() != Some(&app.team)
-            || found.signed_as != expected
+            || found.signed_as != app.signed_as
             || found.version != app.version
         {
             continue;
@@ -551,6 +554,7 @@ mod tests {
                 device: UDID.into(),
                 signed_as: format!("{TEAM}.{ID}"),
                 version: version("7"),
+                source_version: None,
                 certificate: None,
                 profiles: Vec::new(),
                 expires: plist::Date::from(at).to_xml_format(),

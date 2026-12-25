@@ -87,6 +87,7 @@ fn details(reply: &mut Value, properties: &HashMap<String, Plist>) {
     let system = match product {
         Some(p) if p.starts_with("iPhone") => "iOS",
         Some(p) if p.starts_with("iPad") => "iPadOS",
+        Some(p) if p.starts_with("AppleTV") => "tvOS",
         _ => return,
     };
     if let Some(model) = product.and_then(contents::model_name) {
@@ -127,9 +128,9 @@ async fn work(
     let way = tailnet::Route::open(dir, address).await.map_err(route)?;
     let done = async {
         let tunnel = probe::handshake(&way, &mut pairing).await.map_err(route)?;
-        let reported = probe::reported(&tunnel).await;
-        probe::identity(&udid, reported.as_deref()).map_err(|_| Code::DeviceIdentityMismatch)?;
-        let device = Device::away("".into(), &udid, tunnel).await;
+        let device = probe::device(&udid, tunnel)
+            .await
+            .map_err(|_| Code::DeviceIdentityMismatch)?;
         let found = read(dir, &device).await;
         found.map_err(|_| Code::DeviceUnreachable)
     }
@@ -299,6 +300,13 @@ mod tests {
             report(&properties),
             json!({
                 "model": "iPad Air 11-inch (M2)", "system": "iPadOS 26.2", "developerMode": true
+            })
+        );
+        properties.insert("ProductType".into(), "AppleTV14,1".into());
+        assert_eq!(
+            report(&properties),
+            json!({
+                "model": "Apple TV 4K (3rd generation)", "system": "tvOS 26.2", "developerMode": true
             })
         );
         properties.insert("ProductType".into(), "iPad99,1".into());

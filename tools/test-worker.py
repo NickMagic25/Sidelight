@@ -1,8 +1,8 @@
-"""Exercise the three local images without the owner's desktop, account or device.
+"""Exercise the two local images without the owner's desktop, account or device.
 
-The worker has no network and the API uses internal networks. Exercise the
-real account and setup sockets, cancel before pairing, then refuse invalid
-enrollment. Substitute the signer/device command for the remaining operations.
+The Rust server uses internal networks only. Exercise account listing,
+device setup and refusal of invalid enrollment with the real helpers before
+substituting the signer/device command for simulated operations.
 """
 import argparse
 import base64
@@ -16,12 +16,14 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 
 store = runpy.run_path(str(Path(__file__).with_name("test-store.py")))
 check, ipa = store["check"], store["ipa"]
 project = store["PROJECT"]
+SIGNING = store["ROOT"] / "apps/sidelight-cli/tests/fixtures/signing"
 env = dict(store["ENV"], SIDELIGHT_DEVICE_ADDRESS="100.64.0.1",
            SIDELIGHT_ALLOW_WEB_SETUP="1", SIDELIGHT_ALLOW_DEVICE_WRITES="1")
 
@@ -53,9 +55,26 @@ if [ "$1" = control ]; then
     esac
     exit 0
 fi
-[ "$1" = execute ] && [ "$2" = /state/enrollment ] && [ -s "$4" ]
-[ "$SIDELIGHT_TEAM_ID" = ABCDE12345 ]
+[ "$1" = execute ] && [ -s "$4" ]
+case "$2" in
+  /state/enrollment) [ "$SIDELIGHT_DEVICE_ADDRESS" = 100.64.0.1 ] ;;
+  /state/devices/*) [ "$SIDELIGHT_DEVICE_ADDRESS" = 100.64.0.2 ] ;;
+  *) exit 1 ;;
+esac
+if [ -n "${SIDELIGHT_ASSETS_DIR:-}" ]; then
+    [ "$SIDELIGHT_ASSETS_DIR" = /state/assets ] && [ "$SIDELIGHT_DEVICE_PLATFORM" = ios ]
+fi
 grep -Fq "$(sha256sum "$4" | cut -d' ' -f1)" "$3"
+if grep -Fq '"shareKey":true' "$3" && ! grep -Fq '"confirmShareKey":true' "$3"; then
+    printf '{"status":"needs_attention","code":"share_key_confirmation_required"}' > "$5"
+    exit 0
+fi
+if grep -Fq '"action":"export"' "$3"; then
+    install -m 0600 "$4" "$(dirname "$3")/signed.ipa"
+    printf '{"status":"succeeded","code":"exported","installedBundleId":"org.example.test"}' > "$5"
+    exit 0
+fi
+[ "$SIDELIGHT_TEAM_ID" = ABCDE12345 ]
 if grep -Fq '"removedAddons"' "$3"; then
     grep -Fq '"removedAddons":["Share.appex"]' "$3"
     if grep -Fq '"action":"install"' "$3"; then
@@ -89,7 +108,8 @@ def check_sources(request):
     spec = request("GET", "openapi.json", auth=None)
     request("HEAD", "openapi.json", auth=None)
     request("POST", "openapi.json", 401, auth=None)
-    for path, method in [("/accounts", "post"), ("/setup", "post"), ("/sources", "get"), ("/sources", "post")]:
+    for path, method in [("/accounts", "post"), ("/setup", "post"), ("/sources", "get"), ("/sources", "post"),
+                         ("/devices", "post"), ("/assets", "get"), ("/assets", "post")]:
         op = spec["paths"][path][method]
         check(op.get("security", spec["security"]) and "401" in op["responses"], "schema auth " + path)
         request(method.upper(), path[1:], 401, auth=None)
@@ -105,9 +125,9 @@ def check_sources(request):
     check(rejected["error"]["code"] == "invalid_link", "insecure source accepted")
 
 
-def check_setup(request, compose):
+def check_setup(request, compose, tablet):
     def setup(action, **fields):
-        return request("POST", "setup", 200, dict(action=action, **fields), "browser")
+        return request("POST", "setup", 200, dict(action=action, deviceId="default", **fields), "browser")
 
     for path, action in (("accounts", "accounts"), ("setup", "status")):
         request("POST", path, 403, {"action": action}, "no-origin")
@@ -129,17 +149,21 @@ def check_setup(request, compose):
     check(other_tab["step"] == "receive" and private.isdisjoint(other_tab), "setup leaked to another tab")
     wrong = setup("cancel", setupId="0" * 64)
     check(wrong.get("code") == "setup_expired" and private.isdisjoint(wrong), "unrelated cancel")
+    for action in ("status", "cancel"):
+        wrong = request("POST", "setup", 200, {"action": action, "deviceId": tablet, "setupId": session}, "browser")
+        check(wrong.get("code") == "setup_expired" and private.isdisjoint(wrong), "cross-device setup")
+    check(poll().get("pairingCode") == code, "another device interrupted setup")
     check(setup("receive", host="store.example").get("code") == "busy", "second receiver accepted")
     setup("cancel", setupId=session)
     end = wait_for(poll, lambda s: s.get("outcome") != "working", "cancel timed out")
     check(end["outcome"] == "cancelled" and end["step"] == "idle" and not end["enrolled"] and
           "pairingCode" not in end, "cancellation did not clear setup")
-    compose("exec", "-T", "worker", "test", "!", "-e", "/jobs/enroll.sock")
+    compose("exec", "-T", "api", "test", "!", "-e", "/state/enroll.sock")
     logs = compose("logs", "--no-color")
     private_values = (code, session, "login.tailscale.com/")
     check(all(value not in logs for value in private_values), "setup in logs")
     # Read the fresh test volumes as tar streams in memory, before importing any IPA.
-    for folder in ("api:/data", "worker:/jobs", "worker:/state"):
+    for folder in ("api:/data", "api:/state"):
         archive = compose("cp", folder, "-", binary=True)
         with tarfile.open(fileobj=io.BytesIO(archive)) as files:
             for item in files:
@@ -149,30 +173,142 @@ def check_setup(request, compose):
     print("PASS  Private routes and schema, source preview, empty accounts, private receiver and cancellation")
 
 
+def check_subscriptions(request, save_fixture, first, tablet, tv):
+    # Seed a just-checked subscription to exercise the public controls without a network fetch.
+    source = {"id": "a" * 64, "url": "https://example.invalid/feed.json", "kind": "feed", "key": "b" * 64,
+              "name": "Sidelight Test", "bundleId": "org.example.test", "version": "1.1", "appId": first,
+              "checkedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "code": "current",
+              "selector": "org.example.test", "autoUpdate": False}
+    save_fixture("/data/sources.json", [source])
+
+    def change(target, enabled, expected):
+        body = {"action": "autoUpdate", "id": source["id"], "deviceId": target, "autoUpdate": enabled}
+        response = request("POST", "sources", 200, body, "browser")["source"]
+        check(sorted(response["autoUpdateDevices"]) == sorted(expected), "wrong subscription targets")
+        check("bindings" not in response and "generation" not in response, "internal subscription details")
+        check(request("GET", "sources")["sources"] == [response], "subscription was not saved")
+
+    request("POST", "sources", 409, {"action": "autoUpdate", "id": source["id"], "deviceId": tv,
+                                     "autoUpdate": True}, "browser")
+    change(tablet, True, [tablet])
+    change("default", True, ["default", tablet])
+    change(tablet, False, ["default"])
+    request("POST", "sources", 204, {"action": "remove", "id": source["id"]}, "browser")
+    check(not request("GET", "sources")["sources"], "subscription not removed")
+    print("PASS  Per-device automatic update opt-in and opt-out on an offline feed fixture")
+
+
+def check_pairing(request, tv):
+    # Public Ed25519 test vector 1 from RFC 8032 as inert, offline pairing data.
+    package = dict(device="00008110-000000000000000D", product="AppleTV14,1",
+                   identifier="29cc8d60-e4c8-46e3-b979-6993c85a946c", alt_irk=[1] * 16,
+                   public_key=list(bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")),
+                   private_key=list(bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")))
+    pairing = b"SLTV\x01" + json.dumps(package).encode()
+    path = f"devices/{tv}/tv-pairing"
+    request("POST", "devices/default/tv-pairing", 400, pairing, "browser")
+    request("POST", path, 400, b"invalid", "browser")
+    request("POST", path, 400, pairing.ljust(16385), "browser")
+    ask = {"deviceId": tv, "action": "receive", "host": "store.example"}
+    check(request("POST", "setup", 200, ask, "browser").get("code") == "not_configured", "USB setup on TV")
+    check(request("POST", path, 200, pairing, "browser") == {"status": "ok"}, "TV transfer failed")
+    request("POST", path, 409, pairing, "browser")
+    status = request("POST", "setup", 200, {"deviceId": tv, "action": "status"}, "browser")
+    check(status["enrolled"] and not status["linked"] and not status["address"], "unexpected TV status")
+    print("PASS  Real helper rejected invalid TV data, accepted a synthetic pairing once and kept it separate")
+
+
+def check_assets(request):
+    def upload(kind, name, content, status=201, password=None):
+        def part(key, value, filename=None):
+            field = f'--fixture\r\nContent-Disposition: form-data; name="{key}"'
+            if filename:
+                field += f'; filename="{filename}"\r\nContent-Type: application/octet-stream'
+            return field.encode() + b"\r\n\r\n" + value + b"\r\n"
+
+        data = part("kind", kind.encode()) + part("file", content, name)
+        if password is not None:
+            data += part("password", password)
+            data += part("profile", (SIGNING / "profile.mobileprovision").read_bytes(), "profile.mobileprovision")
+        return request("POST", "assets", status, data + b"--fixture--\r\n", "browser",
+                       "multipart/form-data; boundary=fixture")
+
+    # This is the CLI's checked-in self-signed test identity and made-up development profile.
+    p12 = (SIGNING / "old-style.p12").read_bytes()
+    upload("entitlements", "bad.plist", b"invalid", 422)
+    refused = upload("certificate", "test.p12", p12, 422, b"wrong-fixture-password")
+    check(refused["error"]["code"] == "password_wrong", "certificate password error")
+    check(request("GET", "assets") == {"assets": []}, "rejected asset was retained")
+    files = [
+        upload("entitlements", "entitlements.plist", plistlib.dumps({"fixture": True})),
+        upload("tweak", "Tweak.dylib", (SIGNING / "Tweak.dylib").read_bytes()),
+        upload("icon", "icon.png", (store["ROOT"] / ".github/images/icon.png").read_bytes()),
+        upload("certificate", "test.p12", p12, password=b"pw"),
+    ]
+    check(request("GET", "assets")["assets"] == files, "missing asset")
+    check(all(set(f) <= {"id", "name", "kind", "teamId", "expiresAt"} for f in files), "private asset fields")
+    check(files[-1]["teamId"] == "ABCDE12345", "test certificate profile mismatch")
+    print("PASS  Real helper validated four signing file types, refused a wrong password and listed metadata")
+    return {f["kind"]: f["id"] for f in files}
+
+
+def check_exports(request, run, compose, tv, assets):
+    original = (SIGNING / "UpdateTest.ipa").read_bytes()
+    fixture = request("POST", "apps", 201, original)["id"]
+
+    def export(options):
+        op = run("export", fixture, "exported", options=options)
+        path = "/state/exports/" + op["id"] + ".ipa"
+        check(compose("exec", "-T", "api", "stat", "-c", "%a", path) == "600", "export was not private")
+        output = request("GET", "operations/" + op["id"] + "/ipa")
+        return zipfile.ZipFile(io.BytesIO(output))
+
+    app = "Payload/UpdateTest.app/"
+    with export({"signing": "keep"}) as packed, zipfile.ZipFile(io.BytesIO(original)) as source:
+        for name in (app + "Info.plist", app + "UpdateTest", app + "same.bin"):
+            check(packed.read(name) == source.read(name), "keep export changed " + name)
+    with export({"signing": "adhoc", "name": "Offline"}) as packed:
+        info = plistlib.loads(packed.read(app + "Info.plist"))
+        check(info["CFBundleDisplayName"] == "Offline", "ad hoc export name")
+    with export({"certificateId": assets["certificate"], "name": "Fixture", "version": "9.9",
+                 "iconId": assets["icon"], "tweaks": [assets["tweak"]], "olderVersions": True}) as packed:
+        info = plistlib.loads(packed.read(app + "Info.plist"))
+        check(info["CFBundleDisplayName"] == "Fixture" and info["CFBundleVersion"] == "9.9"
+              and info["MinimumOSVersion"] == "7.0", "signed metadata")
+        for entry in ("FRIcon60x60@2x.png", "Frameworks/Tweak.dylib", "embedded.mobileprovision"):
+            check(packed.getinfo(app + entry).file_size > 0, "missing signed content " + entry)
+    run("export", fixture, "platform_mismatch", "needs_attention", options={"signing": "keep"}, device_id=tv)
+    check(request("GET", "apps/" + fixture + "/ipa") == original, "export modified the original")
+    request("DELETE", "apps/" + fixture, 204)
+    for kind in ("tweak", "icon", "certificate"):
+        request("DELETE", "assets/" + assets[kind], 204, auth="browser")
+    print("PASS  Real offline keep, ad hoc and self-signed exports, unchanged library and TV platform check")
+
+
 def smoke(tmp, browser=None, setup_browser=None):
     override = tmp / "isolation.json"
-    config = {"services": {"worker": {"network_mode": "none"}}, "networks": {"storage": {"internal": True}}}
+    config = {"services": {"api": {}}, "networks": {"storage": {"internal": True}}}
     override.write_text(json.dumps(config))
 
     def compose(*args, stdin=None, binary=False):
-        command = ["docker", "compose", "-p", project, "-f", "compose.yaml",
-                   "-f", "compose.worker.yaml", "-f", str(override), *args]
+        command = ["docker", "compose", "-p", project, "-f", "compose.yaml", "-f", str(override), *args]
         output = subprocess.run(command, env=env, cwd=store["ROOT"], text=not binary, input=stdin,
-                                check=True, stdout=subprocess.PIPE).stdout
+                                check=True, timeout=100, stdout=subprocess.PIPE).stdout
         return output if binary else output.strip()
 
     def start(*services):
         compose(*store["UP"], *services)
 
     def save_fixture(path, data):
-        compose("exec", "-T", "worker", "tee", path, stdin=json.dumps(data))
-        compose("exec", "-T", "worker", "chmod", "0600", path)
+        compose("exec", "-T", "api", "tee", path, stdin=json.dumps(data))
+        compose("exec", "-T", "api", "chmod", "0600", path)
 
     def check_logs():
         logs = compose("logs", "--no-color")
-        check(all(value not in logs for value in (token, basic, "synthetic-session", "mock-browser-input", "473829")), "credentials in logs")
+        secrets = (token, basic, "synthetic-session", "mock-browser-input", "wrong-fixture-password", "473829")
+        check(all(value not in logs for value in secrets), "credentials in logs")
 
-    def request(method, path, expected=200, data=None, auth="bearer"):
+    def request(method, path, expected=200, data=None, auth="bearer", content_type="application/octet-stream"):
         headers = {}
         if auth == "bearer":
             headers["Authorization"] = "Bearer " + token
@@ -184,51 +320,73 @@ def smoke(tmp, browser=None, setup_browser=None):
             headers["Content-Type"] = "application/json"
             data = json.dumps(data)
         elif data is not None:
-            headers["Content-Type"] = "application/octet-stream"
+            headers["Content-Type"] = content_type
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         try:
             conn.request(method, "/api/v1/" + path, data, headers)
             response = conn.getresponse()
             raw = response.read()
-            check(response.status == expected, f"{path} got {response.status}, expected {expected}")
+            allowed = expected if isinstance(expected, tuple) else (expected,)
+            check(response.status in allowed, f"{path} got {response.status}, expected {expected}")
             check(token.encode() not in raw, "token exposed")
-            return json.loads(raw) if raw else None
+            if method != "HEAD" and response.getheader("Content-Type", "").startswith("application/json"):
+                return json.loads(raw)
+            return raw
         finally:
             conn.close()
 
-    def device():
-        return request("GET", "devices")["devices"][0]
+    def device(device_id="default"):
+        return next(d for d in request("GET", "devices")["devices"] if d["id"] == device_id)
 
-    def run(action, app_id, code, status="succeeded", options=None):
-        params = {"action": action, "appId": app_id, "deviceId": target}
+    def run(action, app_id, code, status="succeeded", options=None, device_id="default", **flags):
+        params = {"action": action, "appId": app_id, "deviceId": device_id}
+        params.update(flags)
         if options:
             params["options"] = options
         job = request("POST", "operations", 202, params, "browser")
         finished = wait_for(lambda: request("GET", "operations/" + job["id"]),
                             lambda op: op["status"] not in ("queued", "running"),
                             "no worker response")
-        check((finished["status"], finished["code"]) == (status, code), str(finished))
+        check(finished["deviceId"] == device_id, "operation moved to another device")
+        check((finished["status"], finished["code"]) == (status, code),
+              f"{action} got {finished['status']} / {finished.get('code')}, expected {status} / {code}")
+        return finished
+
+    def installations():
+        rows = request("GET", "operations")["installations"]
+        by_device = {i["deviceId"]: i for i in rows}
+        check(len(by_device) == len(rows), "duplicate managed bundle on a device")
+        return by_device
+
+    def add_device(name, platform):
+        slot = request("POST", "devices", 201, {"name": name, "platform": platform}, "browser")
+        check(slot["platform"] == platform and slot["name"] == name and not slot["ready"], "bad device slot")
+        return slot["id"]
 
     try:
-        # Initialize the job volume from the API image to exercise its ownership.
         start("api", "web")
         host, port = compose("port", "web", "8080").rsplit(":", 1)
         check(host == "127.0.0.1", "nonlocal listener")
-        token = compose("exec", "-T", "api", "/sidelight-api", "token")
+        token = compose("exec", "-T", "api", store["SERVER"], "token")
         basic = "Basic " + base64.b64encode(("sidelight:" + token).encode()).decode()
         for method, path in [("GET", "operations"), ("POST", "operations"),
                              ("GET", "operations/example"), ("POST", "enrollment"),
+                             ("GET", "operations/example/ipa"), ("DELETE", "assets/example"),
+                             ("POST", "devices/default/tv-pairing"),
                              ("PUT", "installations/example"), ("DELETE", "installations/example")]:
             request(method, path, 401, auth=None)
         check_sources(request)
-        check(not device()["ready"], "missing worker appeared ready")
-        start("worker")
-        wait_for(device, lambda d: d["id"] == "setup" and not d["ready"], "no setup state")
-        check(compose("exec", "-T", "worker", "stat", "-c", "%a", "/jobs") == "700", "public jobs")
-        check_setup(request, compose)
+        check(device()["platform"] == "ios" and not device()["ready"], "missing setup state")
+        tablet = add_device("Tablet", "ios")
+        tv = add_device("Living room", "tvos")
+        request("POST", "devices", 409, {"name": "tablet", "platform": "ios"}, "browser")
+        check_setup(request, compose, tablet)
         if setup_browser is not None:
             setup_browser(port, basic)
-        compose("exec", "-T", "worker", "mkdir", "-p", "/state/config/Sidelight")
+        check_pairing(request, tv)
+        assets = check_assets(request)
+        asset = assets["entitlements"]
+        check_exports(request, run, compose, tv, assets)
         email = "fixture@example.invalid"
         account = {"email": email, "first_name": "Fixture", "team_id": "ABCDE12345",
                    "adsid": "synthetic-id", "xcode_gs_token": "synthetic-session"}
@@ -237,46 +395,94 @@ def smoke(tmp, browser=None, setup_browser=None):
         selected, = listing["accounts"]
         check(selected["selected"] and selected["teamId"] == account["team_id"] and
               "synthetic-session" not in json.dumps(listing), "incorrect saved account view")
-        save_fixture("/state/enrollment/approved-server.json", {"server": "fixture", "owner": 42})
-        compose("exec", "-T", "worker", "cp", "/etc/hostname", "/state/enrollment/ipad.plist")
-        target = wait_for(device, lambda d: d["ready"], "no worker heartbeat")["id"]
-        repeat = request("POST", "setup", 200, {"action": "receive", "host": "store.example"}, "browser")
+        request("POST", "accounts", 400, {"action": "revoke", "accountId": email,
+                                          "certificateId": "fixture", "confirm": False}, "browser")
+        for folder in ("/state/enrollment", "/state/devices/" + tablet):
+            save_fixture(folder + "/approved-server.json", {"server": "fixture", "owner": 42})
+            save_fixture(folder + "/ipad.plist", "synthetic-invalid-" + folder)
+        check(device()["ready"] and not device(tablet)["ready"], "primary address applied to other devices")
+        save_fixture("/state/devices/" + tablet + "/device-address.json", "100.64.0.2")
+        check(device(tablet)["ready"] and not device(tv)["ready"], "independent addresses")
+        repeat = request("POST", "setup", 200,
+                         {"deviceId": "default", "action": "receive", "host": "store.example"}, "browser")
         check(repeat.get("code") == "not_configured", "receiver offered to replace existing pairing")
-        first = request("POST", "apps", 201, ipa("1", plistlib.FMT_XML))["id"]
+        original = ipa("1", plistlib.FMT_XML)
+        first = request("POST", "apps", 201, original)["id"]
         second = request("POST", "apps", 201, ipa("2", plistlib.FMT_BINARY))["id"]
+        for options in ({"removeUrlSchemes": True}, {"entitlementsId": asset}, {"signing": "adhoc"},
+                        {"signing": "keep", "name": "Other"}, {"shareKey": True, "confirmShareKey": True}):
+            request("POST", "operations", 400, {"action": "install", "appId": first,
+                                                "deviceId": tablet, "options": options}, "browser")
         run("install", first, "enrollment_invalid", "needs_attention",
             options={"removedAddons": ["Share.appex"], "singleProfile": True})
         check(not request("GET", "operations")["installations"], "bad pairing accepted")
         check_logs()
-        print("PASS  Private routes, API-first volume, worker setup and real Rust enrollment refusal")
+        print("PASS  Independent addresses, revocation guard, invalid options and real enrollment refusal")
 
         fixture = tmp / "stand-in"
         fixture.write_text(STAND_IN)
         fixture.chmod(0o755)
-        config["services"]["worker"]["volumes"] = [
+        config["services"]["api"]["volumes"] = [
             {"type": "bind", "source": str(fixture),
              "target": "/usr/local/bin/sidelight-enroll", "read_only": True}]
         override.write_text(json.dumps(config))
-        start("--force-recreate", "worker")
-        wait_for(device, lambda d: d["ready"] and d["id"] == target, "worker replacement failed")
-        run("install", first, "installed")
-        request("DELETE", "apps/" + first, 409)
-        run("update", second, "updated")
-        before = request("GET", "operations")["installations"][0]
-        check(before["appId"] == second and before["nextRefreshAt"], "missing automatic renewal")
         start("--force-recreate")
         host, port = compose("port", "web", "8080").rsplit(":", 1)
-        wait_for(device, lambda d: d["ready"] and d["id"] == target, "lost device after restart")
-        check(request("GET", "operations")["installations"] == [before], "lost managed app")
+        check(host == "127.0.0.1" and device()["ready"] and device(tablet)["ready"], "lost devices")
+        run("install", first, "installed")
+        run("install", first, "installed", options={"entitlementsId": asset, "singleProfile": True}, device_id=tablet)
+        # A user may replace an unmanaged app. An identifier already managed
+        # on this device is reserved even with an explicit replacement flag.
+        collision = ipa("1", plistlib.FMT_XML, "org.example.different")
+        different = request("POST", "apps", 201, collision)["id"]
+        before_conflict = request("GET", "operations")
+        refused = request("POST", "operations", 409,
+                          {"action": "install", "deviceId": tablet, "appId": different, "confirmReplace": True,
+                           "options": {"identifier": "org.example.test.ABCDE12345"}}, "browser")
+        check(refused["error"]["code"] == "app_conflict", "managed identifier accepted")
+        check(before_conflict == request("GET", "operations"), "conflicting operation reached the queue")
+        request("DELETE", "apps/" + different, 204)
+        check(not any("identity" in row for row in before_conflict["installations"] + before_conflict["operations"]),
+              "private pairing fingerprint returned")
+        bad = request("POST", "operations", 422, {"unexpected": "private field"}, "browser")
+        check(bad["error"]["code"] == "invalid_request" and "private field" not in str(bad),
+              "request details leaked in framework rejection")
+        print("PASS  Conflicting replacement stopped before queueing and private fields withheld")
+        check_subscriptions(request, save_fixture, first, tablet, tv)
+        request("DELETE", "assets/" + asset, 409, auth="browser")
+        request("DELETE", "apps/" + first, 409)
+        other = installations()[tablet]
+        check(other["appId"] == first, "wrong tablet app")
+        run("update", second, "updated")
+        before = installations()["default"]
+        check(before["appId"] == second and before["nextRefreshAt"], "missing automatic renewal")
+        exported = run("export", first, "exported", options={"signing": "keep"}, device_id=tablet)
+        download = "operations/" + exported["id"] + "/ipa"
+        request("GET", download, 401, auth=None)
+        check(request("GET", download) == original, "incorrect export bytes")
+        start("--force-recreate")
+        host, port = compose("port", "web", "8080").rsplit(":", 1)
+        check(host == "127.0.0.1" and device()["ready"] and device(tablet)["ready"], "lost device after restart")
+        check(installations() == {"default": before, tablet: other}, "lost or changed managed app")
         run("refresh", second, "refreshed")
-        item = request("GET", "operations")["installations"][0]
+        item = installations()["default"]
         check(item["expiresAt"] > before["expiresAt"], "expiry did not advance")
-        managed = "installations/" + second
+        managed = "installations/" + second + "?deviceId=default"
+        request("DELETE", "installations/" + second + "?deviceId=" + tablet, 404)
         request("PUT", managed, 200, {"autoRefresh": False})
-        check("nextRefreshAt" not in request("GET", "operations")["installations"][0], "still scheduled")
+        check("nextRefreshAt" not in installations()["default"], "still scheduled")
         request("DELETE", managed, 204)
-        check(not request("GET", "operations")["installations"], "still managed")
-        print("PASS  Stand-in signer and device, install, pin, update, restart, refresh and opt-out")
+        check(installations() == {tablet: other}, "other device changed")
+        request("DELETE", "installations/" + first + "?deviceId=" + tablet, 204)
+        check(not installations(), "still managed")
+        request("DELETE", "assets/" + asset, 204, auth="browser")
+        check(not request("GET", "assets")["assets"], "deleted asset still present")
+        sharing = {"shareKey": True}
+        run("export", first, "share_key_confirmation_required", "needs_attention", options=sharing)
+        confirmed = run("export", first, "exported", options=sharing, confirmShareKey=True)
+        check(not confirmed.get("confirmShareKey"), "one-time consent persisted")
+        run("export", first, "share_key_confirmation_required", "needs_attention", options=sharing)
+        print("PASS  Simulated signing, two installations, pin, update, export, restart, refresh and scoped opt-out")
         if browser is not None:
             browser(port, basic, first, second)
         check_logs()

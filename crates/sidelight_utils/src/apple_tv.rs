@@ -18,6 +18,9 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::remote::{TunnelLink, open_tunnel};
 use crate::{Device, Error};
 
+#[cfg(unix)]
+pub mod server;
+
 /// What a TV on its pairing page offers on the network.
 const PAIRING_PAGE: &str = "_remotepairing-manual-pairing._tcp.local.";
 /// What a TV offers to the computers paired with it (iPhones and iPads offer it too).
@@ -121,10 +124,28 @@ pub async fn waiting(wait: Duration) -> Result<Vec<Waiting>, Error> {
         .collect())
 }
 
-/// Pairs with `tv`, which then shows a code: `code` is asked for it. The pairing is saved in `dir` and the TV added
-/// to the list; it's then reached once through its paired door (which also gives its UDID), and comes back ready
-/// to use.
+/// Pair the desktop with `tv`, saving the new pairing and device list only after the tunnel opens.
 pub async fn pair<F, Fut>(tv: &Waiting, dir: &Path, code: F) -> Result<Device, Error>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = String>,
+{
+    let (tv, pairing, tunnel) = pair_fresh(tv, HOST, code).await?;
+    replace_file(&pairing_path(dir, &tv.udid), &pairing.to_bytes())?;
+    let mut list = to_change(dir)?;
+    list.retain(|old| old.udid != tv.udid);
+    list.push(tv.clone());
+    save_paired(dir, &list)?;
+    Ok(Device::apple_tv(tv.name, tv.udid, Some(tunnel)))
+}
+
+/// Create an independent pairing under `host` using the code displayed by the selected TV.
+/// The caller owns the new credentials. No existing desktop state is read or written.
+async fn pair_fresh<F, Fut>(
+    tv: &Waiting,
+    host: &str,
+    code: F,
+) -> Result<(PairedTv, RpPairingFile, TunnelLink), Error>
 where
     F: Fn() -> Fut,
     Fut: Future<Output = String>,
@@ -134,7 +155,7 @@ where
     let stream = timeout(Duration::from_secs(10), TcpStream::connect(tv.address))
         .await
         .map_err(|_| Error::Other(format!("{} didn't answer", tv.name)))??;
-    let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), HOST, &mut pairing);
+    let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), host, &mut pairing);
     client.connect(|()| code(), ()).await?;
     let peer = client.paired_peer_device()?.clone();
     drop(client);
@@ -145,17 +166,12 @@ where
 
     let address = find(&pairing, tv.address.ip()).await?;
     let (tunnel, udid) = open(address, &mut pairing).await?;
-    replace_file(&pairing_path(dir, &udid), &pairing.to_bytes())?;
     let tv = PairedTv {
-        udid: udid.clone(),
+        udid,
         name: peer.name.into(),
         model: peer.model,
     };
-    let mut list = to_change(dir)?;
-    list.retain(|old| old.udid != udid);
-    list.push(tv.clone());
-    save_paired(dir, &list)?;
-    Ok(Device::apple_tv(tv.name, udid, Some(tunnel)))
+    Ok((tv, pairing, tunnel))
 }
 
 /// Reaches a paired TV on this network: finds its door by the tag only its pairing can read, opens the tunnel, and

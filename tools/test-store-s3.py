@@ -62,14 +62,14 @@ def provision(compose, bucket, access_file, secret_file):
 
 
 def start_store(compose, previous_token=None):
-    # Remove the two store containers and their project-local /data volume.
+    # Remove the two store containers and their project-local /data and /state volumes.
     # Only Garage stays up. Compose creates an empty library on the next up.
     if previous_token:
         compose("down", "--volumes", "web", "api")
     compose(*UP, "api", "web")
     host, port = compose("port", "web", "8080").rsplit(":", 1)
     check(host == "127.0.0.1", "expected a loopback-only web server")
-    token = compose("exec", "-T", "api", "/sidelight-api", "token")
+    token = compose("exec", "-T", "api", "sidelight-server", "token")
     check(re.fullmatch("[0-9a-f]{64}", token) and token != previous_token,
           "expected a new store token on a blank volume")
 
@@ -109,7 +109,7 @@ def exercise(compose):
     check(request("GET", apps) == {"apps": []}, "expected an empty bucket")
     # Distinct local lock and writer ID, same bucket and prefix.
     try:
-        compose("run", "--no-deps", "--rm", "-T", "-e", "SIDELIGHT_DATA_DIR=/data/second", "api", "serve")
+        compose("run", "--no-deps", "--rm", "-T", "-v", "/data", "-v", "/state", "api")
     except subprocess.CalledProcessError as exc:
         check("S3 prefix is in use" in exc.stderr, "second writer failed for an unexpected reason")
     else:

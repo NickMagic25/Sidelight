@@ -19,3 +19,6 @@ state.plist
 /.env.*
 /secrets/
 /library/
+
+# One-time private Apple TV pairing transfers
+*.sltv

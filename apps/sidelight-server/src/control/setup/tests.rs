@@ -1,0 +1,225 @@
+use super::*;
+use crate::control::fixture;
+use std::fs;
+
+fn ask(v: Value) -> Ask {
+    serde_json::from_value(v).unwrap()
+}
+
+#[test]
+fn only_tailnet_targets_and_expected_fields_reach_the_helper() {
+    for address in ["100.64.0.1", "100.127.255.254", "fd7a:115c:a1e0::5"] {
+        let q = ask(json!({"action":"probe","address":address,"deviceId":"abc"}));
+        assert!(q.valid());
+        assert_eq!(
+            serde_json::to_value(q).unwrap(),
+            json!({"action":"probe","address":address})
+        );
+    }
+    for address in [
+        "100.63.0.1",
+        "100.128.0.1",
+        "::ffff:100.64.0.1",
+        "fd7a:115c:a1e0::1%en0",
+        "127.0.0.1",
+        "host",
+    ] {
+        assert!(!tailnet_address(address));
+    }
+    for host in ["https://example.invalid", "host:8080", "-flag", ""] {
+        assert!(!ask(json!({"action":"receive","host":host})).valid());
+    }
+    assert!(!ask(json!({"action":"cancel"})).valid());
+    assert!(!ask(json!({"action":"link","setupId":ticket()})).valid());
+    assert!(safe_link("https://login.tailscale.com/a/fixture"));
+    assert!(!safe_link(
+        "https://login.tailscale.com@wrong.invalid/a/fixture"
+    ));
+    assert!(!safe_link(
+        "https://login.tailscale.com.wrong.invalid/a/fixture"
+    ));
+    assert!(!safe_link("http://login.tailscale.com/a/fixture"));
+}
+
+fn add_tv(s: &Shared) -> String {
+    let tv = ticket();
+    crate::write_json(
+        &s.state.join("devices.json"),
+        &json!([
+            {"id":"default","platform":"ios","name":"Phone"},
+            {"id":tv,"platform":"tvos","name":"TV"}
+        ]),
+    )
+    .unwrap();
+    let dir = s.state.join("devices").join(&tv);
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("ipad.plist"), b"offline").unwrap();
+    fs::write(dir.join("approved-server.json"), b"offline").unwrap();
+    tv
+}
+
+#[tokio::test]
+async fn one_device_and_tab_own_the_step_and_can_cancel_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = crate::test_state(tmp.path()).await;
+    let status = ask(json!({"action":"status"}));
+    let initial = begin(&s, status).await.unwrap();
+    assert_eq!(initial["enrolled"], false);
+    assert_eq!(initial["enabled"], enabled("SIDELIGHT_ALLOW_WEB_SETUP"));
+    let tv = add_tv(&s);
+    assert_eq!(
+        begin(&s, ask(json!({"action":"status"}))).await,
+        Err("device_not_found")
+    );
+    let request = ask(json!({"action":"receive","host":"test.example","deviceId":"default"}));
+    let helper = fixture(
+        r#"
+        [ "$0" = setup ]
+        [ "$SIDELIGHT_DEVICE_PLATFORM" = ios ]
+        IFS= read -r input
+        [ "$input" = '{"action":"receive","host":"test.example"}' ]
+        echo '{"pairingCode":"12345678"}'
+        exec /bin/sleep 10
+    "#,
+    );
+    let mut sessions = s.control.setup.sessions.lock().await;
+    let device = devices::resolve(&s, "default").unwrap();
+    let permit = s.worker.clone().try_acquire_owned().unwrap();
+    let result = sessions.start(device, request, helper, permit).unwrap();
+    let id = result["setupId"].as_str().unwrap().to_owned();
+    let step = sessions.attempts[&s.state.join("enrollment")].clone();
+    drop(sessions);
+    timeout(Duration::from_secs(3), async {
+        while step.lock().await.pairing_code.is_none() {
+            tokio::task::yield_now().await
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(s.worker.available_permits(), 0);
+    let status = |device: &str, id: &str| {
+        begin(
+            &s,
+            ask(json!({"action":"status","deviceId":device,"setupId":id})),
+        )
+    };
+    let other = status("default", "").await.unwrap();
+    assert_eq!(other["step"], "receive");
+    for field in ["setupId", "pairingCode", "outcome", "loginUrl"] {
+        assert!(other.get(field).is_none());
+    }
+    let tv_status = status(&tv, "").await.unwrap();
+    assert_eq!(tv_status["step"], "idle");
+    assert_eq!(tv_status["enrolled"], true);
+    assert_eq!(tv_status["linked"], true);
+    assert_eq!(status(&tv, &id).await, Err("setup_expired"));
+    assert_eq!(
+        begin(
+            &s,
+            ask(json!({"action":"cancel","deviceId":"default","setupId":ticket()}))
+        )
+        .await,
+        Err("setup_expired")
+    );
+    assert_eq!(
+        status("default", &id).await.unwrap()["pairingCode"],
+        "12345678"
+    );
+    begin(
+        &s,
+        ask(json!({"action":"cancel","deviceId":"default","setupId":id})),
+    )
+    .await
+    .unwrap();
+    timeout(Duration::from_secs(3), s.control.shutdown())
+        .await
+        .unwrap();
+    let done = status("default", &id).await.unwrap();
+    assert_eq!(done["outcome"], "cancelled");
+    assert_eq!(done["step"], "idle");
+    assert!(done.get("pairingCode").is_none());
+    assert_eq!(s.worker.available_permits(), 1);
+}
+
+#[tokio::test]
+async fn save_only_confirmed_addresses_in_the_selected_slot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = crate::test_state(tmp.path()).await;
+    let tv = add_tv(&s);
+    let mut sessions = s.control.setup.sessions.lock().await;
+    let permit = || s.worker.clone().try_acquire_owned().unwrap();
+    let probe = |address: &str| ask(json!({"action":"probe","deviceId":tv,"address":address}));
+    let current = || devices::resolve(&s, &tv).unwrap();
+    for (address, script) in [
+        (
+            "100.64.0.1",
+            r#"read -r input; [ "$SIDELIGHT_DEVICE_PLATFORM" = tvos ]; echo '{"outcome":"succeeded"}'"#,
+        ),
+        (
+            "100.64.0.2",
+            r#"read -r input; echo '{"outcome":"failed","code":"device_identity_mismatch"}'"#,
+        ),
+        (
+            "100.64.0.3",
+            r#"read -r input; echo '{"outcome":"succeeded"}'; exit 1"#,
+        ),
+    ] {
+        sessions
+            .start(current(), probe(address), fixture(script), permit())
+            .unwrap();
+        sessions.task.take().unwrap().await.unwrap();
+        assert_eq!(current().address, "100.64.0.1");
+        assert!(!s.state.join("device-address.json").exists());
+    }
+    let mut pinned = current();
+    pinned.address_pinned = true;
+    assert_eq!(
+        sessions.start(pinned, probe("100.64.0.4"), fixture("exit 1"), permit()),
+        Err("address_pinned")
+    );
+}
+
+#[tokio::test]
+async fn validate_events_and_the_terminal_exit_before_success() {
+    for (program, result) in [
+        (
+            r#"read -r line; echo '{"loginUrl":"https://login.tailscale.com/a/abc"}'; echo '{"outcome":"succeeded"}'"#,
+            Ok(None),
+        ),
+        (
+            r#"read -r line; echo '{"outcome":"failed","code":"owner_mismatch"}'"#,
+            Ok(Some("owner_mismatch".into())),
+        ),
+        (
+            r#"read -r line; echo '{"loginUrl":"https://wrong.invalid/a/abc"}'"#,
+            Err(INTERNAL),
+        ),
+        (
+            r#"read -r line; echo '{"pairingCode":"11112222"}'"#,
+            Err(INTERNAL),
+        ),
+        (
+            r#"read -r line; echo '{"outcome":"succeeded","secret":"private"}'"#,
+            Err(INTERNAL),
+        ),
+        (
+            r#"read -r line; echo '{"outcome":"succeeded"}'; echo extra"#,
+            Err(INTERNAL),
+        ),
+        (
+            r#"read -r line; echo '{"outcome":"succeeded"}'; exit 1"#,
+            Err(INTERNAL),
+        ),
+        (
+            r#"read -r line; echo '{"outcome":"failed","code":"private"}'"#,
+            Err(INTERNAL),
+        ),
+    ] {
+        let mut helper = Helper::start(fixture(program)).unwrap();
+        let step = Mutex::new(Attempt::new("link").0);
+        assert_eq!(
+            events(&mut helper, &ask(json!({"action":"link"})), &step).await,
+            result
+        );
+    }
+}
