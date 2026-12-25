@@ -5,6 +5,6 @@ COPY public/ /srv/
 ENV XDG_DATA_HOME=/tmp
 USER 65532:65532
 EXPOSE 8080
-# Verify the proxy reaches the API and receives its authentication challenge.
-HEALTHCHECK --interval=15s --timeout=3s --start-period=3s --retries=3 CMD wget -S -O /dev/null http://127.0.0.1:8080/healthz 2>&1 | grep -q 'HTTP/1.1 401 Unauthorized'
+# Check readiness through the same proxy clients use, without an owner token.
+HEALTHCHECK --interval=15s --timeout=3s --start-period=3s --retries=3 CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
 CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

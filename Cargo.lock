@@ -7203,10 +7203,15 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
+ "sidelight_core",
+ "sidelight_store",
  "sidelight_utils",
  "tempfile",
  "tokio",
  "tokio-socks",
+ "x509-certificate",
+ "zip 8.6.0",
 ]
 
 [[package]]

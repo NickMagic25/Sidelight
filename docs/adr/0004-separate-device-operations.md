@@ -1,7 +1,10 @@
 # 0004: Device operations stay out of the store
 
-- Status: Boundary accepted. Device enrollment and connectivity **proposed**
+- Status: Superseded by [0005](0005-headless-device-worker.md)
 - Date: 2026-12-24
+
+> Kept for its history. The web and API services still never contact a device, but the server now has a worker that does.
+> Statements below that device work is unavailable no longer apply.
 
 ## Context
 
@@ -54,7 +57,7 @@ provide a private HTTPS address without changing either image, and none of them 
 
 ## Tradeoffs
 
-- For now this is a library only. Installing an app still needs another tool, such as the Sidelight desktop app.
+- The original library release had no worker. [ADR 0005](0005-headless-device-worker.md) added server-side installation and refresh.
 - A worker will add a third component, with its own secrets, updates and monitoring.
 - The reserved request may have to change once real device work shows what it needs.
 

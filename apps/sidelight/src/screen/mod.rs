@@ -27,6 +27,7 @@ pub(crate) mod certificates;
 mod code_entry;
 mod device_service;
 mod device_view;
+mod enrollment;
 pub(crate) mod general;
 pub(crate) mod github_link;
 mod guide;
@@ -1092,6 +1093,11 @@ impl Sidelight {
                 }
             }
             Message::HideWindow => {
+                if let Screen::Settings(page) = &mut self.screen
+                    && enrollment::cancel_pairing(&mut page.enrollment)
+                {
+                    return Task::none();
+                }
                 let Some(id) = self.main_window.take() else {
                     return Task::none();
                 };
@@ -1795,13 +1801,14 @@ impl Sidelight {
         // An install to a phone finishes first.
         let installing = matches!(&self.screen, Screen::Progress(p) if p.installing);
         // It waits for any other box (a pairing code half typed) to close.
-        let guide = matches!(&self.screen, Screen::Settings(page) if page.guide.is_some());
+        let settings_box = matches!(&self.screen, Screen::Settings(page)
+            if page.guide.is_some() || page.enrollment.is_some());
         let other_box = self.add_certificate.is_some()
             || self.github_link.is_some()
             || self.sidestore.is_some()
             || self.tv_pairing.is_some()
             || (self.update.is_some() && !installing)
-            || guide;
+            || settings_box;
         if self.questions.is_empty()
             && !installing
             && !other_box
@@ -1830,6 +1837,17 @@ impl Sidelight {
                 stack![base, offer.view(self.look()).map(Message::Update)].into()
             }
             _ => match &self.screen {
+                Screen::Settings(page) if let Some(setup) = &page.enrollment => {
+                    let dialog = setup.view(self.look(), &self.devices);
+                    // Keep Tab and pastes out of device-name fields behind the secrets.
+                    stack![
+                        appearance::standby(false, base),
+                        dialog
+                            .map(settings::Message::Enrollment)
+                            .map(Message::Settings)
+                    ]
+                    .into()
+                }
                 Screen::Settings(page) if let Some(guide) = page.guide => {
                     stack![base, guide::view(self.look(), guide).map(Message::Settings)].into()
                 }

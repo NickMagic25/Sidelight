@@ -90,7 +90,10 @@ def start_store(compose, previous_token=None):
         finally:
             conn.close()
 
-    for path in ("/", "/healthz", "/api/v1/openapi.json", "/api/v1/apps"):
+    for path in ("/healthz", "/api/v1/openapi.json"):
+        request("GET", path, auth=None)
+        request("HEAD", path, auth=None)
+    for path in ("/", "/api/v1/apps", "/api/v1/devices"):
         request("GET", path, 401, auth=None)
     if previous_token:
         request("GET", "/api/v1/apps", 401, auth=previous_token)

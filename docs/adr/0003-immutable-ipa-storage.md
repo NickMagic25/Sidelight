@@ -38,7 +38,8 @@ data folder stops a second process from using the same folder. In S3 mode, the A
 ## What a rollback changes
 
 Choosing an earlier default changes which file the next download gets. It doesn't contact a device, replace an installed
-app or restore the app's data. Whether iOS would install an older build over a newer one, and whether the app could still
+app or restore the app's data. Putting an older version on the device is a separate **Update** by the
+[worker](0005-headless-device-worker.md). Whether iOS would install an older build over a newer one, and whether the app could still
 read its data, are separate questions that this project hasn't tested. It also has nothing to do with downgrading iOS
 itself.
 
@@ -54,7 +55,8 @@ itself.
 
 ## Tradeoffs
 
-- Every version takes its full size. Nothing is removed automatically.
+- Every version takes its full size. Nothing is removed automatically, and a version the server manages on a device can't
+  be deleted until the owner stops managing it.
 - The API can't run as several replicas. An upgrade must stop the old process before starting the new one, which means a
   short outage.
 - The S3 safeguard needs up-to-date object listings and a unique data folder per installation. The deployment must
@@ -65,6 +67,8 @@ itself.
   space.
 - The generated owner token stays in the local data folder. With a bucket and a disposable data folder,
   supply a [managed token file](0002-authenticate-every-route.md) or each new folder gets a new token.
+- The list of apps managed on a device stays in the data folder too, even with a bucket.
+  [0005](0005-headless-device-worker.md#decision) explains why. Losing it stops their refreshes until the owner recovers them.
 - Neither choice is a backup. Back up the volume or bucket separately.
 
 ## Revisit when
@@ -73,7 +77,7 @@ Consider storing metadata in PostgreSQL and keeping IPAs in the chosen backend w
 
 - More than one API process must write, for example to avoid the outage during upgrades.
 - There are several users with permissions, or a history of changes that people need to search.
-- Device jobs need a durable queue with retries and history ([0004](0004-separate-device-operations.md)).
+- Device work outgrows [one device and one operation at a time](0005-headless-device-worker.md).
 - The library is large enough that reading every record at startup, or holding the list in memory, is measurably slow.
 
 A large total size in gigabytes isn't a reason by itself, because a database wouldn't hold the IPAs.

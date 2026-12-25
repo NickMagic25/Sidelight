@@ -1,4 +1,4 @@
-//! A short-lived experiment with no desktop state or Apple account.
+//! One iPad enrolled with a server, and the server's installs, updates and refreshes. No desktop state is used.
 #[cfg(unix)]
 mod unix;
 

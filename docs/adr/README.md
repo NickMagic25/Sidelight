@@ -1,14 +1,16 @@
 # Architecture decisions
 
-Why the self-hosted Sidelight library is built the way it is, for whoever maintains it next. To run it, start with the
-[setup guide](../server-store.md).
+Why the self-hosted Sidelight server is built the way it is, for whoever maintains it next. Its goal is to install, update
+and refresh apps with every desktop computer switched off. To run it, start with [the library](../server-store.md), then
+[the worker](../server-worker.md).
 
 | Record | Status | In one line |
 | --- | --- | --- |
 | [0001: Separate web and API services](0001-separate-web-and-api.md) | Accepted | Two images and one versioned HTTP API, which an iOS app can use without the web service |
-| [0002: Authentication on every route](0002-authenticate-every-route.md) | Accepted | One owner token, sent as Bearer by native clients and as Basic by browsers |
+| [0002: Private application routes and public health and schema reads](0002-authenticate-every-route.md) | Accepted | One owner token, sent as Bearer by native clients and as Basic by browsers |
 | [0003: Immutable IPAs in a folder or a bucket](0003-immutable-ipa-storage.md) | Accepted | Files never change, the owner picks the one to hand out, and there is no database |
-| [0004: Device operations stay out of the store](0004-separate-device-operations.md) | Boundary accepted, device access proposed | The library works without reaching any device. How a server would reach one is still unproved |
+| [0004: Device operations stay out of the store](0004-separate-device-operations.md) | Superseded by 0005 | The web and API services never contact a device |
+| [0005: A headless worker does the device work](0005-headless-device-worker.md) | Accepted, not yet proved on a device | A third container signs, installs, updates and refreshes, after one USB enrollment from the desktop app |
 
 **Accepted** means the code follows the decision. **Proposed** means it is a direction that still needs evidence.
 

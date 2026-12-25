@@ -1,5 +1,8 @@
 mod channel;
+mod deliver;
+mod execute;
 mod probe;
+mod proof;
 mod simulation;
 mod state;
 mod tailnet;
@@ -19,6 +22,12 @@ With explicit device-owner approval, in a private terminal:
   bridge SOCKET SERVER   Mac: connect one trusted USB iPad through SSH
   link STATE             Linux: sign in a dedicated Sidelight Tailscale node
   probe STATE            Linux: check the enrolled iPad without installing apps
+
+For the server's worker, with no terminal:
+  execute STATE REQUEST IPA RESULT
+                         Linux: install, update or refresh one app
+  The desktop app keeps working by itself or beside a server. Let only one of
+  them refresh a given install automatically.
 
 STATE is a dedicated mode-0700 directory. SERVER is the verified SSH host name.
 Press Ctrl-C to cancel. See docs/server-enrollment.md before live use.";
@@ -83,7 +92,13 @@ pub async fn run() -> Result<()> {
             server_terminal()?;
             let dir = Path::new(dir);
             state::vacant(dir)?;
-            let path = dir.join("enroll.sock");
+            // In the container the API may relay this single consent session.
+            // The pairing record stays on the worker's private volume.
+            let path = match std::env::var_os("SIDELIGHT_ENROLL_SOCKET_PATH") {
+                Some(path) if Path::new(&path).is_absolute() => std::path::PathBuf::from(path),
+                Some(_) => return Err("enrollment socket path must be absolute"),
+                None => dir.join("enroll.sock"),
+            };
             let listener = channel::Listener::bind(&path)?;
             let code = format!("{:08}", OsRng.gen_range(0..100_000_000u32));
             eprintln!(
@@ -146,6 +161,18 @@ pub async fn run() -> Result<()> {
                 .parse()
                 .map_err(|_| "expected an IP address")?;
             limited(120, probe::check(dir, address, &id, pairing)).await?;
+        }
+        [cmd, dir, request, ipa, result] if cmd == "execute" => {
+            if !cfg!(target_os = "linux") {
+                return Err("run the server side in the isolated Linux environment");
+            }
+            execute::run(
+                Path::new(dir),
+                Path::new(request),
+                Path::new(ipa),
+                Path::new(result),
+            )
+            .await?;
         }
         _ => return Err(HELP),
     }

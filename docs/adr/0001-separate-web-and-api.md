@@ -8,8 +8,7 @@
 The library needs a web page now and should be usable from a native iOS app later. If the web page had its own private
 way in, the iOS app would need a second interface, and the two would drift apart.
 
-The desktop app is written in Rust and handles Apple accounts, signing and devices. Storing and serving files needs none
-of that.
+Sidelight's code for Apple accounts, signing and devices is written in Rust. Storing and serving files needs none of it.
 
 ## Decision
 
@@ -24,8 +23,8 @@ All clients use the same HTTP API under `/api/v1`, described by an [OpenAPI docu
 built into the API image. It uses JSON and raw file bodies, with no cookies and no HTML to parse. An iOS app can call the
 API with the web service stopped.
 
-Clients read `GET /api/v1/capabilities` to learn what the server can do. Install,
-refresh and update are all reported as unavailable today ([0004](0004-separate-device-operations.md)).
+Clients read `GET /api/v1/capabilities` to learn what the server can do. Install, update and refresh are available only
+while the separate [device worker](0005-headless-device-worker.md) is ready.
 
 Browsers see one origin, so the API needs no CORS rules.
 
@@ -35,7 +34,7 @@ Browsers see one origin, so the API needs no CORS rules.
   storage, and the API could not be deployed alone.
 - **Pages rendered by the server.** Less browser code, but the iOS app would still need a separate API.
 - **Reusing the desktop app's Rust code.** This would share a language, but the library needs none of its Apple or
-  device code. Work that does need it belongs in a separate component.
+  device code. Work that does need it belongs in the [worker](0005-headless-device-worker.md).
 
 ## Tradeoffs
 

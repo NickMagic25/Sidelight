@@ -1,13 +1,43 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "Sidelight Library",
-    "version": "1.0.0",
+    "title": "Sidelight Server",
+    "version": "1.1.0",
     "description": "A private IPA library shared by web and native clients. An app ID identifies one immutable archive. Always check capabilities before offering device actions."
   },
   "servers": [{"url":"/api/v1"}],
   "security": [{"bearerAuth":[]},{"browserAuth":[]}],
   "paths": {
+    "/healthz": {
+      "servers":[{"url":"/"}],
+      "get":{
+        "operationId":"getHealth",
+        "summary":"Check library readiness without credentials",
+        "security":[],
+        "responses":{
+          "200":{"description":"Ready","content":{"application/json":{"schema":{"type":"object","required":["status"],"properties":{"status":{"type":"string","enum":["ok"]}}}}}},
+          "503":{"$ref":"#/components/responses/Error503"}
+        }
+      },
+      "head":{
+        "operationId":"checkHealth",
+        "security":[],
+        "responses":{"200":{"description":"Ready"},"503":{"description":"Temporarily unavailable"}}
+      }
+    },
+    "/openapi.json": {
+      "get":{
+        "operationId":"getSchema",
+        "summary":"Read this schema without credentials",
+        "security":[],
+        "responses":{"200":{"description":"OpenAPI document","content":{"application/json":{"schema":{"type":"object"}}}}}
+      },
+      "head":{
+        "operationId":"checkSchema",
+        "security":[],
+        "responses":{"200":{"description":"Schema available"}}
+      }
+    },
     "/session": {
       "get": {
         "operationId": "checkSession",
@@ -209,11 +239,84 @@
         }
       }
     },
+    "/enrollment": {
+      "post": {
+        "operationId":"openEnrollmentStream",
+        "security":[{"bearerAuth":[]}],
+        "summary":"One stream of an operator-started USB enrollment",
+        "description":"Desktop only. Send HTTP/1.1 Connection Upgrade and Upgrade sidelight-enrollment-v1 over HTTPS with no body. One control and two matching relay streams close within three minutes.",
+        "responses":{
+          "101":{"description":"Switch to the USB handoff protocol"},
+          "400":{"description":"Invalid upgrade"},
+          "401":{"$ref":"#/components/responses/Error401"},
+          "403":{"description":"Bearer client required"},
+          "409":{"description":"Receiver absent or already in use"}
+        }
+      }
+    },
+    "/operations/{id}": {
+      "get": {
+        "operationId":"getOperation",
+        "parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],
+        "responses":{
+          "200":{"description":"Operation state","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Job"}}}},
+          "401":{"$ref":"#/components/responses/Error401"},
+          "404":{"description":"Not among the 100 most recent operations"}
+        }
+      }
+    },
+    "/installations/{id}": {
+      "parameters":[{"name":"id","in":"path","required":true,"schema":{"$ref":"#/components/schemas/AppId"}}],
+      "put":{
+        "operationId":"setAutoRefresh",
+        "summary":"Choose whether the server automatically refreshes this installed release",
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["autoRefresh"],"properties":{"autoRefresh":{"type":"boolean"}}}}}},
+        "responses":{
+          "200":{"description":"Updated installation","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Installation"}}}},
+          "400":{"description":"Invalid setting"},
+          "401":{"$ref":"#/components/responses/Error401"},
+          "404":{"description":"Not managed"},
+          "409":{"description":"Operation in progress or device check needed"},
+          "415":{"$ref":"#/components/responses/Error415"},
+          "500":{"$ref":"#/components/responses/Error500"}
+        }
+      },
+      "delete":{
+        "operationId":"forgetInstallation",
+        "summary":"Stop managing this archive without uninstalling anything on the device",
+        "responses":{
+          "204":{"description":"No longer managed by the server"},
+          "401":{"$ref":"#/components/responses/Error401"},
+          "404":{"description":"Not managed"},
+          "409":{"description":"Operation in progress"},
+          "500":{"$ref":"#/components/responses/Error500"}
+        }
+      }
+    },
     "/operations": {
+      "get": {
+        "operationId":"listOperations",
+        "summary":"Read current installations and up to 100 recent operations, newest first",
+        "responses":{
+          "200":{"description":"Current server state","content":{"application/json":{"schema":{
+            "type":"object","required":["operations","installations"],
+            "properties":{
+              "operations":{"type":"array","items":{"$ref":"#/components/schemas/Job"}},
+              "installations":{"type":"array","items":{"$ref":"#/components/schemas/Installation"}}
+            }
+          }}}},
+          "401":{"$ref":"#/components/responses/Error401"}
+        }
+      },
       "post": {
         "operationId": "requestOperation",
-        "summary": "Reserved for the device worker. No job is created.",
+        "summary": "Queue an install, update or refresh on the enrolled device",
+        "description": "Install unmanaged bundles. Refresh requires the managed archive, update requires another version of the same bundle. Only one operation can run at a time. After an interrupted request, check recent operations before retrying.",
         "responses": {
+          "202": {"description":"Queued. Poll the Location URL for the verified result.","headers":{"Location":{"schema":{"type":"string"}}},"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Job"}}}},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "409": {"description":"Device unavailable, operation in progress or installed version conflict"},
+          "500": {"$ref":"#/components/responses/Error500"},
           "400": {
             "description": "Invalid operation request",
             "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
@@ -309,8 +412,38 @@
       },
       "Device": {
         "type": "object",
-        "required": ["id","name"],
-        "properties": {"id":{"type":"string"},"name":{"type":"string"}}
+        "required": ["id","name","ready","reason"],
+        "properties": {"id":{"type":"string"},"name":{"type":"string"},"ready":{"type":"boolean","description":"Worker configured. Reachability is checked during each operation."},"reason":{"type":"string"}}
+      },
+      "Installation": {
+        "type":"object",
+        "required":["appId","deviceId","bundleId","installedBundleId","expiresAt","autoRefresh"],
+        "properties":{
+          "appId":{"$ref":"#/components/schemas/AppId"},
+          "deviceId":{"type":"string"},
+          "bundleId":{"type":"string"},
+          "installedBundleId":{"type":"string"},
+          "expiresAt":{"type":"string","format":"date-time"},
+          "autoRefresh":{"type":"boolean"},
+          "nextRefreshAt":{"type":"string","format":"date-time"},
+          "attention":{"type":"string","description":"Last reason an automatic refresh could not be confirmed"}
+        }
+      },
+      "Job": {
+        "type":"object",
+        "required":["id","action","deviceId","appId","bundleId","createdAt","status","automatic","autoRefresh"],
+        "properties":{
+          "id":{"type":"string"},
+          "action":{"type":"string","enum":["install","refresh","update"]},
+          "deviceId":{"type":"string"},
+          "appId":{"$ref":"#/components/schemas/AppId"},
+          "bundleId":{"type":"string"},
+          "createdAt":{"type":"string","format":"date-time"},
+          "status":{"type":"string","enum":["queued","running","succeeded","needs_attention","uncertain"]},
+          "code":{"type":"string","description":"A result code. Check the device before retrying an uncertain operation."},
+          "automatic":{"type":"boolean","description":"Submitted by the server scheduler"},
+          "autoRefresh":{"type":"boolean","description":"Refresh policy after success"}
+        }
       },
       "Operation": {
         "type": "object",
@@ -318,7 +451,8 @@
         "properties": {
           "action": {"type":"string","enum":["install","refresh","update"]},
           "deviceId": {"type":"string","minLength":1},
-          "appId": {"$ref":"#/components/schemas/AppId"}
+          "appId": {"$ref":"#/components/schemas/AppId"},
+          "autoRefresh": {"type":"boolean","description":"Defaults to true on install. Otherwise keeps the current setting."}
         },
         "additionalProperties": false
       },

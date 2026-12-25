@@ -105,6 +105,11 @@ let imports = [];         // { name, size, file, state, … }; file is let go as
 let downloading = null;   // { id, controller }
 let choosing = null;      // { id, on } while the server is changing a default
 let doubts = [];          // { kind, on, app, why, phase }: changes the server never confirmed (see Unconfirmed changes)
+let fleet = noFleet();    // the server's device, what is installed on it and what the server did lately
+let starting = null;      // { action, app, known, phase, looks, why }: a request to the device the server hasn't confirmed taking
+let refused = null;       // { id, text }: why the server turned down the last request for a copy
+let switching = null;     // the copy whose automatic refresh is being changed
+let wantAuto = null;      // the Install switch in the open details, once the owner has moved it
 let listScroll = 0;
 let edits = 0;            // changes made here, so a reload can tell its answer is already old
 let asked = 0;            // catalogue requests sent, and the newest one shown: an older answer never replaces a newer one
@@ -122,7 +127,7 @@ function signedOut(refused) {
   if (imports.some((item) => item.state === 'checking' || item.state === 'unsure' || item.state === 'sending') && refused !== 'POST') {
     said.push('An import wasn’t confirmed, so it may have been saved.');
   }
-  if (doubts.length || ((asking?.pending || choosing) && refused !== 'DELETE' && refused !== 'PUT')) said.push('Your last change wasn’t confirmed, so it may have gone through.');
+  if (doubts.length || starting || ((asking?.pending || choosing || switching) && refused !== 'DELETE' && refused !== 'PUT')) said.push('Your last change wasn’t confirmed, so it may have gone through.');
   if (said.length) said.push('Check your library after you sign in.');
   session.end();
   session = null;
@@ -132,13 +137,18 @@ function signedOut(refused) {
   downloading = null;
   choosing = null;
   doubts = [];
+  clearTimeout(fleetTimer);
+  fleet = noFleet();
+  starting = refused = switching = null;
+  drawnFleet = '';
+  $('fleet').hidden = true;
   wantedId = null;
   history.replaceState(null, '', here());
   clearTimeout(searchTimer);
   clearTimeout(toastTimer);
   closeConfirm();
   buildDetail(null);
-  for (const id of ['apps', 'shelf-doubts', 'imports-list', 'toast', 'count', 'nomatch-query']) $(id).replaceChildren();
+  for (const id of ['apps', 'fleet', 'shelf-doubts', 'imports-list', 'toast', 'count', 'nomatch-query']) $(id).replaceChildren();
   $('search').value = '';
   $('drop').hidden = true;
   showText($('shelf-error'), '');
@@ -164,7 +174,7 @@ function row(app) {
     el('button', { class: 'row', type: 'button', 'data-id': app.id, 'aria-current': app.id === shownId && 'true', on: { click: () => openApp(app.id) } },
       tile(app),
       el('span', { class: 'who' },
-        el('span', { class: 'titled' }, el('bdi', { class: 'name' }, app.name), app.isDefault ? badge(app) : null),
+        el('span', { class: 'titled' }, el('bdi', { class: 'name' }, app.name), app.isDefault ? badge(app) : null, installedBadge(app)),
         el('bdi', { class: 'bundle' }, hasTwin(app) ? `${shortId(app)} · ${app.bundleId}` : app.bundleId)),
       el('span', { class: 'ver' }, el('span', { class: 'sr' }, 'Version '), el('bdi', {}, versionOf(app))),
       el('span', { class: 'size' }, size(app.sizeBytes)),
@@ -191,6 +201,7 @@ function renderList() {
   $('find').hidden = $('import').hidden = none;
   $('nomatch').hidden = none || found.length > 0;
   $('nomatch-query').textContent = `“${$('search').value.trim()}”`;
+  renderFleet(); // it names copies from the list
 }
 
 const rowFor = (id) => $('apps').querySelector(`[data-id="${CSS.escape(id)}"]`);
@@ -274,6 +285,7 @@ async function reload() {
     if (first) $('loading').textContent = 'Use the reload button above to try again.';
   } finally {
     button.removeAttribute('aria-disabled');
+    if (current === session && capabilities) checkFleet(current);
   }
 }
 $('reload').addEventListener('click', () => reload());
@@ -333,6 +345,7 @@ function buildDetail(app) {
   const panel = $('detail');
   if (app && app.id === shownId) return;
   shownId = app?.id ?? null;
+  wantAuto = null;
   $('panes').classList.toggle('open', Boolean(app));
   panel.hidden = !app;
   if (!app) { panel.replaceChildren(); return; }
@@ -355,11 +368,8 @@ function buildDetail(app) {
     el('div', { id: 'detail-doubts', role: 'status' }),
     el('progress', { id: 'download-bar', max: app.sizeBytes || 1, 'aria-label': 'Download progress', hidden: true }),
     el('p', { id: 'detail-error', class: 'error', role: 'alert', hidden: true }),
+    el('section', { id: 'device', class: 'device', 'aria-labelledby': 'device-title' }),
     el('section', { id: 'default', class: 'default', 'aria-labelledby': 'default-title' }),
-    el('section', { class: 'device', 'aria-labelledby': 'device-title' },
-      el('h3', { id: 'device-title' }, icon('device'), 'On your devices'),
-      el('p', { id: 'device-reason' }),
-      el('div', { id: 'device-acts', class: 'device-acts' })),
     el('dl', { class: 'facts' },
       fact('Bundle ID', app.bundleId, true),
       fact('Version', app.version),
@@ -376,14 +386,445 @@ function buildDetail(app) {
   showDownload(app, downloading?.id === app.id ? 0 : null);
 }
 
+/* Your device. The server does the work, with every computer off: this page asks, then watches. The server takes one
+   request at a time, and only its own list says how one went. */
+
+function noFleet() { return { known: false, error: '', devices: [], operations: [], installations: [] }; }
+
+const isActive = (op) => op.status === 'queued' || op.status === 'running';
+const activeOp = () => fleet.operations.find(isActive);
+/** Which device and signing team the server works for now. Its stand-in IDs, for a worker that is away or not set up yet,
+    say nothing about that. */
+const target = () => { const id = fleet.devices[0]?.id; return id && id !== 'offline' && id !== 'setup' ? id : null; };
+/** True for work done for another device or team: nothing here can say what is on that one now. */
+const isElsewhere = (thing) => target() !== null && thing.deviceId !== target();
+const lastOp = (bundleId) => fleet.operations.find((op) => op.bundleId === bundleId && !isElsewhere(op));
+const isUnsureUpdate = (op) => op?.status === 'uncertain' && op.action === 'update';
+const installationOf = (bundleId) => fleet.installations.find((item) => item.bundleId === bundleId);
+const isInstalled = (app) => fleet.installations.some((item) => item.appId === app.id);
+const installedBadge = (app) => {
+  const item = fleet.installations.find((other) => other.appId === app.id);
+  if (!item) return null;
+  if (isElsewhere(item)) return el('span', { class: 'badge' }, 'Paused');
+  return isUnsureUpdate(lastOp(item.bundleId)) ? el('span', { class: 'badge' }, 'Installed?') : el('span', { class: 'badge on' }, 'Installed');
+};
+const isPast = (iso) => Date.parse(iso) < Date.now();
+const isDate = (iso) => !Number.isNaN(Date.parse(iso));
+const plain = (text) => `\u2068${text}\u2069`;
+const deviceName = () => plain(fleet.devices[0]?.name ?? 'your device');
+
+const DOING = { install: 'Installing', update: 'Updating to', refresh: 'Refreshing' };
+const DONE = { install: 'Installed', update: 'Updated to', refresh: 'Refreshed' };
+const doing = (action) => DOING[action] ?? 'Working on';
+
+/** An operation can outlive its copy in the library, so its name may be gone. */
+function nameFor({ appId, bundleId }) {
+  const app = appById(appId);
+  return app ? named(app) : plain(bundleId || 'an app');
+}
+
+/* What to do about each code the server gives. One it doesn't list is shown as it is. */
+const REACH = 'Turn it on, join a Wi-Fi network and connect Tailscale, then try again.';
+const ADVICE = {
+  // Setup on the server
+  not_configured: 'The server’s device setup isn’t finished. Complete it with the worker setup guide.',
+  writes_not_allowed: 'The server isn’t allowed to change apps yet. Set SIDELIGHT_ALLOW_DEVICE_WRITES=1 for the worker and restart it.',
+  enrollment_invalid: 'The server’s pairing with the device can’t be used. Set up the device with the server again.',
+  device_identity_mismatch: 'A different device answered at that address. Check the device’s Tailscale address in the server’s settings.',
+  pairing_refused: 'The device refused the server’s pairing. Set up the device with the server again.',
+  target_changed: 'The server’s device, signing team or setup changed after this was asked for. Check them on the server, then try again.',
+  worker_unavailable: 'The worker wasn’t ready in time. Check its container and setup on the server, then try again.',
+  worker_interrupted: 'The worker stopped partway. Check that its container is running.',
+  receipt_invalid: 'The worker’s report couldn’t be read. Check the worker’s log on the server.',
+  internal_error: 'Something went wrong in the worker. Check its log on the server, then try again.',
+  // Apple
+  sign_in_required: 'Apple ended the server’s sign-in. Sign in again on the server, as in the worker setup guide.',
+  team_unavailable: 'The server’s Apple account can’t use the chosen team. Check SIDELIGHT_TEAM_ID on the server.',
+  certificate_consent_required: 'The server needs a new signing certificate. To allow it, set SIDELIGHT_ALLOW_NEW_CERTIFICATE=1 for the worker, restart it and try again.',
+  certificate_limit: 'Your Apple team has no room for another signing certificate. The server never revokes one, so free a place yourself, then try again.',
+  certificate_unconfirmed: 'The connection to Apple was lost while a signing certificate was being made, so check your Apple team’s certificates too.',
+  signing_blocked: 'The app couldn’t be signed with this account.',
+  apple_refused: 'Apple refused the request. A free Apple ID’s limits on apps can cause this.',
+  apple_unavailable: 'Apple’s servers couldn’t be reached. Try again later.',
+  // The app
+  ipa_invalid: 'This IPA can’t be installed. Import a different copy.',
+  ipa_mismatch: 'The file doesn’t match its details in your library. Import it again.',
+  archive_unavailable: 'The server couldn’t read this IPA from its library. Check the library’s storage, then try again.',
+  app_conflict: 'The app is already on the device, and the server can’t confirm that copy as its own, so it left it alone. Keep using whatever installed it.',
+  app_missing: 'The app isn’t on the device any more. To put it back, choose Stop managing, then Install.',
+  version_mismatch: 'The device has a different version from the one the server has on record, so the server left it alone. If an update from here ended without a clear result, choose Update on the version that’s there. Otherwise choose Stop managing, and keep using whatever installed it.',
+  too_large_for_route: 'The app is too big for this connection. A direct Tailscale connection allows more than a relayed one.',
+  no_space: 'The device or the server is out of space. Free some, then try again.',
+  install_refused: 'The device refused the app. It may need a newer system version, or not allow going back to an older app version.',
+  profile_refused: 'The device refused the renewed signature. Trying again signs and installs the app afresh.',
+  expiry_unchanged: 'The expiry date hasn’t changed. The server will try again if automatic refresh is on. Otherwise, refresh before it expires.',
+  // The connection
+  device_unreachable: `The server couldn’t reach the device. ${REACH}`,
+  route_unconfirmed: `The server couldn’t confirm a safe connection to the device. ${REACH}`,
+  busy: 'The server was busy with something else. Try again in a moment.',
+  time_limit: 'It took too long. Check the device’s connection, then try again.',
+  interrupted: 'It was interrupted before anything changed on the device. Try again.',
+  invalid_request: 'The worker didn’t accept the request. The web, API and worker versions may not match.',
+  // For these the advice to look at the device says it all.
+  install_unconfirmed: '',
+  profile_unconfirmed: '',
+  verification_failed: 'The server couldn’t confirm what’s on the device afterwards.',
+};
+/** A scheduled refresh never replaces a copy the server can't prove is its own. One the owner asks for may. */
+const RECLAIM = 'The copy on the device isn’t one the server can confirm as its own, so automatic refreshes stopped. '
+  + 'If the server should look after the app, choose Refresh, which can replace that copy. Otherwise choose Stop managing, and keep using whatever installed it.';
+const advice = (code, automatic = false) => (automatic && code === 'app_conflict' ? RECLAIM : ADVICE[code]) ?? (code ? `The server gave this reason: ${plain(code)}.` : 'The server gave no reason.');
+
+function outcome(op) {
+  const what = `${doing(op.action)} ${nameFor(op)}`;
+  if (op.status === 'uncertain') {
+    return `${what} may or may not have worked. Look at the app on ${deviceName()} before you try again. ${op.code ? advice(op.code) : ''}`.trim();
+  }
+  return `${what} didn’t finish. ${advice(op.code, op.automatic)}`;
+}
+
+function startingText({ action, app, phase, why }) {
+  const what = `${doing(action)} ${named(app)}`;
+  if (phase === 'sending') return `${what}: asking the server…`;
+  const said = why ? ` The server said: ${why}` : '';
+  return phase === 'quiet'
+    ? `${what} wasn’t confirmed.${said} It isn’t in the server’s list, so it probably didn’t start. Look at the app on ${deviceName()} before you try again.`
+    : `${what} isn’t confirmed yet.${said} It may still start. Checking with the server…`;
+}
+
+/* Watching: often while something is happening, now and then otherwise, because the server also refreshes by itself. */
+
+let fleetTimer;
+let fleetTurn = 0;
+let fleetEdits = 0;       // as with edits: an answer from before a change here is already old
+let misses = 0;
+let drawnFleet = '';
+
+async function checkFleet(current = session) {
+  clearTimeout(fleetTimer);
+  if (!current || current !== session) return false;
+  const turn = ++fleetTurn;
+  const before = fleetEdits;
+  let can;
+  let next;
+  let error = null;
+  try {
+    [can, next] = await Promise.all([current.capabilities(), current.fleet()]);
+  } catch (caught) { error = caught; }
+  if (current !== session || turn !== fleetTurn) return false;
+  if (before !== fleetEdits) return checkFleet(current);
+  if (error) {
+    misses += 1;
+    fleet = { ...fleet, error: error.message };
+  } else {
+    misses = 0;
+    const watched = new Set(fleet.operations.filter(isActive).map((op) => op.id));
+    if (starting?.phase === 'unsure' || starting?.phase === 'quiet') {
+      const { action, app, known } = starting;
+      const found = next.operations.find((op) => !known.has(op.id) && op.bundleId === app.bundleId
+        && (starting.phase === 'quiet' || (op.action === action && op.appId === app.id)));
+      if (found) {
+        watched.add(found.id);
+        starting = null;
+      } else if ((starting.looks += 1) >= 3) starting.phase = 'quiet';
+    }
+    capabilities = can;
+    fleet = { ...next, known: true, error: '' };
+    const over = next.operations.find((op) => watched.has(op.id) && !isActive(op));
+    if (over) toast(over.status === 'succeeded' ? `${DONE[over.action] ?? 'Finished'} ${nameFor(over)} on ${deviceName()}` : outcome(over));
+  }
+  showFleet();
+  planFleet();
+  return !error;
+}
+
+function planFleet() {
+  clearTimeout(fleetTimer);
+  if (document.hidden) return; // looked at again as soon as the page is
+  const soon = activeOp() || (starting && starting.phase !== 'quiet');
+  const seconds = misses ? Math.min(60, 2 ** (misses + 1)) : soon ? 2 : 60;
+  fleetTimer = setTimeout(() => checkFleet(), seconds * 1000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && capabilities) checkFleet(); });
+
+function showFleet() {
+  // Most looks find nothing new. Then nothing is redrawn, so focus, selection and open menus stay put.
+  const key = JSON.stringify([fleet, starting && { ...starting, known: 0, looks: 0 }, refused, switching, capabilities, Math.floor(Date.now() / 3.6e6)]);
+  if (key === drawnFleet) return;
+  drawnFleet = key;
+  renderList();
+  if (shownId && appById(shownId)) {
+    fillDevice();
+    fillVersions();
+    fillDelete(appById(shownId));
+  }
+}
+
+/** Replaces what's in a box and puts focus back on the control that had it. */
+function redraw(box, ...children) {
+  const held = box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  box.replaceChildren(...children.filter(Boolean));
+  if (held) (box.querySelector(`[data-key="${held}"]`) ?? box.querySelector('[data-key]'))?.focus({ preventScroll: true });
+}
+
+const bar = (label) => el('progress', { 'aria-label': label });
+
+/** Above the list: is the device all right, what is happening, and what needs the owner. */
+function renderFleet() {
+  const box = $('fleet');
+  const [device] = fleet.devices;
+  box.hidden = !device && !fleet.operations.length && !fleet.installations.length;
+  if (box.hidden) { box.replaceChildren(); return; }
+  const active = activeOp();
+  const state = fleet.error ? ['Unknown', false] : active ? ['Busy', false] : device?.ready ? ['Ready', true] : ['Not ready', false];
+  const troubles = [];
+  for (const bundleId of new Set([...fleet.installations, ...fleet.operations].map((item) => item.bundleId))) {
+    const op = lastOp(bundleId);
+    const item = installationOf(bundleId);
+    if ((op && isActive(op)) || (item && isElsewhere(item))) continue;
+    if (!op && !item) continue; // only for a device the server no longer works for
+    const text = op?.status === 'uncertain' || (item && op?.status === 'needs_attention') ? outcome(op)
+      : item?.attention ? `${nameFor(item)} needs attention. ${advice(item.attention, true)}`
+      : item && isPast(item.expiresAt) ? `${nameFor(item)} has expired, so it won’t open until it’s refreshed.` : '';
+    if (text) troubles.push({ text, id: (item ?? op).appId });
+  }
+  const paused = fleet.installations.filter(isElsewhere).length;
+  const open = box.querySelector('details')?.open;
+  const recent = fleet.operations.filter((op) => !isActive(op)).slice(0, 8);
+  redraw(box,
+    el('h2', {}, icon('device'), el('bdi', {}, device?.name ?? 'Your device'), el('span', { class: state[1] ? 'badge on' : 'badge' }, state[0])),
+    fleet.error ? el('p', {}, `Couldn’t check on the device. ${fleet.error}`) : null,
+    !fleet.error && !active && !device?.ready ? el('p', {}, device?.reason || capabilities.reason || 'The server can’t reach it right now.') : null,
+    active ? el('p', {}, `${doing(active.action)} ${nameFor(active)}${active.status === 'queued' ? ': waiting to start' : '…'}`) : null,
+    active && !fleet.error ? bar('Working') : null,
+    starting && !active ? el('p', {}, startingText(starting)) : null,
+    paused ? el('p', { class: 'doubt' }, `The server’s device or signing team has changed. Automatic refreshes are paused for ${paused === 1 ? 'one app' : `${paused} apps`} installed before that, marked Paused below.`) : null,
+    troubles.length ? el('ul', { class: 'trouble' }, ...troubles.map(({ text, id }) => el('li', {}, appById(id)
+      ? el('button', { type: 'button', 'data-key': `trouble-${id}`, on: { click: () => openApp(id) } }, icon('alert'), el('span', {}, text), icon('chev'))
+      : el('p', {}, text)))) : null,
+    recent.length ? el('details', { open: open === true }, el('summary', { 'data-key': 'recent' }, 'Recent activity', icon('chev')),
+      el('ul', {}, ...recent.map((op) => el('li', {},
+        el('span', {}, `${op.status === 'succeeded' ? DONE[op.action] ?? 'Finished' : doing(op.action)} ${nameFor(op)}${op.automatic ? ', automatically' : ''}`,
+          op.status === 'succeeded' ? null : op.status === 'uncertain' ? ': not certain' : ': didn’t finish'),
+        el('time', { datetime: op.createdAt }, when(op.createdAt)))))) : null);
+}
+
+/** In the details: what this copy is on the device, and the one thing to do about it. */
 function fillDevice() {
-  // This client has no way to choose a device, so its actions stay off even if a newer API offers them.
-  const offered = capabilities.install || capabilities.refresh || capabilities.update;
-  $('device-reason').textContent = offered
-    ? 'Your server offers device actions, but this web page can’t start them yet.'
-    : capabilities.reason || 'This server can’t reach devices yet.';
-  $('device-acts').replaceChildren(...['Install', 'Refresh', 'Update'].map((label) =>
-    el('button', { class: 'btn', type: 'button', disabled: true, 'aria-describedby': 'device-reason' }, label)));
+  const app = appById(shownId);
+  const [device] = fleet.devices;
+  const heading = el('h3', { id: 'device-title' }, icon('device'), device ? `On ${deviceName()}` : 'On your device');
+  const box = $('device');
+  $('download').classList.toggle('primary', !device); // one main action: with a device, that's putting the app on it
+  if (!fleet.known) {
+    redraw(box, heading, el('p', {}, fleet.error ? `Couldn’t check on the device. ${fleet.error}` : 'Checking…'));
+    return;
+  }
+  const item = installationOf(app.bundleId);
+  if (!device && !item) {
+    redraw(box, heading, el('p', {}, capabilities.reason || 'This server isn’t set up to install apps.'));
+    return;
+  }
+
+  if (item && isElsewhere(item)) { fillElsewhere(box, app, item); return; }
+
+  const here = item?.appId === app.id;
+  const action = !item ? 'install' : here ? 'refresh' : 'update';
+  const active = activeOp();
+  const mine = active?.bundleId === app.bundleId ? active : null;
+  const last = lastOp(app.bundleId);
+  const asked = starting?.app.bundleId === app.bundleId ? starting : null;
+  const doubtful = last?.status === 'uncertain' || asked?.phase === 'quiet';
+  const waits = Boolean(active) || Boolean(starting && starting.phase !== 'quiet');
+  const why = fleet.error ? `Couldn’t check on the device, so this may be out of date. ${fleet.error}`
+    : active && !mine ? `The server is busy: ${doing(active.action).toLowerCase()} ${nameFor(active)}.`
+    : active ? ''
+    : !device?.ready ? device?.reason || capabilities.reason || 'The server can’t reach the device right now.'
+    : !capabilities[action] ? capabilities.reason || 'The server can’t do this right now.' : '';
+  const off = waits || Boolean(why);
+  const other = item && !here && appById(item.appId);
+  const label = { install: 'Install', update: 'Update', refresh: 'Refresh' }[action];
+
+  // An uncertain result leaves only what was last confirmed. "Not managed" isn't "not there": the server can't know that.
+  const managed = item && (here ? plain(versionOf(app)) : other ? plain(versionOf(other)) : 'another version');
+  const status = item ? isUnsureUpdate(last) ? `Last confirmed: ${managed}. The update after that isn’t certain.`
+    : here ? 'This version is installed.' : `${other ? managed : 'Another version'} is installed.`
+    : mine ? '' : doubtful ? 'It isn’t certain whether this app is installed.' : 'This server isn’t managing this app.';
+  const sent = asked ? asked.app : last && (appById(last.appId) ?? null);
+  const firstInstall = doubtful && !item && (asked ? asked.action : last.action) === 'install';
+  redraw(box, heading,
+    status ? el('p', {}, status) : null,
+    item && isDate(item.expiresAt) ? el('p', { class: isPast(item.expiresAt) ? 'error' : 'fine' }, isPast(item.expiresAt)
+      ? `It expired on ${when(item.expiresAt, true)}, so it won’t open until it’s refreshed.` : `Works until ${when(item.expiresAt, true)}, then needs a refresh.`) : null,
+    mine ? el('p', {}, `${doing(mine.action)} ${nameFor(mine)}${mine.status === 'queued' ? ': waiting to start' : '…'}`) : null,
+    mine && !fleet.error ? bar(`${doing(mine.action)} ${app.name}`) : null,
+    asked ? el('p', { class: asked.phase === 'sending' ? '' : 'doubt' }, startingText(asked)) : null,
+    !asked && last && (last.status === 'uncertain' || last.status === 'needs_attention') ? el('p', { class: 'doubt' }, outcome(last)) : null,
+    firstInstall && sent ? el('p', { class: 'fine' }, `Then choose Install on ${sent.id === app.id ? 'this same copy' : named(sent)}, even if the app is there. If the server can prove it’s the copy it sent, it takes over from there without installing again. Otherwise it stops and leaves the app alone.`) : null,
+    !asked && item?.attention && last?.status !== 'needs_attention' && last?.status !== 'uncertain' ? el('p', { class: 'doubt' }, advice(item.attention, true)) : null,
+    here || !item ? el('label', { class: 'toggle' }, 'Refresh automatically',
+      autoSwitch(app, item, Boolean(fleet.error) || (item ? switching !== null || Boolean(mine) || cannotTurnOn(item) : waits))) : null,
+    here || !item ? el('p', { class: 'fine' }, here ? autoText(item) : autoChoice(app) ? 'The server refreshes the app before it expires. Your computers can be off.'
+      : 'Off. The server will only install it, so it needs a refresh before it expires.') : null,
+    // One installed app, one automatic refresher. Sidelight on a computer works on its own and isn't told about this server.
+    (item ? here && item.autoRefresh : autoChoice(app)) ? el('p', { class: 'fine' }, ONE_REFRESHER) : null,
+    el('button', { class: 'btn primary act', type: 'button', 'data-key': 'act', 'aria-disabled': off && 'true', 'aria-describedby': why ? 'device-why' : undefined,
+      on: { click: () => { if (!off) request(action, app, doubtful, other, firstInstall ? sent : null); } } }, label),
+    why ? el('p', { id: 'device-why', class: 'fine' }, why) : null,
+    refused?.id === app.id ? el('p', { class: 'error', role: 'alert' }, refused.text) : null,
+    here ? el('button', { class: 'link', type: 'button', 'data-key': 'forget', 'aria-disabled': waits && 'true', on: { click: () => { if (!waits) askForget(app, item); } } }, 'Stop managing') : null);
+}
+
+/** The server turns this down until a refresh here has worked, so the switch doesn't offer it. */
+const cannotTurnOn = (item) => !item.autoRefresh && (item.attention !== '' || item.deviceId !== fleet.devices[0]?.id);
+
+function autoText(item) {
+  if (!item.autoRefresh) {
+    return `Off. The server won’t refresh it by itself, so it needs a refresh before it expires.${item.attention ? ' To turn this on, refresh it here first.' : ''}`;
+  }
+  if (!fleet.devices[0]?.ready) return 'On, but paused until the server’s device is ready.';
+  if (item.attention) {
+    return isDate(item.nextRefreshAt) ? `The last refresh didn’t work. The server tries again on ${when(item.nextRefreshAt, true)}.`
+      : 'On, but paused. Once you’ve dealt with the problem, choose Refresh to start it again.';
+  }
+  return isDate(item.nextRefreshAt) ? `Next refresh: ${when(item.nextRefreshAt, true)}. Your computers can be off.`
+    : 'The server refreshes the app before it expires. Your computers can be off.';
+}
+
+/** The server put this app on another device, or signed it for another team. It won't touch it, and can't see it. */
+function fillElsewhere(box, app, item) {
+  const copy = appById(item.appId) ?? { ...app, id: item.appId, version: '', build: '' };
+  const waits = Boolean(activeOp()) || Boolean(starting && starting.phase !== 'quiet');
+  redraw(box, el('h3', { id: 'device-title' }, icon('device'), 'On an earlier device or team'),
+    el('p', {}, `The server installed ${item.appId === app.id ? 'this version' : plain(versionOf(copy))} before its device or signing team changed. It can’t tell what’s installed there now.`),
+    el('p', { class: 'doubt' }, 'Automatic refreshes for this app are paused. If the change wasn’t intended, restore the server’s earlier device and team. If it was, you can stop managing the earlier copy.'),
+    isDate(item.expiresAt) ? el('p', { class: 'fine' }, `The earlier copy ${isPast(item.expiresAt) ? 'expired' : 'works until'} ${isPast(item.expiresAt) ? `on ${when(item.expiresAt, true)}` : when(item.expiresAt, true)}.`) : null,
+    refused?.id === copy.id ? el('p', { class: 'error', role: 'alert' }, refused.text) : null,
+    el('button', { class: 'link', type: 'button', 'data-key': 'forget', 'aria-disabled': waits && 'true', on: { click: () => { if (!waits) askForget(copy, item); } } }, 'Stop managing'));
+}
+
+/** What Install sends: the owner's choice here, or the one they made for an install that didn't finish. */
+function autoChoice(app) {
+  const last = lastOp(app.bundleId);
+  return wantAuto ?? (last?.action === 'install' && last.status !== 'succeeded' ? last.autoRefresh : true);
+}
+
+const ONE_REFRESHER = 'Let only one place refresh an app automatically. If the server does, keep Auto Refresh off for this app in Sidelight on your computers.';
+
+function autoSwitch(app, item, off) {
+  const input = el('input', { type: 'checkbox', role: 'switch', 'data-key': 'auto', 'aria-disabled': off && 'true', on: { click: (event) => {
+    if (off) { event.preventDefault(); return; }
+    if (!item) { wantAuto = input.checked; fillDevice(); return; }
+    event.preventDefault(); // it moves when the server says so
+    changeAuto(app, !item.autoRefresh);
+  } } });
+  input.checked = item ? item.autoRefresh : autoChoice(app);
+  return input;
+}
+
+/** Asks first where the answer matters: when the last try may have worked, and when another version gets replaced. */
+function request(action, app, doubtful, other, sent) {
+  const go = async () => () => start(action, app);
+  if (doubtful) {
+    confirmThen({ title: `Have you looked at ${deviceName()}?`,
+      body: `The last request may have worked. Check whether ${plain(app.name)} is there and opens before you send another.`
+        + (!sent ? '' : sent.id === app.id ? ' If it’s there, this asks the server to confirm it. If it can’t, it stops and leaves the app alone.'
+          : ` If it’s there, cancel and choose Install on ${named(sent)} instead, because that’s the copy that was sent.`),
+      yes: 'I’ve checked, go ahead', run: go });
+  } else if (action === 'update') {
+    confirmThen({ title: `Change ${plain(app.name)} to ${plain(versionOf(app))}?`,
+      body: `This replaces ${other ? plain(versionOf(other)) : 'the installed version'} on ${deviceName()}. If you’re going back to an older version, it may not be able to read data the newer one saved.`,
+      yes: 'Update', run: go });
+  } else start(action, app);
+}
+
+async function start(action, app) {
+  const [device] = fleet.devices;
+  if (!device || activeOp() || (starting && starting.phase !== 'quiet')) return;
+  const current = session;
+  const auto = autoChoice(app);
+  refused = null;
+  starting = { action, app, known: new Set(fleet.operations.map((op) => op.id)), phase: 'sending', looks: 0, why: '' };
+  showFleet();
+  try {
+    const op = await current.operate(action, device.id, app.id, action === 'install' ? auto : undefined);
+    if (current !== session) return;
+    fleet = { ...fleet, operations: [op, ...fleet.operations.filter((old) => old.id !== op.id)] };
+    starting = null;
+  } catch (error) {
+    if (current !== session) return;
+    if (mayHaveHappened(error) && error.status !== 501) {
+      // It may be queued. Asking again now could do it twice, so look for it in the server's list first.
+      Object.assign(starting, { phase: 'unsure', why: isUnanswered(error) ? '' : error.message });
+    } else {
+      starting = null;
+      refused = { id: app.id, text: error.message };
+      if (shownId !== app.id) toast(`${doing(action)} ${named(app)} didn’t start. ${error.message}`);
+    }
+  }
+  fleetEdits += 1;
+  showFleet();
+  checkFleet(current);
+}
+
+async function changeAuto(app, on) {
+  if (switching) return;
+  const current = session;
+  switching = app.id;
+  refused = null;
+  showFleet();
+  let problem = '';
+  try {
+    const item = await current.setAutoRefresh(app.id, on);
+    if (current !== session) return;
+    fleet = { ...fleet, installations: fleet.installations.map((old) => (old.appId === app.id ? item : old)) };
+  } catch (error) {
+    if (current !== session) return;
+    problem = error.message;
+    if (mayHaveHappened(error)) problem = 'The server didn’t confirm the change, so the switch may be out of date. Reload the library to check.';
+  }
+  fleetEdits += 1;
+  const looked = await checkFleet(current);
+  if (current !== session) return;
+  switching = null;
+  if (problem && !(looked && fleet.installations.find((item) => item.appId === app.id)?.autoRefresh === on)) refused = { id: app.id, text: problem };
+  showFleet();
+}
+
+function askForget(app, item) {
+  confirmThen({
+    title: `Stop managing ${plain(app.name)}?`,
+    body: (isElsewhere(item) ? 'This server forgets the copy it installed before its device or signing team changed. Nothing changes on any device.'
+      : `The app stays on ${deviceName()}, but this server won’t refresh or update it any more, and may not be able to manage it again while it’s there.`)
+      + `${isDate(item.expiresAt) && !isPast(item.expiresAt) ? ` The installed copy stops opening after ${when(item.expiresAt, true)}.` : ''}`,
+    yes: 'Stop managing',
+    waiting: 'Stopping…',
+    deletes: true,
+    run: async () => {
+      const current = session;
+      try {
+        await current.forget(app.id);
+      } catch (error) {
+        if (current !== session) return null;
+        fleetEdits += 1;
+        const looked = await checkFleet(current);
+        if (current !== session) return null;
+        if (error.status !== 404 && !(looked && !isInstalled(app))) {
+          throw mayHaveHappened(error) ? new Error('The server didn’t confirm this, so it may still go through. Cancel, then reload the library to check.') : error;
+        }
+      }
+      if (current !== session) return null;
+      return () => {
+        fleetEdits += 1;
+        refused = null; // what was said about managing it no longer applies
+        if (starting?.phase === 'quiet' && starting.app.bundleId === app.bundleId) starting = null;
+        fleet = { ...fleet, installations: fleet.installations.filter((old) => old.appId !== app.id) };
+        showFleet();
+        checkFleet(current);
+        toast(`This server no longer manages ${plain(app.name)}`);
+      };
+    },
+  });
 }
 
 function fillVersions() {
@@ -394,7 +835,7 @@ function fillVersions() {
     el('h3', { id: 'versions-title' }, 'Other copies of this app'),
     el('ul', {}, ...others.map((other) => el('li', {},
       el('button', { type: 'button', on: { click: () => openApp(other.id) } },
-        el('div', {}, el('bdi', {}, versionOf(other)), other.isDefault ? badge(other) : null, el('small', {}, shortId(other))), el('span', {}, `${size(other.sizeBytes)}, added ${when(other.uploadedAt)}`), icon('chev'))))));
+        el('div', {}, el('bdi', {}, versionOf(other)), other.isDefault ? badge(other) : null, installedBadge(other), el('small', {}, shortId(other))), el('span', {}, `${size(other.sizeBytes)}, added ${when(other.uploadedAt)}`), icon('chev'))))));
 }
 
 /* Unconfirmed changes. A default change or a delete can outlast this page's wait for an answer, so the list may show the
@@ -527,8 +968,15 @@ function fillDefault(error = '') {
   ].filter(Boolean));
   if (hadFocus) panel.querySelector('.btn').focus({ preventScroll: true });
 
-  $('delete').disabled = app.isDefault || isChecking(deleteDoubt(app));
-  showText($('delete-why'), app.isDefault ? 'To delete this copy, clear the default or choose another one first.' : '');
+  fillDelete(app);
+}
+
+function fillDelete(app) {
+  const kept = isInstalled(app);
+  $('delete').disabled = app.isDefault || kept || isChecking(deleteDoubt(app));
+  showText($('delete-why'), app.isDefault ? 'To delete this copy, clear the default or choose another one first.'
+    : kept && fleet.installations.some((item) => item.appId === app.id && isElsewhere(item)) ? 'The server keeps this copy for the earlier install. To delete it from your library, stop managing that install first.'
+    : kept ? 'The server needs this copy to refresh the installed app. To delete it, update to another version or stop managing the app first.' : '');
 }
 
 async function chooseDefault(app, on) {
@@ -620,6 +1068,7 @@ let asking = null; // { run, deletes, pending }
 function confirmThen({ title, body, copy: which = '', yes, waiting = '', deletes = false, run }) {
   if (asking) return;
   asking = { run, deletes, waiting, yes, pending: false };
+  $('confirm-yes').className = deletes ? 'btn danger' : 'btn primary';
   $('confirm-title').textContent = title;
   $('confirm-body').textContent = body;
   showText($('confirm-copy'), which);
@@ -677,6 +1126,8 @@ async function tryRemove(current, app) {
     if (error.status === 404) return true; // already gone is what was asked for
     if (error.status === 409 && current === session) {
       refreshCatalog(current).catch(() => {});
+      checkFleet(current);
+      if (error.code !== 'default_in_use') throw error;
       throw new Error('This copy was chosen as the default, so it can’t be deleted. Cancel, then clear the default or choose another one.');
     }
     if (!mayHaveHappened(error) || current !== session) throw error;

@@ -1,6 +1,6 @@
 # Building Sidelight
 
-For the self-hosted IPA library, see [Run the web and API containers](docs/server-store.md).
+For the self-hosted server, see [the library](docs/server-store.md) and [the worker that installs and refreshes apps](docs/server-worker.md).
 The Docker build is independent of the desktop toolchain below.
 
 Sidelight is written in Rust. Refresh from anywhere adds one small helper written in Go, `sidelight-tailnet`
@@ -95,7 +95,7 @@ text: add that to `tools/licences/`. It needs Go, and Rust's own files for Mac, 
 
 ## Tests
 
-The [one-iPad server experiment](docs/server-enrollment.md) has a separate offline rehearsal.
+The server's [iPad enrollment](docs/server-enrollment.md) has a separate offline rehearsal.
 Run `tools/test-enrollment.sh` with Docker, or use the native commands in the guide.
 ```sh
 SIDELIGHT_TEST_SWITCHES=1 cargo test -p sidelight -p sidelight_utils -p sidelight_store -p sidelight_core

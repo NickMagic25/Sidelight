@@ -8,12 +8,12 @@ ARG TARGETOS
 ARG TARGETARCH
 RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath -ldflags="-s -w" -o /sidelight-api . && \
-    mkdir -m 0700 /state
+    mkdir -p -m 0700 /mounts/data /mounts/jobs
 
 FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /sidelight-api /sidelight-api
-COPY --from=build --chown=65532:65532 /state /data
+COPY --from=build --chown=65532:65532 /mounts/ /
 USER 65532:65532
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=3s --start-period=3s --retries=3 CMD ["/sidelight-api", "healthcheck"]

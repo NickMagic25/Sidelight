@@ -54,6 +54,44 @@ function readApp(value) {
   };
 }
 
+const words = (value) => (typeof value === 'string' ? value.trim().slice(0, 300) : '');
+const STATES = ['queued', 'running', 'succeeded', 'needs_attention', 'uncertain'];
+
+function readOperation(value) {
+  if (!value || typeof value.id !== 'string' || !value.id || !APP_ID.test(value.appId)) throw unexpected();
+  return {
+    id: value.id,
+    action: words(value.action),
+    deviceId: words(value.deviceId),
+    appId: value.appId,
+    bundleId: words(value.bundleId),
+    // An outcome this page doesn't know is one it can't vouch for.
+    status: STATES.includes(value.status) ? value.status : 'uncertain',
+    code: words(value.code),
+    createdAt: words(value.createdAt),
+    automatic: value.automatic === true,
+    autoRefresh: value.autoRefresh !== false,
+  };
+}
+
+function readInstallation(value) {
+  if (!value || !APP_ID.test(value.appId)) throw unexpected();
+  return {
+    appId: value.appId,
+    bundleId: words(value.bundleId),
+    deviceId: words(value.deviceId),
+    expiresAt: words(value.expiresAt),
+    autoRefresh: value.autoRefresh === true,
+    nextRefreshAt: words(value.nextRefreshAt),
+    attention: words(value.attention),
+  };
+}
+
+function readDevice(value) {
+  if (!value || typeof value.id !== 'string' || !value.id) throw unexpected();
+  return { id: value.id, name: words(value.name) || 'Your device', ready: value.ready === true, reason: words(value.reason) };
+}
+
 /** One signed-in visit. After end(), everything in flight is cancelled. */
 export class Session {
   #life = new AbortController();
@@ -85,12 +123,13 @@ export class Session {
     return { controller, release: () => sources.forEach((source) => source.removeEventListener('abort', stop)) };
   }
 
-  async #fetch(path, method, controller) {
+  async #fetch(path, method, controller, body) {
     let reply;
     try {
       reply = await fetch(BASE + path, {
         method,
-        headers: [CLIENT],
+        headers: body ? [CLIENT, ['Content-Type', 'application/json']] : [CLIENT],
+        body: body && JSON.stringify(body),
         credentials: 'same-origin',
         cache: 'no-store',
         redirect: 'error',
@@ -103,12 +142,12 @@ export class Session {
     return reply;
   }
 
-  async #ask(path, method = 'GET') {
+  async #ask(path, method = 'GET', body = undefined) {
     const { controller, release } = this.#linked();
     let late = false;
     const timer = setTimeout(() => { late = true; controller.abort(); }, REPLY_TIMEOUT);
     try {
-      const reply = await this.#fetch(path, method, controller);
+      const reply = await this.#fetch(path, method, controller, body);
       if (reply.status === 204) return null;
       const text = await reply.text();
       try { return JSON.parse(text); } catch { throw unexpected(); }
@@ -149,6 +188,35 @@ export class Session {
   /** Picks the copy other clients get when they ask for this bundle ID, or stops offering one. */
   async setDefault(id, on) {
     await this.#ask(`/apps/${id}/default`, on ? 'PUT' : 'DELETE');
+  }
+
+  /** What the server knows about its device: the device, what it put there, and what it did lately (newest first). */
+  async fleet() {
+    const [devices, work] = await Promise.all([this.#ask('/devices'), this.#ask('/operations').catch((error) => {
+      // An API from before device work has no such list.
+      if (error.status === 404 || error.status === 405) return { operations: [], installations: [] };
+      throw error;
+    })]);
+    if (![devices?.devices, work?.operations, work?.installations].every(Array.isArray)) throw unexpected();
+    return {
+      devices: devices.devices.map(readDevice),
+      operations: work.operations.map(readOperation),
+      installations: work.installations.map(readInstallation),
+    };
+  }
+
+  /** Asks the server to install, update or refresh. It answers once the work is queued, not once it's done. */
+  async operate(action, deviceId, appId, autoRefresh) {
+    return readOperation(await this.#ask('/operations', 'POST', { action, deviceId, appId, autoRefresh }));
+  }
+
+  async setAutoRefresh(appId, autoRefresh) {
+    return readInstallation(await this.#ask(`/installations/${appId}`, 'PUT', { autoRefresh }));
+  }
+
+  /** Stops looking after an installed app. The app stays on the device. */
+  async forget(appId) {
+    await this.#ask(`/installations/${appId}`, 'DELETE');
   }
 
   /** XMLHttpRequest, because fetch can't report how much of an upload has been sent. onSent means the whole file has

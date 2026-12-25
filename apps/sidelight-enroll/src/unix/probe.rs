@@ -5,6 +5,7 @@ use sidelight_utils::{Error, link::DeviceLink, remote};
 use std::{net::IpAddr, path::Path, time::Duration};
 
 const TEST_BUNDLE: &str = "org.sidelight.enrollment-check";
+pub(super) const REFUSED: &str = "iPad refused the server pairing";
 const SERVICE_TIME: Duration = Duration::from_secs(10);
 
 pub(super) fn identity(expected: &str, reported: Option<&str>) -> Result<()> {
@@ -106,14 +107,17 @@ fn tunnel_failure(stage: remote::TunnelStage, error: &Error) -> &'static str {
     use remote::TunnelStage::*;
     match (stage, error) {
         (Connect, _) => "iPad connection failed after discovery",
-        (Authenticate, Error::PairingRefused) => "iPad refused the server pairing",
+        (Authenticate, Error::PairingRefused) => REFUSED,
         (Authenticate, _) => "could not verify the server pairing",
         (Tunnel, _) => "authenticated but could not open the tunnel",
         (Discovery, _) => "tunnel opened but remote service discovery failed",
     }
 }
 
-async fn handshake(route: &Route, pairing: &mut RpPairingFile) -> Result<remote::TunnelLink> {
+pub(super) async fn handshake(
+    route: &Route,
+    pairing: &mut RpPairingFile,
+) -> Result<remote::TunnelLink> {
     let connect = |port| async move {
         route
             .connect(port)
@@ -142,20 +146,18 @@ async fn handshake(route: &Route, pairing: &mut RpPairingFile) -> Result<remote:
     Ok(tunnel)
 }
 
+/// The iPad's own identity. `Device::away` would take our own id as input. Only the handshake is independent.
+pub(super) async fn reported(tunnel: &remote::TunnelLink) -> Option<String> {
+    let open = tunnel.0.lock().await;
+    let id = open.1.properties.get("UniqueDeviceID")?.as_string()?;
+    Some(id.to_owned())
+}
+
 async fn probe(route: &Route, expected: &str, mut pairing: RpPairingFile) -> Result<()> {
     let tunnel = handshake(route, &mut pairing)
         .await
         .inspect_err(|_| skipped(0))?;
-    // Device::away would take our own id as input. Only the handshake is independent.
-    let reported = tunnel
-        .0
-        .lock()
-        .await
-        .1
-        .properties
-        .get("UniqueDeviceID")
-        .and_then(plist::Value::as_string)
-        .map(str::to_owned);
+    let reported = reported(&tunnel).await;
     let link = DeviceLink::Tunnel(tunnel);
     services(
         expected,

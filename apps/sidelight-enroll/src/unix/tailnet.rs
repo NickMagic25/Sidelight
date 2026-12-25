@@ -17,11 +17,13 @@ use tokio::{
     time::sleep,
 };
 
-const HELPER: &str = "could not start the dedicated sidelight-tailnet helper";
+pub(super) const HELPER: &str = "could not start the dedicated sidelight-tailnet helper";
 const STATUS: &str = "could not verify Tailscale status";
-const OWNER: &str = "expected distinct untagged devices under the same Tailscale user";
-const CHANGED: &str = "the linked Tailscale server or owner changed, stop for owner approval";
-const UNLINKED: &str = "expected private linked server state, stop and check enrollment";
+pub(super) const OWNER: &str = "expected distinct untagged devices under the same Tailscale user";
+pub(super) const CHANGED: &str =
+    "the linked Tailscale server or owner changed, stop for owner approval";
+pub(super) const UNLINKED: &str = "expected private linked server state, stop and check enrollment";
+pub(super) const SIGN_IN: &str = "server node requires sign-in";
 const APPROVAL: &str = "approved-server.json";
 const HELPER_STATE: &str = "tailscaled.state";
 
@@ -279,7 +281,7 @@ impl Helper {
                         shown = true;
                     }
                 }
-                Snapshot::NeedsLogin { .. } => return Err("server node requires sign-in"),
+                Snapshot::NeedsLogin { .. } => return Err(SIGN_IN),
             }
             sleep(Duration::from_millis(500)).await;
         }

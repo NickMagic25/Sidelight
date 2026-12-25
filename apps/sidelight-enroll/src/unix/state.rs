@@ -60,14 +60,34 @@ pub fn save(dir: &Path, id: &str, pairing: &RpPairingFile) -> Result<()> {
     write_once(dir, RECORD, &bytes).map_err(|_| FAILED)
 }
 
-pub(super) fn write_once(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
-    const FAILED: &str = "cannot create a private record without replacing data";
+/// `bytes` whole on the disk, private and not yet named.
+fn written(dir: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
+    const FAILED: &str = "cannot write a private record";
     directory(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| FAILED)?;
     tmp.write_all(bytes).map_err(|_| FAILED)?;
     tmp.as_file().sync_all().map_err(|_| FAILED)?;
+    Ok(tmp)
+}
+
+pub(super) fn write_once(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    const FAILED: &str = "cannot create a private record without replacing data";
+    let tmp = written(dir, bytes)?;
     tmp.persist_noclobber(dir.join(name)).map_err(|_| FAILED)?;
     Ok(())
+}
+
+/// Puts a record in the place of an earlier one: a crash leaves one or the other.
+pub(super) fn replace(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    let tmp = written(dir, bytes)?;
+    tmp.persist(dir.join(name))
+        .map_err(|_| "cannot replace a private record")?;
+    sync(dir)
+}
+
+pub(super) fn sync(dir: &Path) -> Result<()> {
+    let synced = fs::File::open(dir).and_then(|dir| dir.sync_all());
+    synced.map_err(|_| "cannot save a private directory")
 }
 
 pub(super) fn read_private(dir: &Path, name: &str, limit: u64) -> Result<Vec<u8>> {

@@ -1,6 +1,8 @@
-# Can the server reach one iPad with the Mac off?
+# Enrollment and the physical trial
 
-The first step toward a private Docker app store is a Linux process that can reach a trusted iPad without the Mac. `sidelight-enroll` is an experiment for that step. It has no Apple sign-in, IPA upload, signing, installation, renewal or web server. It never reads the desktop Auto Refresh list.
+The self-hosted server is meant to install, update and refresh apps with every desktop computer switched off. For that it needs its own trusted connection to the iPad. The desktop app helps create it once over USB. `sidelight-enroll` receives it on the server and checks that the server can use it alone.
+
+**To set up a server, follow [Install and refresh from the server](server-worker.md).** There, the desktop app does the USB step and no SSH is needed. This page is the manual way, with a Mac, SSH and separate binaries. Use it to test each step and record the result, or if you can't use the desktop app. The commands here don't sign or install anything, and never read the desktop Auto Refresh list.
 
 **Physical result pending.** The offline rehearsal uses stand-in streams. It cannot prove that iPadOS will accept a second computer's identity over the bridge, report the identifier through both tunnels or permit the three remote services.
 
@@ -73,6 +75,14 @@ The Mac selects a single trusted USB iPad, checks its identity against the tunne
 
 5. **Close the SSH forward with Ctrl-C on every outcome**, including refusal, timeout or cancellation. Continue only if both programs confirm enrollment. The Linux record `ipad.plist` contains the expected device ID and the server's pairing key. Keep it and the helper's `tailnet/` directory private. Never include them in an IPA, logs, Git, an image or a support bundle.
 
+   To use this pairing with the [Docker worker](server-worker.md) instead of the separate binaries, copy it in from the repository root on the server. This won't replace a saved pairing. Then delete the first copy, because anyone who has it can use the server's pairing, and continue with [Tailscale in the worker guide](server-worker.md#3-connect-the-server-to-tailscale).
+
+   ```sh
+   docker compose -f compose.yaml -f compose.worker.yaml exec -T worker \
+     sh -c 'set -eC; umask 077; mkdir -p /state/enrollment; cat > /state/enrollment/ipad.plist' \
+     < /home/trial/ipad/ipad.plist
+   ```
+
 6. **Link Linux and check the route.** With approval to add the new node, run the commands below on Linux. Sign in privately as the iPad's Tailscale user. Both nodes must be distinct and untagged. The first link saves the approved server ID and owner in a private `approved-server.json`. Keep it with the server state. A different server or owner requires a new decision. Never edit or replace the record to force a match. Confirm the iPad is on Wi-Fi with Tailscale active, then enter its Tailscale IP at the probe's prompt. The first check establishes a baseline. Stop on failure.
 
    ```sh
@@ -100,4 +110,4 @@ A route marked unknown without corroboration is inconclusive. Missing or mismatc
 
 A go requires the second probe to match the device and open all three services unaided. Separate an unreachable route from refused trust. For an inconclusive result, stop and consider a separately approved single-host control or direct Linux USB enrollment. Do not import another machine's trust. Even a pass says nothing about later removal of Mac trust, signing, or app updates.
 
-Only after that pass and separate authorization for device writes, use an isolated test app to check first installation, an update that keeps local data, and scheduled renewal with a later profile expiry. The [standalone Docker library](server-store.md) already stores IPAs independently. Connecting it to a device worker, adding devices and deploying that worker still depend on the trial.
+After that pass, and with separate permission to change the device, use a test app to check a first installation, an update that keeps its data, and an automatic refresh with a later expiry, all with the Mac off. The [worker](server-worker.md#what-has-been-tested) has the list. Don't rely on the server for apps you care about before then.

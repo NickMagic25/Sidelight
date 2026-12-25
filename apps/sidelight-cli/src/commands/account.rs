@@ -1,11 +1,11 @@
 //! `sidelight-cli account`: signing in and out, the saved accounts, and what the developer account holds.
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal};
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
 use clap::{Args, Subcommand};
-use dialoguer::Select;
+use dialoguer::{Password, Select};
 use sidelight_core::Saved;
 use sidelight_core::auth::{Account, Said, TwoFactorAction, TwoFactorMethod, TwoFactorRequest};
 use sidelight_core::developer::qh::{certs::Cert, devices::Device};
@@ -194,6 +194,21 @@ fn read_line() -> io::Result<Option<String>> {
     Ok((read > 0).then(|| line.trim().to_string()))
 }
 
+/// The password: typed unseen in a terminal, never shown even when the prompt can't be; else a line of the input.
+fn read_password() -> Result<String> {
+    if io::stdin().is_terminal() {
+        let asked = Password::new().with_prompt("Enter password");
+        return asked.interact().context("Couldn't ask for the password");
+    }
+    given(read_line()?)
+}
+
+/// A piped password; none stops here, before Apple counts an empty one as a wrong one.
+fn given(line: Option<String>) -> Result<String> {
+    line.filter(|password| !password.is_empty())
+        .ok_or_else(|| anyhow!("No password was given"))
+}
+
 /// Settings the sign-in couldn't be saved to are found before anything is asked: a damaged file is kept aside.
 fn make_room(file: &Path) -> Result<()> {
     let found = AccountStore::load_or_set_aside(file);
@@ -223,11 +238,7 @@ async fn login(args: LoginArgs) -> Result<()> {
     };
     let password = match args.password {
         Some(password) => password,
-        None => {
-            print!("Enter password: ");
-            io::stdout().flush()?;
-            read_line()?.unwrap_or_default()
-        }
+        None => read_password()?,
     };
 
     println!("Logging in...");
@@ -360,6 +371,13 @@ mod tests {
         std::fs::create_dir(&file).unwrap();
         assert!(make_room(&file).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_piped_password_never_reaches_apple() {
+        assert!(given(None).is_err());
+        assert!(given(Some(String::new())).is_err());
+        assert_eq!(given(Some("a b".into())).unwrap(), "a b");
     }
 
     #[test]

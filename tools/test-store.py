@@ -59,7 +59,7 @@ def web_port():
 
 def smoke():
     compose(*UP, "api")
-    compose("exec", "-T", "api", "/sidelight-api", "healthcheck")
+    compose("exec", "-T", "-e", "SIDELIGHT_TOKEN_FILE=/missing", "api", "/sidelight-api", "healthcheck")
     token = compose("exec", "-T", "api", "/sidelight-api", "token")
     check(len(token) == 64, "token length")
     # A second process must fail before opening the same library.
@@ -103,15 +103,19 @@ def smoke():
         url = "/" + asset.name
         request("GET", url, 401, auth=False)
         check(request("GET", url, auth=False, headers=browser) == asset.read_bytes(), f"stale {url}")
-    for url in ["/", "/unknown", "/healthz", "/api/v1/openapi.json", "/api/v1/session",
+    for url in ["/", "/unknown", "/healthz/", "/api/v1/openapi.json/extra", "/api/v1/session",
                 "/api/v1/capabilities", "/api/v1/devices", "/api/v1/unknown"]:
         request("GET", url, 401, auth=False)
         request("HEAD", url, 401, auth=False)
         request("GET", url, 401, auth=False, headers={"Authorization": "Bearer wrong"})
     check(request("GET", "/", auth=False, headers=browser) == (assets/"index.html").read_bytes(), "index")
-    check(request("GET", "/healthz") == {"status": "ok"}, "authenticated health check")
+    for url in ("/healthz", "/api/v1/openapi.json"):
+        request("HEAD", url, auth=False)
+        request("POST", url, 401, auth=False)
+        request("GET", url, auth=False, headers={"Authorization": "Bearer wrong"})
+    check(request("GET", "/healthz", auth=False) == {"status": "ok"}, "anonymous health check")
     request("GET", "/api/v1/session", 204, auth=False, headers=browser)
-    spec = request("GET", "/api/v1/openapi.json")
+    spec = request("GET", "/api/v1/openapi.json", auth=False)
     check(spec == json.loads((ROOT / "apps/sidelight-api/openapi.json").read_text()), "API spec")
     path = "/api/v1/apps"
     request("GET", path, 401, auth=False)

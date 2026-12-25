@@ -2,7 +2,7 @@
 
 Keep several builds of an app, give other clients one authenticated download link and switch that link back to an older IPA when needed. The web client and API run in separate containers. A native client can use the API with the web service stopped.
 
-**The desktop app still performs installation and refresh.** The library stores and distributes files. It cannot sign, install, renew or update apps on devices. Neither container needs USB, Apple credentials, a pairing file or a Tailscale login. See the [architecture decisions](adr/README.md) and the separate [enrollment experiment](server-enrollment.md).
+**The server can also install, update and refresh apps on your iPad, with every desktop computer switched off.** That is done by a third container, the worker, which you [set up once](server-worker.md). This page covers the library, which also works without the worker. The web and API containers never hold your Apple sign-in, the iPad's pairing or a Tailscale login. See the [architecture decisions](adr/README.md) for why.
 
 ## Start locally
 
@@ -23,13 +23,11 @@ The token grants full access, including deletion. Keep it out of messages, URLs,
 - Stop with `docker compose down` to keep the volume. **Adding `--volumes` deletes the named volume, including its generated token and any local archives.**
 - Use the same Compose project name, storage settings and file arguments for subsequent commands. Rebuild the local images with `docker compose build` after changing branches. No registry or public image is required.
 
-## Use a version on macOS, Windows or Linux
+## Install, update and refresh on the iPad
 
-1. Open the desired build in the library and choose **Download IPA**.
-2. Follow the [desktop quick start](quick-start.md) for device setup. Open the downloaded IPA in Sidelight or drag it onto the main window. Apple sign-in, trust, installation and Auto Refresh remain on the desktop.
-3. To see these steps in the app, [build this branch](../BUILDING.md) and open **Settings → Self-hosted library → Show me how**. The existing desktop releases can open the same downloaded file. The new guide is in this branch's client source.
+[Set up the worker](server-worker.md) once, then use **Install**, **Update** and **Refresh** in the library or call the API. The server signs the app, sends it to the iPad and renews it before it expires. The desktop app is needed once, to enroll the iPad over USB. It also keeps working on its own, and you can [use both](server-worker.md#using-the-desktop-app-as-well). Until the worker is ready, the library shows these actions as unavailable.
 
-The desktop client does not need the library password. It does not send its device trust or Apple account to the library.
+You can still download an IPA and use it with another tool.
 
 ## Share and roll back downloads
 
@@ -37,8 +35,8 @@ Import each release separately. Every distinct archive has its own SHA-256 ID, e
 
 1. Select a build and choose **Set as default**. Copy its download link for a client you trust. Use a private HTTPS origin reachable from that client. A loopback link points to the computer on which it is opened.
 2. The link refers to a bundle ID and contains no token. Clients must sign in. New imports leave the existing choice alone.
-3. For rollback, open an older build and choose **Set as default** again. The same link now serves the older bytes. Both builds remain available by archive ID. No app or data changes on a device.
-4. To stop distributing a default, choose **Clear default**. The link then returns 404. To delete a chosen archive, first change or clear the default. Deletion only removes that version from the library.
+3. For rollback, open an older build and choose **Set as default** again. The same link now serves the older bytes. Both builds remain available by archive ID. This changes downloads only. To put an older build on the iPad, use [**Update**](server-worker.md#everyday-use).
+4. To stop distributing a default, choose **Clear default**. The link then returns 404. To delete a chosen archive, first change or clear the default. An IPA that the server manages on the iPad can't be deleted until you choose **Stop managing**. Deletion only removes that version from the library.
 
 ## Choose storage
 
@@ -54,7 +52,7 @@ export SIDELIGHT_LIBRARY=/srv/sidelight-library
 docker compose up -d --no-build --pull never --wait
 ```
 
-Both choices mount at `/data`. Keep that folder private. It contains `catalog/library/` and the generated `api-token`. Use storage supporting file locks, hard links, atomic renames and directory sync. Stop the API before backing up the entire volume. For local recovery restore to a new directory, preserve ownership and modes, and verify both version downloads and the chosen default before switching clients.
+Both choices mount at `/data`. Keep that folder private. It contains `catalog/library/`, the generated `api-token` and `operations.json`, the list of apps the server manages. Use storage supporting file locks, hard links, atomic renames and directory sync. Stop the API before backing up the entire volume. For local recovery restore to a new directory, preserve ownership and modes, and verify both version downloads and the chosen default before switching clients.
 
 ### S3-compatible storage
 
@@ -75,7 +73,7 @@ docker compose -f compose.yaml -f compose.s3.yaml exec api /sidelight-api token
 
 The [S3 overlay](../compose.s3.yaml) grants network access to the API and mounts both secrets. Use both `-f` arguments for future commands. Keep HTTPS enabled. The test-only `SIDELIGHT_S3_ALLOW_HTTP=true` option exists for an isolated disposable object server.
 
-The bucket holds the original IPAs, records and default choices. The local volume still holds the token, a writer ID and temporary transfers. Keep this volume across restarts or provide a managed token. A fresh disk with no managed token generates a new password. Allow transfers to finish, then stop the old API cleanly before starting its replacement. Back up the bucket separately with writes stopped.
+The bucket holds the original IPAs, records and default choices. The local volume still holds the list of apps [the server manages](server-worker.md#keep-it-safe), so back it up together with the worker's `/state`. It also holds the token, a writer ID and temporary transfers. Keep this volume across restarts or provide a managed token. A fresh disk with no managed token generates a new password. Allow transfers to finish, then stop the old API cleanly before starting its replacement. Back up the bucket separately with writes stopped.
 
 - The API checks for another writer under `<prefix>/writers/` before it repairs incomplete changes. This is a safeguard against accidental overlap. Never run two replicas, clone an active staging disk or share the prefix with another application.
 - After a crash restart with the same data volume so the writer ID matches. If the volume was lost, first verify that every process using this prefix is stopped. Back up the prefix. Inspect the writer ID reported at startup and remove only the confirmed stale marker with the bucket administrator's tools. Never delete the whole prefix to clear a marker.
@@ -85,13 +83,15 @@ The bucket holds the original IPAs, records and default choices. The local volum
 
 Supply the two images to your private runtime. Use one API replica with a `Recreate` deployment strategy. Mount a dedicated writable PVC at `/data`. Prefer `ReadWriteOncePod` where supported and verify the filesystem provides the operations listed above. Set the container to run as UID and GID 65532. A private Service can route port 8080 to the API. Point the web container's `SIDELIGHT_API_UPSTREAM` at that Service and give it a writable temporary `/tmp`.
 
-Use a [mounted Secret](https://kubernetes.io/docs/concepts/configuration/secret/) with a readable token file and set `SIDELIGHT_TOKEN_FILE` to its path. This avoids remount issues on PVCs where [fsGroup changes permissions](https://kubernetes.io/docs/tasks/configure-pod-container/security-context/) and the API rejects a group-accessible generated token. Use an exec probe running `/sidelight-api healthcheck` in the API container. An anonymous HTTP probe will receive 401. This is deployment guidance. No cluster deployment is required to run the local tests.
+Use a [mounted Secret](https://kubernetes.io/docs/concepts/configuration/secret/) with a readable token file and set `SIDELIGHT_TOKEN_FILE` to its path. This avoids remount issues on PVCs where [fsGroup changes permissions](https://kubernetes.io/docs/tasks/configure-pod-container/security-context/) and the API rejects a group-accessible generated token. Point an HTTP readiness probe at `/healthz` on port 8080, or run `/sidelight-api healthcheck` as an exec probe in the API container. Neither probe needs the token.
 
 ### Managed access token
 
 Supply a file containing 64 random hexadecimal characters via a read-only secret mount and set `SIDELIGHT_TOKEN_FILE` to its path inside the API container. Missing or invalid managed secrets prevent startup. To rotate the token, replace the file and recreate the API with the same setting. Keep the setting in place to avoid reverting to a generated token.
 
 ## Two images
+
+These two run the library. Device work adds a third, `sidelight-worker:local`, described in [Install and refresh from the server](server-worker.md).
 
 | Image | Responsibilities | Configuration |
 | --- | --- | --- |
@@ -110,13 +110,15 @@ docker exec sidelight-api-only /sidelight-api token
 
 Build the web image separately with `docker build -t sidelight-web:local apps/sidelight-web`. Compose puts the two services on a private network. When using a different orchestrator, give the web container a writable temporary filesystem at `/tmp` if its root is read-only.
 
-To move local builds between trusted hosts without a registry, run `docker image save -o sidelight-images.tar sidelight-api:local sidelight-web:local` on the build host and `docker image load -i sidelight-images.tar` on the target. Use images matching the target architecture. Transfer the Compose files separately. The archive contains no library data.
+To move local builds between trusted hosts without a registry, run `docker image save -o sidelight-images.tar sidelight-api:local sidelight-web:local` on the build host and `docker image load -i sidelight-images.tar` on the target. Use images matching the target architecture. To include device operations, build the [worker](server-worker.md) and append `sidelight-worker:local` to the save command. Transfer the Compose files separately. The archive contains no library data.
 
-For a remote client, arrange a private HTTPS endpoint before sending any token or archive. A gateway can route `/api/*` directly to the API and `/` to the web service, or send both to the web proxy. Preserve the API path, Authorization header, request body size and transfer timeouts. The default HTTP listener is for local use. [HTTP Basic](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Authentication) sends reusable credentials, so keep the proxy-to-API network private too. An iPhone's loopback address refers to the phone itself.
+For a remote client, arrange a private HTTPS endpoint before sending any token or archive. A gateway can route `/api/*` directly to the API and `/` to the web service, or send both to the web proxy. Preserve the API path, Authorization header, request body size and transfer timeouts. To [enroll an iPad](server-worker.md#2-enroll-the-ipad), it must also pass HTTP/1.1 upgrades for `/api/v1/enrollment`. The default HTTP listener is for local use. [HTTP Basic](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Authentication) sends reusable credentials, so keep the proxy-to-API network private too. An iPhone's loopback address refers to the phone itself.
 
 ## Contract for web and native clients
 
-[OpenAPI 3.0.3](../apps/sidelight-api/openapi.json) is embedded in the API image and available at [`/api/v1/openapi.json`](http://127.0.0.1:8787/api/v1/openapi.json). All endpoints require authentication, including `GET /healthz`, the schema and the web assets. A native client sends `Authorization: Bearer <token>` on every request. The web client uses the browser's Basic sign-in. The API checks [browser origin](https://pkg.go.dev/net/http#CrossOriginProtection.Check) on writes and requires `X-Sidelight-Client: web` for Basic writes. Caddy [checks access](https://caddyserver.com/docs/caddyfile/directives/forward_auth) via `GET /api/v1/session` before serving files. The web probe expects an authentication challenge. The API probe signs in internally.
+[OpenAPI 3.0.3](../apps/sidelight-api/openapi.json) is embedded in the API image and available at [`/api/v1/openapi.json`](http://127.0.0.1:8787/api/v1/openapi.json). Only `GET` and `HEAD` on this schema and [`/healthz`](http://127.0.0.1:8787/healthz) are public. Both containers and external monitors can check library readiness without a token. An HTTP 200 means ready and HTTP 503 means temporarily unavailable. Use authenticated `/api/v1/devices` for worker status.
+
+All other requests, including the web assets, require authentication. A native client sends `Authorization: Bearer <token>` to private endpoints. The web client uses the browser's Basic sign-in. The API checks [browser origin](https://pkg.go.dev/net/http#CrossOriginProtection.Check) on writes and requires `X-Sidelight-Client: web` for Basic writes. Caddy [checks access](https://caddyserver.com/docs/caddyfile/directives/forward_auth) via `GET /api/v1/session` before serving files.
 
 | Under `/api/v1` | Response |
 | --- | --- |
@@ -129,8 +131,17 @@ For a remote client, arrange a private HTTPS endpoint before sending any token o
 | `DELETE /apps/{id}/default` | Clear this choice. Returns 409 if it is no longer selected. |
 | `GET /bundles/{bundleId}/ipa` | Download the chosen release. Use the ETag with `If-Range` to avoid joining bytes from different versions. |
 | `DELETE /apps/{id}` | 204 after removing that archive. Other versions and installed apps are untouched. |
-| `GET /devices` | An empty `devices` array in this build. |
-| `POST /operations` | Reserved request with `appId`, `deviceId` and `action` (`install`, `refresh` or `update`). Valid requests return 501 with `device_unavailable`. No job is queued. |
+| `GET /devices` | A `devices` array with `id`, `name`, `ready` and `reason`. Empty when no worker is set up. |
+| `POST /enrollment` | Used by the desktop app to [enroll an iPad](server-worker.md#2-enroll-the-ipad). An HTTP/1.1 upgrade to `sidelight-enrollment-v1` that works only while the server is waiting for a device. Otherwise it returns 409. |
+| `POST /operations` | Start work on the device. Returns 409 if the server is busy or the device isn't ready, and 501 with no worker. Send JSON with `action` (`install`, `update` or `refresh`), `deviceId`, `appId` and optionally `autoRefresh`. Returns 202 with the operation. |
+| `GET /operations` | `operations`, most recent first, and `installations`, the apps this server manages. |
+| `GET /operations/{id}` | One operation. |
+| `PUT /installations/{appId}` | Send `{"autoRefresh": true}` or `{"autoRefresh": false}`. Returns the installation. |
+| `DELETE /installations/{appId}` | Stop managing the app and allow its IPA to be deleted. Returns 204. The app stays on the device. |
+
+`autoRefresh` defaults to true for an install. An update or refresh keeps the current choice unless you send one.
+
+An operation has `id`, `action`, `deviceId`, `appId`, `bundleId`, `status`, `createdAt`, `automatic`, `autoRefresh` and sometimes `code`. Its `status` is `queued`, `running`, `succeeded`, `needs_attention` or `uncertain`. **Never retry an `uncertain` operation automatically.** Ask the user to [check the device first](server-worker.md#if-something-needs-you). An installation has `appId`, `bundleId`, `installedBundleId`, `deviceId`, `expiresAt`, `autoRefresh` and sometimes `nextRefreshAt` and `attention`. Times use RFC 3339.
 
 The API uses JSON with `error.code` and `error.message` for application errors. A failed binary range can return plain HTTP 416. An interrupted request can lose its response after the server commits the change. A late write may still complete. After a lost selection or deletion response, check `GET /api/v1/apps?settled=1` and honor `Retry-After` on 503 before deciding whether to retry. If unsure, sending the exact same file again cannot create a duplicate.
 
@@ -165,6 +176,6 @@ func capabilities(api: URL, token: String) async throws -> Capabilities {
 
 ## Verify locally
 
-Build the images first. Run `python3 tools/test-store.py` from the repository root to exercise the API alone and behind the proxy with synthetic archives. It creates its own randomly named Compose project on a loopback port, replaces both containers, checks persistence, rejects device operations and removes only its test project and volume. For the S3 path, first run `docker pull dxflrs/garage:v2.1.0@sha256:4c9b34c113e61358466e83fd6e7d66e6d18657ede14b776eb78a93ee8da7cf6a`, then `python3 tools/test-store-s3.py`. The test creates a private single-node Garage bucket with random credentials, starts twice with fresh API volumes, compares the original IPA bytes and verifies that rollback and deletion survive. It removes its own project after the run.
+Build the images first. Run `python3 tools/test-store.py` from the repository root to exercise the API alone and behind the proxy with synthetic archives. It creates its own randomly named Compose project on a loopback port, replaces both containers, checks persistence and removes only its test project and volume. It doesn't contact a real device. For the S3 path, first run `docker pull dxflrs/garage:v2.1.0@sha256:4c9b34c113e61358466e83fd6e7d66e6d18657ede14b776eb78a93ee8da7cf6a`, then `python3 tools/test-store-s3.py`. The test creates a private single-node Garage bucket with random credentials, starts twice with fresh API volumes, compares the original IPA bytes and verifies that rollback and deletion survive. It removes its own project after the run.
 
 Run `go test -race ./...` in `apps/sidelight-api` for the API and catalog tests.

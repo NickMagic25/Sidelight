@@ -23,22 +23,28 @@ var spec []byte
 
 const (
 	maxIPA  int64 = 1 << 30
-	pending       = "This server can store IPAs. Device actions aren’t available yet."
+	pending       = "Enable the optional device worker to install and refresh from the server."
 )
 
 type api struct {
+	*manager
 	catalog        *catalog.Store
 	limit          int64
 	uploads        chan struct{}
 	downloads      chan struct{}
-	mu             sync.Mutex                // serialize selection, recovery and removal
+	mu             sync.Mutex // serialize selection, recovery and removal
+	relays         atomic.Int64
 	pendingChanges atomic.Int64              // includes changes waiting for mu
 	defaults       atomic.Pointer[selection] // immutable once published
 	retryAfter     time.Time
 }
 
 func routes(store *catalog.Store, token string, limit int64) (http.Handler, error) {
-	a := &api{catalog: store, limit: limit, uploads: make(chan struct{}, 2), downloads: make(chan struct{}, 4)}
+	return routesWithManager(store, token, limit, &manager{})
+}
+
+func routesWithManager(store *catalog.Store, token string, limit int64, m *manager) (http.Handler, error) {
+	a := &api{manager: m, catalog: store, limit: limit, uploads: make(chan struct{}, 2), downloads: make(chan struct{}, 4)}
 	if err := a.loadDefaults(); err != nil {
 		return nil, err
 	}
@@ -56,15 +62,25 @@ func routes(store *catalog.Store, token string, limit int64) (http.Handler, erro
 		w.Write(spec)
 	})
 	mux.HandleFunc("GET /api/v1/capabilities", func(w http.ResponseWriter, r *http.Request) {
+		d := a.device()
 		reply(w, http.StatusOK, map[string]any{
 			"version": "v1", "uploadLimitBytes": limit,
-			"install": false, "refresh": false, "update": false, "reason": pending,
+			"install": d.Ready, "refresh": d.Ready, "update": d.Ready, "reason": d.Reason,
 		})
 	})
 	mux.HandleFunc("GET /api/v1/devices", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, http.StatusOK, map[string]any{"devices": []any{}})
+		devices := []any{}
+		if a.spool != "" {
+			devices = append(devices, a.device())
+		}
+		reply(w, http.StatusOK, map[string]any{"devices": devices})
 	})
-	mux.HandleFunc("POST /api/v1/operations", operation)
+	mux.HandleFunc("POST /api/v1/enrollment", a.enrollment)
+	mux.HandleFunc("POST /api/v1/operations", a.operation)
+	mux.HandleFunc("GET /api/v1/operations", a.history)
+	mux.HandleFunc("GET /api/v1/operations/{id}", a.history)
+	mux.HandleFunc("PUT /api/v1/installations/{id}", a.manage)
+	mux.HandleFunc("DELETE /api/v1/installations/{id}", a.manage)
 	mux.HandleFunc("GET /api/v1/apps", a.list)
 	mux.HandleFunc("POST /api/v1/apps", a.upload)
 	mux.HandleFunc("GET /api/v1/apps/{id}", a.get)
@@ -76,6 +92,7 @@ func routes(store *catalog.Store, token string, limit int64) (http.Handler, erro
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "not_found", "Unknown API route or method.")
 	})
+	m.api = a
 	return authenticate(token, mux), nil
 }
 
@@ -251,6 +268,10 @@ func (a *api) remove(w http.ResponseWriter, r *http.Request) {
 		problem(w, 409, "default_in_use", "Change or clear the default before removing this version.")
 		return
 	}
+	if a.manager != nil && a.pinned(app.ID) {
+		problem(w, 409, "installation_in_use", "Stop managing this version or finish its device operation before deleting it.")
+		return
+	}
 	if err := a.catalog.Delete(app.ID); errors.Is(err, catalog.ErrCleanup) {
 		// The delete was committed. Startup retries garbage collection.
 		log.Printf("catalog delete: %v", err)
@@ -261,9 +282,7 @@ func (a *api) remove(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// Reserve the request shape for both clients. There is no job queue until
-// independent device access and the write workflow have been verified.
-func operation(w http.ResponseWriter, r *http.Request) {
+func (a *api) operation(w http.ResponseWriter, r *http.Request) {
 	typ, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || typ != "application/json" {
 		problem(w, 415, "unsupported_media_type", "Send a JSON operation request.")
@@ -273,6 +292,7 @@ func operation(w http.ResponseWriter, r *http.Request) {
 		Action string `json:"action"`
 		Device string `json:"deviceId"`
 		App    string `json:"appId"`
+		Auto   *bool  `json:"autoRefresh"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	dec.DisallowUnknownFields()
@@ -282,7 +302,7 @@ func operation(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_operation", "Supply an action, deviceId and appId.")
 		return
 	}
-	problem(w, 501, "device_unavailable", pending)
+	a.submit(w, op.Action, op.Device, op.App, op.Auto)
 }
 
 func validID(id string) bool {

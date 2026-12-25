@@ -1,0 +1,31 @@
+# Add after compose.yaml (and optionally compose.s3.yaml). The worker has
+# outbound network access but no listener. Only the API can offer it work.
+services:
+  api:
+    environment:
+      SIDELIGHT_JOBS_DIR: /jobs
+    volumes:
+      - jobs:/jobs
+  worker:
+    image: sidelight-worker:local
+    build:
+      context: .
+      dockerfile: apps/sidelight-enroll/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    stop_grace_period: 45s
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - jobs:/jobs
+      - worker-state:/state
+    environment:
+      SIDELIGHT_ENROLL_SOCKET_PATH: /jobs/enroll.sock
+      SIDELIGHT_DEVICE_ADDRESS: "${SIDELIGHT_DEVICE_ADDRESS:-}"
+      SIDELIGHT_TEAM_ID: "${SIDELIGHT_TEAM_ID:-}"
+      SIDELIGHT_ALLOW_DEVICE_WRITES: "${SIDELIGHT_ALLOW_DEVICE_WRITES:-0}"
+      SIDELIGHT_ALLOW_NEW_CERTIFICATE: "${SIDELIGHT_ALLOW_NEW_CERTIFICATE:-0}"
+
+volumes:
+  jobs: {}
+  worker-state: {}

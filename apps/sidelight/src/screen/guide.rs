@@ -96,12 +96,13 @@ impl Guide {
                     true,
                 ),
             ],
-            // Its page is in English only, so its button is named as it reads there.
+            // Its page is in English only, so its controls are named as they read there.
             Guide::Library => vec![
                 part(
                     t!("guide_need"),
                     vec![
                         t!("guide_library_need_server"),
+                        t!("guide_library_need_device", button = t!("usb_setup")),
                         t!("guide_library_need_address", address = LIBRARY_ADDRESS),
                         t!("guide_library_need_token", command = LIBRARY_TOKEN),
                     ],
@@ -111,9 +112,9 @@ impl Guide {
                     t!("guide_phone_installing"),
                     vec![
                         t!("guide_library_open", user = "sidelight"),
-                        t!("guide_library_download", button = "Download IPA"),
-                        t!("guide_library_drop"),
-                        t!("guide_library_install"),
+                        t!("guide_library_install", button = "Install"),
+                        t!("guide_library_auto", switch = "Refresh automatically"),
+                        t!("guide_library_update", button = "Update"),
                     ],
                     true,
                 ),
@@ -135,7 +136,7 @@ impl Guide {
         let (repo, branch, doc) = match self {
             Guide::Remote => (GITHUB_URL, "main", "refresh-from-anywhere"),
             Guide::Phone => (GITHUB_URL, "main", "install-from-your-phone"),
-            Guide::Library => (LIBRARY_REPO, LIBRARY_BRANCH, "server-store"),
+            Guide::Library => (LIBRARY_REPO, LIBRARY_BRANCH, "server-worker"),
         };
         format!("{repo}/blob/{branch}/docs/{doc}.md")
     }

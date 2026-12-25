@@ -1,6 +1,8 @@
-> **Self-hosted library branch** · [Run the web and API containers](../docs/server-store.md) · [Architecture decisions](../docs/adr/README.md)
+> **Self-hosted Sidelight** · [Set up the Linux server](../docs/server-worker.md) · [Run just the IPA library](../docs/server-store.md) · [Architecture decisions](../docs/adr/README.md)
 >
-> This fork adds a private IPA library with versioned downloads, local or S3 storage and a setup guide in desktop Settings. Build both images locally. The desktop downloads below are upstream releases. The server cannot install or refresh apps on its own yet.
+> This branch adds an optional server for wireless installs, updates and scheduled refreshes. Use the desktop app from this branch once for USB enrollment. After that, the web UI and API work with the desktop off. You can also keep using the standalone desktop app. Use one automatic refresher per app.
+>
+> Build the images locally. This is an experimental single-iPad setup tested with simulated devices. A physical trial is still pending. The desktop downloads below are upstream releases.
 
 <div align="center">
 

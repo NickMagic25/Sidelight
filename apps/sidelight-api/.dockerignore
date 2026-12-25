@@ -4,6 +4,8 @@
 !*.go
 !openapi.json
 !internal/
+!internal/jobs/
+!internal/jobs/*.go
 !internal/catalog/
 !internal/catalog/*.go
 **/*_test.go

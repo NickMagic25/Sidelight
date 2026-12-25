@@ -1,22 +1,32 @@
-# 0002: Authentication on every route
+# 0002: Private application routes and public health and schema reads
 
 - Status: Accepted
 - Date: 2026-12-24
 
 ## Context
 
-The library holds private app files, and anyone who can write to it can choose what other clients download. Public
-exceptions, such as a health check or a schema, are easy to add and easy to forget.
+The library holds private app files and the worker can change an enrolled device. A health monitor only needs
+readiness, and developers building clients need the API contract. Neither needs the owner's full-access credential.
 
 Native apps can attach a token to each request. A browser loading a page, its scripts and its images can't do that
 without help, but it does support HTTP Basic sign-in.
 
 ## Decision
 
-**Nothing is served without the token.** That covers pages, scripts, images, health, the schema and unknown paths. The
-[API checks the token](../../apps/sidelight-api/auth.go) before it looks at the route. The
-[web service](../../apps/sidelight-web/Caddyfile) asks the API to check each request for a static file before serving it.
-The API health check signs in. The web health check verifies that the API challenges an anonymous request.
+**Only GET and HEAD on two exact paths are public.** The [API](../../apps/sidelight-api/auth.go) and
+[web proxy](../../apps/sidelight-web/Caddyfile) expose the same exceptions.
+
+| Path | What a caller can learn |
+| --- | --- |
+| `/healthz` | HTTP 200 when the library is ready or HTTP 503 when its settings are unavailable |
+| `/api/v1/openapi.json` | The static API contract compiled into the image |
+
+Both containers check `/healthz` without reading a token. It reports library readiness independently of the optional
+worker. Device status, installed apps and the operation history stay private. The schema contains no live data.
+
+The API checks all other requests before routing, including writes, unknown paths and redirects.
+The web service asks the API to authenticate each request for a page, script or image. Enrollment
+requires a bearer token and an operator-started, one-time session.
 
 **One owner token supports both clients.**
 
@@ -39,21 +49,21 @@ HTTPS or an equally private, encrypted connection in front.
 
 ## Alternatives considered
 
-- **Leaving health and the schema public.** Convenient for monitoring, but it adds exceptions and tells strangers what
-  is running.
+- **Authenticating the probes.** This would distribute the full owner credential to monitoring infrastructure.
 - **A sign-in page with session cookies.** Better sign-out, but it adds session storage, expiry and a public page.
 - **User accounts or an outside identity provider.** Right for several people, too much for one owner.
 - **Trusting the private network alone.** Any other device or program on that network would then have full access.
 
 ## Tradeoffs
 
-- The token gives full access, including deletion. There are no separate users, read-only tokens, expiry dates or record
+- The token gives full access, including deletion. With the [device worker](0005-headless-device-worker.md) on, it also lets
+  its holder install apps on the enrolled device. There are no separate users, read-only tokens, expiry dates or record
   of who did what.
 - Replacing the token means restarting the API and signing in again on every client.
 - Browsers decide how long to remember a Basic sign-in, so the page can't promise a complete sign-out. Use a private window on a shared computer and close every private window when finished.
 - The API doesn't limit repeated wrong guesses. The token is too long to guess, but a gateway open to more people should
   limit request rates anyway.
-- Monitoring tools need the token, or must treat a 401 as a sign that the service is up.
+- Anyone who can reach the service can see that it is running and discover the API surface.
 
 ## Revisit when
 

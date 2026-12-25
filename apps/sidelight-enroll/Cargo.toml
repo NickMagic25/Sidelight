@@ -1,6 +1,6 @@
 [package]
 name = "sidelight-enroll"
-description = "One-iPad enrollment and read-only connection experiment"
+description = "One iPad enrolled with a server, which installs and refreshes its apps"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -9,6 +9,8 @@ repository.workspace = true
 publish = false
 
 [target.'cfg(unix)'.dependencies]
+sidelight_core = { path = "../../crates/sidelight_core" }
+sidelight_store = { path = "../../crates/sidelight_store" }
 sidelight_utils = { path = "../../crates/sidelight_utils" }
 idevice.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "signal", "time"] }
@@ -22,6 +24,9 @@ rand.workspace = true
 dialoguer = "0.12"
 libc = "0.2"
 tempfile = "3"
+sha2.workspace = true
+x509-certificate = "0.24"
 
 [target.'cfg(unix)'.dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+zip.workspace = true

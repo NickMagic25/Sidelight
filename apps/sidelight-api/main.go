@@ -33,6 +33,25 @@ func run() (result error) {
 	if len(os.Args) > 2 || (command != "serve" && command != "token" && command != "healthcheck") {
 		return errors.New("usage: sidelight-api [serve|token|healthcheck]")
 	}
+	if command == "healthcheck" {
+		req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1"+addr+"/healthz", nil)
+		if err != nil {
+			return err
+		}
+		client := &http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
+		res, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			return errors.New("API unavailable")
+		}
+		return nil
+	}
+
 	root := os.Getenv("SIDELIGHT_DATA_DIR")
 	if root == "" {
 		root = "/data"
@@ -58,26 +77,6 @@ func run() (result error) {
 		return nil
 	}
 
-	if command == "healthcheck" {
-		req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1"+addr+"/healthz", nil)
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		client := &http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}}
-		res, err := client.Do(req)
-		if err != nil {
-			return err
-		}
-		defer res.Body.Close()
-		if res.StatusCode != http.StatusOK {
-			return errors.New("API unavailable")
-		}
-		return nil
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	store, err := openLibrary(root)
@@ -89,10 +88,16 @@ func run() (result error) {
 	// failed startup. Close refuses to retire a writer still using storage.
 	defer func() { result = errors.Join(result, store.Close()) }()
 
-	handler, err := routes(store, token, maxIPA)
+	manager, err := openManager(root, os.Getenv("SIDELIGHT_JOBS_DIR"))
+	if err != nil {
+		return fmt.Errorf("open operation history: %w", err)
+	}
+	defer manager.close()
+	handler, err := routesWithManager(store, token, maxIPA, manager)
 	if err != nil {
 		return fmt.Errorf("load distribution defaults: %w", err)
 	}
+	defer manager.start(ctx)()
 	server := &http.Server{
 		Addr:                         addr,
 		Handler:                      handler,

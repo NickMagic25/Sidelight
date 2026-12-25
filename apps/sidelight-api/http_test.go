@@ -106,21 +106,44 @@ func TestPrivateAndManagedTokens(t *testing.T) {
 
 func TestPrivateContractAndAuth(t *testing.T) {
 	h := testAPI(t, t.TempDir(), 1024)
-	for _, path := range []string{"/", "/healthz", "/api/v1/openapi.json", "/unknown", "/api//v1/apps"} {
+	for _, path := range []string{"/", "/healthz/", "/healthz/private", "/api/v1/openapi.json/", "/api/v1/openapi.json/extra", "/api/v1/openapi%2ejson", "/unknown", "/api//v1/apps"} {
 		request(t, h, "GET", path, "", "", nil, 401)
 	}
-	request(t, h, "GET", "/healthz", fakeToken, "", nil, 200)
-	spec := request(t, h, "GET", "/api/v1/openapi.json", fakeToken, "", nil, 200)
+	for _, path := range []string{"/healthz", "/api/v1/openapi.json"} {
+		for _, method := range []string{"GET", "HEAD"} {
+			for _, token := range []string{"", "wrong", fakeToken} {
+				w := request(t, h, method, path, token, "", nil, 200)
+				if w.Header().Get("WWW-Authenticate") != "" {
+					t.Fatal("public read required credentials")
+				}
+			}
+		}
+		for _, method := range []string{"POST", "PUT", "DELETE", "OPTIONS", "PATCH"} {
+			request(t, h, method, path, "", "", nil, 401)
+		}
+	}
+	spec := request(t, h, "GET", "/api/v1/openapi.json", "", "", nil, 200)
 	var doc struct {
 		Paths map[string]map[string]json.RawMessage
 	}
 	if err := json.Unmarshal(spec.Body.Bytes(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if len(doc.Paths) != 9 {
+	if len(doc.Paths) != 14 {
 		t.Fatalf("unexpected API routes: %d", len(doc.Paths))
 	}
 	for path, verbs := range doc.Paths {
+		if path == "/healthz" || path == "/openapi.json" {
+			for _, method := range []string{"get", "head"} {
+				var public struct {
+					Security []any `json:"security"`
+				}
+				if json.Unmarshal(verbs[method], &public) != nil || public.Security == nil || len(public.Security) != 0 {
+					t.Fatalf("public %s %s missing security override", method, path)
+				}
+			}
+			continue
+		}
 		path = strings.ReplaceAll("/api/v1"+path, "{id}", strings.Repeat("1", 64))
 		for method := range verbs {
 			if method == "parameters" {

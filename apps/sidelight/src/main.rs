@@ -9,6 +9,7 @@ mod background;
 mod busy;
 mod certificate_reset;
 mod defaults;
+mod enrollment;
 #[cfg(target_os = "linux")]
 mod gtk_turn;
 mod install;
