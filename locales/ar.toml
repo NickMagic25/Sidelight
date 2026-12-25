@@ -620,6 +620,17 @@ guide_remote_setup_switch = "هنا في الإعدادات، شغّل «الت�
 guide_remote_setup_trust = "افتح قفل iPhone أو iPad واضغط على «الوثوق» عندما يطلب ذلك. لهذه الخطوة، يجب أن يكون موصولًا بالكابل أو متصلًا بشبكة Wi-Fi الخاصة بهذا الكمبيوتر. لا يحتاج جهاز Apple TV المُضاف إلى هذه الخطوة."
 guide_remote_setup_check = "اضغط على «تحقّق الآن». يجب أن تظهر كلمة «جاهز» عند كل جهاز."
 guide_remote_after = "بعد ذلك، تُحدَّث تطبيقاتك ما دام جهازك متصلًا بشبكة Wi-Fi (أي شبكة Wi-Fi) مع تفعيل Tailscale. البيانات الخلوية وحدها لا تكفي."
+library_title = "مكتبة على خادمك"
+library_help = "احتفظ بإصدارات تطبيقاتك على خادمك الخاص، ونزّل الإصدار الذي تريد تثبيته من هذا الكمبيوتر."
+guide_library_title = "استخدام مكتبة على خادمك"
+guide_library_need_server = "مكتبة Sidelight، وهي تعمل عبر Docker على هذا الكمبيوتر أو على خادمك الخاص."
+guide_library_need_address = "عنوانها: %{address} إذا كانت تعمل على هذا الكمبيوتر، وإلا فعنوان HTTPS خاص تثق به."
+guide_library_need_token = "رمز الوصول الخاص بها. في المجلد الذي يحتوي على ملف Compose الخاص بالمكتبة، شغّل: %{command}"
+guide_library_open = "افتح العنوان في متصفحك. سجّل الدخول بالاسم %{user} واستخدم رمز الوصول ككلمة مرور."
+guide_library_download = "افتح الإصدار الذي تريده، ثم اضغط على «%{button}»."
+guide_library_drop = "أفلت الملف الذي نزّلته في صفحة Sidelight الرئيسية، أو انقر هناك لاختياره."
+guide_library_install = "اختر جهازك وثبّت التطبيق كالمعتاد. يُعَدّ الجهاز الجديد بالطريقة نفسها كما هو الحال دائمًا."
+guide_library_after = "لا تستطيع المكتبة بعدُ تثبيت التطبيقات أو تحديثها بنفسها، فهذا الكمبيوتر يتولى ذلك. لا يحتاج Sidelight أبدًا إلى رمز المكتبة، بل يحتاج إليه متصفحك فقط."
 
 # Install SideStore: its box on the main page, and the steps left on the phone after its first install
 sidestore_install = "تثبيت SideStore"

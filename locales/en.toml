@@ -626,6 +626,17 @@ guide_remote_setup_switch = "Here in Settings, switch on Refresh from anywhere. 
 guide_remote_setup_trust = "Unlock your iPhone or iPad and tap Trust when it asks. It needs to be plugged in or on this computer's Wi-Fi for this. An Apple TV you've added skips this step."
 guide_remote_setup_check = "Press Check now. Each device should say Ready."
 guide_remote_after = "After that, your apps are refreshed while your device is on Wi-Fi (any Wi-Fi) with Tailscale on. Mobile data alone isn't enough."
+library_title = "Self-hosted library"
+library_help = "Keep versions of your apps on your own server, and download the one you want to install from this computer."
+guide_library_title = "Using a self-hosted library"
+guide_library_need_server = "Sidelight's library, running in Docker on this computer or on your own server."
+guide_library_need_address = "Use %{address} on the computer running the library. On another computer, use its private HTTPS address."
+guide_library_need_token = "Get the access token by running %{command} in the folder with the library’s Compose file."
+guide_library_open = "Open the address in your browser. Sign in with the name %{user} and the access token as the password."
+guide_library_download = "Open the version you want, then press %{button}."
+guide_library_drop = "Drop the downloaded file on Sidelight's main page, or click there to choose it."
+guide_library_install = "Choose your device and install the app as usual. A new device is set up the same way as always."
+guide_library_after = "This computer installs and refreshes apps. Only your browser needs the library's token."
 
 # Install SideStore: its box on the main page, and the steps left on the phone after its first install
 sidestore_install = "Install SideStore"

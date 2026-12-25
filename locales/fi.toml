@@ -620,6 +620,17 @@ guide_remote_setup_switch = "Laita täällä Asetuksissa Päivitä mistä tahans
 guide_remote_setup_trust = "Avaa iPhonen tai iPadin lukitus ja napauta Luota, kun sitä kysytään. Tätä varten laitteen täytyy olla kytkettynä johdolla tai tämän tietokoneen Wi-Fi-verkossa. Jo lisätty Apple TV ei tarvitse tätä vaihetta."
 guide_remote_setup_check = "Paina Tarkista nyt. Jokaisen laitteen kohdalla pitäisi lukea Valmis."
 guide_remote_after = "Sen jälkeen appisi päivittyvät, kun laite on Wi-Fi-verkossa (mikä tahansa Wi-Fi käy) ja Tailscale on päällä. Pelkkä mobiilidata ei riitä."
+library_title = "Itse ylläpidetty kirjasto"
+library_help = "Säilytä appiesi versioita omalla palvelimellasi ja lataa se, jonka haluat asentaa tältä tietokoneelta."
+guide_library_title = "Itse ylläpidetyn kirjaston käyttäminen"
+guide_library_need_server = "Sidelightin kirjasto, joka toimii Dockerissa tällä tietokoneella tai omalla palvelimellasi."
+guide_library_need_address = "Sen osoite: %{address}, jos se toimii tällä tietokoneella, tai muuten yksityinen HTTPS-osoite, johon luotat."
+guide_library_need_token = "Sen käyttöoikeustunnus. Suorita kirjaston Compose-tiedoston kansiossa: %{command}"
+guide_library_open = "Avaa osoite selaimessa. Kirjaudu sisään nimellä %{user} ja käytä salasanana käyttöoikeustunnusta."
+guide_library_download = "Avaa haluamasi versio ja paina %{button}."
+guide_library_drop = "Pudota ladattu tiedosto Sidelightin pääsivulle tai valitse se napsauttamalla sivua."
+guide_library_install = "Valitse laitteesi ja asenna appi tavalliseen tapaan. Uusi laite otetaan käyttöön samalla tavalla kuin aina."
+guide_library_after = "Kirjasto ei osaa vielä itse asentaa tai päivittää appeja, vaan tämä tietokone tekee sen. Sidelight ei koskaan tarvitse kirjaston tunnusta, vain selaimesi tarvitsee."
 
 # Install SideStore: its box on the main page, and the steps left on the phone after its first install
 sidestore_install = "Asenna SideStore"

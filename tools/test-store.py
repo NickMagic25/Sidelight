@@ -1,0 +1,186 @@
+"""Exercise local store images using only a disposable volume and synthetic IPAs."""
+
+import base64
+import hashlib
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import uuid
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PROJECT = "sidelight-test-" + uuid.uuid4().hex[:14]
+ENV = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "SIDELIGHT_"))}
+ENV.update(COMPOSE_DISABLE_ENV_FILE="true", SIDELIGHT_PORT="0", SIDELIGHT_LIBRARY="library")
+UP = ["up", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "60"]
+
+
+def compose(*args, capture_error=False):
+    result = subprocess.run(
+        ["docker", "compose", "-f", "compose.yaml", "-p", PROJECT, *args],
+        cwd=ROOT, env=ENV, check=True, text=True, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE if capture_error else None,
+    )
+    return result.stdout.strip()
+
+
+def check(condition, label):
+    if not condition:
+        raise RuntimeError(label)
+
+
+def ipa(build, fmt):
+    buf = io.BytesIO()
+    metadata = {
+        "CFBundleDisplayName": "Sidelight Test",
+        "CFBundleIdentifier": "org.example.test",
+        "CFBundleShortVersionString": "1." + build,
+        "CFBundleVersion": build,
+        "CFBundlePackageType": "APPL",
+        "CFBundleExecutable": "Test",
+    }
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("Payload/Test.app/Info.plist", plistlib.dumps(metadata, fmt=fmt))
+        z.writestr("Payload/Test.app/Test", b"test data only")
+        z.writestr("Payload/Test.app/Fixture", bytes(4 * 1024 * 1024))
+    return buf.getvalue()
+
+
+def web_port():
+    host, port = compose("port", "web", "8080").rsplit(":", 1)
+    check(host == "127.0.0.1", "expected a loopback-only web server")
+    return int(port)
+
+
+def smoke():
+    compose(*UP, "api")
+    compose("exec", "-T", "api", "/sidelight-api", "healthcheck")
+    token = compose("exec", "-T", "api", "/sidelight-api", "token")
+    check(len(token) == 64, "token length")
+    # A second process must fail before opening the same library.
+    try:
+        compose("exec", "-T", "api", "/sidelight-api", "serve", capture_error=True)
+    except subprocess.CalledProcessError as exc:
+        check("lock library" in exc.stderr, "second process failed for the wrong reason")
+    else:
+        raise RuntimeError("a second writer started")
+
+    compose(*UP)
+    port = web_port()
+
+    def request(method, path, expected=200, body=None, auth=True, headers=None):
+        h = dict(headers or {})
+        if auth:
+            h["Authorization"] = "Bearer " + token
+        if body is not None:
+            h.setdefault("Content-Type", "application/octet-stream")
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+        try:
+            conn.request(method, path, body, h)
+            res = conn.getresponse()
+            data = res.read()
+            check(res.status == expected, f"{method} {path}: got {res.status}, wanted {expected}")
+            check(token.encode() not in data, "token leaked in response")
+            if expected == 401:
+                check(res.getheader("WWW-Authenticate"), "missing auth challenge")
+            if method == "HEAD":
+                return data
+            if res.getheader("Content-Type", "").startswith("application/json"):
+                return json.loads(data)
+            return data
+        finally:
+            conn.close()
+
+    basic = "Basic " + base64.b64encode(("sidelight:" + token).encode()).decode()
+    browser = {"Authorization": basic}
+    assets = ROOT / "apps/sidelight-web/public"
+    for asset in assets.iterdir():
+        url = "/" + asset.name
+        request("GET", url, 401, auth=False)
+        check(request("GET", url, auth=False, headers=browser) == asset.read_bytes(), f"stale {url}")
+    for url in ["/", "/unknown", "/healthz", "/api/v1/openapi.json", "/api/v1/session",
+                "/api/v1/capabilities", "/api/v1/devices", "/api/v1/unknown"]:
+        request("GET", url, 401, auth=False)
+        request("HEAD", url, 401, auth=False)
+        request("GET", url, 401, auth=False, headers={"Authorization": "Bearer wrong"})
+    check(request("GET", "/", auth=False, headers=browser) == (assets/"index.html").read_bytes(), "index")
+    check(request("GET", "/healthz") == {"status": "ok"}, "authenticated health check")
+    request("GET", "/api/v1/session", 204, auth=False, headers=browser)
+    spec = request("GET", "/api/v1/openapi.json")
+    check(spec == json.loads((ROOT / "apps/sidelight-api/openapi.json").read_text()), "API spec")
+    path = "/api/v1/apps"
+    request("GET", path, 401, auth=False)
+    request("POST", path, 401, b"bad", auth=False)
+    request("POST", path, 403, b"bad", auth=False, headers=browser)
+    web = {**browser, "X-Sidelight-Client": "web"}
+    request("POST", path, 403, b"bad", auth=False, headers={**web, "Sec-Fetch-Site": "cross-site"})
+    request("POST", path, 422, b"broken")
+    check(request("GET", path) == {"apps": []}, "empty library")
+    caps = request("GET", "/api/v1/capabilities")
+    check(caps["version"] == "v1" and caps["uploadLimitBytes"] == 1073741824 and caps["reason"],
+          "capability metadata")
+    check(request("GET", "/api/v1/devices") == {"devices": []}, "unexpected device")
+    original = ipa("1", plistlib.FMT_XML)
+    updated = ipa("2", plistlib.FMT_BINARY)
+    first = request("POST", path, 201, original, auth=False, headers=web)
+    second = request("POST", path, 201, updated)
+    check(second["id"] == hashlib.sha256(updated).hexdigest(), "incorrect IPA digest")
+    check(second["sizeBytes"] == len(updated), "incorrect size")
+    request("POST", path, 409, updated)
+    check(request("GET", path)["apps"] == [second, first], "ordering or metadata")
+    for action in ("install", "refresh", "update"):
+        check(caps[action] is False, "unexpected device capability")
+        job = json.dumps({"action": action, "appId": second["id"], "deviceId": "fixture"})
+        response = request("POST", "/api/v1/operations", 501, job.encode(),
+                           headers={"Content-Type": "application/json"})
+        check(response["error"]["code"] == "device_unavailable", "device operation appeared to start")
+    print("PASS  Standalone API, matching assets, private proxy, browser writes and disabled operations")
+    first_path = path + "/" + first["id"]
+    second_path = path + "/" + second["id"]
+    stable = "/api/v1/bundles/org.example.test/ipa"
+    request("GET", stable, 401, auth=False)
+    request("GET", stable, 404)
+    request("PUT", second_path + "/default", 401, auth=False)
+    request("PUT", second_path + "/default", 204, auth=False, headers=web)
+    check(request("GET", stable) == updated, "new default")
+    request("PUT", first_path + "/default", 204)
+    request("DELETE", second_path + "/default", 409)
+    request("DELETE", first_path, 409)
+    first["isDefault"] = True
+    check(request("GET", stable, auth=False, headers=browser) == original, "rollback")
+    check(request("GET", stable, headers={"Range": "bytes=0-20", "If-Range": '"' + second["id"] + '"'}) == original,
+          "mixed versions across a resumed download")
+
+    # Replace both containers, including their writable layers. Reuse only
+    # this test project's named volume and the token from the first process.
+    compose(*UP, "--force-recreate")
+    port = web_port()
+    check(request("GET", path)["apps"] == [second, first], "library or token lost")
+    check(request("GET", stable) == original, "distribution rollback lost")
+    request("DELETE", first_path + "/default", 204)
+    request("GET", stable, 404)
+    request("DELETE", first_path, 401, auth=False)
+    request("DELETE", first_path, 204)
+    request("GET", first_path, 404)
+    check(request("GET", path)["apps"] == [second], "deleted wrong version")
+    check(request("GET", second_path) == second, "metadata mismatch after restart")
+    download = second_path + "/ipa"
+    check(request("GET", download) == updated, "download mismatch")
+    check(request("GET", download, 206, headers={"Range": "bytes=2-12"}) == updated[2:13], "range")
+    request("GET", download, 416, headers={"Range": "bytes=999999999-"})
+    logs = compose("logs", "--no-color")
+    check(token not in logs and basic not in logs, "credentials in logs")
+    print("PASS  Replacement, token reuse, distribution rollback, byte ranges and version-specific deletion")
+
+
+if __name__ == "__main__":
+    try:
+        smoke()
+    finally:
+        # Never remove the user's default project, containers or library.
+        compose("down", "--volumes")

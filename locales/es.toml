@@ -620,6 +620,17 @@ guide_remote_setup_switch = "Aquí en Ajustes, activa «Actualizar desde cualqui
 guide_remote_setup_trust = "Desbloquea el iPhone o iPad y toca «Confiar» cuando te lo pida. Para ello tiene que estar conectado con cable o en la Wi-Fi de este ordenador. Un Apple TV ya añadido no necesita este paso."
 guide_remote_setup_check = "Pulsa «Comprobar ahora». Cada dispositivo debería decir «Listo»."
 guide_remote_after = "A partir de entonces, tus apps se actualizan mientras tu dispositivo esté en una Wi-Fi (cualquiera) con Tailscale activado. No bastan solo los datos móviles."
+library_title = "Biblioteca en tu servidor"
+library_help = "Guarda versiones de tus apps en tu propio servidor y descarga la que quieras instalar desde este ordenador."
+guide_library_title = "Usar una biblioteca en tu servidor"
+guide_library_need_server = "La biblioteca de Sidelight, en marcha con Docker en este ordenador o en tu propio servidor."
+guide_library_need_address = "Su dirección: %{address} si está en este ordenador o, si no, una dirección HTTPS privada en la que confíes."
+guide_library_need_token = "Su token de acceso. En la carpeta del archivo Compose de la biblioteca, ejecuta: %{command}"
+guide_library_open = "Abre la dirección en tu navegador. Inicia sesión con el nombre %{user} y el token de acceso como contraseña."
+guide_library_download = "Abre la versión que quieras y pulsa «%{button}»."
+guide_library_drop = "Suelta el archivo descargado en la página principal de Sidelight, o haz clic ahí para elegirlo."
+guide_library_install = "Elige tu dispositivo e instala la app como siempre. Un dispositivo nuevo se configura igual que siempre."
+guide_library_after = "La biblioteca aún no puede instalar ni actualizar apps por sí sola; de eso se encarga este ordenador. Sidelight nunca necesita el token de la biblioteca, solo tu navegador."
 
 # Install SideStore: its box on the main page, and the steps left on the phone after its first install
 sidestore_install = "Instalar SideStore"

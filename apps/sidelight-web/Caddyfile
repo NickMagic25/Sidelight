@@ -1,0 +1,32 @@
+{
+	admin off
+	persist_config off
+	auto_https off
+	servers {
+		protocols h1
+	}
+}
+
+:8080 {
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		Cross-Origin-Resource-Policy same-origin
+		Content-Security-Policy "default-src 'none'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	}
+
+	@api path /healthz /api/*
+	handle @api {
+		reverse_proxy {$SIDELIGHT_API_UPSTREAM:api:8080}
+	}
+
+	handle {
+		forward_auth {$SIDELIGHT_API_UPSTREAM:api:8080} {
+			uri /api/v1/session
+		}
+		root * /srv
+		header >Cache-Control "no-store"
+		file_server
+	}
+}

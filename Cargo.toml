@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "apps/sidelight",
     "apps/sidelight-cli",
+    "apps/sidelight-enroll",
     "crates/sidelight_core",
     "crates/sidelight_gestalt",
     "crates/sidelight_store",

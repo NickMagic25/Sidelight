@@ -1,3 +1,7 @@
+> **Self-hosted library branch** · [Run the web and API containers](../docs/server-store.md) · [Architecture decisions](../docs/adr/README.md)
+>
+> This fork adds a private IPA library with versioned downloads, local or S3 storage and a setup guide in desktop Settings. Build both images locally. The desktop downloads below are upstream releases. The server cannot install or refresh apps on its own yet.
+
 <div align="center">
 
 <img src="images/icon.png" width="112" alt="Sidelight's icon">

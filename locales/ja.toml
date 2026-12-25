@@ -620,6 +620,17 @@ guide_remote_setup_switch = "この「設定」画面で「どこからでも更
 guide_remote_setup_trust = "iPhoneまたはiPadのロックを解除し、確認を求められたら「信頼」をタップします。このときデバイスは、ケーブルで接続するか、このコンピュータと同じWi-Fiにつないでおく必要があります。追加済みのApple TVでは、この手順は不要です。"
 guide_remote_setup_check = "「今すぐ確認」を押します。各デバイスに「準備完了」と表示されるはずです。"
 guide_remote_after = "以後は、デバイスがWi-Fi（任意のWi-Fiで構いません）に接続していて、Tailscaleがオンであれば、Appが更新されます。モバイル通信だけでは足りません。"
+library_title = "自分のサーバーのライブラリ"
+library_help = "Appの各バージョンを自分のサーバーに保管し、このコンピュータからインストールしたいものをダウンロードできます。"
+guide_library_title = "自分のサーバーのライブラリを使う"
+guide_library_need_server = "このコンピュータまたは自分のサーバーのDockerで動いている、Sidelightのライブラリ。"
+guide_library_need_address = "そのアドレス：このコンピュータで動いている場合は %{address}、それ以外は信頼できる非公開のHTTPSアドレス。"
+guide_library_need_token = "そのアクセストークン。ライブラリのComposeファイルがあるフォルダで次を実行します： %{command}"
+guide_library_open = "ブラウザでアドレスを開きます。名前に %{user}、パスワードにアクセストークンを入力してサインインします。"
+guide_library_download = "使いたいバージョンを開き、「%{button}」を押します。"
+guide_library_drop = "ダウンロードしたファイルをSidelightのメインページにドロップするか、そこをクリックして選びます。"
+guide_library_install = "デバイスを選び、いつもどおりAppをインストールします。新しいデバイスの設定方法もこれまでと同じです。"
+guide_library_after = "ライブラリだけでAppをインストールしたり更新したりすることはまだできません。それはこのコンピュータが行います。ライブラリのトークンが必要なのはブラウザだけで、Sidelightには必要ありません。"
 
 # Install SideStore: its box on the main page, and the steps left on the phone after its first install
 sidestore_install = "SideStoreをインストール"

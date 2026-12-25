@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#eef2f8">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f1726">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Sidelight</title>
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<svg width="0" height="0" class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="g-import" viewBox="0 0 24 24"><path d="M12 3.5V14M7.5 9.5 12 14l4.5-4.5"/><path d="M4 14.5v3A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5v-3"/></symbol>
+  <symbol id="g-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.3"/><path d="m15.5 15.5 4.7 4.7"/></symbol>
+  <symbol id="g-close" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="g-back" viewBox="0 0 24 24"><path d="M14.5 5.5 8 12l6.5 6.5"/></symbol>
+  <symbol id="g-chev" viewBox="0 0 24 24"><path d="M9.5 5.5 16 12l-6.5 6.5"/></symbol>
+  <symbol id="g-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.5"/><path d="M15.5 8.5V6.5A2.5 2.5 0 0 0 13 4H6.5A2.5 2.5 0 0 0 4 6.5V13a2.5 2.5 0 0 0 2.5 2.5h2"/></symbol>
+  <symbol id="g-check" viewBox="0 0 24 24"><path d="m5 12.5 4.7 4.7L19 7.5"/></symbol>
+  <symbol id="g-alert" viewBox="0 0 24 24"><path d="M12 4.2 21 19.5H3z"/><path d="M12 10v4.2M12 16.9v.1"/></symbol>
+  <symbol id="g-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 12.5h9.4L17.5 7M10.3 10.5v5.5M13.7 10.5v5.5"/></symbol>
+  <symbol id="g-reload" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.3-5.4L19.5 9"/><path d="M19.5 4.5V9H15"/></symbol>
+  <symbol id="g-default" viewBox="0 0 24 24"><path d="M8 4.5h8a1.5 1.5 0 0 1 1.5 1.5v14L12 16l-5.5 4V6A1.5 1.5 0 0 1 8 4.5z"/></symbol>
+  <symbol id="g-device" viewBox="0 0 24 24"><rect x="3.5" y="4" width="12" height="16" rx="2.5"/><path d="M18.5 8.5h.5a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2h-.5M8 17h3"/></symbol>
+</svg>
+
+<noscript><p class="noscript">Sidelight needs JavaScript to talk to your server.</p></noscript>
+
+<!-- Signed out: only shown when the server stops accepting the browser's sign-in -->
+<main id="signedout" class="connect" hidden>
+  <div class="scene" aria-hidden="true"><div class="beam"></div><div class="lamp"></div></div>
+  <div class="gate">
+    <p class="brand"><img src="/icon.png" width="36" height="36" alt="">Sidelight</p>
+    <h1 id="signedout-title" tabindex="-1">Sign in again</h1>
+    <p class="lede">The server didn’t accept your browser’s sign-in, so your library was cleared from this page.</p>
+    <p id="signedout-notice" class="notice" role="status" hidden></p>
+    <button id="signin" class="btn primary wide" type="button">Sign in</button>
+    <p class="fine">Your browser asks for the name and password. If it doesn’t ask, it’s still using the old ones: quit the browser completely, or open this page in a private window.</p>
+
+    <section class="where" aria-labelledby="where-title">
+      <h2 id="where-title">What to enter</h2>
+      <p>The user name is <strong>sidelight</strong>. The password is your access token. To see it, run this in the folder with Sidelight’s Compose file:</p>
+      <div class="cmd">
+        <code id="token-cmd" tabindex="0">docker compose exec api /sidelight-api token</code>
+        <button id="copy-cmd" class="iconbtn" type="button" aria-label="Copy command"><svg class="g" aria-hidden="true"><use href="#g-copy"/></svg></button>
+      </div>
+    </section>
+  </div>
+</main>
+
+<!-- Library -->
+<div id="library" class="library">
+  <header class="top">
+    <p class="brand"><img src="/icon.png" width="32" height="32" alt="">Sidelight</p>
+  </header>
+
+  <main id="panes" class="panes">
+    <section id="shelf" class="shelf" aria-labelledby="library-title">
+      <div class="headline">
+        <h1 id="library-title" tabindex="-1">Library</h1>
+        <span id="count" class="count"></span>
+        <button id="reload" class="iconbtn" type="button" aria-label="Reload library"><svg class="g" aria-hidden="true"><use href="#g-reload"/></svg></button>
+        <button id="import" class="btn primary" type="button" hidden><svg class="g" aria-hidden="true"><use href="#g-import"/></svg>Import IPA</button>
+      </div>
+      <input id="file" type="file" accept=".ipa,application/octet-stream" multiple hidden>
+
+      <div id="find" class="find" role="search" hidden>
+        <svg class="g" aria-hidden="true"><use href="#g-search"/></svg>
+        <input id="search" type="search" placeholder="Search by name or bundle ID" aria-label="Search by name or bundle ID"
+          autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search">
+      </div>
+
+      <p id="shelf-error" class="error banner" role="alert" hidden></p>
+
+      <div id="shelf-doubts" role="status"></div>
+
+      <section id="imports" class="imports" aria-labelledby="imports-title" hidden>
+        <div class="imports-head">
+          <h2 id="imports-title">Imports</h2>
+          <button id="imports-clear" class="link" type="button" hidden>Clear finished</button>
+        </div>
+        <ul id="imports-list"></ul>
+      </section>
+
+      <div id="columns" class="columns" aria-hidden="true" hidden><span>App</span><span>Version</span><span>Size</span><span>Added</span></div>
+      <p id="loading" class="loading" role="status">Loading your library…</p>
+      <ul id="apps" class="apps" aria-labelledby="library-title" hidden></ul>
+
+      <div id="empty" class="empty" hidden>
+        <div class="slot" aria-hidden="true"><svg class="g"><use href="#g-import"/></svg></div>
+        <h2>No apps yet</h2>
+        <p>Drop an IPA anywhere on this page, or choose one from your files.</p>
+        <button id="empty-import" class="btn primary" type="button">Import IPA</button>
+        <p id="empty-limit" class="fine"></p>
+      </div>
+
+      <div id="nomatch" class="empty" hidden>
+        <h2>No matches</h2>
+        <p>Nothing in your library matches <bdi id="nomatch-query"></bdi>.</p>
+        <button id="search-clear" class="btn" type="button">Clear search</button>
+      </div>
+    </section>
+
+    <section id="detail" class="detail" aria-labelledby="detail-title" hidden></section>
+  </main>
+  <p class="fine signed">Your browser keeps you signed in, usually until you quit it.</p>
+</div>
+
+<div id="drop" class="drop" aria-hidden="true" hidden>
+  <div><svg class="g"><use href="#g-import"/></svg><p>Drop to import</p></div>
+</div>
+
+<dialog id="confirm" class="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-body confirm-copy">
+  <h2 id="confirm-title"></h2>
+  <p id="confirm-body"></p>
+  <p id="confirm-copy" class="which" hidden></p>
+  <p id="confirm-wait" role="status"></p>
+  <p id="confirm-error" class="error" role="alert" hidden></p>
+  <div class="two">
+    <button id="confirm-no" class="btn" type="button">Cancel</button>
+    <button id="confirm-yes" class="btn danger" type="button"></button>
+  </div>
+</dialog>
+
+<p id="toast" class="toast" role="status"></p>
+</body>
+</html>

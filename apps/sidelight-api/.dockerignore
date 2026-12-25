@@ -1,0 +1,9 @@
+**
+!go.mod
+!go.sum
+!*.go
+!openapi.json
+!internal/
+!internal/catalog/
+!internal/catalog/*.go
+**/*_test.go

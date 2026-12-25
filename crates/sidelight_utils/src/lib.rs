@@ -10,6 +10,7 @@ pub mod contents;
 mod device;
 pub mod device_service_setup;
 mod device_watch;
+pub mod enrollment;
 pub mod github_releases;
 mod in_use;
 pub mod installs;

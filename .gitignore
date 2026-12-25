@@ -13,3 +13,9 @@ state.plist
 # Made by the release workflow from windows-version.rc
 /tools/sidelight-tailnet/version.rc
 *.syso
+
+# Local container settings, credentials, exported images and library data
+/.env
+/.env.*
+/secrets/
+/library/

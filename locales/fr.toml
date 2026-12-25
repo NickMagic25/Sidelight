@@ -620,6 +620,17 @@ guide_remote_setup_switch = "Ici, dans Réglages, activez « Actualiser de n'im
 guide_remote_setup_trust = "Déverrouillez votre iPhone ou iPad et touchez « Se fier » quand il le demande. Pour cela, il doit être branché ou sur le Wi-Fi de cet ordinateur. Une Apple TV déjà ajoutée n'a pas besoin de cette étape."
 guide_remote_setup_check = "Cliquez sur « Vérifier maintenant ». Chaque appareil doit afficher « Prêt »."
 guide_remote_after = "Ensuite, vos apps sont actualisées tant que votre appareil est en Wi-Fi (n'importe lequel) avec Tailscale activé. Les données cellulaires seules ne suffisent pas."
+library_title = "Bibliothèque auto-hébergée"
+library_help = "Gardez des versions de vos apps sur votre propre serveur et téléchargez celle que vous voulez installer depuis cet ordinateur."
+guide_library_title = "Utiliser une bibliothèque auto-hébergée"
+guide_library_need_server = "La bibliothèque de Sidelight, lancée dans Docker sur cet ordinateur ou sur votre propre serveur."
+guide_library_need_address = "Son adresse : %{address} si elle est sur cet ordinateur, sinon une adresse HTTPS privée de confiance."
+guide_library_need_token = "Son jeton d'accès. Dans le dossier du fichier Compose de la bibliothèque, exécutez : %{command}"
+guide_library_open = "Ouvrez l'adresse dans votre navigateur. Connectez-vous avec le nom %{user} et le jeton d'accès comme mot de passe."
+guide_library_download = "Ouvrez la version voulue, puis cliquez sur « %{button} »."
+guide_library_drop = "Déposez le fichier téléchargé sur la page principale de Sidelight, ou cliquez dessus pour le choisir."
+guide_library_install = "Choisissez votre appareil et installez l'app comme d'habitude. Un nouvel appareil se configure comme toujours."
+guide_library_after = "La bibliothèque ne peut pas encore installer ni actualiser d'apps elle-même ; cet ordinateur s'en charge. Sidelight n'a jamais besoin du jeton de la bibliothèque, seul votre navigateur en a besoin."
 
 # Install SideStore: its box on the main page, and the steps left on the phone after its first install
 sidestore_install = "Installer SideStore"

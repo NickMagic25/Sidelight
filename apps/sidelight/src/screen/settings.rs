@@ -1,5 +1,5 @@
-//! Settings: the Apple IDs, General, Refresh from anywhere, This device, Pairing files and
-//! Troubleshooting, in one page that scrolls.
+//! Settings: the Apple IDs, General, Refresh from anywhere, Self-hosted library, This device, Pairing files
+//! and Troubleshooting, in one page that scrolls.
 use std::collections::{BTreeMap, HashMap};
 
 use super::guide::Guide;
@@ -97,6 +97,21 @@ pub enum Message {
     /// Show me how: its box, or none to close it.
     Guide(Option<Guide>),
     OpenGuide(Guide),
+}
+
+/// The library on the user's own server: only how to use it with this computer, nothing to connect or switch on.
+fn library(look: Look) -> Element<'static, Message> {
+    let show = small(
+        look,
+        t!("guide_show_me_how").into(),
+        None,
+        Some(Message::Guide(Some(Guide::Library))),
+    );
+    group(
+        look,
+        t!("library_title"),
+        setting(look, t!("library_help"), None, show),
+    )
 }
 
 /// Show in Menu Bar (Show in System Tray on Windows and Linux); while it is off, a Quit button too, as the icon's
@@ -325,6 +340,7 @@ impl SettingsScreen {
             self.certificates(look, certificates),
             self.general(look, locale, any_auto_refresh, self.any_updates, store),
             self.remote.view(look, store),
+            library(look),
             self.this_device(look, wifi),
         ]
         .spacing(14);

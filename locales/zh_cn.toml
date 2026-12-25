@@ -620,6 +620,17 @@ guide_remote_setup_switch = "在这里的“设置”中，打开“随处刷新
 guide_remote_setup_trust = "解锁 iPhone 或 iPad，并在询问时轻点“信任”。为此，设备需要用数据线连接，或连接这台电脑所在的 Wi-Fi。已添加的 Apple TV 无需此步骤。"
 guide_remote_setup_check = "点击“立即检查”。每台设备都应显示“就绪”。"
 guide_remote_after = "之后，只要设备连接 Wi-Fi（任意 Wi-Fi 均可）并开启 Tailscale，你的 App 就会被刷新。仅靠蜂窝数据是不够的。"
+library_title = "自托管资料库"
+library_help = "在自己的服务器上保存 App 的各个版本，并下载想从这台电脑安装的版本。"
+guide_library_title = "使用自托管资料库"
+guide_library_need_server = "Sidelight 的资料库，在这台电脑或你自己的服务器上通过 Docker 运行。"
+guide_library_need_address = "它的地址：如果在这台电脑上运行，就是 %{address}，否则是你信任的私有 HTTPS 地址。"
+guide_library_need_token = "它的访问令牌。在资料库的 Compose 文件所在的文件夹中运行： %{command}"
+guide_library_open = "在浏览器中打开该地址。用名称 %{user} 登录，密码为访问令牌。"
+guide_library_download = "打开想要的版本，然后点击“%{button}”。"
+guide_library_drop = "将下载的文件拖到 Sidelight 的主页面，或点击那里选择文件。"
+guide_library_install = "选择你的设备，像平常一样安装 App。新设备的设置方法也和以往一样。"
+guide_library_after = "资料库目前还不能自行安装或刷新 App，这些由这台电脑完成。只有浏览器需要资料库的令牌，Sidelight 不需要。"
 
 # Install SideStore: its box on the main page, and the steps left on the phone after its first install
 sidestore_install = "安装 SideStore"

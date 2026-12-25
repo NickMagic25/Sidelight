@@ -1,0 +1,207 @@
+// Everything that talks to the Sidelight API. The browser holds the sign-in (HTTP Basic) and adds it to same-origin
+// requests itself, so this page never sees the password.
+
+// Absolute, because browsers refuse relative requests from a page opened as https://name:password@host/.
+const BASE = `${location.origin}/api/v1`;
+const CLIENT = ['X-Sidelight-Client', 'web']; // on every request: the API expects it from this page
+const REPLY_TIMEOUT = 20_000;
+const APP_ID = /^[0-9a-f]{64}$/;
+
+/** status 0 means no usable reply arrived: offline, timed out or cut off. */
+export class ApiError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export const isAbort = (error) => error?.name === 'AbortError';
+/** True when a request ended without the API's own answer, so what it asked for may still have happened. */
+export const isUnanswered = (error) => isAbort(error) || [0, 502, 504].includes(error?.status);
+/** True when a change may have been saved, or may yet be: no answer, or storage trouble on the server's side. */
+export const mayHaveHappened = (error) => isUnanswered(error) || error?.status >= 500;
+const aborted = () => new DOMException('Cancelled', 'AbortError');
+const unreachable = () => new ApiError(0, 'unreachable',
+  'Couldn’t reach the server. Check your connection and that Sidelight is running.');
+const unexpected = () => new ApiError(0, 'unexpected_reply',
+  'The server sent a reply this page doesn’t understand. The web and API versions may not match.');
+
+function errorFrom(status, text) {
+  let detail;
+  try { detail = JSON.parse(text).error; } catch { /* a proxy's own error page */ }
+  const said = typeof detail?.message === 'string' ? detail.message.slice(0, 300) : '';
+  const code = typeof detail?.code === 'string' ? detail.code : '';
+  if (!said && status >= 502 && status <= 504) {
+    return new ApiError(status, code, 'The Sidelight API isn’t responding. Check that its container is running.');
+  }
+  return new ApiError(status, code, said || `The server couldn’t do that (error ${status}).`);
+}
+
+function readApp(value) {
+  if (!value || !APP_ID.test(value.id)) throw unexpected();
+  const text = (field) => (typeof field === 'string' ? field : '');
+  return {
+    id: value.id,
+    name: text(value.name).trim() || text(value.bundleId) || 'Unnamed app',
+    bundleId: text(value.bundleId),
+    version: text(value.version),
+    build: text(value.build),
+    sizeBytes: Number.isFinite(value.sizeBytes) ? value.sizeBytes : 0,
+    uploadedAt: text(value.uploadedAt),
+    isDefault: value.isDefault === true,
+  };
+}
+
+/** One signed-in visit. After end(), everything in flight is cancelled. */
+export class Session {
+  #life = new AbortController();
+  #onUnauthorized;
+
+  constructor(onUnauthorized) {
+    this.#onUnauthorized = onUnauthorized;
+  }
+
+  end() {
+    this.#life.abort();
+  }
+
+  #fail(status, text, method) {
+    if (status === 401) this.#onUnauthorized(this, method);
+    return errorFrom(status, text);
+  }
+
+  /** A controller that also stops when the session or the caller does. Release it once the request settles, or the
+      session would keep the request, and the file it sent, alive for as long as the page is open. */
+  #linked(signal) {
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    const sources = [this.#life.signal, signal].filter(Boolean);
+    for (const source of sources) {
+      if (source.aborted) stop();
+      else source.addEventListener('abort', stop);
+    }
+    return { controller, release: () => sources.forEach((source) => source.removeEventListener('abort', stop)) };
+  }
+
+  async #fetch(path, method, controller) {
+    let reply;
+    try {
+      reply = await fetch(BASE + path, {
+        method,
+        headers: [CLIENT],
+        credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: controller.signal,
+      });
+    } catch (error) {
+      throw isAbort(error) ? error : unreachable();
+    }
+    if (!reply.ok) throw this.#fail(reply.status, await reply.text().catch(() => ''), method);
+    return reply;
+  }
+
+  async #ask(path, method = 'GET') {
+    const { controller, release } = this.#linked();
+    let late = false;
+    const timer = setTimeout(() => { late = true; controller.abort(); }, REPLY_TIMEOUT);
+    try {
+      const reply = await this.#fetch(path, method, controller);
+      if (reply.status === 204) return null;
+      const text = await reply.text();
+      try { return JSON.parse(text); } catch { throw unexpected(); }
+    } catch (error) {
+      if (late) throw unreachable();
+      if (error instanceof ApiError || isAbort(error)) throw error;
+      throw unreachable();
+    } finally {
+      clearTimeout(timer);
+      release();
+    }
+  }
+
+  async capabilities() {
+    const value = await this.#ask('/capabilities');
+    if (!value || typeof value !== 'object') throw unexpected();
+    return {
+      uploadLimitBytes: value.uploadLimitBytes > 0 ? value.uploadLimitBytes : Infinity,
+      install: value.install === true,
+      refresh: value.refresh === true,
+      update: value.update === true,
+      reason: typeof value.reason === 'string' ? value.reason : '',
+    };
+  }
+
+  /** With settled, the server answers 503 while a default change or a delete is still under way, so a list that does
+      arrive isn't from before one. */
+  async apps(settled = false) {
+    const value = await this.#ask(settled ? '/apps?settled=1' : '/apps');
+    if (!Array.isArray(value?.apps)) throw unexpected();
+    return value.apps.map(readApp);
+  }
+
+  async remove(id) {
+    await this.#ask(`/apps/${id}`, 'DELETE');
+  }
+
+  /** Picks the copy other clients get when they ask for this bundle ID, or stops offering one. */
+  async setDefault(id, on) {
+    await this.#ask(`/apps/${id}/default`, on ? 'PUT' : 'DELETE');
+  }
+
+  /** XMLHttpRequest, because fetch can't report how much of an upload has been sent. onSent means the whole file has
+      left the browser: from then on the server may save it, whatever happens to the reply. */
+  upload(file, { signal, onProgress, onSent }) {
+    const { controller, release } = this.#linked(signal);
+    return new Promise((resolve, reject) => {
+      if (controller.signal.aborted) { reject(aborted()); return; }
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${BASE}/apps`);
+      xhr.setRequestHeader(...CLIENT);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.upload.onprogress = (event) => { if (event.lengthComputable) onProgress(event.loaded); };
+      xhr.upload.onload = () => onSent();
+      xhr.onload = () => {
+        if (xhr.status !== 201) { reject(this.#fail(xhr.status, xhr.responseText, 'POST')); return; }
+        try { resolve(readApp(JSON.parse(xhr.responseText))); } catch { reject(unexpected()); }
+      };
+      xhr.onerror = () => reject(new ApiError(0, 'interrupted',
+        'The upload was interrupted. Check your connection and that the file is still there.'));
+      xhr.onabort = () => reject(aborted());
+      controller.signal.addEventListener('abort', () => xhr.abort(), { once: true });
+      xhr.send(file);
+    }).finally(release);
+  }
+
+  /** Read here and handed over as a Blob, so a lost sign-in or a cut-off file is an error and not a broken IPA. */
+  async download(app, { signal, onProgress }) {
+    const { controller, release } = this.#linked(signal);
+    const chunks = [];
+    let received = 0;
+    try {
+      const reply = await this.#fetch(`/apps/${app.id}/ipa`, 'GET', controller);
+      const reader = reply.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        received += value.byteLength;
+        onProgress(received);
+      }
+    } catch (error) {
+      if (error instanceof ApiError || isAbort(error)) throw error;
+      throw new ApiError(0, 'interrupted', 'The download was interrupted. Try again.');
+    } finally {
+      release();
+    }
+    if (received !== app.sizeBytes) {
+      throw new ApiError(0, 'incomplete', 'The download didn’t match the size in your library, so it wasn’t saved. Try again.');
+    }
+    return new Blob(chunks, { type: 'application/octet-stream' });
+  }
+}
+
+/** The address that always serves an app's default version. It needs a sign-in and holds no secret. */
+export const defaultLink = (bundleId) => `${BASE}/bundles/${encodeURIComponent(bundleId)}/ipa`;

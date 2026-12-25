@@ -1,0 +1,338 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Sidelight Library",
+    "version": "1.0.0",
+    "description": "A private IPA library shared by web and native clients. An app ID identifies one immutable archive. Always check capabilities before offering device actions."
+  },
+  "servers": [{"url":"/api/v1"}],
+  "security": [{"bearerAuth":[]},{"browserAuth":[]}],
+  "paths": {
+    "/session": {
+      "get": {
+        "operationId": "checkSession",
+        "summary": "Authenticate before serving the web client. No session cookie is issued.",
+        "responses": {
+          "204": {"description":"Authenticated"},
+          "401": {"$ref":"#/components/responses/Error401"}
+        }
+      }
+    },
+    "/capabilities": {
+      "get": {
+        "operationId": "getCapabilities",
+        "summary": "Read availability before offering device actions",
+        "responses": {
+          "200": {
+            "description": "Server capabilities",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Capabilities"}}}
+          },
+          "401": {"$ref":"#/components/responses/Error401"}
+        }
+      }
+    },
+    "/apps": {
+      "get": {
+        "operationId": "listApps",
+        "parameters": [{
+          "name":"settled","in":"query","schema":{"type":"integer","enum":[1]},
+          "description":"Return 503 with Retry-After while an earlier selection or deletion is pending."
+        }],
+        "summary": "List all IPA versions, newest first",
+        "responses": {
+          "200": {
+            "description": "Library",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["apps"],
+                  "properties": {"apps":{"type":"array","items":{"$ref":"#/components/schemas/App"}}}
+                }
+              }
+            }
+          },
+          "401": {"$ref":"#/components/responses/Error401"},
+          "503": {"$ref":"#/components/responses/Error503"},
+          "500": {"$ref":"#/components/responses/Error500"}
+        }
+      },
+      "post": {
+        "operationId": "uploadApp",
+        "summary": "Store a version from a raw IPA body",
+        "responses": {
+          "201": {
+            "description": "Archive stored",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/App"}}},
+            "headers": {
+              "Location": {"schema":{"type":"string"},"description":"Relative URL of the stored version"}
+            }
+          },
+          "400": {
+            "description": "Interrupted upload",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
+          },
+          "401": {"$ref":"#/components/responses/Error401"},
+          "409": {"$ref":"#/components/responses/Error409"},
+          "413": {"$ref":"#/components/responses/Error413"},
+          "415": {"$ref":"#/components/responses/Error415"},
+          "422": {"$ref":"#/components/responses/Error422"},
+          "429": {"$ref":"#/components/responses/Error429"},
+          "500": {"$ref":"#/components/responses/Error500"}
+        },
+        "requestBody": {
+          "required": true,
+          "content": {"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}
+        }
+      }
+    },
+    "/apps/{id}": {
+      "parameters": [{"name":"id","in":"path","required":true,"schema":{"$ref":"#/components/schemas/AppId"}}],
+      "get": {
+        "operationId": "getApp",
+        "summary": "Read one version",
+        "responses": {
+          "200": {
+            "description": "Archive metadata",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/App"}}}
+          },
+          "401": {"$ref":"#/components/responses/Error401"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "503": {"$ref":"#/components/responses/Error503"},
+          "500": {"$ref":"#/components/responses/Error500"}
+        }
+      },
+      "delete": {
+        "operationId": "deleteApp",
+        "summary": "Remove the selected archive from the library",
+        "responses": {
+          "204": {"description":"Deleted. Device contents are unchanged."},
+          "409": {"description":"Change or clear the default before removing it"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "503": {"$ref":"#/components/responses/Error503"},
+          "500": {"$ref":"#/components/responses/Error500"}
+        }
+      }
+    },
+    "/apps/{id}/ipa": {
+      "parameters": [{"name":"id","in":"path","required":true,"schema":{"$ref":"#/components/schemas/AppId"}}],
+      "get": {
+        "operationId": "downloadApp",
+        "summary": "Download the original archive",
+        "parameters": [{"name":"Range","in":"header","schema":{"type":"string"},"example":"bytes=0-1023"}],
+        "responses": {
+          "200": {
+            "description": "Original IPA",
+            "content": {"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}
+          },
+          "206": {
+            "description": "Partial IPA",
+            "content": {
+              "application/octet-stream":{"schema":{"type":"string","format":"binary"}},
+              "multipart/byteranges":{"schema":{"type":"string","format":"binary"}}
+            }
+          },
+          "401": {"$ref":"#/components/responses/Error401"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "429": {"$ref":"#/components/responses/Error429"},
+          "416": {
+            "description": "Invalid or unsatisfiable byte range",
+            "content": {"text/plain":{"schema":{"type":"string"}}}
+          },
+          "500": {"$ref":"#/components/responses/Error500"}
+        }
+      }
+    },
+    "/apps/{id}/default": {
+      "parameters": [{"name":"id","in":"path","required":true,"schema":{"$ref":"#/components/schemas/AppId"}}],
+      "put": {
+        "operationId": "selectDefault",
+        "summary": "Select this archive for the bundle's stable download link",
+        "responses": {
+          "204": {"description":"Default saved. No device is changed."},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "503": {"$ref":"#/components/responses/Error503"},
+          "500": {"$ref":"#/components/responses/Error500"}
+        }
+      },
+      "delete": {
+        "operationId": "clearDefault",
+        "summary": "Clear the default only if it still points to this archive",
+        "responses": {
+          "204": {"description":"Default cleared. The original IPA is retained."},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "404": {"$ref":"#/components/responses/Error404"},
+          "409": {"description":"Another version or no version is selected"},
+          "503": {"$ref":"#/components/responses/Error503"},
+          "500": {"$ref":"#/components/responses/Error500"}
+        }
+      }
+    },
+    "/bundles/{bundleId}/ipa": {
+      "parameters": [{"name":"bundleId","in":"path","required":true,"schema":{"type":"string"}}],
+      "get": {
+        "operationId": "downloadDefault",
+        "summary": "Download the version explicitly selected for this bundle",
+        "parameters": [{"name":"Range","in":"header","schema":{"type":"string"}}],
+        "responses": {
+          "200": {"description":"Selected IPA","content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}},
+          "206": {"description":"Partial IPA"},
+          "401": {"$ref":"#/components/responses/Error401"},
+          "404": {"description":"No default for this bundle"},
+          "416": {"description":"Invalid range"},
+          "429": {"$ref":"#/components/responses/Error429"},
+          "500": {"$ref":"#/components/responses/Error500"},
+          "503": {"$ref":"#/components/responses/Error503"}
+        }
+      }
+    },
+    "/devices": {
+      "get": {
+        "operationId": "listDevices",
+        "summary": "List available devices. Empty until the device worker is connected.",
+        "responses": {
+          "200": {
+            "description": "Available devices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["devices"],
+                  "properties": {"devices":{"type":"array","items":{"$ref":"#/components/schemas/Device"}}}
+                }
+              }
+            }
+          },
+          "401": {"$ref":"#/components/responses/Error401"}
+        }
+      }
+    },
+    "/operations": {
+      "post": {
+        "operationId": "requestOperation",
+        "summary": "Reserved for the device worker. No job is created.",
+        "responses": {
+          "400": {
+            "description": "Invalid operation request",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
+          },
+          "401": {"$ref":"#/components/responses/Error401"},
+          "415": {"$ref":"#/components/responses/Error415"},
+          "501": {
+            "description": "Device operations are unavailable. Do not retry until enabled.",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Operation"}}}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "browserAuth":{"type":"http","scheme":"basic","description":"Browser sign-in with username sidelight and token as password. Basic writes must include X-Sidelight-Client: web and be same-origin."},
+      "bearerAuth":{"type":"http","scheme":"bearer","description":"Private server access token"}},
+    "responses": {
+      "Error401": {
+        "description": "Missing or invalid access token",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
+      },
+      "Error404": {
+        "description": "Unknown archive",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
+      },
+      "Error409": {
+        "description": "Identical IPA already stored",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
+      },
+      "Error413": {
+        "description": "Upload too large",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
+      },
+      "Error415": {
+        "description": "Unexpected media type",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
+      },
+      "Error422": {
+        "description": "Invalid IPA or application metadata",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
+      },
+      "Error429": {
+        "description": "All transfer slots for this operation are busy",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
+      },
+      "Error503": {
+        "description": "Selection changes are pending or could not be verified. Retry after the indicated delay.",
+        "headers": {"Retry-After":{"schema":{"type":"integer"}}},
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
+      },
+      "Error500": {
+        "description": "Library unavailable",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
+      }
+    },
+    "schemas": {
+      "AppId": {
+        "type": "string",
+        "pattern": "^[a-f0-9]{64}$",
+        "description": "Lowercase SHA-256 of the original IPA"
+      },
+      "App": {
+        "type": "object",
+        "required": ["id","name","bundleId","version","build","sizeBytes","uploadedAt","isDefault"],
+        "properties": {
+          "id": {"$ref":"#/components/schemas/AppId"},
+          "name": {"type":"string"},
+          "bundleId": {"type":"string"},
+          "version": {"type":"string"},
+          "build": {"type":"string"},
+          "sizeBytes": {"type":"integer","format":"int64"},
+          "uploadedAt": {"type":"string","format":"date-time"},
+          "isDefault": {"type":"boolean","description":"Selected for download by bundle ID"}
+        }
+      },
+      "Capabilities": {
+        "type": "object",
+        "required": ["version","uploadLimitBytes","install","refresh","update","reason"],
+        "properties": {
+          "version": {"type":"string"},
+          "uploadLimitBytes": {"type":"integer","format":"int64"},
+          "install": {"type":"boolean"},
+          "refresh": {"type":"boolean"},
+          "update": {"type":"boolean"},
+          "reason": {"type":"string"}
+        }
+      },
+      "Device": {
+        "type": "object",
+        "required": ["id","name"],
+        "properties": {"id":{"type":"string"},"name":{"type":"string"}}
+      },
+      "Operation": {
+        "type": "object",
+        "required": ["action","deviceId","appId"],
+        "properties": {
+          "action": {"type":"string","enum":["install","refresh","update"]},
+          "deviceId": {"type":"string","minLength":1},
+          "appId": {"$ref":"#/components/schemas/AppId"}
+        },
+        "additionalProperties": false
+      },
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": ["code","message"],
+            "properties": {"code":{"type":"string"},"message":{"type":"string"}}
+          }
+        }
+      }
+    }
+  }
+}

@@ -620,6 +620,17 @@ guide_remote_setup_switch = "Schalte hier in den Einstellungen „Von überall a
 guide_remote_setup_trust = "Entsperre dein iPhone oder iPad und tippe auf „Vertrauen“, wenn es fragt. Dafür muss es angeschlossen oder im WLAN dieses Computers sein. Bei einem hinzugefügten Apple TV entfällt dieser Schritt."
 guide_remote_setup_check = "Klicke auf „Jetzt prüfen“. Bei jedem Gerät sollte „Bereit“ stehen."
 guide_remote_after = "Danach werden deine Apps aktualisiert, solange dein Gerät in einem WLAN ist (egal welchem) und Tailscale an ist. Mobile Daten allein reichen nicht."
+library_title = "Selbst gehostete Bibliothek"
+library_help = "Bewahre Versionen deiner Apps auf deinem eigenen Server auf und lade die herunter, die du von diesem Computer aus installieren willst."
+guide_library_title = "Eine selbst gehostete Bibliothek verwenden"
+guide_library_need_server = "Die Bibliothek von Sidelight, die in Docker auf diesem Computer oder auf deinem eigenen Server läuft."
+guide_library_need_address = "Ihre Adresse: %{address}, wenn sie auf diesem Computer läuft, sonst eine private HTTPS-Adresse, der du vertraust."
+guide_library_need_token = "Ihr Zugriffstoken. Führe im Ordner mit der Compose-Datei der Bibliothek diesen Befehl aus: %{command}"
+guide_library_open = "Öffne die Adresse in deinem Browser. Melde dich mit dem Namen %{user} und dem Zugriffstoken als Passwort an."
+guide_library_download = "Öffne die gewünschte Version und klicke auf „%{button}“."
+guide_library_drop = "Lege die heruntergeladene Datei auf der Hauptseite von Sidelight ab oder klicke dort, um sie auszuwählen."
+guide_library_install = "Wähle dein Gerät und installiere die App wie gewohnt. Ein neues Gerät richtest du genauso ein wie immer."
+guide_library_after = "Die Bibliothek kann Apps noch nicht selbst installieren oder aktualisieren; das macht dieser Computer. Sidelight braucht das Token der Bibliothek nie, nur dein Browser."
 
 # Install SideStore: its box on the main page, and the steps left on the phone after its first install
 sidestore_install = "SideStore installieren"

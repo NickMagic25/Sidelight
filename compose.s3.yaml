@@ -1,0 +1,23 @@
+# Additional file for docker compose -f compose.yaml -f compose.s3.yaml ...
+services:
+  api:
+    environment:
+      SIDELIGHT_STORAGE: s3
+      SIDELIGHT_S3_ENDPOINT: ${SIDELIGHT_S3_ENDPOINT:?Set the S3 endpoint URL}
+      SIDELIGHT_S3_REGION: ${SIDELIGHT_S3_REGION:?Set the signing region}
+      SIDELIGHT_S3_BUCKET: ${SIDELIGHT_S3_BUCKET:?Set the private bucket name}
+      SIDELIGHT_S3_PREFIX: ${SIDELIGHT_S3_PREFIX:-sidelight}
+      SIDELIGHT_S3_ACCESS_KEY_FILE: /run/secrets/s3_access_key
+      SIDELIGHT_S3_SECRET_KEY_FILE: /run/secrets/s3_secret_key
+      SIDELIGHT_S3_ALLOW_HTTP: ${SIDELIGHT_S3_ALLOW_HTTP:-false}
+    secrets: [s3_access_key, s3_secret_key]
+    networks: [storage]
+
+networks:
+  storage: {}
+
+secrets:
+  s3_access_key:
+    file: ${SIDELIGHT_S3_ACCESS_KEY_FILE:?Set the host path to the access key file}
+  s3_secret_key:
+    file: ${SIDELIGHT_S3_SECRET_KEY_FILE:?Set the host path to the secret key file}

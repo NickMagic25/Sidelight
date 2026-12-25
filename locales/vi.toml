@@ -620,6 +620,17 @@ guide_remote_setup_switch = "Tại đây trong Cài đặt, bật Làm mới t�
 guide_remote_setup_trust = "Mở khóa iPhone hoặc iPad và chạm Tin cậy khi được hỏi. Để làm việc này, thiết bị cần được cắm cáp hoặc dùng Wi-Fi của máy tính này. Apple TV đã thêm thì không cần bước này."
 guide_remote_setup_check = "Nhấn Kiểm tra ngay. Mỗi thiết bị sẽ hiện Sẵn sàng."
 guide_remote_after = "Sau đó, app của bạn sẽ được làm mới khi thiết bị dùng Wi-Fi (Wi-Fi nào cũng được) và đã bật Tailscale. Chỉ dùng dữ liệu di động thì không đủ."
+library_title = "Thư viện trên máy chủ của bạn"
+library_help = "Lưu các phiên bản app trên máy chủ của riêng bạn và tải về phiên bản bạn muốn cài từ máy tính này."
+guide_library_title = "Dùng thư viện trên máy chủ của bạn"
+guide_library_need_server = "Thư viện của Sidelight, chạy bằng Docker trên máy tính này hoặc trên máy chủ của bạn."
+guide_library_need_address = "Địa chỉ của thư viện: %{address} nếu chạy trên máy tính này, nếu không thì là một địa chỉ HTTPS riêng mà bạn tin cậy."
+guide_library_need_token = "Mã truy cập của thư viện. Trong thư mục chứa tệp Compose của thư viện, chạy: %{command}"
+guide_library_open = "Mở địa chỉ đó trong trình duyệt. Đăng nhập bằng tên %{user} và dùng mã truy cập làm mật khẩu."
+guide_library_download = "Mở phiên bản bạn muốn, rồi bấm %{button}."
+guide_library_drop = "Thả tệp đã tải về vào trang chính của Sidelight, hoặc bấm vào đó để chọn tệp."
+guide_library_install = "Chọn thiết bị và cài app như bình thường. Thiết bị mới cũng được thiết lập như mọi khi."
+guide_library_after = "Thư viện chưa thể tự cài hay làm mới app; máy tính này làm việc đó. Chỉ trình duyệt cần mã truy cập của thư viện, Sidelight không bao giờ cần."
 
 # Install SideStore: its box on the main page, and the steps left on the phone after its first install
 sidestore_install = "Cài SideStore"

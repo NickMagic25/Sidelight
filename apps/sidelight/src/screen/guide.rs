@@ -4,6 +4,7 @@ use iced::widget::{Column, column, container, row, scrollable, text};
 use iced::{Element, Padding};
 use rust_i18n::t;
 
+use super::general::GITHUB_URL;
 use super::parts;
 use super::settings::Message;
 use crate::appearance::{self, INTER_SEMIBOLD, Look, style};
@@ -12,7 +13,16 @@ use crate::appearance::{self, INTER_SEMIBOLD, Look, style};
 pub enum Guide {
     Remote,
     Phone,
+    Library,
 }
+
+/// Where the library answers on the computer that runs it (compose.yaml's own port).
+const LIBRARY_ADDRESS: &str = "http://127.0.0.1:8787";
+/// Prints the library's access token.
+const LIBRARY_TOKEN: &str = "docker compose exec api /sidelight-api token";
+/// The library's guide, on the branch that has it so far.
+const LIBRARY_REPO: &str = "https://github.com/NickMagic25/Sidelight";
+const LIBRARY_BRANCH: &str = "sidelight-server/self-hosted-store";
 
 /// One heading and its lines, numbered when they're steps.
 struct Part {
@@ -26,6 +36,7 @@ impl Guide {
         match self {
             Guide::Remote => t!("guide_remote_title"),
             Guide::Phone => t!("guide_phone_title"),
+            Guide::Library => t!("guide_library_title"),
         }
         .into()
     }
@@ -85,6 +96,28 @@ impl Guide {
                     true,
                 ),
             ],
+            // Its page is in English only, so its button is named as it reads there.
+            Guide::Library => vec![
+                part(
+                    t!("guide_need"),
+                    vec![
+                        t!("guide_library_need_server"),
+                        t!("guide_library_need_address", address = LIBRARY_ADDRESS),
+                        t!("guide_library_need_token", command = LIBRARY_TOKEN),
+                    ],
+                    false,
+                ),
+                part(
+                    t!("guide_phone_installing"),
+                    vec![
+                        t!("guide_library_open", user = "sidelight"),
+                        t!("guide_library_download", button = "Download IPA"),
+                        t!("guide_library_drop"),
+                        t!("guide_library_install"),
+                    ],
+                    true,
+                ),
+            ],
         }
     }
 
@@ -92,17 +125,19 @@ impl Guide {
         match self {
             Guide::Remote => t!("guide_remote_after"),
             Guide::Phone => t!("guide_phone_wifi"),
+            Guide::Library => t!("guide_library_after"),
         }
         .into()
     }
 
     /// The full guide on GitHub.
     pub fn page(self) -> String {
-        let doc = match self {
-            Guide::Remote => "refresh-from-anywhere",
-            Guide::Phone => "install-from-your-phone",
+        let (repo, branch, doc) = match self {
+            Guide::Remote => (GITHUB_URL, "main", "refresh-from-anywhere"),
+            Guide::Phone => (GITHUB_URL, "main", "install-from-your-phone"),
+            Guide::Library => (LIBRARY_REPO, LIBRARY_BRANCH, "server-store"),
         };
-        format!("{}/blob/main/docs/{doc}.md", super::general::GITHUB_URL)
+        format!("{repo}/blob/{branch}/docs/{doc}.md")
     }
 }
 
