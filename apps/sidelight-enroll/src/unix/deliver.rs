@@ -1,5 +1,5 @@
-//! What a run writes to the iPad, and how it is checked afterwards. One write per run: once a request may have
-//! reached the iPad, a lost answer is reported as uncertain and never sent again.
+//! What a run writes to the device, and how it is checked afterwards. One write per run: once a request may have
+//! reached the device, a lost answer is reported as uncertain and never sent again.
 use super::execute::{Action, Code};
 use super::proof::{Copy, Proof, hex};
 use idevice::{IdeviceError, services::installation_proxy::InstallationProxyError};
@@ -15,7 +15,7 @@ use std::time::Duration;
 
 type Run<T> = Result<T, Code>;
 
-const LABEL: &str = "sidelight-enroll";
+pub const LABEL: &str = "sidelight-enroll";
 
 /// The step a run is in, so one that is stopped knows whether something may have been written.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -71,9 +71,38 @@ impl Version {
         };
         Self { short, build }
     }
+
+    /// Automatic source updates require a higher dotted decimal version on the
+    /// device itself. Leave build-only changes and ambiguous versions to the owner.
+    fn newer_than(&self, installed: &Self) -> bool {
+        fn parts(version: &str) -> Option<Vec<&str>> {
+            let mut parts = Vec::new();
+            for part in version.split('.') {
+                if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                parts.push(part.trim_start_matches('0'));
+            }
+            while parts.last() == Some(&"") {
+                parts.pop();
+            }
+            Some(parts)
+        }
+        let (Some(new), Some(old)) = (parts(&self.short), parts(&installed.short)) else {
+            return false;
+        };
+        // Compare by length first to avoid overflowing on a long run of digits.
+        fn key(s: &str) -> (usize, &str) {
+            (s.len(), s)
+        }
+        new.into_iter()
+            .map(key)
+            .cmp(old.into_iter().map(key))
+            .is_gt()
+    }
 }
 
-/// The iPad's own account of an app on it.
+/// The device's own account of an app on it.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Installed {
     pub team: Option<String>,
@@ -85,7 +114,7 @@ pub struct Installed {
 }
 
 impl Installed {
-    fn of(info: &Dictionary) -> Self {
+    pub fn of(info: &Dictionary) -> Self {
         let text = |info: &Dictionary, key| Some(info.get(key)?.as_string()?.to_owned());
         let entitlements = info.get("Entitlements").and_then(Value::as_dictionary);
         let entitled = |key| entitlements.and_then(|e| text(e, key));
@@ -104,12 +133,14 @@ impl Installed {
     }
 }
 
-/// The iPad as a run uses it, so the tests can stand in for one.
+/// The device as a run uses it, so the tests can stand in for one.
 pub trait Ipad {
     async fn installed(&self, id: &str) -> Result<Option<Installed>, Error>;
     async fn profiles(&self) -> Result<Vec<Vec<u8>>, Error>;
     async fn send_profile(&self, profile: &MobileProvision) -> Result<(), Error>;
-    /// Sends the whole app and installs it, `sent` called before the iPad is asked to install.
+    /// Whether the app is open; None when it isn't there. An error when the device doesn't say.
+    async fn in_use(&self, id: &str) -> Result<Option<bool>, Error>;
+    /// Sends the whole app and installs it, `sent` called before the device is asked to install.
     async fn install(
         &self,
         app: &Path,
@@ -137,6 +168,10 @@ impl Ipad for Device {
 
     async fn send_profile(&self, profile: &MobileProvision) -> Result<(), Error> {
         self.install_profile(profile).await
+    }
+
+    async fn in_use(&self, id: &str) -> Result<Option<bool>, Error> {
+        self.app_in_use(id).await
     }
 
     async fn install(
@@ -167,7 +202,7 @@ pub struct App {
 }
 
 impl App {
-    /// The app's own profile put first, every one checked to be this team's and to allow the iPad.
+    /// The app's own profile put first, every one checked to be this team's and to allow the device.
     pub fn new(
         folder: PathBuf,
         id: String,
@@ -197,10 +232,11 @@ impl App {
         })
     }
 
-    /// The proof of a write about to be made: the iPad then holds `sent`, for the copy that `copy` tells.
+    /// The proof of a write about to be made: the device then holds `sent`, for the copy that `copy` tells.
     pub fn proof(
         &self,
         ipa: &str,
+        options_digest: Option<String>,
         device: &str,
         certificate: &str,
         sent: &[MobileProvision],
@@ -209,6 +245,7 @@ impl App {
         let profiles = sent.iter().map(|p| hex(Sha256::digest(&p.data)));
         Proof {
             ipa: ipa.into(),
+            options_digest,
             team: self.team.clone(),
             device: device.into(),
             signed_as: self.signed_as(),
@@ -231,27 +268,55 @@ impl App {
     }
 }
 
-/// Whether `action` may go ahead with what is on the iPad now. Nothing is ever put over another team's app, nor
+/// Whether `action` may go ahead with what is on the device now. Nothing is ever put over another team's app, nor
 /// over one that isn't `ours`: put there by this server.
 pub fn allowed(
     action: Action,
+    automatic: bool,
     found: Option<&Installed>,
     ours: bool,
     team: &str,
     version: &Version,
 ) -> Run<()> {
     match (action, found) {
+        (Action::Install, _) if automatic => Err(Code::InvalidRequest),
         (Action::Install, None) => Ok(()),
         (Action::Install, Some(_)) => Err(Code::AppConflict),
         (_, None) => Err(Code::AppMissing),
         (_, Some(app)) if app.team.as_deref() != Some(team) => Err(Code::AppConflict),
         (Action::Refresh, Some(app)) if app.version != *version => Err(Code::VersionMismatch),
         _ if !ours => Err(Code::AppConflict),
+        (Action::Update, Some(app)) if automatic && !version.newer_than(&app.version) => {
+            Err(Code::VersionMismatch)
+        }
         _ => Ok(()),
     }
 }
 
-/// The iPad answered that it didn't install the app, as against no answer.
+/// The longest the device may take to say whether an app is in use.
+const ANSWER: Duration = Duration::from_secs(60);
+/// With less than this left, an app is renewed even while in use: one that ran out doesn't open at all.
+const LAST_DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Whether this run leaves an app in use for later. A person decides that for themselves. A scheduled update always
+/// waits, and a scheduled refresh of `owned` until its last day.
+pub fn waits(action: Action, automatic: bool, owned: Option<&Proof>) -> bool {
+    let ends = owned.and_then(|proof| plist::Date::from_xml_format(&proof.expires).ok());
+    let latest = std::time::SystemTime::now() + LAST_DAY;
+    let lasts = ends.is_some_and(|ends| std::time::SystemTime::from(ends) > latest);
+    automatic && (action == Action::Update || lasts)
+}
+
+/// Installing closes the app, so not while it is in use, nor when the device doesn't say.
+pub async fn not_in_use(ipad: &impl Ipad, id: &str) -> Run<()> {
+    match tokio::time::timeout(ANSWER, ipad.in_use(id)).await {
+        Ok(Ok(Some(true))) => Err(Code::AppInUse),
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(_)) | Err(_) => Err(Code::UseUnconfirmed),
+    }
+}
+
+/// The device answered that it didn't install the app, as against no answer.
 fn refused(error: &Error) -> bool {
     matches!(
         error,
@@ -299,7 +364,7 @@ pub async fn send_profiles(ipad: &impl Ipad, app: &App, progress: &Progress) -> 
     Ok(())
 }
 
-/// Reads back from the iPad that `app` is there as signed, with `profiles`. Only reads, so asked again if it fails.
+/// Reads back from the device that `app` is there as signed, with `profiles`. Only reads, so asked again if it fails.
 pub async fn verify(ipad: &impl Ipad, app: &App, profiles: &[MobileProvision]) -> Run<Installed> {
     let expected = app.signed_as();
     for wait in [0, 2, 5] {
@@ -399,7 +464,7 @@ mod tests {
         Error::Io(std::io::ErrorKind::ConnectionReset.into())
     }
 
-    /// An iPad that answers as told, counting what it is asked to write.
+    /// A device that answers as told, counting what it is asked to write.
     #[derive(Default)]
     struct Fake {
         app: RefCell<Option<Installed>>,
@@ -408,6 +473,8 @@ mod tests {
         asked: Cell<bool>,
         error: RefCell<Option<Error>>,
         writes: Cell<usize>,
+        /// None: it never answers. An error: it doesn't say.
+        in_use: Option<Result<Option<bool>, ()>>,
     }
 
     impl Ipad for Fake {
@@ -432,6 +499,13 @@ mod tests {
             self.held.borrow_mut().push(profile.data.clone());
             Ok(())
         }
+        async fn in_use(&self, id: &str) -> Result<Option<bool>, Error> {
+            assert_eq!(id, ID);
+            match self.in_use {
+                Some(answer) => answer.map_err(|()| lost()),
+                None => std::future::pending().await,
+            }
+        }
         async fn install(
             &self,
             _: &Path,
@@ -445,11 +519,103 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn an_app_in_use_is_left_open() {
+        let answers = [
+            (Some(Ok(Some(true))), Err(Code::AppInUse)),
+            (Some(Ok(Some(false))), Ok(())),
+            (Some(Ok(None)), Ok(())),
+            (Some(Err(())), Err(Code::UseUnconfirmed)),
+            (None, Err(Code::UseUnconfirmed)),
+        ];
+        for (in_use, expected) in answers {
+            let ipad = Fake {
+                in_use,
+                ..Default::default()
+            };
+            assert_eq!(not_in_use(&ipad, ID).await, expected);
+            assert_eq!(ipad.writes.get(), 0);
+        }
+    }
+
+    #[test]
+    fn only_the_schedule_waits_and_a_refresh_not_until_the_app_runs_out() {
+        let ends = |hours: i64| {
+            let at = std::time::SystemTime::now();
+            let by = Duration::from_secs(hours.unsigned_abs() * 3600);
+            let at = if hours < 0 { at - by } else { at + by };
+            Proof {
+                ipa: "a".repeat(64),
+                options_digest: None,
+                team: TEAM.into(),
+                device: UDID.into(),
+                signed_as: format!("{TEAM}.{ID}"),
+                version: version("7"),
+                certificate: None,
+                profiles: Vec::new(),
+                expires: plist::Date::from(at).to_xml_format(),
+                copy: Copy::Is(None),
+            }
+        };
+        let unreadable = Proof {
+            expires: "soon".into(),
+            ..ends(48)
+        };
+        for (owned, refresh) in [
+            (Some(ends(48)), true),
+            (Some(ends(25)), true),
+            (Some(ends(23)), false),
+            (Some(ends(-1)), false),
+            (Some(unreadable), false),
+            (None, false),
+        ] {
+            let owned = owned.as_ref();
+            assert_eq!(waits(Action::Refresh, true, owned), refresh);
+            assert!(waits(Action::Update, true, owned));
+            for action in [Action::Install, Action::Update, Action::Refresh] {
+                assert!(!waits(action, false, owned));
+            }
+        }
+    }
+
+    #[test]
+    fn only_an_unambiguous_upgrade_of_an_owned_copy_is_automatic() {
+        let mut installed = there(TEAM, "7");
+        installed.version.short = "1.02".into();
+        let check = |offered: &str, ours: bool| {
+            let version = Version::new(offered.into(), "8".into());
+            allowed(Action::Update, true, Some(&installed), ours, TEAM, &version)
+        };
+        for offered in ["1.2", "1.2.0", "1.1", "2.0rc1", "2.", "2..1", "+2"] {
+            assert_eq!(
+                check(offered, true),
+                Err(Code::VersionMismatch),
+                "{offered}"
+            );
+        }
+        for offered in ["1.2.1", "1.10", "1.999999999999999999999999", "2"] {
+            assert_eq!(check(offered, true), Ok(()), "{offered}");
+            assert_eq!(check(offered, false), Err(Code::AppConflict), "{offered}");
+        }
+        // A deliberate rollback is still possible.
+        assert_eq!(
+            allowed(
+                Action::Update,
+                false,
+                Some(&installed),
+                true,
+                TEAM,
+                &version("1")
+            ),
+            Ok(())
+        );
+    }
+
     #[test]
     fn only_this_teams_own_copy_is_replaced() {
         use Action::*;
         let ask = |action, found: Option<Installed>| {
-            allowed(action, found.as_ref(), true, TEAM, &version("7"))
+            allowed(action, false, found.as_ref(), true, TEAM, &version("7"))
         };
         assert_eq!(ask(Install, None), Ok(()));
         assert_eq!(ask(Update, None), Err(Code::AppMissing));
@@ -462,7 +628,7 @@ mod tests {
         assert_eq!(ask(Update, older()), Ok(()));
         assert_eq!(ask(Refresh, older()), Err(Code::VersionMismatch));
         for action in [Update, Refresh] {
-            let theirs = allowed(action, same().as_ref(), false, TEAM, &version("7"));
+            let theirs = allowed(action, false, same().as_ref(), false, TEAM, &version("7"));
             assert_eq!(theirs, Err(Code::AppConflict));
         }
         let mut unknown = there(TEAM, "7");

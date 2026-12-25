@@ -1,11 +1,12 @@
 // Command sidelight-worker consumes one signed-device operation at a time.
-// It has no listener and no access to the API token or the library backend.
+// It has no network listener and no access to the API token or the library backend.
 package main
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
 	"time"
 
@@ -26,13 +28,44 @@ var teamID = regexp.MustCompile("^[A-Z0-9]{10}$")
 
 type worker struct {
 	spool, state string
-	execute      func(context.Context, string, string) jobs.Result
+	control      *accountControl
+	execute      func(context.Context, string, string, string) jobs.Result
 }
 
-// Bind queued work to the *particular* pairing and signing team. A changed
-// address is fine, a replacement device must never inherit a renewal list.
+// Read only the team projection of the local Rust store. The worker passes
+// the selected team to execute, which checks the actual saved Apple session.
+// A changed address or account selection must not move existing installations.
+func teamSelection(path, pin string) (selected string, available bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", false
+	}
+	defer file.Close()
+	var saved struct {
+		Selected string `json:"selected_account"`
+		Accounts map[string]struct {
+			Team string `json:"team_id"`
+		} `json:"accounts"`
+	}
+	if json.NewDecoder(io.LimitReader(file, 4<<20)).Decode(&saved) != nil {
+		return "", false
+	}
+	for id, account := range saved.Accounts {
+		if !teamID.MatchString(account.Team) || (pin != "" && pin != account.Team) {
+			continue
+		}
+		available = true
+		if pin != "" || id == saved.Selected {
+			selected = account.Team
+		}
+	}
+	return
+}
+
+// The pairing and an optional deployment pin identify this device. The
+// selected team only affects new installs. Other actions use the signed ID.
 func (w worker) device() jobs.Device {
-	d := jobs.Device{ID: "setup", Name: "iPad", Reason: "Complete USB enrollment in desktop Settings."}
+	d := jobs.Device{ID: "setup", Name: "iOS device", Reason: "Complete USB enrollment in desktop Settings."}
 	enrollment := filepath.Join(w.state, "enrollment")
 	record, err := os.ReadFile(filepath.Join(enrollment, "ipad.plist"))
 	if err != nil || len(record) == 0 {
@@ -44,12 +77,14 @@ func (w worker) device() jobs.Device {
 	digest.Write([]byte{0})
 	digest.Write([]byte(team))
 	d.ID = hex.EncodeToString(digest.Sum(nil)[:16])
+	selected, available := teamSelection(filepath.Join(w.state, "config", "Sidelight", "accounts.json"), team)
+	d.SigningTeam = selected
 	if _, err := os.Stat(filepath.Join(enrollment, "approved-server.json")); err != nil {
 		d.Reason = "Link the worker to Tailscale on the server."
-	} else if _, err := os.Stat(filepath.Join(w.state, "config", "Sidelight", "accounts.json")); err != nil {
+	} else if !available {
 		d.Reason = "Sign in to Apple on the server."
-	} else if _, err := netip.ParseAddr(os.Getenv("SIDELIGHT_DEVICE_ADDRESS")); err != nil || !teamID.MatchString(team) {
-		d.Reason = "Configure the iPad address and signing team on the server."
+	} else if _, err := netip.ParseAddr(deviceAddress(w.state)); err != nil {
+		d.Reason = "Configure the iOS device address on the server."
 	} else if os.Getenv("SIDELIGHT_ALLOW_DEVICE_WRITES") != "1" {
 		d.Reason = "Enable device changes on the server after checking the wireless connection."
 	} else {
@@ -63,11 +98,12 @@ func (w worker) pulse() error {
 	return jobs.Write(filepath.Join(w.spool, jobs.Heartbeat), jobs.Pulse{Device: w.device(), CheckedAt: time.Now().UTC()})
 }
 
-func execute(ctx context.Context, state, dir string) jobs.Result {
+func execute(ctx context.Context, state, dir, team string) jobs.Result {
 	ctx, cancel := context.WithTimeout(ctx, 32*time.Minute)
 	defer cancel()
 	result := filepath.Join(dir, "result.json")
 	cmd := exec.CommandContext(ctx, "/usr/local/bin/sidelight-enroll", "execute", filepath.Join(state, "enrollment"), filepath.Join(dir, "request.json"), filepath.Join(dir, "app.ipa"), result)
+	cmd.Env = append(os.Environ(), "SIDELIGHT_TEAM_ID="+team, "SIDELIGHT_DEVICE_ADDRESS="+deviceAddress(state))
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 25 * time.Second
 	// stdin, stdout and stderr stay disconnected. Surface only closed result codes.
@@ -104,6 +140,27 @@ func (w worker) perform(ctx context.Context, dir string, req jobs.Request) jobs.
 	if target.DeviceID != d.ID {
 		return jobs.Result{Status: "needs_attention", Code: "target_changed"}
 	}
+	team := d.SigningTeam
+	if req.Action == "install" {
+		// A changed selection while an IPA was being staged must not silently
+		// install under a different Apple team.
+		if team != target.SigningTeam {
+			return jobs.Result{Status: "needs_attention", Code: "target_changed"}
+		}
+	} else {
+		id := req.InstalledBundleID
+		idx := strings.LastIndexByte(id, '.')
+		if idx < 1 {
+			return jobs.Result{Status: "needs_attention", Code: "app_conflict"}
+		}
+		team = id[idx+1:]
+		if pin := os.Getenv("SIDELIGHT_TEAM_ID"); pin != "" && pin != team {
+			return jobs.Result{Status: "needs_attention", Code: "target_changed"}
+		}
+	}
+	if !teamID.MatchString(team) {
+		return jobs.Result{Status: "needs_attention", Code: "team_unavailable"}
+	}
 	f, err := os.Open(filepath.Join(dir, "app.ipa"))
 	if err != nil {
 		return jobs.Result{Status: "retry", Code: "archive_unavailable"}
@@ -114,13 +171,23 @@ func (w worker) perform(ctx context.Context, dir string, req jobs.Request) jobs.
 	if err != nil || hex.EncodeToString(digest.Sum(nil)) != req.AppID {
 		return jobs.Result{Status: "needs_attention", Code: "ipa_mismatch"}
 	}
-	return w.execute(ctx, w.state, dir).Checked(req.Action, time.Now())
+	return w.execute(ctx, w.state, dir, team).Checked(req.Action, time.Now())
 }
 
 // The rename is the point of no automatic replay. If this process dies after
 // claiming a job, the next process cannot distinguish a crash before an
 // install from one just after an install. It can only report uncertainty.
 func (w worker) step(ctx context.Context) error {
+	if c := w.control; c != nil {
+		if !c.mu.TryLock() {
+			return nil
+		}
+		defer c.mu.Unlock()
+		c.expire()
+		if c.pending != nil {
+			return nil
+		}
+	}
 	dir := filepath.Join(w.spool, jobs.Running)
 	receipt := filepath.Join(dir, "receipt.json")
 	claimed := false
@@ -173,6 +240,28 @@ func run(ctx context.Context, w worker) error {
 			return errors.New("another worker is using the volume")
 		}
 	}
+	w.control = &accountControl{command: func(ctx context.Context, action string) *exec.Cmd {
+		if action == "inventory" {
+			cmd := exec.CommandContext(ctx, enrollBinary, "inventory", filepath.Join(w.state, "enrollment"))
+			cmd.Env = append(os.Environ(), "SIDELIGHT_DEVICE_ADDRESS="+deviceAddress(w.state))
+			return cmd
+		}
+		return exec.CommandContext(ctx, enrollBinary, "control")
+	}}
+	defer w.control.discard()
+	closeAccounts, err := serveControl(ctx, filepath.Join(w.spool, jobs.AccountSocket), w.control.handle)
+	if err != nil {
+		return err
+	}
+	defer closeAccounts()
+	setup := setupControl{worker: w, command: func(ctx context.Context) *exec.Cmd {
+		return exec.CommandContext(ctx, enrollBinary, "setup", filepath.Join(w.state, "enrollment"))
+	}}
+	closeSetup, err := serveControl(ctx, filepath.Join(w.spool, jobs.SetupSocket), setup.handle)
+	if err != nil {
+		return err
+	}
+	defer func() { closeSetup(); setup.wg.Wait() }()
 	if err := w.pulse(); err != nil {
 		return err
 	}

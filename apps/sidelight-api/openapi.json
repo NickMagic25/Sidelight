@@ -2,12 +2,22 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Sidelight Server",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "A private IPA library shared by web and native clients. An app ID identifies one immutable archive. Always check capabilities before offering device actions."
   },
   "servers": [{"url":"/api/v1"}],
   "security": [{"bearerAuth":[]},{"browserAuth":[]}],
   "paths": {
+    "/accounts": {
+      "post": {"operationId":"manageAccounts","summary":"Manage Apple accounts and inspect the paired device","description":"Send only over trusted HTTPS. Login may require a trusted-device code or SMS. Use the latest challengeId within three minutes for code, sms or cancel. An account expiry flag reflects last use. The inventory action reads installed apps and profiles.","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/AccountsRequest"}}}},"responses":{"200":{"description":"Check status before continuing.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/AccountsReply"}}}},"400":{"description":"Invalid action or parameters."},"401":{"$ref":"#/components/responses/Error401"},"403":{"description":"Use a secure same-origin browser session or a native bearer client."},"501":{"description":"No device worker configured."},"502":{"description":"No valid reply. Reload state before retrying."},"503":{"$ref":"#/components/responses/Error503"}}}
+    },
+    "/setup": {
+      "post": {"operationId":"manageSetup","summary":"Check and configure first-run setup","description":"Requires deployment opt-in to make changes. Use status with the returned setupId to read the one-time pairing code or login link and check completion. Only a successful probe saves an address.","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/SetupRequest"}}}},"responses":{"200":{"description":"Check status before continuing.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/SetupReply"}}}},"400":{"description":"Invalid action or parameters."},"401":{"$ref":"#/components/responses/Error401"},"403":{"description":"Use a secure same-origin browser session or a native bearer client."},"501":{"description":"No device worker configured."},"502":{"description":"No valid reply. Reload state before retrying."},"503":{"$ref":"#/components/responses/Error503"}}}
+    },
+    "/sources": {
+      "get": {"operationId":"listSources","summary":"List followed releases","responses":{"200":{"description":"Library subscriptions","content":{"application/json":{"schema":{"type":"object","required":["sources"],"properties":{"sources":{"type":"array","items":{"$ref":"#/components/schemas/Source"}}}}}}},"401":{"description":"Authentication required","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"500":{"description":"Cannot read subscriptions","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}}},
+      "post": {"operationId":"manageSources","summary":"Preview, import or follow an app, check a source, stop following or change automatic device updates","description":"Preview a public HTTPS GitHub repository, AltStore-compatible feed or direct IPA URL. Import with the chosen key. Follow only feed or GitHub releases for 6-hour library checks. Device updates require explicit opt-in for an exact managed release and a publisher checksum for future releases. A check returns the new source code, including any errors, in source.code. Removing a source keeps existing releases and does not cancel queued operations.","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/SourceRequest"}}}},"responses":{"200":{"description":"Preview, import, check or setting","content":{"application/json":{"schema":{"$ref":"#/components/schemas/SourceResult"}}}},"204":{"description":"Stopped following"},"400":{"description":"Invalid request or source link","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"401":{"description":"Authentication required","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"403":{"description":"Cross-origin request","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"404":{"description":"Unknown subscription","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"409":{"description":"Subscription conflict or changed offer","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"413":{"description":"Archive or source too large","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"415":{"description":"Expected JSON","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"422":{"description":"Invalid source or archive","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"429":{"description":"No transfer slots available","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"500":{"description":"Storage error","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"502":{"description":"Source unavailable","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}}}
+    },
     "/healthz": {
       "servers":[{"url":"/"}],
       "get":{
@@ -379,6 +389,46 @@
       }
     },
     "schemas": {
+      "AccountsRequest": {
+        "oneOf": [{"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["accounts","inventory"]}}},{"type":"object","required":["action","email","password"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["login"]},"email":{"type":"string"},"password":{"type":"string","writeOnly":true}}},{"type":"object","required":["action","challengeId","phoneId"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["sms"]},"challengeId":{"type":"string","pattern":"^[0-9a-f]{64}$"},"phoneId":{"type":"string"}}},{"type":"object","required":["action","challengeId","code"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["code"]},"challengeId":{"type":"string","pattern":"^[0-9a-f]{64}$"},"code":{"type":"string","writeOnly":true}}},{"type":"object","required":["action","challengeId"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["cancel"]},"challengeId":{"type":"string","pattern":"^[0-9a-f]{64}$"}}},{"type":"object","required":["action","accountId"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["select","logout","teams","certificates","appIds"]},"accountId":{"type":"string"}}},{"type":"object","required":["action","accountId","teamId"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["team"]},"accountId":{"type":"string"},"teamId":{"type":"string"}}}]
+      },
+      "AccountsReply": {
+        "type": "object",
+        "required": ["status"],
+        "additionalProperties": false,
+        "properties": {"status":{"type":"string","enum":["ok","error","challenge"]},"code":{"type":"string"},"challengeId":{"type":"string","pattern":"^[0-9a-f]{64}$"},"method":{"type":"string","enum":["device","sms"]},"phones":{"type":"array","items":{"type":"object","required":["id","ending"],"additionalProperties":false,"properties":{"id":{"type":"string"},"ending":{"type":"string"}}}},"accounts":{"type":"array","items":{"type":"object","required":["id","email","teamId","selected","expired"],"additionalProperties":false,"properties":{"id":{"type":"string"},"email":{"type":"string"},"teamId":{"type":"string"},"selected":{"type":"boolean"},"expired":{"type":"boolean"}}}},"teams":{"type":"array","items":{"type":"object","required":["id","name","selected"],"additionalProperties":false,"properties":{"id":{"type":"string"},"name":{"type":"string"},"selected":{"type":"boolean"}}}},"certificates":{"type":"array","items":{"type":"object","required":["id","name","machine","expiresAt","server"],"additionalProperties":false,"properties":{"id":{"type":"string"},"name":{"type":"string"},"machine":{"type":"string"},"expiresAt":{"type":"string"},"server":{"type":"boolean"}}}},"appIds":{"type":"array","items":{"type":"object","required":["id","name","bundleId"],"additionalProperties":false,"properties":{"id":{"type":"string"},"name":{"type":"string"},"bundleId":{"type":"string"}}}},"apps":{"type":"array","items":{"type":"object","required":["bundleId","name","version","build","teamId","server"],"additionalProperties":false,"properties":{"bundleId":{"type":"string"},"name":{"type":"string"},"version":{"type":"string"},"build":{"type":"string"},"teamId":{"type":"string"},"server":{"type":"boolean"}}}},"profiles":{"type":"array","items":{"type":"object","required":["name","bundleId","teamId","expiresAt"],"additionalProperties":false,"properties":{"name":{"type":"string"},"bundleId":{"type":"string"},"teamId":{"type":"string"},"expiresAt":{"type":"string"}}}}}
+      },
+      "SetupRequest": {
+        "oneOf": [{"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["status","link"]}}},{"type":"object","required":["action","host"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["receive"]},"host":{"type":"string"}}},{"type":"object","required":["action","address"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["probe"]},"address":{"type":"string"}}},{"type":"object","required":["action","setupId"],"additionalProperties":false,"properties":{"action":{"type":"string","enum":["status","cancel"]},"setupId":{"type":"string","pattern":"^[0-9a-f]{64}$"}}}]
+      },
+      "SetupReply": {
+        "type": "object",
+        "required": ["status"],
+        "additionalProperties": false,
+        "properties": {"status":{"type":"string","enum":["ok","error"]},"code":{"type":"string"},"enabled":{"type":"boolean"},"enrolled":{"type":"boolean"},"linked":{"type":"boolean"},"address":{"type":"string"},"deviceWrites":{"type":"boolean"},"newCertificate":{"type":"boolean"},"step":{"type":"string"},"setupId":{"type":"string","pattern":"^[0-9a-f]{64}$"},"pairingCode":{"type":"string"},"loginUrl":{"type":"string"},"outcome":{"type":"string","enum":["working","succeeded","failed","cancelled"]}}
+      },
+      "InstallOptions": {
+        "type": "object",
+        "description": "First install only. Updates and refreshes reuse the saved settings. Use the same settings for recovery.",
+        "additionalProperties": false,
+        "properties": {"name":{"type":"string","minLength":1,"maxLength":60},"stripAddons":{"type":"boolean"},"fileSharing":{"type":"boolean"},"gameMode":{"type":"boolean"},"proMotion":{"type":"boolean"},"ipadFullScreen":{"type":"boolean"}}
+      },
+      "SourceChoice": {
+        "type": "object",
+        "required": ["key","name","bundleId","version","prerelease"],
+        "properties": {"key":{"type":"string","pattern":"^[a-f0-9]{64}$"},"name":{"type":"string"},"bundleId":{"type":"string"},"version":{"type":"string"},"prerelease":{"type":"boolean","description":"Whether GitHub marks the release as a pre-release."}}
+      },
+      "Source": {
+        "type": "object",
+        "required": ["id","url","kind","key","name","bundleId","version","appId","autoUpdate","checkedAt","code","prerelease","includePrereleases"],
+        "properties": {"id":{"type":"string","pattern":"^[a-f0-9]{64}$"},"url":{"type":"string","format":"uri","maxLength":2048,"description":"Public HTTPS, DNS name on port 443, no credentials, query or fragment. Paths appear on the saved source."},"kind":{"type":"string","enum":["feed","github"]},"key":{"type":"string","pattern":"^[a-f0-9]{64}$"},"name":{"type":"string"},"bundleId":{"type":"string"},"version":{"type":"string"},"appId":{"$ref":"#/components/schemas/AppId"},"autoUpdate":{"type":"boolean"},"checkedAt":{"type":"string","format":"date-time"},"code":{"type":"string","description":"current, imported, update_queued, or an error code. A queued device operation must be checked separately."},"prerelease":{"type":"boolean","description":"Whether GitHub marks the release as a pre-release."},"includePrereleases":{"type":"boolean","description":"Only for GitHub repositories. Opt into published pre-releases in addition to stable releases. Preview and import must use the same setting.","default":false}}
+      },
+      "SourceRequest": {
+        "oneOf": [{"type":"object","required":["action","url"],"properties":{"action":{"type":"string","enum":["preview"]},"url":{"type":"string","format":"uri","maxLength":2048,"description":"Public HTTPS, DNS name on port 443, no credentials, query or fragment. Paths appear on the saved source."},"includePrereleases":{"type":"boolean","description":"Only for GitHub repositories. Opt into published pre-releases in addition to stable releases. Preview and import must use the same setting.","default":false}},"additionalProperties":false},{"type":"object","required":["action","url","key"],"properties":{"action":{"type":"string","enum":["import"]},"url":{"type":"string","format":"uri","maxLength":2048,"description":"Public HTTPS, DNS name on port 443, no credentials, query or fragment. Paths appear on the saved source."},"key":{"type":"string","pattern":"^[a-f0-9]{64}$"},"follow":{"type":"boolean"},"autoUpdate":{"type":"boolean"},"includePrereleases":{"type":"boolean","description":"Only for GitHub repositories. Opt into published pre-releases in addition to stable releases. Preview and import must use the same setting.","default":false}},"additionalProperties":false},{"type":"object","required":["action","id"],"properties":{"action":{"type":"string","enum":["check"]},"id":{"type":"string","pattern":"^[a-f0-9]{64}$"}},"additionalProperties":false},{"type":"object","required":["action","id"],"properties":{"action":{"type":"string","enum":["remove"]},"id":{"type":"string","pattern":"^[a-f0-9]{64}$"}},"additionalProperties":false},{"type":"object","required":["action","id","autoUpdate"],"properties":{"action":{"type":"string","enum":["autoUpdate"]},"id":{"type":"string","pattern":"^[a-f0-9]{64}$"},"autoUpdate":{"type":"boolean"}},"additionalProperties":false}]
+      },
+      "SourceResult": {
+        "oneOf": [{"type":"object","required":["kind","choices"],"properties":{"kind":{"type":"string","enum":["feed","github","ipa"]},"choices":{"type":"array","items":{"$ref":"#/components/schemas/SourceChoice"}}}},{"type":"object","required":["app","duplicate"],"properties":{"app":{"$ref":"#/components/schemas/App"},"duplicate":{"type":"boolean"},"source":{"$ref":"#/components/schemas/Source"}}},{"type":"object","required":["source"],"properties":{"source":{"$ref":"#/components/schemas/Source"}},"additionalProperties":false}]
+      },
       "AppId": {
         "type": "string",
         "pattern": "^[a-f0-9]{64}$",
@@ -413,7 +463,7 @@
       "Device": {
         "type": "object",
         "required": ["id","name","ready","reason"],
-        "properties": {"id":{"type":"string"},"name":{"type":"string"},"ready":{"type":"boolean","description":"Worker configured. Reachability is checked during each operation."},"reason":{"type":"string"}}
+        "properties": {"id":{"type":"string"},"signingTeam":{"type":"string"},"name":{"type":"string"},"ready":{"type":"boolean","description":"Worker configured. Reachability is checked during each operation."},"reason":{"type":"string"}}
       },
       "Installation": {
         "type":"object",
@@ -422,6 +472,9 @@
           "appId":{"$ref":"#/components/schemas/AppId"},
           "deviceId":{"type":"string"},
           "bundleId":{"type":"string"},
+          "generation":{"type":"string"},
+          "pendingUpdate":{"type":"object","properties":{"appId":{"$ref":"#/components/schemas/AppId"},"after":{"type":"string","format":"date-time"}}},
+          "options":{"$ref":"#/components/schemas/InstallOptions"},
           "installedBundleId":{"type":"string"},
           "expiresAt":{"type":"string","format":"date-time"},
           "autoRefresh":{"type":"boolean"},
@@ -441,6 +494,8 @@
           "createdAt":{"type":"string","format":"date-time"},
           "status":{"type":"string","enum":["queued","running","succeeded","needs_attention","uncertain"]},
           "code":{"type":"string","description":"A result code. Check the device before retrying an uncertain operation."},
+          "signingTeam":{"type":"string"},
+          "options":{"$ref":"#/components/schemas/InstallOptions"},
           "automatic":{"type":"boolean","description":"Submitted by the server scheduler"},
           "autoRefresh":{"type":"boolean","description":"Refresh policy after success"}
         }
@@ -452,6 +507,7 @@
           "action": {"type":"string","enum":["install","refresh","update"]},
           "deviceId": {"type":"string","minLength":1},
           "appId": {"$ref":"#/components/schemas/AppId"},
+          "options":{"$ref":"#/components/schemas/InstallOptions"},
           "autoRefresh": {"type":"boolean","description":"Defaults to true on install. Otherwise keeps the current setting."}
         },
         "additionalProperties": false

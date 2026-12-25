@@ -1,0 +1,47 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sidelight
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          env:
+            - name: SIDELIGHT_STORAGE
+              value: s3
+            - name: SIDELIGHT_S3_ENDPOINT
+              valueFrom:
+                secretKeyRef:
+                  name: sidelight-s3
+                  key: endpoint
+            - name: SIDELIGHT_S3_REGION
+              valueFrom:
+                secretKeyRef:
+                  name: sidelight-s3
+                  key: region
+            - name: SIDELIGHT_S3_BUCKET
+              valueFrom:
+                secretKeyRef:
+                  name: sidelight-s3
+                  key: bucket
+            - name: SIDELIGHT_S3_PREFIX
+              value: sidelight
+            - name: SIDELIGHT_S3_ACCESS_KEY_FILE
+              value: /run/secrets/s3/access-key
+            - name: SIDELIGHT_S3_SECRET_KEY_FILE
+              value: /run/secrets/s3/secret-key
+          volumeMounts:
+            - name: s3
+              mountPath: /run/secrets/s3
+              readOnly: true
+      volumes:
+        - name: s3
+          secret:
+            secretName: sidelight-s3
+            defaultMode: 0440
+            items:
+              - key: access-key
+                path: access-key
+              - key: secret-key
+                path: secret-key

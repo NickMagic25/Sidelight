@@ -265,6 +265,12 @@ func (s *Store) ArchiveContext(ctx context.Context, id string) (*os.File, error)
 // ErrInvalid or ErrDuplicate for an upload it won't take, and wraps body's own
 // error if reading it fails. Nothing is kept unless Add succeeds.
 func (s *Store) Add(body io.Reader, limit int64) (app App, err error) {
+	return s.AddChecked(body, limit, nil)
+}
+
+// AddChecked lets a source check the digest and app metadata before anything
+// becomes visible. The check also runs for duplicates, before ErrDuplicate.
+func (s *Store) AddChecked(body io.Reader, limit int64, check func(App) error) (app App, err error) {
 	done, err := s.use()
 	if err != nil {
 		return App{}, err
@@ -287,6 +293,11 @@ func (s *Store) Add(body io.Reader, limit int64) (app App, err error) {
 	}
 	now := time.Now().UTC()
 	app.UploadedAt = now.Truncate(time.Second)
+	if check != nil {
+		if err := check(app); err != nil {
+			return App{}, err
+		}
+	}
 	rec := record{App: app, AddedAt: now}
 
 	defer s.lock(app.ID)()

@@ -102,6 +102,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_browser_and_desktop_can_differ_in_hostname_case() {
+        let tmp = scratch().unwrap();
+        let path = tmp.path().join("enroll.sock");
+        let listener = Listener::bind(&path).unwrap();
+        let (cable, peer) = stand_in().unwrap();
+        let (server, desktop) = tokio::join!(
+            channel::receive(listener, tmp.path(), "store.example", CODE, peer),
+            channel::bridge(&path, "Store.Example", CODE, async || Ok(cable)),
+        );
+        server.unwrap();
+        desktop.unwrap();
+        assert_eq!(state::load(tmp.path()).unwrap().0, ID);
+    }
+
+    #[tokio::test]
     async fn a_ready_confirmation_after_the_deadline_cannot_save() {
         let tmp = scratch().unwrap();
         let path = tmp.path().join("enroll.sock");
@@ -119,7 +134,11 @@ mod tests {
 
     #[tokio::test]
     async fn wrong_server_or_code_cannot_even_select_a_device() {
-        for (name, code) in [("other", CODE), (NAME, "12345679")] {
+        for (name, code) in [
+            ("other", CODE),
+            ("Trial.example", CODE),
+            ("TRIAL", "12345679"),
+        ] {
             let tmp = scratch().unwrap();
             let path = tmp.path().join("enroll.sock");
             let listener = Listener::bind(&path).unwrap();

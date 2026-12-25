@@ -30,7 +30,7 @@ If the experiment succeeds, a separate worker would carry out device operations.
 route to the device, and would fetch IPAs from the API like any other client. A fault or break-in in the web or API
 service would then not directly expose the device's trust.
 
-**Enrollment.** The experiment has a Mac relay one USB-connected iPad's pairing service, so that the server creates a
+**Enrollment.** The experiment has a Mac relay one USB-connected device's pairing service, so that the server creates a
 pairing of its own. The Mac's trust record is not copied.
 
 **Connectivity.** The worker would open connections outward to the device. The physical trial should compare the available routes.
@@ -63,7 +63,7 @@ provide a private HTTPS address without changing either image, and none of them 
 
 ## Revisit when
 
-- **The physical trial passes**, with the Mac off, the iPad on another Wi-Fi network, and its identity and all three
+- **The physical trial passes**, with the Mac off, the device on another Wi-Fi network, and its identity and all three
   services confirmed. Write a new record for the worker and its connection. Installing, updating and renewing still need
   their own tests and the owner's approval.
 - **The trial fails.** Record which step failed. An unreachable device and a refused pairing call for different answers.

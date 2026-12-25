@@ -3,20 +3,23 @@
 //! a status and a code from a closed list, never an identifier or another program's words.
 use super::deliver::{self, App, Installed, Ipad, Progress, Step, Version};
 use super::proof::{Copy, Proof, Proofs, hex};
-use super::{Result, name_ok, probe, state, tailnet};
+use super::{Result, account, name_ok, probe, state, tailnet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sidelight_core::developer::qh::certs::Cert;
 use sidelight_core::developer::{DeveloperSession, Platform};
-use sidelight_core::{AnisetteConfiguration, AtTheLimit, CertificateIdentity};
+use sidelight_core::{AtTheLimit, CertificateIdentity};
 use sidelight_store::AccountStore;
 use sidelight_utils::{
-    Bundle, Device, Error, Package, PlistInfoTrait, Signer, SignerOptions, folder_bytes,
+    Bundle, Device, Error, Package, PlistInfoTrait, SignerOptions, folder_bytes,
 };
 use std::io::Read;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+#[path = "options.rs"]
+mod options;
 
 type Run<T> = std::result::Result<T, Code>;
 
@@ -73,6 +76,8 @@ pub enum Code {
     InstallRefused,
 
     Busy,
+    AppInUse,
+    UseUnconfirmed,
     DeviceUnreachable,
     RouteUnconfirmed,
     AppleUnavailable,
@@ -112,8 +117,9 @@ impl Code {
             | VersionMismatch
             | TooLargeForRoute
             | InstallRefused => Status::NeedsAttention,
-            Busy | DeviceUnreachable | RouteUnconfirmed | AppleUnavailable | NoSpace
-            | ProfileRefused | TimeLimit | Interrupted | InternalError => Status::Retry,
+            Busy | AppInUse | UseUnconfirmed | DeviceUnreachable | RouteUnconfirmed
+            | AppleUnavailable | NoSpace | ProfileRefused | TimeLimit | Interrupted
+            | InternalError => Status::Retry,
             CertificateUnconfirmed
             | InstallUnconfirmed
             | ProfileUnconfirmed
@@ -133,7 +139,7 @@ struct Reply {
     installed_bundle_id: Option<String>,
 }
 
-/// What the iPad was seen to have after a success.
+/// What the device was seen to have after a success.
 #[derive(Debug)]
 struct Done {
     code: Code,
@@ -167,6 +173,8 @@ struct Request {
     version: String,
     build: String,
     installed_bundle_id: Option<String>,
+    #[serde(default)]
+    options: options::Options,
     /// Asked for by the schedule, not a person.
     #[serde(default)]
     automatic: bool,
@@ -192,7 +200,8 @@ impl Request {
             && !request.version.is_empty()
             && prior.is_some() == (request.action != Action::Install)
             && prior.is_none_or(bundle_id_ok)
-            && (!request.automatic || request.action == Action::Refresh);
+            && request.options.valid()
+            && (!request.automatic || request.action != Action::Install);
         valid.then_some(request).ok_or(Code::InvalidRequest)
     }
 
@@ -233,12 +242,11 @@ impl Config {
                 let plain = |c: u8| c.is_ascii_uppercase() || c.is_ascii_digit();
                 team.len() == 10 && team.bytes().all(plain)
             })?;
-            let folder = PathBuf::from(get("XDG_CONFIG_HOME")?);
             Some(Self {
                 address: get("SIDELIGHT_DEVICE_ADDRESS")?.parse().ok()?,
                 team,
                 new_certificate: on("SIDELIGHT_ALLOW_NEW_CERTIFICATE"),
-                data: folder.is_absolute().then(|| folder.join("Sidelight"))?,
+                data: account::folder(&get)?,
             })
         };
         config().ok_or(Code::NotConfigured)
@@ -293,7 +301,7 @@ fn package(error: &Error) -> Code {
     }
 }
 
-fn route(reason: &'static str) -> Code {
+pub fn route(reason: &'static str) -> Code {
     match reason {
         probe::REFUSED => Code::PairingRefused,
         tailnet::OWNER | tailnet::CHANGED | tailnet::UNLINKED | tailnet::SIGN_IN => {
@@ -338,18 +346,11 @@ fn open(ipa: &Path, request: &Request) -> Run<(Package, Bundle)> {
 
 /// The saved sign-in, never a password or a code: when Apple has ended it, the owner signs in again.
 async fn signed_in(config: &Config) -> Run<DeveloperSession> {
-    let file = config.data.join("accounts.json");
-    let accounts = AccountStore::load(&Some(file.clone())).await;
+    let accounts = AccountStore::load(&Some(account::file(&config.data))).await;
     let accounts = accounts.map_err(|_| Code::SignInRequired)?;
-    let account = accounts.selected_account().ok_or(Code::SignInRequired)?;
-    let anisette = AnisetteConfiguration::default().set_configuration_path(config.data.clone());
-    let session = DeveloperSession::new(
-        account.adsid().clone(),
-        account.xcode_gs_token().clone(),
-        anisette,
-    )
-    .await
-    .map_err(|e| apple(&e))?;
+    let account = account::for_team(&accounts, &config.team).ok_or(Code::SignInRequired)?;
+    let session = account::session(&config.data, account).await;
+    let session = session.map_err(|e| apple(&e))?;
     let teams = session.qh_list_teams().await.map_err(|e| apple(&e))?.teams;
     match teams.iter().any(|team| team.team_id == config.team) {
         true => Ok(session),
@@ -358,7 +359,7 @@ async fn signed_in(config: &Config) -> Run<DeveloperSession> {
 }
 
 /// Made by a server, as against the desktop app or another tool.
-fn servers(cert: &Cert) -> bool {
+pub fn servers(cert: &Cert) -> bool {
     cert.machine_name.as_deref() == Some(MACHINE_NAME)
 }
 
@@ -414,7 +415,7 @@ async fn identity(
     Ok(identity)
 }
 
-/// What is on the iPad under `id`, and the server's proof that it put it there, if it did.
+/// What is on the device under `id`, and the server's proof that it put it there, if it did.
 async fn look(
     ipad: &impl Ipad,
     proofs: &Proofs,
@@ -435,10 +436,14 @@ async fn look(
 }
 
 /// An install asked for again when its answer was lost: the app that is there, if the server can prove that it put
-/// this very file there. Nothing is written to the iPad.
+/// this very file there. Nothing is written to the device.
 fn recovered(request: &Request, id: &str, proof: Option<&Proof>) -> Run<Done> {
-    let exact =
-        |p: &&Proof| p.ipa == request.app_id && p.version == request.version() && !p.expired();
+    let exact = |p: &&Proof| {
+        p.ipa == request.app_id
+            && p.options_digest == request.options.digest()
+            && p.version == request.version()
+            && !p.expired()
+    };
     let proof = proof.filter(exact).ok_or(Code::AppConflict)?;
     Ok(Done {
         code: Code::Installed,
@@ -462,15 +467,20 @@ fn ours(
     if request.automatic && app.copy.is_none() {
         return None;
     }
-    if proof.is_some() {
-        return proof.cloned();
-    }
-    let owned = proofs.owned(app, device, team)?;
-    let same_copy = owned.copy == Copy::Is(app.copy.clone());
-    (same_copy || !request.automatic).then_some(owned)
+    let owned = if let Some(proof) = proof {
+        proof.clone()
+    } else {
+        let owned = proofs.owned(app, device, team)?;
+        if request.automatic && owned.copy != Copy::Is(app.copy.clone()) {
+            return None;
+        }
+        owned
+    };
+    // A missing or changed option must never silently modify a managed app.
+    (owned.options_digest == request.options.digest()).then_some(owned)
 }
 
-/// Signs and delivers over an open route to an iPad already known to be the enrolled one.
+/// Signs and delivers over an open route to a device already known to be the enrolled one.
 async fn deliver(
     dir: &Path,
     request: &Request,
@@ -481,6 +491,7 @@ async fn deliver(
 ) -> Run<Done> {
     let (team, version, udid) = (&config.team, request.version(), &device.udid);
     let id = request.signed_id(team)?;
+    options::check_device(&bundle, device)?;
     let keep = |proofs: &Proofs| proofs.save(dir, &id).map_err(|_| Code::InternalError);
     let mut proofs = Proofs::load(dir, &id);
     let (found, proof) = look(device, &proofs, &id, udid, team).await?;
@@ -495,15 +506,34 @@ async fn deliver(
         .and_then(|app| ours(request, app, &proofs, proof.as_ref(), udid, team));
     deliver::allowed(
         request.action,
+        request.automatic,
         found.as_ref(),
         owned.is_some(),
         team,
         &version,
     )?;
 
+    // While the copy there is proved to be this file, signed with the server's certificate, new profiles renew it, and
+    // it stays open. Anything else closes it. The certificate isn't known yet, so the first look goes by the rest.
+    let renews = |signed_with: &dyn Fn(&str) -> bool| {
+        let same = |p: &Proof| {
+            p.ipa == request.app_id && p.certificate.as_deref().is_some_and(signed_with)
+        };
+        request.action == Action::Refresh && proof.as_ref().is_some_and(same)
+    };
+    let waits = deliver::waits(request.action, request.automatic, owned.as_ref());
+    let looked = waits && !renews(&|_| true);
+    if looked {
+        deliver::not_in_use(device, &id).await?;
+    }
+
     let session = signed_in(config).await?;
     let identity = identity(&session, config, progress).await?;
     let certificate = identity.serial_number.clone().ok_or(Code::InternalError)?;
+    let profiles_only = renews(&|signed_with| signed_with == certificate);
+    if waits && !profiles_only && !looked {
+        deliver::not_in_use(device, &id).await?;
+    }
     session
         .qh_ensure_device(team, device.shown_name(), udid, Platform::Ios)
         .await
@@ -511,9 +541,11 @@ async fn deliver(
 
     let mut options = SignerOptions::default();
     opened.load_into_signer_options(&mut options);
-    let mut signer = Signer::new(Some(identity), options);
+    request.options.apply(&bundle, &mut options);
+    let mut signer = options::server_signer(identity, options);
     let modified = signer.modify_bundle(&bundle, &Some(team.clone())).await;
     modified.map_err(|e| package(&e))?;
+    request.options.check_removed(&bundle)?;
     if bundle.get_bundle_identifier().as_ref() != Some(&id) {
         return Err(Code::InternalError);
     }
@@ -525,11 +557,6 @@ async fn deliver(
     let registered = signer.register_bundle(&bundle, &session, team, false).await;
     registered.map_err(|e| package(&e))?;
 
-    // While the copy there is proved to be this file, signed with the server's certificate, new profiles renew it.
-    let profiles_only = request.action == Action::Refresh
-        && proof.as_ref().is_some_and(|p| {
-            p.ipa == request.app_id && p.certificate.as_ref() == Some(&certificate)
-        });
     if !profiles_only {
         signer.sign_bundle(&bundle).await.map_err(|e| package(&e))?;
     }
@@ -549,20 +576,31 @@ async fn deliver(
     if !profiles_only && folder_bytes(&app.folder) > limit {
         return Err(Code::TooLargeForRoute);
     }
-    // Signing takes a while. An app something else changed meanwhile is looked at afresh by the next run.
+    // Signing takes a while, and the app may have been opened since.
+    if waits && !profiles_only {
+        deliver::not_in_use(device, &id).await?;
+    }
+    // An app something else changed meanwhile is looked at afresh by the next run.
     let now = device.installed(&id).await;
     if now.map_err(|_| Code::DeviceUnreachable)? != found {
         return Err(Code::Interrupted);
     }
 
-    // The proof is on the disk before the iPad is asked for anything.
+    // The proof is on the disk before the device is asked for anything.
     let before = found.and_then(|app| app.copy);
     let (sent, copy) = match profiles_only {
         true => (&app.profiles[..], Copy::Is(before)),
         false => (&app.profiles[..1], Copy::After(before)),
     };
     proofs.confirmed = owned;
-    proofs.pending = Some(app.proof(&request.app_id, udid, &certificate, sent, copy));
+    proofs.pending = Some(app.proof(
+        &request.app_id,
+        request.options.digest(),
+        udid,
+        &certificate,
+        sent,
+        copy,
+    ));
     keep(&proofs)?;
     if profiles_only {
         let result = deliver::send_profiles(device, &app, progress).await;
@@ -602,7 +640,7 @@ async fn deliver(
     })
 }
 
-fn lock(dir: &Path) -> Run<std::fs::File> {
+pub fn lock(dir: &Path) -> Run<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
         .write(true)
@@ -739,6 +777,30 @@ mod tests {
     }
 
     #[test]
+    fn only_named_safe_install_options_are_accepted() {
+        let mut input = request("install", None);
+        for options in [
+            json!({"name": ""}),
+            json!({"name": " My App"}),
+            json!({"name": "a\nb"}),
+            json!({"name": "x".repeat(61)}),
+            json!({"name": 0}),
+            json!({"stripAddons": "yes"}),
+            json!({"fileSharing": 1}),
+            json!({"tweaks": ["/etc/passwd"]}),
+            json!({"customIdentifier": "example.other"}),
+            json!({"mode": "None"}),
+        ] {
+            input["options"] = options;
+            assert_eq!(parse(&input).err(), Some(Code::InvalidRequest));
+        }
+        input["options"] = json!({"name": "🍎".repeat(60)});
+        assert!(parse(&input).is_ok());
+        input["options"] = json!({"stripAddons": false});
+        assert!(parse(&input).unwrap().options.digest().is_none());
+    }
+
+    #[test]
     fn an_app_is_followed_only_under_the_id_this_team_gives_it() {
         let signed = "org.example.app.ABCDE12345";
         let id = |value: &Value| parse(value).unwrap().signed_id(TEAM);
@@ -864,6 +926,8 @@ mod tests {
         for (code, status, name) in [
             (Code::AppConflict, "needs_attention", "app_conflict"),
             (Code::DeviceUnreachable, "retry", "device_unreachable"),
+            (Code::AppInUse, "retry", "app_in_use"),
+            (Code::UseUnconfirmed, "retry", "use_unconfirmed"),
             (Code::InstallUnconfirmed, "uncertain", "install_unconfirmed"),
         ] {
             assert_eq!(
@@ -888,7 +952,7 @@ mod tests {
         assert_eq!(apple(&dropped), Code::AppleUnavailable);
         assert_eq!(route(probe::REFUSED), Code::PairingRefused);
         assert_eq!(route(tailnet::CHANGED), Code::EnrollmentInvalid);
-        assert_eq!(route("iPad is offline"), Code::DeviceUnreachable);
+        assert_eq!(route("device is offline"), Code::DeviceUnreachable);
     }
 
     /// The other half, that the desktop app revokes only certificates with its own name (`AltStore`), is tested in
@@ -920,6 +984,7 @@ mod tests {
     fn proof(request: &Request) -> Proof {
         Proof {
             ipa: request.app_id.clone(),
+            options_digest: request.options.digest(),
             team: TEAM.into(),
             device: "ipad".into(),
             signed_as: "ABCDE12345.org.example.app.ABCDE12345".into(),
@@ -956,12 +1021,52 @@ mod tests {
     }
 
     #[test]
-    fn only_a_refresh_can_be_automatic() {
+    fn recovery_and_renewals_require_the_same_install_options() {
+        let mut install = request("install", None);
+        install["options"] = json!({"stripAddons": true, "name": "My App"});
+        let first = parse(&install).unwrap();
+        let id = first.signed_id(TEAM).unwrap();
+        let mut kept = proof(&first);
+        kept.copy = Copy::Is(Some("1 /a".into()));
+        assert_eq!(kept.options_digest.as_ref().unwrap().len(), 64);
+        assert!(recovered(&first, &id, Some(&kept)).is_ok());
+        install["options"] = json!({"stripAddons": true, "name": "Other"});
+        assert_eq!(
+            recovered(&parse(&install).unwrap(), &id, Some(&kept)).err(),
+            Some(Code::AppConflict)
+        );
+        let app = Installed {
+            team: Some(TEAM.into()),
+            signed_as: kept.signed_as.clone(),
+            version: kept.version.clone(),
+            copy: Some("1 /a".into()),
+        };
+        let proofs = Proofs {
+            confirmed: Some(kept.clone()),
+            pending: None,
+        };
+        for action in ["refresh", "update"] {
+            let mut next = request(action, Some(&id));
+            next["automatic"] = true.into();
+            let ours_now = |req: &Value, current: Option<&Proof>| {
+                ours(&parse(req).unwrap(), &app, &proofs, current, "ipad", TEAM)
+            };
+            for held in [None, Some(&kept)] {
+                next["options"] = json!({});
+                assert!(ours_now(&next, held).is_none());
+                next["options"] = json!({"name": "My App", "stripAddons": true});
+                assert_eq!(ours_now(&next, held).as_ref(), Some(&kept));
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_refresh_or_an_update_can_be_automatic() {
         let prior = Some("org.example.app.ABCDE12345");
         assert!(!parse(&request("refresh", prior)).unwrap().automatic);
         for (action, prior, valid) in [
             ("refresh", prior, true),
-            ("update", prior, false),
+            ("update", prior, true),
             ("install", None, false),
         ] {
             let mut request = request(action, prior);
@@ -1000,6 +1105,7 @@ mod tests {
             let ours = ours(request, &app, proofs, proof, "ipad", TEAM);
             deliver::allowed(
                 request.action,
+                request.automatic,
                 Some(&app),
                 ours.is_some(),
                 TEAM,
@@ -1042,7 +1148,7 @@ mod tests {
         assert_eq!(unproved, Err(Code::AppConflict));
     }
 
-    /// An iPad that can only be read.
+    /// A device that can only be read.
     struct ReadOnly {
         app: Option<Installed>,
         lost: bool,
@@ -1063,6 +1169,9 @@ mod tests {
             _: &sidelight_core::MobileProvision,
         ) -> std::result::Result<(), Error> {
             panic!("wrote a profile")
+        }
+        async fn in_use(&self, _: &str) -> std::result::Result<Option<bool>, Error> {
+            panic!("asked whether an app is in use")
         }
         async fn install(
             &self,

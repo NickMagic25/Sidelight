@@ -33,7 +33,7 @@ func TestClaimsNeverReplay(t *testing.T) {
 	for _, name := range []string{"enrollment/ipad.plist", "enrollment/approved-server.json", "config/Sidelight/accounts.json"} {
 		path := filepath.Join(w.state, name)
 		check(t, os.MkdirAll(filepath.Dir(path), 0700))
-		check(t, os.WriteFile(path, []byte("stand-in"), 0600))
+		check(t, os.WriteFile(path, []byte(`{"selected_account":"user","accounts":{"user":{"team_id":"ABCDE12345"},"other":{"team_id":"ABCDE12346"}}}`), 0600))
 	}
 	if w.device().Ready {
 		t.Fatal("no write permission")
@@ -44,7 +44,7 @@ func TestClaimsNeverReplay(t *testing.T) {
 	}
 	d := w.device()
 	calls := 0
-	w.execute = func(ctx context.Context, state, dir string) jobs.Result {
+	w.execute = func(ctx context.Context, state, dir, team string) jobs.Result {
 		calls++
 		return jobs.Result{Status: "succeeded", Code: "installed", InstalledBundleID: "test.example.ABCDE12345", ExpiresAt: time.Now().Add(time.Hour)}
 	}
@@ -53,7 +53,7 @@ func TestClaimsNeverReplay(t *testing.T) {
 	prepare := func(validUntil time.Time) {
 		check(t, os.Mkdir(ready, 0700))
 		check(t, jobs.Write(filepath.Join(ready, "request.json"), jobs.Request{ID: "op", Action: "install", AppID: fmt.Sprintf("%x", sha256.Sum256(data))}))
-		check(t, jobs.Write(filepath.Join(ready, "target.json"), jobs.Target{DeviceID: d.ID, StartBy: validUntil}))
+		check(t, jobs.Write(filepath.Join(ready, "target.json"), jobs.Target{DeviceID: d.ID, SigningTeam: d.SigningTeam, StartBy: validUntil}))
 		check(t, os.WriteFile(filepath.Join(ready, "app.ipa"), data, 0600))
 	}
 	verify := func(code string, total int) {

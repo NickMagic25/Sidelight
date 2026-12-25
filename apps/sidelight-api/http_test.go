@@ -129,7 +129,7 @@ func TestPrivateContractAndAuth(t *testing.T) {
 	if err := json.Unmarshal(spec.Body.Bytes(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if len(doc.Paths) != 14 {
+	if len(doc.Paths) != 17 {
 		t.Fatalf("unexpected API routes: %d", len(doc.Paths))
 	}
 	for path, verbs := range doc.Paths {

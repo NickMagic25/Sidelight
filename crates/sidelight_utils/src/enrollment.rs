@@ -1,7 +1,6 @@
-//! Pairing a server with an iPad through a Mac. The Mac holds the cable and its own trust with the iPad, and carries
-//! two connections to the iPad's pairing service (`usb_ipad`); the server makes its own identity and pairs over them
-//! (`pair`). Nothing here listens, saves anything, or ends by itself while the iPad waits for an answer: whoever
-//! carries the connections sets the time limit, and dropping these futures cancels.
+//! A trusted computer relays two connections to an iPhone or iPad over USB. The server
+//! creates its own identity and pairs over those connections. The caller sets the time
+//! limit and can cancel by dropping the futures. Nothing is saved here.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -22,7 +21,7 @@ use tokio::time::timeout;
 
 use crate::device::CONNECTION_LABEL;
 
-/// The only service of the iPad's that `UsbIpad::open` reaches.
+/// The only device service that `UsbIosDevice::open` reaches.
 const PAIRING_SERVICE: &str = "com.apple.internal.dt.coredevice.untrusted.tunnelservice";
 /// Pairing takes two connections: one to pair, one to confirm it.
 const OPENS: u8 = 2;
@@ -39,13 +38,13 @@ pub struct Error(pub &'static str);
 
 impl From<IdeviceError> for Error {
     fn from(_: IdeviceError) -> Self {
-        Self("The iPad connection failed")
+        Self("The device connection failed")
     }
 }
 
-/// The one iPad on a cable, which trusts this computer. Only looked at so far: `open` is what reaches its pairing
-/// service.
-pub struct UsbIpad {
+/// One trusted iPhone or iPad. Its pairing service is only contacted on `open`.
+pub struct UsbIosDevice {
+    class: &'static str,
     udid: String,
     provider: UsbmuxdProvider,
     /// The tunnel both connections go through, and the pairing service's port in it.
@@ -53,18 +52,18 @@ pub struct UsbIpad {
     opens_left: u8,
 }
 
-/// Finds the only iPad connected by USB. An error when there's none or more than one, when a device on a cable doesn't
-/// say what it is, or when the iPad doesn't trust this computer already: it's never asked to here.
-pub async fn usb_ipad() -> Result<UsbIpad, Error> {
-    usb_ipad_at(crate::usbmuxd()).await
+/// Find exactly one USB iPhone or iPad that already trusts this computer.
+/// A second candidate or an unidentified USB device makes the selection ambiguous.
+pub async fn usb_ios_device() -> Result<UsbIosDevice, Error> {
+    usb_ios_device_at(crate::usbmuxd()).await
 }
 
-async fn usb_ipad_at(service: UsbmuxdAddr) -> Result<UsbIpad, Error> {
+async fn usb_ios_device_at(service: UsbmuxdAddr) -> Result<UsbIosDevice, Error> {
     let list = async { service.connect(0).await?.get_devices().await };
     let devices = timeout(ASK, list)
         .await
         .map_err(|_| Error("This computer's device service didn't answer"))??;
-    let mut ipads = Vec::new();
+    let mut selected = None;
     for device in devices {
         if device.connection_type != Connection::Usb || crate::left_out(&device) {
             continue;
@@ -74,27 +73,28 @@ async fn usb_ipad_at(service: UsbmuxdAddr) -> Result<UsbIpad, Error> {
             let mut lockdown = LockdownClient::connect(&provider).await?;
             text(&mut lockdown, "DeviceClass").await
         });
-        // One that doesn't say may be a second iPad.
-        let class = class.await.ok().and_then(Result::ok).ok_or_else(|| {
-            Error("A device connected by USB didn't say what it is: unlock it, or unplug it")
-        })?;
-        if class == "iPad" {
-            ipads.push(provider);
-        }
-    }
-    let provider = match ipads.len() {
-        0 => return Err(Error("No iPad is connected by USB")),
-        1 => ipads.remove(0),
-        _ => {
+        let class =
+            class.await.ok().and_then(Result::ok).ok_or_else(|| {
+                Error("A USB device didn't say what it is. Unlock it or unplug it.")
+            })?;
+        let class = match class.as_str() {
+            "iPhone" => "iPhone",
+            "iPad" => "iPad",
+            _ => continue,
+        };
+        if selected.is_some() {
             return Err(Error(
-                "More than one iPad is connected by USB: leave only the one to pair",
+                "More than one iPhone or iPad is connected by USB. Leave only the one to pair.",
             ));
         }
-    };
-    let udid = timeout(ASK, trusted_udid(&provider))
+        selected = Some((provider, class));
+    }
+    let (provider, class) = selected.ok_or(Error("No iPhone or iPad is connected by USB"))?;
+    let udid = timeout(ASK, trusted_udid(&provider, class))
         .await
-        .map_err(|_| Error("The iPad didn't answer: unlock it and try again"))??;
-    Ok(UsbIpad {
+        .map_err(|_| Error("The device didn't answer. Unlock it and try again."))??;
+    Ok(UsbIosDevice {
+        class,
         udid,
         provider,
         route: None,
@@ -102,24 +102,38 @@ async fn usb_ipad_at(service: UsbmuxdAddr) -> Result<UsbIpad, Error> {
     })
 }
 
-/// The iPad's UDID as it gives it in a session, which only a computer it trusts can start.
-async fn trusted_udid(provider: &UsbmuxdProvider) -> Result<String, Error> {
+/// Recheck the device and its software in a session only a trusted computer can start.
+async fn trusted_udid(provider: &UsbmuxdProvider, expected_class: &str) -> Result<String, Error> {
     let record = provider.get_pairing_file().await.map_err(|_| {
-        Error("The iPad doesn't trust this computer yet: connect it in Finder and tap Trust first")
+        Error("The device doesn't trust this computer yet. Connect by USB and tap Trust first.")
     })?;
     let mut lockdown = LockdownClient::connect(provider).await?;
     lockdown
         .start_session(&record)
         .await
-        .map_err(|_| Error("The iPad did not accept the Mac's USB trust session"))?;
+        .map_err(|_| Error("The device did not accept this computer's USB trust session"))?;
     let udid = text(&mut lockdown, "UniqueDeviceID").await?;
     let class = text(&mut lockdown, "DeviceClass").await?;
-    if class != "iPad" || !same_udid(&udid, &provider.udid) {
-        return Err(Error(
-            "The device that answered isn't the iPad on the cable",
-        ));
+    if class != expected_class || !same_udid(&udid, &provider.udid) {
+        return Err(Error("The device identity changed during USB selection"));
+    }
+    if !supported_version(&text(&mut lockdown, "ProductVersion").await?) {
+        return Err(Error("The device needs iOS or iPadOS 17.4 or later"));
     }
     Ok(udid)
+}
+
+fn supported_version(version: &str) -> bool {
+    if !version.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return false;
+    }
+    let mut parts = version.split('.').map(str::parse::<u32>);
+    let (Some(Ok(major)), Some(Ok(minor))) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    // A patch number is optional. Reject malformed or extra components.
+    let valid_patch = matches!(parts.next(), None | Some(Ok(_))) && parts.next().is_none();
+    (major, minor) >= (17, 4) && valid_patch
 }
 
 /// One value, asked for alone: the library logs every answer, and all of them together hold the serial number and more.
@@ -137,13 +151,17 @@ fn same_udid(a: &str, b: &str) -> bool {
     !bare(a).is_empty() && bare(a) == bare(b)
 }
 
-impl UsbIpad {
+impl UsbIosDevice {
+    pub fn class(&self) -> &'static str {
+        self.class
+    }
+
     pub fn udid(&self) -> &str {
         &self.udid
     }
 
-    /// A raw connection to the iPad's pairing service, for the server to pair over. There are only two, both through
-    /// the one tunnel; after a failed or cancelled one there are no more, and pairing starts again from `usb_ipad`.
+    /// A raw connection to the device's pairing service, for the server to pair over. There are only two, both through
+    /// the one tunnel; after a failed or cancelled one there are no more, and pairing starts again from `usb_ios_device`.
     pub async fn open(&mut self) -> Result<StreamHandle, Error> {
         let left = std::mem::take(&mut self.opens_left);
         if left == 0 {
@@ -151,7 +169,7 @@ impl UsbIpad {
         }
         let stream = timeout(OPEN, self.connect())
             .await
-            .map_err(|_| Error("The iPad's pairing service took too long to answer"))??;
+            .map_err(|_| Error("The device's pairing service took too long to answer"))??;
         self.opens_left = left - 1;
         Ok(stream)
     }
@@ -171,7 +189,7 @@ impl UsbIpad {
     }
 }
 
-/// The tunnel to the iPad `udid` and its pairing service's port there.
+/// The tunnel to the device `udid` and its pairing service's port there.
 async fn route(provider: &UsbmuxdProvider, udid: &str) -> Result<(AdapterHandle, u16), Error> {
     let proxy = CoreDeviceProxy::connect(provider)
         .await
@@ -191,24 +209,24 @@ async fn route(provider: &UsbmuxdProvider, udid: &str) -> Result<(AdapterHandle,
     Ok((tunnel, port))
 }
 
-/// The pairing service's port, once the far end of the tunnel has said it's the iPad `udid`.
+/// The pairing service's port, once the far end of the tunnel has said it's the device `udid`.
 fn pairing_port(services: &RsdHandshake, udid: &str) -> Result<u16, Error> {
     let given = services.properties.get("UniqueDeviceID");
     let given = given
         .and_then(Value::as_string)
-        .ok_or_else(|| Error("The iPad didn't give its UDID through the tunnel"))?;
+        .ok_or_else(|| Error("The device didn't give its UDID through the tunnel"))?;
     if !same_udid(given, udid) {
         return Err(Error("The tunnel leads to another device"));
     }
     let service = services.services.get(PAIRING_SERVICE);
     Ok(service
-        .ok_or_else(|| Error("The iPad has no pairing service: it needs iPadOS 17.4 or later"))?
+        .ok_or_else(|| Error("The device has no pairing service"))?
         .port)
 }
 
-/// Pairs with the iPad at the other end of `first`, under an identity made here, then has the iPad confirm it over a
-/// connection from `second`, asked for only once the iPad has agreed. The pairing is returned only when confirmed, and
-/// is saved nowhere. The iPad asks its owner, so this can wait as long as they do.
+/// Pairs with the device at the other end of `first`, under an identity made here, then has the device confirm it over a
+/// connection from `second`, asked for only once the device has agreed. The pairing is returned only when confirmed, and
+/// is saved nowhere. The device asks its owner, so this can wait as long as they do.
 pub async fn pair<S, F, Fut>(first: S, second: F) -> Result<RpPairingFile, Error>
 where
     S: ReadWrite + 'static,
@@ -233,14 +251,14 @@ where
     match enrolling.validate_pairing().await {
         Err(IdeviceError::RemotePairing(RemotePairingError::PairVerifyFailed)) => {}
         Err(_) => return Err(Error("The initial pairing check failed")),
-        Ok(()) => return Err(Error("The iPad accepted an identity it can't know")),
+        Ok(()) => return Err(Error("The device accepted an identity it can't know")),
     }
     enrolling
         .pair(async |()| "000000".to_owned(), ())
         .await
         .map_err(|e| match e {
             IdeviceError::RemotePairing(RemotePairingError::PairingRejected(_)) => {
-                Error("The iPad rejected the trust request")
+                Error("The device rejected the trust request")
             }
             _ => Error("Pairing failed before confirmation"),
         })?;
@@ -255,7 +273,7 @@ where
         .map_err(|_| Error("The confirmation stream closed"))?;
     confirming.validate_pairing().await.map_err(|e| match e {
         IdeviceError::RemotePairing(RemotePairingError::PairVerifyFailed) => {
-            Error("The iPad didn't confirm the pairing")
+            Error("The device didn't confirm the pairing")
         }
         _ => Error("Could not verify the second pairing exchange"),
     })?;
@@ -504,7 +522,7 @@ mod tests {
     #[test]
     fn both_sides_can_be_spawned() {
         fn spawnable(_: impl Send) {}
-        spawnable(async { usb_ipad().await?.open().await });
+        spawnable(async { usb_ios_device().await?.open().await });
         let (first, second) = tokio::io::duplex(1);
         spawnable(pair(first, || std::future::ready(Ok(second))));
     }
@@ -516,7 +534,19 @@ mod tests {
         assert!(!same_udid("", ""));
     }
 
-    /// The device service and lockdown of stand-in devices on this computer, the iPads' sessions with real TLS.
+    #[test]
+    fn ios_and_ipados_require_at_least_17_4() {
+        for version in ["17.4", "17.4.1", "17.10", "18.0", "26.2"] {
+            assert!(supported_version(version), "{version}");
+        }
+        for version in [
+            "", "16.7.10", "17.3.9", "18", "17.+4", "17.4.", "17.4.x", "18.0.0.1",
+        ] {
+            assert!(!supported_version(version), "{version}");
+        }
+    }
+
+    /// The device service and lockdown of stand-in devices, with real TLS for trusted sessions.
     #[cfg(any(windows, target_os = "linux"))]
     mod usb {
         use super::*;
@@ -531,6 +561,8 @@ mod tests {
             udid: &'static str,
             way: &'static str,
             class: Option<&'static str>,
+            session_class: Option<&'static str>,
+            version: &'static str,
             says: &'static str,
             trusts: bool,
         }
@@ -539,13 +571,22 @@ mod tests {
             udid: "00008103000000000000000A", // as Apple's service can list it
             way: "USB",
             class: Some("iPad"),
+            session_class: None,
+            version: "26.2",
             says: UDID,
             trusts: true,
         };
         const IPHONE: Listed = Listed {
             udid: "00008110-000000000000000C",
             class: Some("iPhone"),
+            version: "17.4",
             says: "00008110-000000000000000C",
+            ..IPAD
+        };
+        const TV: Listed = Listed {
+            udid: "00008110-000000000000000D",
+            class: Some("AppleTV"),
+            says: "00008110-000000000000000D",
             ..IPAD
         };
 
@@ -683,10 +724,15 @@ mod tests {
                     let asked = format!("{} {kind} {key}", device.says);
                     self.asked.lock().unwrap().push(asked.trim_end().into());
                     let value = |value: &str| dict([("Value", value.into())]);
+                    let class = if session {
+                        device.session_class.or(device.class)
+                    } else {
+                        device.class
+                    };
                     let answer = match (kind, key) {
-                        ("GetValue", "DeviceClass") if device.class.is_some() => {
-                            value(device.class.unwrap())
-                        }
+                        ("GetValue", "DeviceClass") if let Some(class) = class => value(class),
+                        ("GetValue", "ProductVersion") if session => value(device.version),
+                        // The library asks once before starting TLS to choose the protocol.
                         ("GetValue", "ProductVersion") => value("26.2"),
                         ("GetValue", "UniqueDeviceID") if session => value(device.says),
                         ("StartSession", _) => dict([("EnableSessionSSL", true.into())]),
@@ -704,33 +750,39 @@ mod tests {
             }
         }
 
-        async fn found(devices: &[Listed]) -> (Result<UsbIpad, String>, Vec<String>) {
+        async fn found(devices: &[Listed]) -> (Result<UsbIosDevice, String>, Vec<String>) {
             let (address, service) = service(devices).await;
-            let found = usb_ipad_at(address).await.map_err(|e| e.to_string());
+            let found = usb_ios_device_at(address).await.map_err(|e| e.to_string());
             let asked = service.asked.lock().unwrap().clone();
             (found, asked)
         }
 
         #[tokio::test]
-        async fn the_one_ipad_on_a_cable_is_found_without_reaching_its_services() {
+        async fn one_trusted_phone_or_tablet_is_found_without_opening_services() {
             let on_wifi = Listed {
                 way: "Network",
+                udid: "00008110-000000000000000E",
                 says: "ON-WIFI",
                 ..IPAD
             };
-            let (ipad, asked) = found(&[on_wifi, IPHONE, IPAD]).await;
-            assert_eq!(ipad.unwrap().udid(), UDID);
-            assert!(!asked.iter().any(|a| a.contains("ON-WIFI")), "{asked:?}");
-            // Of the iPhone, only what it is; of the iPad, no service and no pairing.
-            let of = |udid| asked.iter().filter(move |a| a.starts_with(udid));
-            assert_eq!(of(IPHONE.says).count(), 1, "{asked:?}");
-            for never in ["StartService", " Pair", "SetValue"] {
-                assert!(!asked.iter().any(|a| a.contains(never)), "{asked:?}");
+            for listed in [IPAD, IPHONE] {
+                let (device, asked) = found(&[on_wifi, TV, listed]).await;
+                let device = device.unwrap();
+                assert_eq!(device.udid(), listed.says);
+                assert_eq!(Some(device.class()), listed.class);
+                let tv = asked
+                    .iter()
+                    .filter(|a| a.starts_with(TV.says))
+                    .collect::<Vec<_>>();
+                assert_eq!(tv, [&format!("{} GetValue DeviceClass", TV.says)]);
+                for never in ["ON-WIFI", "StartService", " Pair", "SetValue"] {
+                    assert!(!asked.iter().any(|a| a.contains(never)), "{asked:?}");
+                }
             }
         }
 
         #[tokio::test]
-        async fn anything_but_one_trusted_ipad_on_a_cable_is_refused() {
+        async fn ambiguous_untrusted_changed_or_unsupported_devices_are_refused() {
             let second = Listed {
                 udid: "00008103-000000000000000B",
                 says: "00008103-000000000000000B",
@@ -744,27 +796,66 @@ mod tests {
                 class: None,
                 ..second
             };
-            let untrusted = Listed {
-                trusts: false,
-                ..IPAD
-            };
             let another = Listed {
                 says: second.says,
                 ..IPAD
             };
+            let other_phone = Listed {
+                class: IPHONE.class,
+                ..second
+            };
+            let watch = Listed {
+                class: Some("Watch"),
+                ..second
+            };
+            let changed = Listed {
+                session_class: IPHONE.class,
+                ..IPAD
+            };
+            let old = Listed {
+                version: "17.3.1",
+                ..IPHONE
+            };
+            let unknown = Listed {
+                version: "unknown",
+                ..IPAD
+            };
             for (devices, why) in [
-                (&[][..], "No iPad"),
-                (&[on_wifi], "No iPad"),
-                (&[IPHONE], "No iPad"),
+                (&[][..], "No iPhone or iPad"),
+                (&[on_wifi], "No iPhone or iPad"),
+                (&[TV, watch], "No iPhone or iPad"),
                 (&[IPAD, second], "More than one"),
+                (&[IPHONE, other_phone], "More than one"),
+                (&[IPHONE, IPAD], "More than one"),
                 (&[IPAD, silent], "didn't say what it is"),
-                (&[untrusted], "doesn't trust this computer"),
-                (&[another], "isn't the iPad on the cable"),
+                (
+                    &[Listed {
+                        trusts: false,
+                        ..IPAD
+                    }],
+                    "doesn't trust this computer",
+                ),
+                (
+                    &[Listed {
+                        trusts: false,
+                        ..IPHONE
+                    }],
+                    "doesn't trust this computer",
+                ),
+                (&[another], "identity changed"),
+                (&[changed], "identity changed"),
+                (&[old], "17.4"),
+                (&[unknown], "17.4"),
             ] {
                 let (found, asked) = found(devices).await;
                 let error = found.err().expect(why);
                 assert!(error.contains(why), "{error}");
-                assert!(!asked.iter().any(|a| a.contains(" Pair")), "{asked:?}");
+                for never in ["StartService", " Pair", "SetValue"] {
+                    assert!(!asked.iter().any(|a| a.contains(never)), "{asked:?}");
+                }
+                if why == "More than one" {
+                    assert!(!asked.iter().any(|a| a == "ReadPairRecord"), "{asked:?}");
+                }
             }
         }
 
@@ -772,7 +863,7 @@ mod tests {
         #[tokio::test]
         async fn after_a_connection_fails_there_are_no_more() {
             let (address, service) = service(&[IPAD]).await;
-            let mut ipad = usb_ipad_at(address).await.ok().unwrap();
+            let mut ipad = usb_ios_device_at(address).await.ok().unwrap();
             assert!(ipad.open().await.is_err());
             let asked = service.asked.lock().unwrap().len();
             let error = ipad.open().await.unwrap_err().to_string();

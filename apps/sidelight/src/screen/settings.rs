@@ -112,7 +112,7 @@ fn library(look: Look) -> Element<'static, Message> {
     let setup = small(
         look,
         t!("usb_setup").into(),
-        Some(Symbol::Tablet),
+        Some(Symbol::Link),
         Some(Message::Enrollment(enrollment::Message::Open)),
     );
     let body = column![

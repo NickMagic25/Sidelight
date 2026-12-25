@@ -1,10 +1,10 @@
 # Enrollment and the physical trial
 
-The self-hosted server is meant to install, update and refresh apps with every desktop computer switched off. For that it needs its own trusted connection to the iPad. The desktop app helps create it once over USB. `sidelight-enroll` receives it on the server and checks that the server can use it alone.
+The self-hosted server is meant to install, update and refresh apps with every desktop computer switched off. For that it needs its own trusted connection to your iPhone or iPad. The desktop app helps create it once over USB. `sidelight-enroll` receives it on the server and checks that the server can use it alone.
 
 **To set up a server, follow [Install and refresh from the server](server-worker.md).** There, the desktop app does the USB step and no SSH is needed. This page is the manual way, with a Mac, SSH and separate binaries. Use it to test each step and record the result, or if you can't use the desktop app. The commands here don't sign or install anything, and never read the desktop Auto Refresh list.
 
-**Physical result pending.** The offline rehearsal uses stand-in streams. It cannot prove that iPadOS will accept a second computer's identity over the bridge, report the identifier through both tunnels or permit the three remote services.
+**Physical result pending.** The offline rehearsal uses stand-in streams. It cannot prove that iOS or iPadOS will accept a second computer's identity over the bridge, report the identifier through both tunnels or permit the three remote services.
 
 ## Rehearse without a device
 
@@ -28,11 +28,11 @@ The USB selection tests use a stand-in device service on Linux. The native Mac t
 
 The Mac retains its USB trust record. The Linux receiver listens once on a Unix socket inside a dedicated private directory. [OpenSSH local forwarding](https://man.openbsd.org/ssh.1#L) provides encryption and authenticates the endpoints. The host label and eight-digit code confirm the current session. Use a verified SSH host key. Never expose either socket over TCP or forward the Mac's device service.
 
-The Mac selects a single trusted USB iPad, checks its identity against the tunnel handshake, then relays only the device's RemotePairing service. Linux generates a fresh pairing. It opens a second stream to confirm the pairing while the first remains open. Both streams must belong to the same short-lived session. The receiver saves the record only after confirmation and the Mac's acknowledgment. An existing record blocks replacement.
+The Mac selects a single trusted USB iPhone or iPad, checks its identity against the tunnel handshake, then relays only the device's RemotePairing service. Linux generates a fresh pairing. It opens a second stream to confirm the pairing while the first remains open. Both streams must belong to the same short-lived session. The receiver saves the record only after confirmation and the Mac's acknowledgment. An existing record blocks replacement.
 
 ## Supervised trial
 
-**Stop here until the owner approves live enrollment and can answer the device prompts.** Pairing changes trust and may allow access beyond app renewal. Use a test iPad on iPadOS 17.4 or later, an independent Linux machine, and private, unrecorded terminals. The Linux machine must remain available after the Mac shuts down. Docker Desktop on the Mac cannot demonstrate that.
+**Stop here until the owner approves live enrollment and can answer the device prompts.** Pairing changes trust and may allow access beyond app renewal. Use a test iPhone or iPad on iOS or iPadOS 17.4 or later, an independent Linux machine, and private, unrecorded terminals. The Linux machine must remain available after the Mac shuts down. Docker Desktop on the Mac cannot demonstrate that.
 
 1. **Prepare the binaries.** Build from the same revision on each machine with the normal build settings, without test switches. On Linux build the bundled helper for the server architecture. Use `linux-arm64` instead of `linux` on ARM64.
 
@@ -45,15 +45,15 @@ The Mac selects a single trusted USB iPad, checks its identity against the tunne
 
    The remaining commands use `target/debug` as the current directory. Use a new, dedicated, unprivileged server account and protected storage. Do not copy any credentials, existing pairing or helper state from the Mac.
 
-2. **Prepare the test before starting the timer.** On the Mac, connect only the test iPad by USB. Unlock it, establish ordinary Mac trust in Finder if needed and check the device identity privately. Check Developer Mode while the Mac is available. Enabling it or restarting the device requires the owner's involvement. Make sure Wi-Fi and Tailscale work on the iPad. Verify the SSH host key independently.
+2. **Prepare the test before starting the timer.** On the Mac, connect only the test device by USB. Unlock it, establish ordinary Mac trust in Finder if needed and check the device identity privately. Check Developer Mode while the Mac is available. Enabling it or restarting the device requires the owner's involvement. Make sure Wi-Fi and Tailscale work on the device. Verify the SSH host key independently.
 
-   Use a Linux environment with no host Tailscale client, USB device access, Mac share or local device discovery. Its network policy must block direct host TCP connections to the iPad's Tailscale IP while allowing the dedicated helper's encrypted network traffic. Verify that isolation before the trial. Stop if it cannot be established. The helper rechecks the peer around each connection, but a change during a dial could still cause a host connection attempt.
+   Use a Linux environment with no host Tailscale client, USB device access, Mac share or local device discovery. Its network policy must block direct host TCP connections to the device's Tailscale IP while allowing the dedicated helper's encrypted network traffic. Verify that isolation before the trial. Stop if it cannot be established. The helper rechecks the peer around each connection, but a change during a dial could still cause a host connection attempt.
 
 3. **On Linux**, create an empty directory (example user `trial`, home `/home/trial`). Use the same verified host name in both commands. Keep the one-time code private. The receiver expires after three minutes.
 
    ```sh
-   mkdir -m 700 /home/trial/ipad
-   ./sidelight-enroll receive /home/trial/ipad store.example
+   mkdir -m 700 /home/trial/device
+   ./sidelight-enroll receive /home/trial/device store.example
    ```
 
 4. **On the Mac**, start the authenticated forward in a separate terminal. Replace the user, host and remote path with the ones from step 3. Keep this terminal open during pairing.
@@ -62,35 +62,35 @@ The Mac selects a single trusted USB iPad, checks its identity against the tunne
    local_dir=$(mktemp -d /tmp/sl-forward.XXXXXXXX)
    printf 'Socket for the bridge: %s/enroll.sock\n' "$local_dir"
    ssh -NT -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ForwardAgent=no \
-     -L "$local_dir/enroll.sock:/home/trial/ipad/enroll.sock" trial@store.example
+     -L "$local_dir/enroll.sock:/home/trial/device/enroll.sock" trial@store.example
    ```
 
-   In another Mac terminal use the printed socket path. Check the server name and enter the one-time code when prompted. Only approve the expected separate server trust prompt on the iPad.
+   In another Mac terminal use the printed socket path. Check the server name and enter the one-time code when prompted. Only approve the expected separate server trust prompt on the device.
 
    ```sh
    ./sidelight-enroll bridge /tmp/sl-forward.EXAMPLE/enroll.sock store.example
    ```
 
-   Match the four-character suffix on the Mac with the chosen iPad. Press Ctrl-C to cancel. Refusal, disconnection, timeout or incorrect confirmation before commit stops the attempt. After a lost final receipt check the server before retrying. If an abrupt stop leaves a stale socket, check for a running receiver and a saved record before using a new private directory. A failed attempt can still leave trust on the device. Deleting local files does not revoke device trust. Never reset all trust as routine cleanup.
+   Match the four-character suffix on the Mac with the chosen device. Press Ctrl-C to cancel. Refusal, disconnection, timeout or incorrect confirmation before commit stops the attempt. After a lost final receipt check the server before retrying. If an abrupt stop leaves a stale socket, check for a running receiver and a saved record before using a new private directory. A failed attempt can still leave trust on the device. Deleting local files does not revoke device trust. Never reset all trust as routine cleanup.
 
-5. **Close the SSH forward with Ctrl-C on every outcome**, including refusal, timeout or cancellation. Continue only if both programs confirm enrollment. The Linux record `ipad.plist` contains the expected device ID and the server's pairing key. Keep it and the helper's `tailnet/` directory private. Never include them in an IPA, logs, Git, an image or a support bundle.
+5. **Close the SSH forward with Ctrl-C on every outcome**, including refusal, timeout or cancellation. Continue only if both programs confirm enrollment. The Linux record is named `ipad.plist` for an iPhone too. It contains the expected device ID and the server's pairing key. Keep it and the helper's `tailnet/` directory private. Never include them in an IPA, logs, Git, an image or a support bundle.
 
    To use this pairing with the [Docker worker](server-worker.md) instead of the separate binaries, copy it in from the repository root on the server. This won't replace a saved pairing. Then delete the first copy, because anyone who has it can use the server's pairing, and continue with [Tailscale in the worker guide](server-worker.md#3-connect-the-server-to-tailscale).
 
    ```sh
    docker compose -f compose.yaml -f compose.worker.yaml exec -T worker \
      sh -c 'set -eC; umask 077; mkdir -p /state/enrollment; cat > /state/enrollment/ipad.plist' \
-     < /home/trial/ipad/ipad.plist
+     < /home/trial/device/ipad.plist
    ```
 
-6. **Link Linux and check the route.** With approval to add the new node, run the commands below on Linux. Sign in privately as the iPad's Tailscale user. Both nodes must be distinct and untagged. The first link saves the approved server ID and owner in a private `approved-server.json`. Keep it with the server state. A different server or owner requires a new decision. Never edit or replace the record to force a match. Confirm the iPad is on Wi-Fi with Tailscale active, then enter its Tailscale IP at the probe's prompt. The first check establishes a baseline. Stop on failure.
+6. **Link Linux and check the route.** With approval to add the new node, run the commands below on Linux. Sign in privately as the device's Tailscale user. Both nodes must be distinct and untagged. The first link saves the approved server ID and owner in a private `approved-server.json`. Keep it with the server state. A different server or owner requires a new decision. Never edit or replace the record to force a match. Confirm the device is on Wi-Fi with Tailscale active, then enter its Tailscale IP at the probe's prompt. The first check establishes a baseline. Stop on failure.
 
    ```sh
-   ./sidelight-enroll link /home/trial/ipad
-   ./sidelight-enroll probe /home/trial/ipad
+   ./sidelight-enroll link /home/trial/device
+   ./sidelight-enroll probe /home/trial/device
    ```
 
-7. **Prove independence.** Unplug USB, turn off the Mac and put the iPad on another Wi-Fi network with Tailscale on. Use a new Linux process with no local device discovery, Mac share, lockdown records or USB. Run `./sidelight-enroll probe /home/trial/ipad` again. The helper starts from its own state. The probe checks the peer, opens the existing authenticated tunnel and compares the device's independently reported `UniqueDeviceID` before any service access. It queries just `org.sidelight.enrollment-check` (absence is fine), opens the file and profile services and exits. No files or profiles are fetched.
+7. **Prove independence.** Unplug USB, turn off the Mac and put the device on another Wi-Fi network with Tailscale on. Use a new Linux process with no local device discovery, Mac share, lockdown records or USB. Run `./sidelight-enroll probe /home/trial/device` again. The helper starts from its own state. The probe checks the peer, opens the existing authenticated tunnel and compares the device's independently reported `UniqueDeviceID` before any service access. It queries just `org.sidelight.enrollment-check` (absence is fine), opens the file and profile services and exits. No files or profiles are fetched.
 
 ## Decision record
 
@@ -100,7 +100,7 @@ Keep one redacted record per run. Record the revision, OS versions and first fai
 | --- | --- | --- |
 | USB disconnected, Mac off, separate Wi-Fi | Record actual setup | Require all three |
 | New Linux process, only server state, host route blocked, no local discovery | Verify isolation | Verify again |
-| Same approved server and owner, distinct online untagged iPad | Check both nodes | Check after restart |
+| Same approved server and owner, distinct online untagged device | Check both nodes | Check after restart |
 | Reachability and route | Direct or relayed | Direct or relayed |
 | Server trust, tunnel, service discovery | Record separately | Record separately |
 | Independent device identity | Require match | Require match |

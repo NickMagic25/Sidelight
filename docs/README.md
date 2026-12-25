@@ -9,7 +9,8 @@ How each part of Sidelight works: what it does, how to use it, the design behind
 | [Self-hosted library](server-store.md) | Run the library in Docker, manage IPA versions and connect a native client to the API |
 | [Install and refresh from the server](server-worker.md) | Optional: set up a Linux worker that installs, updates and refreshes apps with every desktop switched off |
 | [Architecture decisions](adr/README.md) | Why the library, clients and device access are separate, how authentication works and when to revisit storage |
-| [Enrollment and the physical trial](server-enrollment.md) | Rehearse pairing an iPad with the server, and what a trial on a real device must prove |
+| [The server compared with the desktop app](server-and-desktop.md) | What each one can do, and what still needs a terminal |
+| [Enrollment and the physical trial](server-enrollment.md) | Rehearse pairing an iPhone or iPad with the server, and what a trial on a real device must prove |
 | [Auto Refresh](auto-refresh.md) | Renewing apps before they stop opening: timing, warnings and retries |
 | [App Updates](app-updates.md) | Installing from an app's GitHub page or an AltStore, SideStore or Feather source, and keeping it up to date by itself |
 | [Install SideStore](sidestore.md) | Putting SideStore on an iPhone or iPad in one go with its pairing file, and the steps left on the phone |

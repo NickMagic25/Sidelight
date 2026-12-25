@@ -16,6 +16,9 @@ import (
 	"time"
 
 	"sidelight-api/internal/catalog"
+	"sidelight-api/internal/jobs"
+	"unicode"
+	"unicode/utf8"
 )
 
 //go:embed openapi.json
@@ -27,6 +30,7 @@ const (
 )
 
 type api struct {
+	sources *sourceStore
 	*manager
 	catalog        *catalog.Store
 	limit          int64
@@ -48,7 +52,10 @@ func routesWithManager(store *catalog.Store, token string, limit int64, m *manag
 	if err := a.loadDefaults(); err != nil {
 		return nil, err
 	}
+	a.sources = newSourceStore(m.file)
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/sources", a.sourcesHTTP)
+	mux.HandleFunc("POST /api/v1/sources", a.sourcesHTTP)
 	mux.HandleFunc("GET /api/v1/session", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -75,6 +82,8 @@ func routesWithManager(store *catalog.Store, token string, limit int64, m *manag
 		}
 		reply(w, http.StatusOK, map[string]any{"devices": devices})
 	})
+	mux.HandleFunc("POST /api/v1/accounts", a.accounts)
+	mux.HandleFunc("POST /api/v1/setup", a.setup)
 	mux.HandleFunc("POST /api/v1/enrollment", a.enrollment)
 	mux.HandleFunc("POST /api/v1/operations", a.operation)
 	mux.HandleFunc("GET /api/v1/operations", a.history)
@@ -289,10 +298,11 @@ func (a *api) operation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var op struct {
-		Action string `json:"action"`
-		Device string `json:"deviceId"`
-		App    string `json:"appId"`
-		Auto   *bool  `json:"autoRefresh"`
+		Options *jobs.InstallOptions `json:"options,omitempty"`
+		Action  string               `json:"action"`
+		Device  string               `json:"deviceId"`
+		App     string               `json:"appId"`
+		Auto    *bool                `json:"autoRefresh"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	dec.DisallowUnknownFields()
@@ -302,7 +312,16 @@ func (a *api) operation(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_operation", "Supply an action, deviceId and appId.")
 		return
 	}
-	a.submit(w, op.Action, op.Device, op.App, op.Auto)
+	if o := op.Options; o != nil {
+		if op.Action != "install" || strings.TrimSpace(o.Name) != o.Name || utf8.RuneCountInString(o.Name) > 60 || strings.IndexFunc(o.Name, unicode.IsControl) >= 0 {
+			problem(w, 400, "invalid_option", "Choose options only on first install. Use a name of up to 60 characters without control characters or surrounding spaces.")
+			return
+		}
+		if *o == (jobs.InstallOptions{}) {
+			op.Options = nil
+		}
+	}
+	a.submit(w, op.Action, op.Device, op.App, op.Auto, op.Options)
 }
 
 func validID(id string) bool {

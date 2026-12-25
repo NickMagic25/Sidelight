@@ -11,7 +11,7 @@ use sidelight_utils::{Device, on_cable};
 use super::parts;
 use crate::appearance::{self, INTER_SEMIBOLD, Look, Symbol, style};
 use crate::background::{self, Threads};
-use crate::enrollment::{self, Details, Error, Private};
+use crate::enrollment::{self, Details, Error, Private, Target};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -20,7 +20,7 @@ pub enum Message {
     Token(Private),
     Code(Private),
     Check,
-    Found(u64, Result<Private, Error>),
+    Found(u64, Result<Target, Error>),
     Authorize,
     Finished(u64, Result<(), Error>),
     Close,
@@ -38,7 +38,7 @@ struct Form {
 enum Step {
     Entry(Form),
     Checking(Details),
-    Confirm(Details, Private),
+    Confirm(Details, Target),
     Pairing,
     Done(Result<(), Error>),
 }
@@ -51,9 +51,17 @@ pub(super) struct Setup {
     cancel: Option<oneshot::Sender<()>>,
 }
 
-/// Closing the window during pairing has the same effect as Cancel. Leave the
-/// window visible until we know whether the server accepted the pairing.
-pub(super) fn cancel_pairing(dialog: &mut Option<Box<Setup>>) -> bool {
+/// A window close may arrive just before or just after the receipt. Cancel an
+/// in-flight attempt and keep a saved or uncertain result until acknowledged.
+pub(super) fn hold_on_hide(dialog: &mut Option<Box<Setup>>) -> bool {
+    cancel_pairing(dialog)
+        || matches!(
+            dialog.as_deref().map(|d| &d.step),
+            Some(Step::Done(Ok(()) | Err(Error::Unknown)))
+        )
+}
+
+fn cancel_pairing(dialog: &mut Option<Box<Setup>>) -> bool {
     if let Some(setup) = dialog.as_mut()
         && matches!(setup.step, Step::Pairing)
     {
@@ -179,9 +187,9 @@ impl Form {
         };
         let command = "sidelight-enroll receive /state/enrollment SERVER";
         column![
-            parts::box_words(look, t!("usb_prepare").into()),
-            appearance::left_to_right(
-                parts::words(command, appearance::TEXT_HELP, look.text).font(appearance::HACK)
+            parts::box_words(
+                look,
+                t!("usb_prepare", setup = "Set up device", code = "Get a code").into()
             ),
             field(
                 t!("usb_address").into(),
@@ -191,15 +199,39 @@ impl Form {
             ),
             field(t!("usb_token").into(), &self.token, true, Message::Token),
             field(t!("usb_code").into(), &self.code, true, Message::Code),
+            parts::box_words(look, t!("usb_terminal").into()),
+            appearance::left_to_right(
+                parts::words(command, appearance::TEXT_HELP, look.text).font(appearance::HACK)
+            ),
         ]
         .spacing(9)
         .into()
     }
 }
 
+fn device_label(device: &Target, name: Option<&str>) -> String {
+    let id = device.id.0.as_str();
+    let suffix = &id[id.len() - 4..]; // validated ASCII device ID
+    let name: String = name
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(60)
+        .collect();
+    let class = device.class;
+    let name = name.trim();
+    if name.is_empty() || name == class {
+        format!("{class}  ·  …{suffix}")
+    } else {
+        format!("{class}  ·  \u{2068}{name}\u{2069}  ·  …{suffix}")
+    }
+}
+
 impl Setup {
     pub(super) fn view<'a>(&'a self, look: Look, devices: &[Device]) -> Element<'a, Message> {
-        let title = parts::box_title(Symbol::Tablet, look.accent, t!("usb_setup").into());
+        let title = parts::box_title(Symbol::Link, look.accent, t!("usb_setup").into());
         let cancel = (t!("cancel").into(), Some(Message::Close));
         let single = |label: String, enabled: bool| {
             parts::main_button(
@@ -222,21 +254,11 @@ impl Setup {
                 single(t!("cancel").into(), true),
             ),
             Step::Confirm(details, device) => {
-                let id = device.0.as_str();
+                let id = device.id.0.replace('-', "");
                 let name = devices
                     .iter()
-                    .find(|d| on_cable(d) && d.udid.replace('-', "") == id.replace('-', ""))
-                    .map_or("iPad", Device::shown_name);
-                let name: String = name
-                    .chars()
-                    .filter(|c| {
-                        !c.is_control()
-                            && !matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-                    })
-                    .take(60)
-                    .collect();
-                let suffix = &id[id.len() - 4..]; // validated ASCII device ID
-                let device = format!("\u{2068}{name}\u{2069}  ·  …{suffix}");
+                    .find(|d| on_cable(d) && d.udid.replace('-', "") == id)
+                    .and_then(|d| d.name.given());
                 let value = |s| {
                     appearance::left_to_right(
                         parts::words(s, appearance::TEXT, look.text).font(INTER_SEMIBOLD),
@@ -245,7 +267,7 @@ impl Setup {
                 (
                     column![
                         value(details.origin()),
-                        value(device),
+                        value(device_label(device, name)),
                         say(t!("usb_consent").into()),
                     ]
                     .spacing(10)
@@ -263,7 +285,11 @@ impl Setup {
             ),
             Step::Done(result) => {
                 let message = match result {
-                    Ok(()) => parts::words(t!("usb_saved"), appearance::TEXT, look.text),
+                    Ok(()) => parts::words(
+                        t!("usb_saved", link = "Connect to Tailscale"),
+                        appearance::TEXT,
+                        look.text,
+                    ),
                     Err(error) => parts::words(reason(*error), appearance::TEXT, look.red),
                 };
                 let reminder = result
@@ -305,6 +331,52 @@ impl Setup {
 mod tests {
     use super::*;
 
+    fn target(class: &'static str) -> Target {
+        Target {
+            class,
+            id: "00000000-1111111111111234".to_owned().into(),
+        }
+    }
+
+    #[test]
+    fn consent_shows_verified_class_name_and_only_the_id_suffix() {
+        for class in ["iPhone", "iPad"] {
+            let device = target(class);
+            let basic = format!("{class}  ·  …1234");
+            assert_eq!(device_label(&device, None), basic);
+            assert_eq!(device_label(&device, Some(class)), basic);
+            assert_eq!(device_label(&device, Some("\n\u{202e}")), basic);
+            let label = device_label(&device, Some("Sam's\n\u{2066} device"));
+            assert_eq!(
+                label,
+                format!("{class}  ·  \u{2068}Sam's device\u{2069}  ·  …1234")
+            );
+            assert!(!format!("{device:?}").contains("1234"));
+        }
+    }
+
+    #[test]
+    fn every_language_names_both_devices_and_the_web_controls() {
+        for locale in rust_i18n::available_locales!() {
+            let prepare = t!(
+                "usb_prepare",
+                locale = locale,
+                setup = "Set up device",
+                code = "Get a code"
+            );
+            for text in ["iPhone", "iPad", "Set up device", "Get a code"] {
+                assert!(prepare.contains(text), "{locale} {prepare}");
+            }
+            let saved = t!("usb_saved", locale = locale, link = "Connect to Tailscale");
+            assert!(saved.contains("Connect to Tailscale"), "{locale} {saved}");
+            let terminal = t!("usb_terminal", locale = locale);
+            assert!(
+                terminal.contains("worker") && terminal.contains("SERVER"),
+                "{locale} {terminal}"
+            );
+        }
+    }
+
     #[test]
     fn actions_fit_in_the_smallest_window() {
         use iced::advanced::{
@@ -328,6 +400,15 @@ mod tests {
             .unwrap();
         system.load_font(include_bytes!("../appearance/InterVariable.ttf")[..].into());
         drop(system);
+        // Room inside the padded dialog, beside the scrollbar.
+        for locale in rust_i18n::available_locales!() {
+            for key in ["usb_address", "usb_token", "usb_code"] {
+                let label = t!(key, locale = locale);
+                let width =
+                    appearance::text_width(&label, appearance::TEXT_HELP, appearance::INTER_MEDIUM);
+                assert!(width <= 500.0 - 36.0 - 12.0, "{locale} {key} {width}");
+            }
+        }
         let make = iced::Renderer::new(appearance::INTER, 16.0.into(), Some("tiny-skia"));
         let renderer = futures::executor::block_on(make).unwrap();
         // The shorter Windows viewport at minimum zoom, excluding title bar.
@@ -350,11 +431,7 @@ mod tests {
                 }),
                 2,
             ),
-            (
-                "confirm",
-                Step::Confirm(details, "00000000-1111111111111234".to_owned().into()),
-                2,
-            ),
+            ("confirm", Step::Confirm(details, target("iPhone")), 2),
             ("waiting", Step::Pairing, 1),
             ("unknown", Step::Done(Err(Error::Unknown)), 1),
             ("saved", Step::Done(Ok(())), 1),
@@ -431,6 +508,32 @@ mod tests {
         assert!(
             matches!(step, Step::Entry(form) if form.token.0.is_empty() && form.code.0.is_empty())
         );
+    }
+
+    #[test]
+    fn closing_the_window_cannot_lose_a_saved_or_uncertain_result() {
+        for result in [Ok(()), Err(Error::Unknown)] {
+            for hide_first in [false, true] {
+                let (cancel, mut cancelled) = oneshot::channel();
+                let mut dialog = Some(Box::new(Setup {
+                    attempt: 42,
+                    step: Step::Pairing,
+                    cancel: Some(cancel),
+                }));
+                if hide_first {
+                    assert!(hold_on_hide(&mut dialog));
+                    assert!(cancelled.try_recv().is_err());
+                }
+                let _ = update(&mut dialog, Message::Finished(42, result));
+                assert!(hold_on_hide(&mut dialog));
+                assert!(matches!(dialog.as_ref().unwrap().step, Step::Done(r) if r == result));
+                let _ = update(&mut dialog, Message::Close);
+                assert!(dialog.is_none() && !hold_on_hide(&mut dialog));
+            }
+        }
+        let mut dialog = None;
+        let _ = update(&mut dialog, Message::Open);
+        assert!(!hold_on_hide(&mut dialog));
     }
 
     #[test]

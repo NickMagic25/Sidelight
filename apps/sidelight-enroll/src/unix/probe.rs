@@ -5,19 +5,22 @@ use sidelight_utils::{Error, link::DeviceLink, remote};
 use std::{net::IpAddr, path::Path, time::Duration};
 
 const TEST_BUNDLE: &str = "org.sidelight.enrollment-check";
-pub(super) const REFUSED: &str = "iPad refused the server pairing";
+pub(super) const REFUSED: &str = "Device refused the server pairing";
+pub(super) const NO_IDENTITY: &str = "missing independent device identity";
+pub(super) const ANOTHER: &str = "the remote device does not match the enrolled device";
+pub(super) const UNCONFIRMED: &str = "transport unconfirmed, result inconclusive";
 const SERVICE_TIME: Duration = Duration::from_secs(10);
 
 pub(super) fn identity(expected: &str, reported: Option<&str>) -> Result<()> {
     let id = reported
         .filter(|s| state::valid_device(s))
-        .ok_or("missing independent iPad identity")?;
+        .ok_or(NO_IDENTITY)?;
     if !state::valid_device(expected)
         || !id
             .replace('-', "")
             .eq_ignore_ascii_case(&expected.replace('-', ""))
     {
-        return Err("the remote device does not match the enrolled iPad");
+        return Err(ANOTHER);
     }
     Ok(())
 }
@@ -106,7 +109,7 @@ async fn services(
 fn tunnel_failure(stage: remote::TunnelStage, error: &Error) -> &'static str {
     use remote::TunnelStage::*;
     match (stage, error) {
-        (Connect, _) => "iPad connection failed after discovery",
+        (Connect, _) => "Device connection failed after discovery",
         (Authenticate, Error::PairingRefused) => REFUSED,
         (Authenticate, _) => "could not verify the server pairing",
         (Tunnel, _) => "authenticated but could not open the tunnel",
@@ -126,7 +129,7 @@ pub(super) async fn handshake(
     };
     let door = remote::find_door(connect, None).await;
     println!("Route after endpoint search: {}", route.check().await?);
-    let door = door.ok_or("iPad pairing endpoint unreachable over Tailscale")?;
+    let door = door.ok_or("Device pairing endpoint unreachable over Tailscale")?;
     println!("Remote pairing endpoint reachable.");
     let mut stage = remote::TunnelStage::Connect;
     let tunnel = remote::open_tunnel_with_progress(connect, door, pairing, |next| {
@@ -146,7 +149,7 @@ pub(super) async fn handshake(
     Ok(tunnel)
 }
 
-/// The iPad's own identity. `Device::away` would take our own id as input. Only the handshake is independent.
+/// The device's own identity. `Device::away` would take our own id as input. Only the handshake is independent.
 pub(super) async fn reported(tunnel: &remote::TunnelLink) -> Option<String> {
     let open = tunnel.0.lock().await;
     let id = open.1.properties.get("UniqueDeviceID")?.as_string()?;
@@ -169,7 +172,7 @@ async fn probe(route: &Route, expected: &str, mut pairing: RpPairingFile) -> Res
     let transport = route.check().await?;
     println!("Tailscale route reported after checks: {transport}");
     if transport == "unknown" {
-        return Err("transport unconfirmed, result inconclusive");
+        return Err(UNCONFIRMED);
     }
     Ok(())
 }
@@ -257,7 +260,7 @@ mod tests {
         );
         assert_eq!(
             tunnel_failure(remote::TunnelStage::Authenticate, &Error::PairingRefused),
-            "iPad refused the server pairing"
+            "Device refused the server pairing"
         );
     }
 

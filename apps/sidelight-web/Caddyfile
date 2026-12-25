@@ -7,7 +7,7 @@
 	}
 }
 
-:8080 {
+:{$SIDELIGHT_WEB_PORT:8080} {
 	header {
 		-Server
 		X-Content-Type-Options nosniff

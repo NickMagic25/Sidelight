@@ -1,12 +1,12 @@
 //! Optional, one-shot USB enrollment. The server creates its own pairing over two
-//! connections to the iPad. Desktop trust and the server token stay out of the relay.
+//! connections to the device. Desktop trust and the server token stay out of the relay.
 use std::fmt;
 use std::time::Duration;
 
 use futures::channel::oneshot;
 use idevice::ReadWrite;
 use reqwest::{Client, StatusCode, Url, Version, header, redirect, retry};
-use sidelight_utils::enrollment::{UsbIpad, usb_ipad};
+use sidelight_utils::enrollment::{UsbIosDevice, usb_ios_device};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout, timeout_at};
 use zeroize::Zeroizing;
@@ -170,41 +170,50 @@ fn valid_id(id: &str) -> bool {
     }
 }
 
-async fn local_ipad() -> Result<UsbIpad> {
+async fn local_device() -> Result<UsbIosDevice> {
     // An environment override can point at a different computer's device service.
     if std::env::var_os("USBMUXD_SOCKET_ADDRESS").is_some() {
         return Err(Error::Usb);
     }
-    let ipad = timeout(Duration::from_secs(30), usb_ipad())
+    let device = timeout(Duration::from_secs(30), usb_ios_device())
         .await
         .map_err(|_| Error::Usb)?
         .map_err(|_| Error::Usb)?;
-    if !valid_id(ipad.udid()) {
+    if !valid_id(device.udid()) {
         return Err(Error::Usb);
     }
-    Ok(ipad)
+    Ok(device)
+}
+
+#[derive(Debug, Clone)]
+pub struct Target {
+    pub id: Private,
+    pub class: &'static str,
 }
 
 /// Identify the device for consent, without contacting the server or opening a tunnel.
-pub async fn identify(cancel: oneshot::Receiver<()>) -> Result<Private> {
+pub async fn identify(cancel: oneshot::Receiver<()>) -> Result<Target> {
     tokio::select! {
         biased;
         _ = cancel => Err(Error::Cancelled),
-        ipad = local_ipad() => Ok(ipad?.udid().to_owned().into()),
+        device = local_device() => {
+            let device = device?;
+            Ok(Target { id: device.udid().to_owned().into(), class: device.class() })
+        },
     }
 }
 
 pub async fn enroll(
     details: Details,
-    approved: Private,
+    approved: Target,
     cancel: oneshot::Receiver<()>,
 ) -> Result<()> {
     let client = client().build().map_err(|_| Error::Server)?;
     bridge(
         &details,
-        &approved.0,
+        &approved,
         async || details.connect(&client).await,
-        local_ipad,
+        local_device,
         cancel,
         Instant::now() + SESSION,
     )
@@ -224,16 +233,21 @@ fn client() -> reqwest::ClientBuilder {
 
 trait Device {
     fn id(&self) -> &str;
+    fn class(&self) -> &str;
     async fn open(&mut self) -> Result<Box<dyn ReadWrite>>;
 }
 
-impl Device for UsbIpad {
+impl Device for UsbIosDevice {
     fn id(&self) -> &str {
         self.udid()
     }
 
+    fn class(&self) -> &str {
+        UsbIosDevice::class(self)
+    }
+
     async fn open(&mut self) -> Result<Box<dyn ReadWrite>> {
-        let stream = UsbIpad::open(self).await.map_err(|_| Error::Usb)?;
+        let stream = UsbIosDevice::open(self).await.map_err(|_| Error::Usb)?;
         Ok(Box::new(stream))
     }
 }
@@ -275,7 +289,7 @@ async fn relay(
 // Disconnect, cancellation and the session deadline drop all three connections.
 async fn bridge<S: AsyncRead + AsyncWrite + Unpin, D: Device>(
     details: &Details,
-    approved: &str,
+    approved: &Target,
     connect: impl AsyncFn() -> Result<S>,
     select: impl AsyncFnOnce() -> Result<D>,
     cancel: oneshot::Receiver<()>,
@@ -286,9 +300,12 @@ async fn bridge<S: AsyncRead + AsyncWrite + Unpin, D: Device>(
     const SAVED: u8 = 5;
     let mut committing = false;
     let attempt = async {
-        // Recheck after consent: another iPad could have taken its place.
+        // Recheck after consent: another device could have taken its place.
         let mut device = select().await?;
-        if device.id() != approved || !valid_id(approved) {
+        if device.class() != approved.class
+            || device.id() != approved.id.0.as_str()
+            || !valid_id(device.id())
+        {
             return Err(Error::Usb);
         }
         let mut control = connect().await?;
@@ -439,11 +456,21 @@ mod tests {
         assert!(!upgraded(&response));
     }
 
-    struct Tablet(std::vec::IntoIter<DuplexStream>);
+    fn target() -> Target {
+        Target {
+            id: ID.to_owned().into(),
+            class: "iPhone",
+        }
+    }
 
-    impl Device for Tablet {
+    struct Phone(std::vec::IntoIter<DuplexStream>);
+
+    impl Device for Phone {
         fn id(&self) -> &str {
             ID
+        }
+        fn class(&self) -> &str {
+            "iPhone"
         }
         async fn open(&mut self) -> Result<Box<dyn ReadWrite>> {
             Ok(Box::new(self.0.next().expect("unexpected USB stream")))
@@ -451,26 +478,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_swapped_ipad_stops_before_contacting_the_server() {
-        let (_cancel, cancelled) = oneshot::channel();
-        let answer = bridge::<DuplexStream, _>(
-            &details("https://server").unwrap(),
-            "00000000-2222222222222222",
-            async || panic!("no server connection"),
-            async || Ok(Tablet(Vec::new().into_iter())),
-            cancelled,
-            Instant::now() + SESSION,
-        )
-        .await;
-        assert_eq!(answer, Err(Error::Usb));
+    async fn a_changed_device_or_class_stops_before_contacting_the_server() {
+        for approved in [
+            Target {
+                id: "00000000-2222222222222222".to_owned().into(),
+                ..target()
+            },
+            Target {
+                class: "iPad",
+                ..target()
+            },
+        ] {
+            let (_cancel, cancelled) = oneshot::channel();
+            let answer = bridge::<DuplexStream, _>(
+                &details("https://server").unwrap(),
+                &approved,
+                async || panic!("no server connection"),
+                async || Ok(Phone(Vec::new().into_iter())),
+                cancelled,
+                Instant::now() + SESSION,
+            )
+            .await;
+            assert_eq!(answer, Err(Error::Usb));
+        }
     }
 
     #[tokio::test]
     async fn session_deadline_includes_usb_discovery() {
         let (_cancel, cancelled) = oneshot::channel();
-        let answer = bridge::<DuplexStream, Tablet>(
+        let answer = bridge::<DuplexStream, Phone>(
             &details("https://server").unwrap(),
-            ID,
+            &target(),
             async || panic!("no server connection"),
             std::future::pending,
             cancelled,
@@ -497,7 +535,7 @@ mod tests {
         assert_eq!(bytes, expected.as_bytes());
     }
 
-    /// A synthetic receiver and iPad, with a fresh duplex stream for each upgrade.
+    /// A synthetic receiver and phone, with a fresh duplex stream for each upgrade.
     async fn exercise(end: End) -> Result<()> {
         let details = details("https://server:8443").unwrap();
         let (cancel, cancelled) = oneshot::channel();
@@ -507,12 +545,13 @@ mod tests {
             opened.send(server).unwrap();
             Ok(desktop)
         };
-        let (first, mut ipad1) = duplex(8);
-        let (second, mut ipad2) = duplex(8);
-        let select = async move || Ok(Tablet(vec![first, second].into_iter()));
+        let (first, mut phone1) = duplex(8);
+        let (second, mut phone2) = duplex(8);
+        let select = async move || Ok(Phone(vec![first, second].into_iter()));
+        let approved = target();
         let desktop = bridge(
             &details,
-            ID,
+            &approved,
             connect,
             select,
             cancelled,
@@ -531,7 +570,7 @@ mod tests {
             control.write_all(&[9; 16]).await.unwrap();
             read_text(&mut control, ID).await;
             let mut held = Vec::new();
-            for (index, ipad) in [(1, &mut ipad1), (2, &mut ipad2)] {
+            for (index, phone) in [(1, &mut phone1), (2, &mut phone2)] {
                 control.write_u8(index).await.unwrap();
                 let mut stream = incoming.recv().await.unwrap();
                 let mut nonce = [0; 16];
@@ -539,17 +578,17 @@ mod tests {
                 assert_eq!(nonce, [9; 16]);
                 assert_eq!(stream.read_u8().await.unwrap(), index);
                 stream.write_u8(10 + index).await.unwrap();
-                assert_eq!(ipad.read_u8().await.unwrap(), 10 + index);
-                ipad.write_u8(20 + index).await.unwrap();
+                assert_eq!(phone.read_u8().await.unwrap(), 10 + index);
+                phone.write_u8(20 + index).await.unwrap();
                 assert_eq!(stream.read_u8().await.unwrap(), 20 + index);
                 held.push(stream);
             }
             // Both relays are still being driven while we wait for approval.
-            ipad1.write_u8(73).await.unwrap();
+            phone1.write_u8(73).await.unwrap();
             assert_eq!(held[0].read_u8().await.unwrap(), 73);
             match end {
                 End::Cancel => cancel.send(()).unwrap(),
-                End::Disconnect => drop(ipad1),
+                End::Disconnect => drop(phone1),
                 _ => {
                     control.write_u8(3).await.unwrap();
                     assert_eq!(control.read_u8().await.unwrap(), 4);

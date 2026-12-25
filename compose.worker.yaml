@@ -8,6 +8,7 @@ services:
       - jobs:/jobs
   worker:
     image: sidelight-worker:local
+    pull_policy: never
     build:
       context: .
       dockerfile: apps/sidelight-enroll/Dockerfile
@@ -21,6 +22,7 @@ services:
       - worker-state:/state
     environment:
       SIDELIGHT_ENROLL_SOCKET_PATH: /jobs/enroll.sock
+      SIDELIGHT_ALLOW_WEB_SETUP: "${SIDELIGHT_ALLOW_WEB_SETUP:-0}"
       SIDELIGHT_DEVICE_ADDRESS: "${SIDELIGHT_DEVICE_ADDRESS:-}"
       SIDELIGHT_TEAM_ID: "${SIDELIGHT_TEAM_ID:-}"
       SIDELIGHT_ALLOW_DEVICE_WRITES: "${SIDELIGHT_ALLOW_DEVICE_WRITES:-0}"

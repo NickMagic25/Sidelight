@@ -7,6 +7,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
+/// Both device types use the original path so upgrades keep existing pairings.
 pub const RECORD: &str = "ipad.plist";
 const INVALID: &str = "invalid enrollment record";
 const PRIVATE: &str = "use a private directory you own (mode 0700)";
@@ -160,7 +161,7 @@ mod tests {
     #[test]
     fn private_single_record_survives_restart_and_refuses_replacement() {
         let dir = super::super::scratch().unwrap();
-        let path = dir.path().join(RECORD);
+        let path = dir.path().join("ipad.plist");
         let id = "00000000-1111111111111111";
         let first = RpPairingFile::generate("test-a");
         save(dir.path(), id, &first).unwrap();

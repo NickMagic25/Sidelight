@@ -57,7 +57,7 @@ HTTPS or an equally private, encrypted connection in front.
 ## Tradeoffs
 
 - The token gives full access, including deletion. With the [device worker](0005-headless-device-worker.md) on, it also lets
-  its holder install apps on the enrolled device. There are no separate users, read-only tokens, expiry dates or record
+  its holder install apps on the enrolled device and [manage its Apple sign-in](0006-apple-sign-in-through-the-web.md). There are no separate users, read-only tokens, expiry dates or record
   of who did what.
 - Replacing the token means restarting the API and signing in again on every client.
 - Browsers decide how long to remember a Basic sign-in, so the page can't promise a complete sign-out. Use a private window on a shared computer and close every private window when finished.

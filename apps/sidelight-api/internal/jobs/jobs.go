@@ -19,10 +19,11 @@ const (
 )
 
 type Device struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Ready  bool   `json:"ready"`
-	Reason string `json:"reason"`
+	SigningTeam string `json:"signingTeam,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Ready       bool   `json:"ready"`
+	Reason      string `json:"reason"`
 }
 
 type Pulse struct {
@@ -31,21 +32,34 @@ type Pulse struct {
 }
 
 type Target struct {
-	DeviceID string    `json:"deviceId"`
-	StartBy  time.Time `json:"startBy"`
+	SigningTeam string    `json:"signingTeam,omitempty"`
+	DeviceID    string    `json:"deviceId"`
+	StartBy     time.Time `json:"startBy"`
 }
 
 // Request is the input to sidelight-enroll execute. Paths are always supplied
 // by the worker. The request only selects the operation and the pinned release.
 type Request struct {
-	Automatic         bool   `json:"automatic,omitempty"`
-	ID                string `json:"id"`
-	Action            string `json:"action"`
-	AppID             string `json:"appId"`
-	BundleID          string `json:"bundleId"`
-	Version           string `json:"version"`
-	Build             string `json:"build"`
-	InstalledBundleID string `json:"installedBundleId,omitempty"`
+	Options           *InstallOptions `json:"options,omitempty"`
+	Automatic         bool            `json:"automatic,omitempty"`
+	ID                string          `json:"id"`
+	Action            string          `json:"action"`
+	AppID             string          `json:"appId"`
+	BundleID          string          `json:"bundleId"`
+	Version           string          `json:"version"`
+	Build             string          `json:"build"`
+	InstalledBundleID string          `json:"installedBundleId,omitempty"`
+}
+
+// InstallOptions are part of the installation identity and cannot change
+// during an upgrade or a refresh.
+type InstallOptions struct {
+	Name           string `json:"name,omitempty"`
+	StripAddons    bool   `json:"stripAddons,omitempty"`
+	FileSharing    bool   `json:"fileSharing,omitempty"`
+	GameMode       bool   `json:"gameMode,omitempty"`
+	ProMotion      bool   `json:"proMotion,omitempty"`
+	IPadFullScreen bool   `json:"ipadFullScreen,omitempty"`
 }
 
 type Result struct {
@@ -78,7 +92,7 @@ func (r Result) Checked(action string, now time.Time) Result {
 		}
 	case "retry":
 		switch r.Code {
-		case "busy", "device_unreachable", "route_unconfirmed", "apple_unavailable", "no_space", "profile_refused", "time_limit", "interrupted", "internal_error", "archive_unavailable":
+		case "busy", "app_in_use", "use_unconfirmed", "device_unreachable", "route_unconfirmed", "apple_unavailable", "no_space", "profile_refused", "time_limit", "interrupted", "internal_error", "archive_unavailable":
 			valid = true
 		}
 	case "uncertain":

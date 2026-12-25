@@ -1,5 +1,5 @@
-//! What this server put on the iPad, kept privately so an answer that was lost can be found again. Written before the
-//! iPad is asked for anything and confirmed after it is seen there. An app without a matching proof is someone
+//! What this server put on the device, kept privately so an answer that was lost can be found again. Written before the
+//! device is asked for anything and confirmed after it is seen there. An app without a matching proof is someone
 //! else's: the server never takes it over.
 use super::deliver::{Installed, Version};
 use super::{Result, state};
@@ -15,7 +15,7 @@ pub fn hex(digest: impl AsRef<[u8]>) -> String {
     bytes.map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Which install of the app a proof is about. The iPad numbers them, and each has a folder of its own.
+/// Which install of the app a proof is about. The device numbers them, and each has a folder of its own.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum Copy {
@@ -29,14 +29,17 @@ pub enum Copy {
 pub struct Proof {
     /// The SHA-256 of the library's file.
     pub ipa: String,
+    /// Absent for the default install, including all older proofs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options_digest: Option<String>,
     pub team: String,
     pub device: String,
     /// The App ID, with its prefix.
     pub signed_as: String,
     pub version: Version,
-    /// The certificate it was signed with. None once the iPad has refused new profiles for it: it is signed again.
+    /// The certificate it was signed with. None once the device has refused new profiles for it: it is signed again.
     pub certificate: Option<String>,
-    /// The SHA-256 of each profile the iPad must hold.
+    /// The SHA-256 of each profile the device must hold.
     pub profiles: Vec<String>,
     pub expires: String,
     pub copy: Copy,
@@ -51,7 +54,7 @@ impl Proof {
             && self.version == app.version
     }
 
-    /// Whether the iPad has exactly this: `app`, with `held` the profiles there.
+    /// Whether the device has exactly this: `app`, with `held` the profiles there.
     fn matches(&self, app: &Installed, held: &[String], device: &str, team: &str) -> bool {
         let same_copy = match &self.copy {
             Copy::Is(copy) => copy.is_some() && *copy == app.copy,
@@ -101,7 +104,7 @@ impl Proofs {
         state::replace(&folder, &format!("{id}.json"), &bytes)
     }
 
-    /// The proof of what is on the iPad now, as a confirmed one.
+    /// The proof of what is on the device now, as a confirmed one.
     pub fn current(
         &self,
         app: &Installed,
@@ -119,7 +122,7 @@ impl Proofs {
     }
 
     /// The proof that lets a refresh or an update replace `app`: the server put this version there. Weaker than
-    /// `current`, so an ended profile or an iPad that renumbered its apps doesn't shut the server out. The same
+    /// `current`, so an ended profile or a device that renumbered its apps doesn't shut the server out. The same
     /// version put there again by a desktop with the same team can't be told apart by it.
     pub fn owned(&self, app: &Installed, device: &str, team: &str) -> Option<Proof> {
         let confirmed = self.confirmed.iter();
@@ -146,6 +149,7 @@ mod tests {
     fn proof(build: &str, profile: &[u8], copy: Copy) -> Proof {
         Proof {
             ipa: "a".repeat(64),
+            options_digest: None,
             team: TEAM.into(),
             device: DEVICE.into(),
             signed_as: "ABCDE12345.org.example.app".into(),
@@ -195,7 +199,7 @@ mod tests {
         let there = app("7", Some("1 /a"));
         assert!(
             proofs
-                .current(&there, &held, "another iPad", TEAM)
+                .current(&there, &held, "another device", TEAM)
                 .is_none()
         );
         assert!(

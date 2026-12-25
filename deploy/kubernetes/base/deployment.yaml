@@ -1,0 +1,161 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sidelight
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sidelight
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sidelight
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/os: linux
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+        fsGroup: 65532
+        # Reapplying group permissions to the whole tree breaks private files.
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+        - name: prepare-storage
+          image: sidelight-worker:local
+          imagePullPolicy: Never
+          securityContext: &restricted
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: storage
+              mountPath: /volume
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              umask 077
+              cd /volume
+              for dir in data jobs state state/config state/config/Sidelight state/enrollment state/enrollment/apps state/tmp; do
+                if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then
+                  echo "Unsafe storage path $dir" >&2
+                  exit 1
+                fi
+                if [ ! -d "$dir" ]; then
+                  mkdir -m 0700 "$dir"
+                fi
+                # Clear setgid inherited from a group-writable volume root too.
+                chmod 00700 "$dir"
+                if [ "$(stat -c '%u:%g:%a' "$dir")" != 65532:65532:700 ]; then
+                  echo "Expected private storage owned by 65532:65532 at $dir" >&2
+                  exit 1
+                fi
+              done
+      containers:
+        - name: web
+          image: sidelight-web:local
+          imagePullPolicy: Never
+          securityContext: *restricted
+          env:
+            - name: SIDELIGHT_WEB_PORT
+              value: "8081"
+            - name: SIDELIGHT_API_UPSTREAM
+              value: "127.0.0.1:8080"
+          ports:
+            - name: web
+              containerPort: 8081
+          volumeMounts:
+            - name: web-tmp
+              mountPath: /tmp
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: web
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket:
+              port: web
+            periodSeconds: 15
+        - name: api
+          image: sidelight-api:local
+          imagePullPolicy: Never
+          securityContext: *restricted
+          env:
+            - name: SIDELIGHT_API_LOOPBACK
+              value: "1"
+            - name: SIDELIGHT_JOBS_DIR
+              value: /jobs
+          volumeMounts:
+            - name: storage
+              mountPath: /data
+              subPath: data
+            - name: storage
+              mountPath: /jobs
+              subPath: jobs
+          startupProbe:
+            exec: &apiHealth
+              command: ["/sidelight-api", "healthcheck"]
+            timeoutSeconds: 3
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            exec: *apiHealth
+            timeoutSeconds: 3
+          livenessProbe:
+            exec: *apiHealth
+            timeoutSeconds: 3
+            periodSeconds: 20
+        - name: worker
+          image: sidelight-worker:local
+          imagePullPolicy: Never
+          securityContext: *restricted
+          env:
+            - name: SIDELIGHT_ENROLL_SOCKET_PATH
+              value: /jobs/enroll.sock
+            - name: SIDELIGHT_ALLOW_WEB_SETUP
+              value: "0"
+            - name: SIDELIGHT_DEVICE_ADDRESS
+              value: ""
+            - name: SIDELIGHT_TEAM_ID
+              value: ""
+            - name: SIDELIGHT_ALLOW_DEVICE_WRITES
+              value: "0"
+            - name: SIDELIGHT_ALLOW_NEW_CERTIFICATE
+              value: "0"
+          volumeMounts:
+            - name: storage
+              mountPath: /state
+              subPath: state
+            - name: storage
+              mountPath: /jobs
+              subPath: jobs
+          # The API reports a stale worker. Keep serving the library while the
+          # worker recovers. Its heartbeat runs independently of long installs.
+          livenessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  stamp=$(stat -c %Y /jobs/worker.json)
+                  test "$(( $(date +%s) - stamp ))" -lt 30
+            timeoutSeconds: 3
+            periodSeconds: 30
+            failureThreshold: 10
+      volumes:
+        - name: storage
+          persistentVolumeClaim:
+            claimName: sidelight
+        - name: web-tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Mi

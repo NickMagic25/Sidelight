@@ -11,10 +11,6 @@ services:
       SIDELIGHT_S3_SECRET_KEY_FILE: /run/secrets/s3_secret_key
       SIDELIGHT_S3_ALLOW_HTTP: ${SIDELIGHT_S3_ALLOW_HTTP:-false}
     secrets: [s3_access_key, s3_secret_key]
-    networks: [storage]
-
-networks:
-  storage: {}
 
 secrets:
   s3_access_key:

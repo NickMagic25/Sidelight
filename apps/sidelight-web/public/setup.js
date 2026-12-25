@@ -1,0 +1,418 @@
+// First-run setup of the server's device: USB pairing, Tailscale and a connection check. The one-time code and the sign-in
+// link live in this module's memory while their step runs. They are never stored, logged, announced or put in a message.
+
+import { mayHaveHappened } from './api.js';
+import { said, wordsFor } from './account.js';
+
+const WORDS = {
+  // Pairing
+  already_enrolled: 'The server is already paired with a device. A saved pairing is never replaced.',
+  code_mismatch: 'The code or the server address didn’t match. That code is used up, so get a new one and enter the address exactly as shown.',
+  trust_refused: 'The pairing was declined on the device. Get a new code, then approve the prompt this time.',
+  pairing_failed: 'The pairing didn’t finish. Keep the device plugged in and unlocked, then get a new code.',
+  // Tailscale
+  not_enrolled: 'Pair a device first.',
+  owner_mismatch: 'The server and the device must belong to the same Tailscale user, and neither may have a tag. Check both in the Tailscale admin console. Also check that the address is the device’s, not the server’s.',
+  server_changed: 'The server’s Tailscale node or its user isn’t the one you connected before. Check it in the Tailscale admin console. The worker setup guide explains how to start over.',
+  approval_required: 'Your tailnet has to approve the server. Approve it in the Tailscale admin console, then connect again.',
+  sign_in_required: 'The server’s Tailscale sign-in has ended. Connect it to Tailscale again.',
+  tailscale_unavailable: 'The server couldn’t use Tailscale. Check the server’s internet connection, then try again.',
+  not_linked: 'Connect the server to Tailscale first.',
+  // The check
+  address_invalid: 'That isn’t a Tailscale address. It usually starts with 100.',
+  address_pinned: 'The server’s SIDELIGHT_DEVICE_ADDRESS setting fixes the address. Use that one, or remove the setting and restart the worker.',
+  device_not_found: 'No device in your tailnet has that address. Copy it from the Tailscale app on the paired device.',
+  device_offline: 'Tailscale says the device is offline. Open the Tailscale app on it and connect, then check again.',
+  device_unreachable: 'The device didn’t answer. Unlock it, join a Wi-Fi network and connect Tailscale, then check again.',
+  device_identity_mismatch: 'A different device answered at that address. Copy the address from the Tailscale app on the paired device.',
+  pairing_refused: 'The device no longer accepts this server’s pairing. The worker setup guide explains how to start over.',
+  service_unavailable: 'The server connected, but the device didn’t open everything it needs. Keep it unlocked, then check again.',
+  route_unconfirmed: 'The device answered, but the server couldn’t confirm the connection was the right one. Check again.',
+  save_failed: 'The device answered, but the server couldn’t save its address. Check the worker’s storage, then check again.',
+  // Any step
+  not_allowed: 'Setup from this page is turned off on the server.',
+  not_configured: 'That step isn’t available now. What’s shown here is how things stand.',
+  setup_expired: 'The server no longer has this step’s result. What’s shown here is how things stand now.',
+  time_limit: 'Time ran out. Try again when you’re ready.',
+  cancelled: 'It was cancelled.',
+};
+/** Linking again puts these right. */
+const RELINK = ['sign_in_required', 'approval_required', 'not_linked'];
+const why = (code) => WORDS[code] ?? wordsFor(code);
+const whyError = (error) => WORDS[error.code] ?? said(error);
+
+const DOING = { receive: 'Pairing', link: 'Connecting to Tailscale', probe: 'Checking the connection' };
+const DONE = {
+  receive: 'Pairing saved. You can unplug the device.',
+  link: 'The server is connected to Tailscale.',
+  probe: 'The server reached the device.',
+};
+
+/** The name in an address the desktop app accepts: https, no path, and only a port after the host. */
+export function hostOf(address) {
+  const [, host, port] = /^https:\/\/([a-z0-9][a-z0-9.-]{0,127})(?::(\d{1,5}))?\/?$/i.exec(address.trim()) ?? [];
+  return host && !host.split('.').includes('') && (port === undefined || (Number(port) > 0 && Number(port) < 65536)) ? host.toLowerCase() : '';
+}
+
+/** Tailscale gives out 100.64.0.0/10 and fd7a:115c:a1e0::/48. */
+export function isTailscaleAddress(text) {
+  const parts = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text)?.slice(1).map(Number);
+  if (parts) return parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127 && parts[2] < 256 && parts[3] < 256;
+  return /^fd7a:115c:a1e0:[0-9a-f:]{1,30}$/i.test(text);
+}
+
+export function serverSetup({ $, el, icon, copy, toast, session, accounts, changed }) {
+  const live = el('p', { class: 'sr', role: 'status' });
+  const body = el('div', {});
+  const dialog = el('dialog', { class: 'sheet setup', 'aria-labelledby': 'setup-title' }, body, live);
+  document.body.append(dialog);
+  let state = null;      // what the server last said about its setup, without secrets
+  let run = null;        // { step, setupId, pairingCode, loginUrl, slow } for the step this page started
+  let sending = false;
+  let lost = false;      // a step may have started, but its ID never got here
+  let problem = '';
+  let relink = false;    // the last check says the server's Tailscale sign-in needs another go
+  let notice = '';
+  let address = null;    // what was typed, or else the saved one
+  let checked = false;   // a check worked while this page was open: a saved address alone doesn't prove one did
+  let site = '';
+  let timer;
+  let turn = 0;
+  let gone = false;
+  let drawn = '';
+
+  const off = () => sending || Boolean(run) || elsewhere();
+  const elsewhere = () => !run && Boolean(state) && state.step !== 'idle';
+
+  /* What the library page shows */
+
+  function need() {
+    if (!state?.enabled) return null;
+    if (run) return { text: `${DOING[run.step]}…`, label: 'Show setup' };
+    if (!state.enrolled) return { text: 'Pair an iPhone or iPad with this server, so it can install and refresh apps with your computers off.', label: 'Set up device' };
+    if (!state.linked) return { text: 'The device is paired. Next, connect the server to Tailscale so it can reach the device.', label: 'Continue setup' };
+    if (!state.address) return { text: 'Next, check that the server can reach the device.', label: 'Continue setup' };
+    return null;
+  }
+
+  function keep(reply) {
+    const { enabled, enrolled, linked, address: saved, deviceWrites, newCertificate, step } = reply;
+    state = { enabled, enrolled, linked, address: saved, deviceWrites, newCertificate, step };
+    if (address === null && saved) address = saved;
+    if (step === 'idle') lost = false;
+  }
+
+  /** Reads how things stand. False when the server couldn't say. */
+  async function load() {
+    const current = session();
+    if (!current || gone || !isSecureContext || run || sending) return false;
+    const mine = ++turn;
+    try {
+      const reply = await current.setup({ action: 'status' });
+      if (current !== session() || mine !== turn || gone) return false;
+      if (reply.status === 'ok') keep(reply);
+      else if (reply.code === 'not_configured') state = { enabled: false, step: 'idle' };
+      else { if (dialog.open) problem = why(reply.code); return false; }
+      return true;
+    } catch (error) {
+      if (current !== session() || mine !== turn || gone) return false;
+      if ([404, 405, 501].includes(error.status)) { state = { enabled: false, step: 'idle' }; return true; }
+      if (dialog.open) problem = whyError(error);
+      return false;
+    } finally {
+      // Whoever asked, a step seen running gets looked at again, or its buttons would stay off.
+      if (mine === turn && !gone) { draw(); plan(); changed(false); }
+    }
+  }
+
+  /* A step: started here, then looked at every two seconds until the server says how it ended. It goes on while this
+     sheet is closed or another tab is in front, because its next part happens on the desktop or at Tailscale. */
+
+  async function start(request) {
+    if (off()) return;
+    const current = session();
+    turn += 1;
+    sending = true;
+    problem = notice = live.textContent = '';
+    draw();
+    let failed = '';
+    // What was already saved says nothing about how this step went.
+    const before = { receive: state?.enrolled, link: state?.linked }[request.action] === true;
+    try {
+      let reply = await current.setup(request);
+      // Reading the accounts holds the worker for a moment. Busy means nothing started, so asking again is safe.
+      for (let tries = 0; tries < 3 && reply.code === 'busy' && reply.status === 'error'; tries += 1) {
+        await new Promise((resolve) => { setTimeout(resolve, 800); });
+        if (current !== session() || gone) return;
+        reply = await current.setup(request);
+      }
+      if (current !== session() || gone) return;
+      if (reply.status !== 'ok') failed = why(reply.code);
+      else if (reply.setupId) {
+        relink = false;
+        run = { step: request.action, setupId: reply.setupId, before };
+        sending = false;
+        take(reply);
+        return;
+      } else { keep(reply); failed = 'The server didn’t start this step. Try again.'; }
+    } catch (error) {
+      if (current !== session() || gone) return;
+      lost = mayHaveHappened(error);
+      failed = lost ? 'The server didn’t confirm that this started.' : whyError(error);
+    }
+    sending = false;
+    problem = failed;
+    draw();
+    await load();
+    plan();
+  }
+
+  function take(reply) {
+    keep(reply);
+    const { step, before } = run;
+    if (reply.outcome === 'working' || (!reply.outcome && reply.step === step)) {
+      Object.assign(run, { slow: false, pairingCode: reply.pairingCode, loginUrl: reply.loginUrl, badLink: reply.badLink });
+    } else {
+      run = null;
+      // Whatever became of the step, the server's own record decides.
+      const saved = !before && { receive: state.enrolled, link: state.linked }[step];
+      relink = step !== 'receive' && reply.outcome === 'failed' && RELINK.includes(reply.code);
+      if (step === 'probe') checked = reply.outcome === 'succeeded';
+      if (reply.outcome === 'succeeded' || saved) notice = DONE[step];
+      else if (reply.outcome === 'cancelled') notice = 'Cancelled.';
+      else problem = reply.code ? why(reply.code) : `${DOING[step]} didn’t finish. Try again.`;
+      live.textContent = notice || problem;
+      if (!dialog.open) toast(notice || problem);
+      changed(true);
+    }
+    draw();
+    plan();
+    changed(false);
+  }
+
+  function plan() {
+    clearTimeout(timer);
+    if (gone) return;
+    if (run) timer = setTimeout(look, 2000);
+    else if (dialog.open && (elsewhere() || lost)) timer = setTimeout(async () => { await load(); plan(); }, 5000);
+  }
+
+  async function look(action = 'status') {
+    clearTimeout(timer);
+    const current = session();
+    const mine = run;
+    if (!mine || !current) return;
+    try {
+      const reply = await current.setup({ action, setupId: mine.setupId });
+      if (current !== session() || run !== mine || gone) return;
+      if (reply.status === 'ok') { take(reply); return; }
+      if (reply.code === 'setup_expired' || reply.code === 'invalid_request') { await forget(); return; }
+      mine.slow = true;
+    } catch (error) {
+      if (current !== session() || run !== mine || gone) return;
+      if (error.code === 'setup_expired') { await forget(); return; }
+      mine.slow = true;
+    }
+    mine.cancelling = false;
+    draw();
+    plan();
+  }
+
+  async function forget() {
+    const { step, before } = run;
+    run = null;
+    problem = '';
+    await load();
+    if (gone) return;
+    if (!before && { receive: state?.enrolled, link: state?.linked }[step]) notice = DONE[step];
+    else problem = WORDS.setup_expired;
+    draw();
+    plan();
+    changed(true);
+  }
+
+  function cancel() {
+    if (!run || run.cancelling) return;
+    run.cancelling = true;
+    draw();
+    look('cancel');
+  }
+
+  /* The sheet */
+
+  function open() {
+    if (dialog.open || gone || !session()) return;
+    if (!run) problem = notice = live.textContent = '';
+    drawn = '';
+    dialog.showModal();
+    draw();
+    $('setup-title').focus();
+    if (!run) load().then(plan);
+  }
+
+  function close() {
+    body.replaceChildren();
+    drawn = '';
+    if (dialog.open) dialog.close();
+    if (!run) clearTimeout(timer);
+  }
+
+  const button = (key, label, click, kind = 'btn', busy = off()) => el('button', { class: kind, type: 'button', 'data-key': key, 'aria-disabled': busy && 'true',
+    on: { click: () => { if (!busy) click(); } } }, label);
+
+  function draw() {
+    if (!dialog.open) return;
+    const signedIn = accounts.ready();
+    const key = JSON.stringify([state, run, sending, lost, relink, problem, notice, signedIn, accounts.need()?.text]);
+    if (key === drawn) return;
+    drawn = key;
+    const held = body.contains(document.activeElement) ? document.activeElement.id || document.activeElement.dataset.key : null;
+    const steps = state?.enabled ? [
+      ['receive', 'Pair over USB', state.enrolled, pairing],
+      ['link', 'Connect to Tailscale', state.linked, linking],
+      ['probe', 'Check the connection', checked, checking],
+      ['account', 'Sign in with an Apple Account', signedIn, signing],
+      ['allow', 'Allow device changes', state.deviceWrites, allowing],
+    ] : [];
+    const now = run ? steps.findIndex(([id]) => id === run.step) : steps.findIndex(([id, , done]) => !done && !(id === 'probe' && state.address && state.deviceWrites));
+    body.replaceChildren(...[
+      el('div', { class: 'account-head' }, el('h2', { id: 'setup-title', tabindex: '-1' }, 'Server setup'),
+        el('button', { class: 'iconbtn', type: 'button', 'data-key': 'close', 'aria-label': 'Close', on: { click: close } }, icon('close'))),
+      !state && !problem ? el('p', { class: 'fine' }, 'Asking the server…') : null,
+      state && !state.enabled ? el('p', {}, 'Setup from this page is turned off. Follow the worker setup guide on the server.') : null,
+      notice ? el('p', { class: 'said' }, icon('check'), el('span', {}, notice)) : null,
+      problem ? el('p', { class: 'error', role: 'alert' }, problem) : null,
+      elsewhere() || lost ? el('p', { class: 'doubt' }, `${elsewhere() ? 'A setup step is running that this page didn’t start or lost track of.' : 'The step may have started.'} It ends by itself within 4 minutes.`) : null,
+      steps.length ? el('ol', { class: 'steps' }, ...steps.map(([id, title, done, fill], index) => el('li', { class: `${done ? 'done' : ''}${index === now ? ' now' : ''}`, 'aria-current': index === now && 'step' },
+        el('span', { class: 'step-mark', 'aria-hidden': 'true' }, done ? icon('check') : String(index + 1)),
+        el('div', {}, el('h3', {}, title, done ? el('span', { class: 'sr' }, ', done') : null), ...fill(index === now, done).filter(Boolean))))) : null,
+      steps.length && now === -1 ? el('p', { class: 'fine' }, checked ? 'Setup is complete.' : 'Everything is set up. To be sure the server still reaches the device, check the connection.') : null,
+    ].filter(Boolean));
+    if (held) (document.getElementById(held) ?? body.querySelector(`[data-key="${held}"]`) ?? $('setup-title')).focus({ preventScroll: true });
+  }
+
+  const working = (label) => [
+    run.slow ? el('p', { class: 'doubt' }, 'The server isn’t answering right now. Still trying…') : el('p', { class: 'fine' }, label),
+    el('progress', { 'aria-label': label }),
+    button('cancel', run.cancelling ? 'Cancelling…' : 'Cancel', cancel, 'btn', Boolean(run.cancelling)),
+  ];
+
+  function pairing(now, done) {
+    if (run?.step === 'receive') {
+      const { pairingCode } = run;
+      const secure = location.protocol === 'https:';
+      const digits = pairingCode && el('span', { class: 'digits' }, el('span', {}, pairingCode.slice(0, 4)), el('span', {}, pairingCode.slice(4)));
+      return [
+        el('p', {}, 'In Sidelight on the computer, enter these in the setup window. The address has to match exactly:'),
+        el('dl', { class: 'enter' },
+          el('div', {}, el('dt', {}, 'Address'), el('dd', {}, el('bdi', { class: 'mono' }, secure ? location.origin : site.trim().toLowerCase()))),
+          el('div', {}, el('dt', {}, 'Owner token'), el('dd', {}, 'The password you use for this page')),
+          el('div', {}, el('dt', {}, 'One-time code'), el('dd', {}, digits || 'Waiting for the server…',
+            digits ? el('button', { class: 'iconbtn', type: 'button', 'data-key': 'copy', 'aria-label': 'Copy one-time code', on: { click: () => copy(pairingCode, 'Code copied', digits) } }, icon('copy')) : null))),
+        el('p', {}, 'Check the device shown there, choose Allow pairing, then approve the prompt on the device.'),
+        ...working('Waiting for the computer. The code works once, for 3 minutes.'),
+      ];
+    }
+    if (done) return [el('p', { class: 'fine' }, 'The server has its own pairing with the device.')];
+    if (!now) return [];
+    return [
+      el('p', {}, 'You need a computer once. After this, it can stay off.'),
+      el('ol', { class: 'todo' },
+        el('li', {}, 'Plug in only the iPhone or iPad you want to use, unlock it and tap Trust if asked.'),
+        el('li', {}, 'In Sidelight on that computer, open Settings, find Self-hosted library and choose Set up iOS device.'),
+        el('li', {}, 'Come back here and get a code.')),
+      el('p', { class: 'fine' }, 'Pairing lets the server do more than refresh apps, so only use a server you control.'),
+      location.protocol === 'https:' ? null : text('setup-site', 'This server’s HTTPS address', site, { inputmode: 'url', placeholder: 'https://' }, (value) => { site = value; }),
+      button('receive', 'Get a code', () => {
+        const host = hostOf(location.protocol === 'https:' ? location.origin : site);
+        if (!host) { fail('Enter the HTTPS address the computer will use, such as https://store.example.', 'setup-site'); return; }
+        start({ action: 'receive', host });
+      }, 'btn primary'),
+    ];
+  }
+
+  function linking(now, done) {
+    if (run?.step === 'link') {
+      const { loginUrl, badLink } = run;
+      return [
+        badLink ? el('p', { class: 'error', role: 'alert' }, 'The server sent a link that isn’t Tailscale’s, so this page won’t open it. Cancel, then check the server.')
+          : el('p', {}, 'Sign in as the same Tailscale user as the device. Don’t give the server a tag.'),
+        loginUrl ? el('a', { class: 'btn primary', 'data-key': 'tailscale', href: loginUrl, target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer' }, 'Open Tailscale') : null,
+        loginUrl ? el('p', { class: 'fine' }, 'It opens login.tailscale.com in a new tab. Come back here afterwards.') : null,
+        ...working(loginUrl ? 'Waiting for you to finish at Tailscale…' : badLink ? 'The step is still running.' : 'Getting a sign-in link…'),
+      ];
+    }
+    if (done) return [el('p', { class: 'fine' }, 'The server has its own place in your tailnet.'), relink ? button('link', 'Connect again', () => start({ action: 'link' }), 'btn primary') : null];
+    if (!now) return [];
+    return [
+      el('p', {}, 'Tailscale lets the server reach the device on any Wi-Fi network. The device needs the Tailscale app, signed in and connected.'),
+      button('link', 'Connect to Tailscale', () => start({ action: 'link' }), 'btn primary'),
+    ];
+  }
+
+  function checking(now, done) {
+    if (run?.step === 'probe') return working('Reaching the device. This can take 2 minutes…');
+    if (!state.enrolled || !state.linked) return [];
+    return [
+      done ? el('p', {}, 'Turn off the computer you used for pairing, then check again. If it still works, the server doesn’t need that computer.')
+        : el('p', {}, 'Unplug the device, unlock it and keep it on Wi-Fi with Tailscale connected. Copy its address from the Tailscale app. This installs nothing.'),
+      text('setup-address', 'The device’s Tailscale address', address ?? '', { placeholder: '100.', inputmode: 'text' }, (value) => { address = value; }),
+      button('probe', done ? 'Check again' : 'Check connection', () => {
+        if (!isTailscaleAddress((address ?? '').trim())) { fail(WORDS.address_invalid, 'setup-address'); return; }
+        start({ action: 'probe', address: address.trim() });
+      }, done ? 'btn' : 'btn primary'),
+    ];
+  }
+
+  function signing(now, done) {
+    if (done) return [el('p', { class: 'fine' }, 'The server can sign apps.')];
+    if (!now) return [];
+    const wanted = accounts.need();
+    return [el('p', {}, wanted?.text ?? 'The server signs your apps with it.'),
+      button('account', wanted?.label ?? 'Open Apple Account', () => { close(); accounts.open(wanted?.account); }, 'btn primary')];
+  }
+
+  function allowing(now, done) {
+    if (!now && !done) return [];
+    return [
+      done ? el('p', { class: 'fine' }, 'The server may install, update and refresh apps.')
+        : el('p', {}, 'This is set where the server is deployed, not here. Set SIDELIGHT_ALLOW_DEVICE_WRITES=1 for the worker and restart it.'),
+      state.newCertificate ? el('p', { class: 'fine' }, 'It may also create a signing certificate. After the first install works, turn SIDELIGHT_ALLOW_NEW_CERTIFICATE off again.')
+        : el('p', { class: 'fine' }, 'The first install for an Apple team also needs SIDELIGHT_ALLOW_NEW_CERTIFICATE=1.'),
+    ];
+  }
+
+  function text(id, label, value, props, changedTo) {
+    const input = el('input', { id, type: 'text', autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', maxlength: '200',
+      readonly: off(), ...props, on: { input: () => changedTo(input.value) } });
+    input.value = value;
+    return el('label', { class: 'field', for: id }, el('span', {}, label), input);
+  }
+
+  function fail(words, id) {
+    problem = words;
+    notice = '';
+    draw();
+    $(id)?.focus();
+  }
+
+  dialog.addEventListener('close', () => { if (!dialog.open && body.childElementCount) close(); });
+  // Leaving the page loses the step's ID, so end the step rather than leave it running unseen.
+  addEventListener('pagehide', () => {
+    if (!run || gone) return;
+    session()?.setup({ action: 'cancel', setupId: run.setupId }, { keepalive: true }).catch(() => {});
+    run = null;
+    close();
+  });
+  addEventListener('pageshow', (event) => { if (event.persisted) load(); });
+
+  return { open, close, load, need, redraw: draw, enabled: () => state?.enabled === true, clear() {
+    gone = true;
+    clearTimeout(timer);
+    state = run = null;
+    address = null;
+    site = problem = notice = '';
+    close();
+    dialog.remove();
+  } };
+}

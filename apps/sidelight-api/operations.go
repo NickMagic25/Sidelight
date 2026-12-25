@@ -21,26 +21,35 @@ import (
 )
 
 type operation struct {
-	ID          string    `json:"id"`
-	Action      string    `json:"action"`
-	DeviceID    string    `json:"deviceId"`
-	AppID       string    `json:"appId"`
-	BundleID    string    `json:"bundleId"`
-	Status      string    `json:"status"`
-	Code        string    `json:"code,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
-	Automatic   bool      `json:"automatic"`
-	AutoRefresh bool      `json:"autoRefresh"`
+	Options     *jobs.InstallOptions `json:"options,omitempty"`
+	SigningTeam string               `json:"signingTeam,omitempty"`
+	ID          string               `json:"id"`
+	Action      string               `json:"action"`
+	DeviceID    string               `json:"deviceId"`
+	AppID       string               `json:"appId"`
+	BundleID    string               `json:"bundleId"`
+	Status      string               `json:"status"`
+	Code        string               `json:"code,omitempty"`
+	CreatedAt   time.Time            `json:"createdAt"`
+	Automatic   bool                 `json:"automatic"`
+	AutoRefresh bool                 `json:"autoRefresh"`
+}
+type pendingUpdate struct {
+	AppID string    `json:"appId"`
+	After time.Time `json:"after"`
 }
 type installation struct {
-	AppID       string     `json:"appId"`
-	BundleID    string     `json:"bundleId"`
-	SignedID    string     `json:"installedBundleId"`
-	DeviceID    string     `json:"deviceId"`
-	ExpiresAt   time.Time  `json:"expiresAt"`
-	AutoRefresh bool       `json:"autoRefresh"`
-	Next        *time.Time `json:"nextRefreshAt,omitempty"`
-	Attention   string     `json:"attention,omitempty"`
+	Pending     *pendingUpdate       `json:"pendingUpdate,omitempty"`
+	Options     *jobs.InstallOptions `json:"options,omitempty"`
+	Generation  string               `json:"generation,omitempty"`
+	AppID       string               `json:"appId"`
+	BundleID    string               `json:"bundleId"`
+	SignedID    string               `json:"installedBundleId"`
+	DeviceID    string               `json:"deviceId"`
+	ExpiresAt   time.Time            `json:"expiresAt"`
+	AutoRefresh bool                 `json:"autoRefresh"`
+	Next        *time.Time           `json:"nextRefreshAt,omitempty"`
+	Attention   string               `json:"attention,omitempty"`
 }
 type ledger struct {
 	Operations    []operation    `json:"operations"`
@@ -110,7 +119,7 @@ func (m *manager) device() jobs.Device {
 	}
 	var p jobs.Pulse
 	if jobs.Read(filepath.Join(m.spool, jobs.Heartbeat), &p) != nil || p.ID == "" || time.Since(p.CheckedAt) > 20*time.Second || time.Until(p.CheckedAt) > 5*time.Second {
-		return jobs.Device{ID: "offline", Name: "iPad", Reason: "Waiting for the server’s device worker."}
+		return jobs.Device{ID: "offline", Name: "iOS device", Reason: "Waiting for the server’s device worker."}
 	}
 	return p.Device
 }
@@ -136,11 +145,14 @@ func (l *ledger) enqueue(action, device, app, bundle string, auto, scheduled boo
 	var id [16]byte
 	rand.Read(id[:])
 	op := operation{ID: hex.EncodeToString(id[:]), Action: action, DeviceID: device, AppID: app, BundleID: bundle, Status: "queued", CreatedAt: now, Automatic: scheduled, AutoRefresh: auto}
+	if idx := l.index(bundle); idx >= 0 {
+		op.Options = l.Installations[idx].Options
+	}
 	l.Operations = append([]operation{op}, l.Operations[:min(99, len(l.Operations))]...)
 	return op
 }
 
-func (a *api) submit(w http.ResponseWriter, action, device, id string, auto *bool) {
+func (a *api) submit(w http.ResponseWriter, action, device, id string, auto *bool, options *jobs.InstallOptions) {
 	if a.spool == "" {
 		problem(w, 501, "device_unavailable", pending)
 		return
@@ -184,7 +196,12 @@ func (a *api) submit(w http.ResponseWriter, action, device, id string, auto *boo
 	if auto != nil {
 		automatic = *auto
 	}
-	op := next.enqueue(action, device, id, app.BundleID, automatic, false, time.Now().UTC())
+	next.enqueue(action, device, id, app.BundleID, automatic, false, time.Now().UTC())
+	op := &next.Operations[0]
+	if action == "install" {
+		op.Options = options
+		op.SigningTeam = d.SigningTeam
+	}
 	if err := a.save(next); err != nil {
 		libraryError(w, "queue operation", err)
 		return
@@ -274,7 +291,15 @@ func (l *ledger) finish(result jobs.Result, now time.Time) {
 	}
 	op.Status, op.Code = r.Status, r.Code
 	if r.Status == "succeeded" {
-		item := installation{AppID: op.AppID, BundleID: op.BundleID, SignedID: r.InstalledBundleID, DeviceID: op.DeviceID, ExpiresAt: r.ExpiresAt, AutoRefresh: op.AutoRefresh}
+		item := installation{Options: op.Options, Generation: op.ID, AppID: op.AppID, BundleID: op.BundleID, SignedID: r.InstalledBundleID, DeviceID: op.DeviceID, ExpiresAt: r.ExpiresAt, AutoRefresh: op.AutoRefresh}
+		if idx >= 0 {
+			item.Generation = l.Installations[idx].Generation
+			// An automatic upgrade can have a newer verified release waiting
+			// behind it. A successful manual install supersedes earlier intent.
+			if op.Action == "refresh" || op.Automatic {
+				item.Pending = l.Installations[idx].Pending
+			}
+		}
 		item.schedule(now)
 		if idx < 0 {
 			l.Installations = append(l.Installations, item)
@@ -290,6 +315,20 @@ func (l *ledger) finish(result jobs.Result, now time.Time) {
 		return
 	}
 	prev := &l.Installations[idx]
+	if op.Action == "update" {
+		if r.Status == "retry" || r.Code == "worker_unavailable" {
+			if prev.Pending != nil {
+				prev.Pending = &pendingUpdate{AppID: prev.Pending.AppID, After: now.Add(30 * time.Minute)}
+			} else if op.Automatic {
+				prev.Pending = &pendingUpdate{AppID: op.AppID, After: now.Add(30 * time.Minute)}
+			}
+		} else {
+			prev.Pending = nil
+		}
+	}
+	if r.Status == "uncertain" {
+		prev.Pending = nil
+	}
 	// Never follow an ambiguous device write with a scheduled write.
 	if r.Status == "uncertain" || op.Action == "refresh" {
 		prev.Attention, prev.Next = r.Code, nil
@@ -485,9 +524,9 @@ func (m *manager) prepare(ctx context.Context, op operation, previous, staging s
 	if err = errors.Join(err, file.Close()); err != nil {
 		return err
 	}
-	req := jobs.Request{Automatic: op.Automatic, ID: op.ID, Action: op.Action, AppID: app.ID, BundleID: app.BundleID, Version: app.Version, Build: app.Build, InstalledBundleID: previous}
+	req := jobs.Request{Options: op.Options, Automatic: op.Automatic, ID: op.ID, Action: op.Action, AppID: app.ID, BundleID: app.BundleID, Version: app.Version, Build: app.Build, InstalledBundleID: previous}
 	if err = jobs.Write(filepath.Join(staging, "request.json"), req); err != nil {
 		return err
 	}
-	return jobs.Write(filepath.Join(staging, "target.json"), jobs.Target{DeviceID: op.DeviceID, StartBy: time.Now().UTC().Add(5 * time.Minute)})
+	return jobs.Write(filepath.Join(staging, "target.json"), jobs.Target{SigningTeam: op.SigningTeam, DeviceID: op.DeviceID, StartBy: time.Now().UTC().Add(5 * time.Minute)})
 }

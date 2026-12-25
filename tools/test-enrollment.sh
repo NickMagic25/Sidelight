@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the one-iPad experiment and exercise only its offline path on Linux.
+# Build the iOS device enrollment helper and exercise only its offline path on Linux.
 set -eu
 CDPATH= cd -- "$(dirname -- "$0")/.."
 version=$(sed -n 's/^channel = "\([^"]*\)"/\1/p' rust-toolchain.toml)

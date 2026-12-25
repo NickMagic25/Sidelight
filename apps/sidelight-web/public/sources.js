@@ -1,0 +1,319 @@
+// Only the authenticated API contacts a source. Never navigate to, embed or send browser credentials to its URLs.
+import { mayHaveHappened } from './api.js';
+
+const id = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const text = (value) => typeof value === 'string' ? value.slice(0, 500) : '';
+const publicLink = (value) => {
+  if (typeof value !== 'string' || value.length > 2048 || !/^https:\/\//i.test(value) || /[?#\\\s]/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return !url.username && !url.password && !url.port && !url.hostname.startsWith('[') &&
+      !/^\d+(?:\.\d+){3}$/.test(url.hostname);
+  } catch { return false; }
+};
+const validSource = (source) => id(source?.id) && publicLink(source.url) && id(source.appId) && text(source.bundleId);
+function repository(link) {
+  if (!publicLink(link)) return false;
+  const { hostname, pathname } = new URL(link);
+  return /^(?:www\.)?github\.com$/.test(hostname) && !/\.t?ipa$/i.test(pathname) &&
+    /^\/[\w.-]+\/[\w.-]+(?:\/releases(?:\/latest)?)?\/?$/.test(pathname);
+}
+const result = {
+  imported: 'Imported into the library.',
+  current: 'No newer release at the source.',
+  update_waiting: 'Update waiting. The server will try when the worker is available.',
+  update_queued: 'Update queued. Check the device’s recent activity for the result.',
+  invalid_source: 'Check the source format and link.',
+  invalid_link: 'Use a public HTTPS link without a password, query or fragment.',
+  source_unavailable: 'The server couldn’t reach the source. Check the link or try again later.',
+  source_too_large: 'The source is too large to read.',
+  no_apps: 'No suitable apps found. Check the source or GitHub release.',
+  asset_changed: 'The release changed. Preview the link again before importing.',
+  invalid_ipa: 'This release isn’t a usable IPA.',
+  too_large: 'The IPA is too large for this server.',
+  bundle_mismatch: 'The downloaded app has a different bundle ID.',
+  version_mismatch: 'The downloaded app has a different version.',
+  digest_mismatch: 'The download didn’t match the source’s checksum.',
+  version_conflict: 'A followed release needs a higher version in the IPA. For a different build with the same version, import it manually.',
+  unverified_release: 'The source didn’t provide a usable checksum. Check the library and update manually.',
+  update_paused: 'Automatic updates paused. Check the installed version and the library.',
+  busy: 'The server is already working. Try again when it finishes.',
+  storage_error: 'The server couldn’t save the change. Check the library and storage.',
+  not_found: 'This source is no longer followed.',
+  limit: 'The server can’t follow any more apps. Stop following one first.',
+  already_followed: 'You’re already following this app.',
+  not_managed: 'Install the followed version on this server’s device first.',
+};
+const message = (code) => Object.hasOwn(result, code) ? result[code] : 'The server couldn’t complete this request. Check the source and library.';
+const good = (code) => ['imported', 'current', 'update_queued', 'update_waiting'].includes(code);
+
+export function appSources({ $, el, icon, when, session, refresh, openApp, toast }) {
+  const heading = el('h2', { id: 'sources-title', tabindex: '-1' });
+  const close = () => dialog.close();
+  const panel = el('div', {});
+  const dialog = el('dialog', { class: 'sheet extra', 'aria-labelledby': 'sources-title' },
+    el('div', { class: 'account-head' }, heading,
+      el('button', { type: 'button', class: 'iconbtn', 'aria-label': 'Close', on: { click: close } }, icon('close'))),
+    panel);
+  document.body.append(dialog);
+  let cleared = false;
+  let writing = '';
+
+  const button = (label, click, kind = 'link') => el('button', { type: 'button', class: kind, on: { click } }, label);
+  const busy = (label) => el('div', { role: 'status' }, el('p', {}, label), el('progress', { 'aria-label': label }));
+  const notice = (words, error = false) => el('p', { class: error ? 'error' : 'said', role: error ? 'alert' : 'status' }, words);
+  const origin = (url) => el('bdi', { class: 'source-url', dir: 'ltr' }, url);
+  const view = (appId) => button('View in library', async (event) => {
+    // The scheduler may have just imported this copy while the owner's library was open.
+    const link = event.currentTarget;
+    link.disabled = true;
+    link.textContent = 'Loading…';
+    try {
+      await refresh();
+      if (!link.isConnected || !dialog.open) return;
+      close();
+      openApp(appId);
+    } catch {
+      if (link.isConnected && dialog.open) home(notice('Couldn’t load the library. Try again when the server is reachable.', true));
+    }
+  });
+  const problem = (error) => error.status === 404 && error.code === 'not_found'
+    ? 'No matching source found. Check that the web client and API are up to date.' : message(error.code);
+
+  function show(title, ...nodes) {
+    heading.textContent = title;
+    panel.replaceChildren(...nodes.filter(Boolean));
+    dialog.scrollTop = 0;
+    if (dialog.open) heading.focus({ preventScroll: true });
+  }
+
+  function home(note, appId, previousLink = '', includeTests = false) {
+    const url = el('input', { type: 'url', placeholder: 'https://', autocomplete: 'off', spellcheck: 'false',
+      autocapitalize: 'none', autocorrect: 'off', 'aria-describedby': 'source-help source-error' });
+    url.value = previousLink;
+    const tests = el('input', { type: 'checkbox', role: 'switch', 'aria-describedby': 'tests-help' });
+    tests.checked = includeTests;
+    const github = el('div', { hidden: !repository(previousLink) },
+      el('label', { class: 'toggle' }, 'Include GitHub pre-releases', tests),
+      el('p', { class: 'fine', id: 'tests-help' }, 'Test builds can be unstable. Following a release keeps this choice for future checks.'));
+    url.addEventListener('input', () => {
+      github.hidden = !repository(url.value.trim());
+      tests.checked = false; // consent for one repository never carries over to another
+    });
+    const error = el('p', { id: 'source-error', class: 'error', role: 'alert', hidden: true });
+    const submit = el('button', { type: 'submit', class: 'btn primary wide' }, 'Preview');
+    const form = el('form', { novalidate: true },
+      el('label', { class: 'field' }, 'Import from a link', url),
+      el('p', { class: 'fine', id: 'source-help' },
+        'Use a public HTTPS link to an IPA, GitHub repository or AltStore source. Leave out passwords, tokens and query strings.'),
+      github, error, submit);
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      const link = url.value.trim();
+      if (!publicLink(link)) {
+        url.setAttribute('aria-invalid', 'true');
+        error.textContent = result.invalid_link;
+        error.hidden = false;
+        url.focus();
+        return;
+      }
+      url.removeAttribute('aria-invalid');
+      error.hidden = true;
+      const includePrereleases = tests.checked && repository(link);
+      url.readOnly = submit.disabled = tests.disabled = true;
+      submit.textContent = 'Reading source…';
+      try {
+        const data = await session.sources({ action: 'preview', url: link, includePrereleases });
+        if (!form.isConnected || !dialog.open) return;
+        if (!['feed', 'github', 'ipa'].includes(data?.kind) || !Array.isArray(data.choices) ||
+          (includePrereleases && data.kind !== 'github') || !data.choices.length || data.choices.length > 10000 ||
+          !data.choices.every((choice) => id(choice?.key) && (!choice.prerelease || includePrereleases))) {
+          throw new Error();
+        }
+        choose(link, data, includePrereleases);
+      } catch (cause) {
+        if (!form.isConnected || !dialog.open) return;
+        error.textContent = problem(cause);
+        error.hidden = false;
+        url.readOnly = submit.disabled = tests.disabled = false;
+        submit.textContent = 'Preview';
+        url.focus();
+      }
+    });
+    const list = el('div', {});
+    show('Sources', note, appId ? view(appId) : null, form,
+      el('section', { 'aria-labelledby': 'following-title' },
+        el('div', { class: 'imports-head' }, el('h3', { id: 'following-title' }, 'Following'),
+          button('Reload', () => load(list))), list));
+    load(list);
+  }
+
+  async function load(list) {
+    // A later reload or a change of page detaches the old indicator, invalidating that response.
+    const loading = el('p', { class: 'fine', role: 'status' }, 'Checking followed apps…');
+    list.replaceChildren(loading);
+    try {
+      const data = await session.sources();
+      if (!loading.isConnected || !dialog.open) return;
+      if (!Array.isArray(data?.sources) || !data.sources.every(validSource)) throw new Error();
+      list.replaceChildren(data.sources.length
+        ? el('ul', { class: 'following' }, ...data.sources.map(row))
+        : el('p', { class: 'fine' }, 'Follow a GitHub release or source app to bring new versions into your library automatically.'));
+    } catch (error) {
+      if (loading.isConnected && dialog.open) list.replaceChildren(notice(problem(error), true));
+    }
+  }
+
+  function row(source) {
+    const { id, autoUpdate, code } = source;
+    return el('li', {},
+      el('h3', {}, el('bdi', {}, text(source.name) || source.bundleId), ' ', el('bdi', {}, text(source.version)),
+        source.prerelease ? el('span', { class: 'badge' }, 'Pre-release') : null),
+      el('bdi', { class: 'fine' }, source.bundleId), origin(source.url),
+      el('p', { class: 'fine' }, source.checkedAt ? `Checked ${when(source.checkedAt, true)}` : 'Waiting for a check'),
+      code ? el('p', { class: good(code) ? 'fine' : 'error' }, message(code)) : null,
+      source.kind === 'github' ? el('p', { class: 'fine' },
+        source.includePrereleases ? 'Includes pre-releases. To switch to stable releases, stop following and add the link again.' : 'Stable releases only') : null,
+      el('p', { class: 'fine' }, autoUpdate === true ? 'Automatic device updates on' : 'Library imports only'),
+      el('div', { class: 'account-acts' },
+        button('Check now', () => change({ action: 'check', id })), view(source.appId),
+        autoUpdate === true
+          ? button('Turn off device updates', () => change({ action: 'autoUpdate', id, autoUpdate: false }))
+          : button('Set up device updates', () => confirm(source, false)),
+        button('Stop following', () => confirm(source, true), 'link bad')));
+  }
+
+  function confirm(source, remove) {
+    const action = remove ? { action: 'remove', id: source.id } : { action: 'autoUpdate', id: source.id, autoUpdate: true };
+    show(remove ? 'Stop following?' : 'Update this app automatically?',
+      el('p', {}, el('bdi', { class: 'whose' }, text(source.name)), ' ', el('bdi', {}, text(source.version)), ' · ', el('bdi', {}, source.bundleId)), origin(source.url),
+      remove
+        ? el('p', {}, 'This stops future checks and device updates from this source. Copies in your library, installed apps and work already queued stay in place.')
+        : el('div', {},
+          el('p', {}, 'First install the followed version on your device. The server can then replace that app with newer releases from this source without asking each time.'),
+          source.includePrereleases ? el('p', { class: 'late' }, 'This includes pre-releases. Your device could automatically install a test build.') : null,
+          el('p', { class: 'doubt' }, 'Only turn this on for a publisher you trust. A checksum matches the download to the source, but the publisher still controls what the app does.')),
+      el('div', { class: 'two' }, button('Cancel', () => home(), 'btn'),
+        button(remove ? 'Stop following' : 'Turn on', () => change(action), remove ? 'btn danger' : 'btn primary')));
+  }
+
+  function choose(url, { kind, choices }, includePrereleases) {
+    const single = choices.length === 1;
+    const search = el('input', { type: 'search', autocomplete: 'off', spellcheck: 'false', placeholder: 'Name or bundle ID' });
+    const list = el('div', { class: 'source-list', role: 'radiogroup', 'aria-label': 'App to import' });
+    const count = el('p', { class: 'fine', role: 'status' });
+    const follow = el('input', { type: 'checkbox', role: 'switch', 'aria-describedby': 'follow-help' });
+    const submit = el('button', { type: 'submit', class: 'btn primary wide' }, 'Import into library');
+    const filter = () => {
+      const query = search.value.trim().toLocaleLowerCase();
+      const found = query ? choices.filter((app) => [app.name, app.bundleId].some((field) =>
+        text(field).toLocaleLowerCase().includes(query))) : choices;
+      count.textContent = found.length > 100 ? `Showing the first 100 of ${found.length}. Narrow your search to see more.`
+        : !found.length ? 'No matching apps.' : '';
+      count.hidden = !count.textContent;
+      submit.disabled = !single;
+      list.replaceChildren(...found.slice(0, 100).map(({ key, name, bundleId, version, prerelease }) => {
+        const radio = el('input', { type: 'radio', name: 'release', value: key, checked: single });
+        return el('label', { class: 'pick' }, radio, el('span', {},
+          el('bdi', { class: 'whose' }, text(name) || 'IPA file'), ' ', el('bdi', {}, text(version)),
+          prerelease ? el('span', { class: 'badge' }, 'Pre-release') : null,
+          text(bundleId) ? el('small', {}, el('bdi', {}, bundleId)) : null));
+      }));
+      list.scrollTop = 0;
+    };
+    list.addEventListener('change', () => { submit.disabled = false; });
+    search.addEventListener('input', filter);
+    filter();
+    const form = el('form', {},
+      choices.length > 5 ? el('label', { class: 'field' }, 'Find an app', search) : null,
+      count, list,
+      kind === 'ipa' ? null : el('div', {},
+        el('label', { class: 'toggle' }, 'Follow this app', follow),
+        el('p', { class: 'fine', id: 'follow-help' },
+          'Every six hours the server checks for releases and imports them into your library. You can enable device updates separately.')),
+      submit, button('Back', () => home(null, null, url, includePrereleases), 'btn quiet wide'));
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const checked = list.querySelector('input:checked');
+      if (checked) change({ action: 'import', url, key: checked.value, follow: kind !== 'ipa' && follow.checked, includePrereleases });
+    });
+    show(kind === 'ipa' ? 'Import IPA' : kind === 'github' ? 'Latest GitHub release' : 'Choose an app', origin(url),
+      includePrereleases ? el('p', { class: 'late' }, 'Pre-releases included. Following only imports a higher IPA version. Import another build of the same version manually.') : null,
+      el('p', { class: 'fine' }, 'Import only from a source you trust. You choose when to install the app.'), form);
+  }
+
+  function waiting() {
+    show('Sources', busy(writing), el('p', { class: 'fine' },
+      'You can close this window and keep using the library. Closing it won’t cancel a request already sent.'));
+  }
+
+  // A request can outlive the dialog. Keep one in flight, never retry it on a lost reply, and reread the library.
+  async function change(request) {
+    if (writing || cleared) return;
+    const { action } = request;
+    writing = { import: 'Importing into the library…', check: 'Checking for releases…',
+      autoUpdate: 'Saving device updates…', remove: 'Stopping checks…' }[action];
+    waiting();
+    let words, appId, warning = false;
+    try {
+      const data = await session.sources(request);
+      if (action === 'remove') {
+        if (data !== null) throw new Error();
+        words = 'Stopped following this app.';
+      } else if (action === 'import') {
+        if (!id(data?.app?.id) || (request.follow && !validSource(data.source))) throw new Error();
+        appId = data.app.id;
+        words = data.duplicate ? 'This copy is already in your library.' : 'Imported into your library.';
+        if (request.follow) words += ' You’re now following this app.';
+      } else {
+        if (!validSource(data?.source) || data.source.id !== request.id) throw new Error();
+        if (action === 'check') {
+          words = message(data.source.code);
+          warning = !good(data.source.code);
+          if (!warning) appId = data.source.appId;
+        } else {
+          if ((data.source.autoUpdate === true) !== request.autoUpdate) throw new Error();
+          words = request.autoUpdate ? 'Automatic device updates are on.' : 'Automatic device updates are off. Library imports continue.';
+        }
+      }
+    } catch (error) {
+      warning = true;
+      const uncertain = mayHaveHappened(error) || !error.status || error.code === 'unexpected_reply';
+      words = uncertain ? 'The server didn’t confirm the change. Check your library and followed apps before trying again.' : problem(error);
+      if (request.follow && ['already_followed', 'limit'].includes(error.code)) {
+        words += ' Check the library for the imported copy.';
+      }
+    }
+    if (cleared) return;
+    if (action === 'import' || action === 'check') {
+      try { await refresh(); }
+      catch {
+        appId = undefined;
+        words += ' Reload the library to check for changes.';
+        warning = true;
+      }
+    }
+    writing = '';
+    if (cleared) return;
+    if (dialog.open) home(notice(words, warning), appId);
+    else toast(words);
+  }
+
+  function open() {
+    if (cleared || dialog.open) return;
+    dialog.showModal();
+    if (writing) waiting();
+    else home();
+  }
+  $('sources-open').addEventListener('click', open);
+  dialog.addEventListener('close', () => { if (!dialog.open) panel.replaceChildren(); });
+  addEventListener('popstate', close);
+  return { clear() {
+    cleared = true;
+    removeEventListener('popstate', close);
+    $('sources-open').removeEventListener('click', open);
+    close();
+    dialog.remove();
+  } };
+}

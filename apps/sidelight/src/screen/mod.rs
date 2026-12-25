@@ -1094,7 +1094,7 @@ impl Sidelight {
             }
             Message::HideWindow => {
                 if let Screen::Settings(page) = &mut self.screen
-                    && enrollment::cancel_pairing(&mut page.enrollment)
+                    && enrollment::hold_on_hide(&mut page.enrollment)
                 {
                     return Task::none();
                 }

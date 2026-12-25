@@ -11,6 +11,10 @@ and refresh apps with every desktop computer switched off. To run it, start with
 | [0003: Immutable IPAs in a folder or a bucket](0003-immutable-ipa-storage.md) | Accepted | Files never change, the owner picks the one to hand out, and there is no database |
 | [0004: Device operations stay out of the store](0004-separate-device-operations.md) | Superseded by 0005 | The web and API services never contact a device |
 | [0005: A headless worker does the device work](0005-headless-device-worker.md) | Accepted, not yet proved on a device | A third container signs, installs, updates and refreshes, after one USB enrollment from the desktop app |
+| [0006: Apple sign-in through the web page](0006-apple-sign-in-through-the-web.md) | Accepted, not yet proved with a real account | The API passes the password to the worker and keeps nothing. The terminal sign-in stays |
+| [0007: Deploy the web, API and worker together](0007-one-deployment.md) | Accepted, not yet run on a cluster | Three images, one Compose project or one Pod |
+| [0008: Import and follow apps from public links](0008-apps-from-links.md) | Accepted, not yet proved on a device | Following fills the library. Updating the device is a separate choice for each app |
+| [0009: Finish the server's setup on the web page](0009-setup-through-the-web.md) | Accepted, not yet proved on a device | Optional, off by default. Device changes and new certificates stay deployment settings |
 
 **Accepted** means the code follows the decision. **Proposed** means it is a direction that still needs evidence.
 

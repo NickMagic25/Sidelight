@@ -109,7 +109,7 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 /* Library */
 .library { max-width: 1240px; margin: 0 auto;
   padding: env(safe-area-inset-top) max(16px, env(safe-area-inset-right)) calc(40px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
-.top { display: flex; align-items: center; justify-content: space-between; height: 64px; }
+.top { display: flex; align-items: center; justify-content: space-between; gap: 10px; height: 64px; }
 .headline { display: flex; align-items: center; margin: 12px 0 16px; }
 .headline h1 { font-size: 32px; line-height: 1.15; font-weight: 700; letter-spacing: -.02em; }
 .count { color: var(--dim); font-variant-numeric: tabular-nums; margin-inline-start: 12px; padding-top: 7px; }
@@ -250,7 +250,8 @@ h3 { font-size: 15px; font-weight: 600; }
   .headline h1 { font-size: 27px; }
   .count { margin-inline-start: 8px; padding-top: 5px; }
   .headline .iconbtn { margin-inline-end: 0; }
-  .headline .btn { padding: 0 13px; gap: 6px; }
+  .headline .btn, .account-open { padding: 0 13px; gap: 6px; }
+  .top .brand { gap: 8px; font-size: 16.5px; }
 }
 @media (min-width: 680px) {
   .library { padding-inline: 32px; }
@@ -294,6 +295,54 @@ h3 { font-size: 15px; font-weight: 600; }
 .two { display: flex; gap: 10px; margin-top: 22px; }
 .two .btn { flex: 1; }
 
+/* Sheets: the server's Apple Accounts, and what is on the device */
+.account-open { min-height: 44px; padding: 0 16px; background: var(--sf); font-size: 15px; position: relative; }
+.account-open.wanted::before { content: ""; width: 4px; height: 18px; border-radius: 2px; background: var(--light); }
+.sheet { margin: auto; width: min(460px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; overscroll-behavior: contain; border: 0;
+  border-radius: 26px; padding: 20px 24px 24px; background: var(--sf); color: var(--tx); }
+.sheet::backdrop { background: rgba(5, 8, 15, .5); }
+.sheet p { font-size: 15px; margin-top: 10px; overflow-wrap: anywhere; }
+.sheet p.fine { font-size: 14px; }
+.sheet progress { margin-top: 12px; }
+.sheet section { margin-top: 22px; }
+.sheet h3 .count { font-weight: 400; padding: 0; margin-inline-start: 8px; }
+.account-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-inline-end: -12px; }
+.account-head h2 { font-size: 21px; line-height: 1.25; font-weight: 700; letter-spacing: -.012em; overflow-wrap: anywhere; min-width: 0; }
+.sheet .said { display: flex; gap: 8px; color: var(--good); font-weight: 500; }
+.accounts { margin-top: 14px; border-top: 1px solid var(--ln); }
+.accounts li { position: relative; padding: 14px 0 6px 16px; border-bottom: 1px solid var(--ln); }
+.accounts li.used::before { content: ""; position: absolute; left: 0; top: 16px; bottom: 16px; width: 4px; border-radius: 2px; background: var(--light); }
+.accounts li > div:first-child, .lines div { display: flex; align-items: center; gap: 8px; }
+.accounts .file { min-width: 0; }
+.accounts p { margin-top: 2px; }
+.late { color: var(--amber); }
+.account-acts { display: flex; flex-wrap: wrap; column-gap: 20px; }
+.account-acts .link { padding: 0; }
+.link.bad { color: var(--bad); }
+.field { display: block; margin-top: 16px; font-size: 14.5px; font-weight: 600; }
+.field input { display: block; width: 100%; height: 50px; margin-top: 6px; padding: 0 14px; border: 1px solid var(--dim); border-radius: 14px; background: var(--bg); font-size: 17px; font-weight: 400; }
+.field input:focus-visible { outline-offset: 0; border-color: var(--acc); }
+.field input[readonly] { color: var(--dim); }
+.field .code { font: 600 26px/1 var(--mono); letter-spacing: .18em; height: 60px; text-align: center; }
+.sheet form .btn { margin-top: 18px; }
+.sheet > div > .link, .texts .link { display: block; padding: 0; text-align: start; }
+.texts { margin-top: 8px; }
+.sheet > div > .btn { margin-top: 18px; }
+.sheet .doubt { font-size: 14.5px; }
+.whose { font-weight: 600; }
+.lines { margin-top: 6px; }
+.lines li { padding: 9px 0; border-top: 1px solid var(--ln); font-size: 15px; overflow-wrap: anywhere; }
+.lines bdi { min-width: 0; }
+.lines small, .pick small { display: block; font-size: 13.5px; color: var(--dim); }
+.lines small.late { color: var(--amber); }
+.lines small.mono, .pick small { font-family: var(--mono); font-size: 13px; }
+.pick { display: flex; align-items: center; gap: 12px; min-height: 52px; font-size: 15px; cursor: pointer; }
+.pick input { width: 20px; height: 20px; accent-color: var(--acc); flex: none; }
+.fleet .doubt p { color: inherit; margin: 0; }
+.fleet .doubt .btn { margin-top: 10px; background: var(--sf); color: var(--tx); }
+.fleet .see { width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 0; margin-top: 4px; }
+.fleet .see .g { width: 16px; height: 16px; }
+
 .toast { pointer-events: none; position: fixed; z-index: 6; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%);
   width: max-content; max-width: calc(100vw - 32px); padding: 11px 18px; border-radius: 22px; background: #17223a; color: #eef3fb;
   font-size: 15px; box-shadow: 0 6px 24px rgba(5, 8, 15, .3); overflow-wrap: anywhere; }
@@ -303,6 +352,6 @@ h3 { font-size: 15px; font-weight: 600; }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
 @media (forced-colors: active) {
   .row[aria-current]::before { background: Highlight; }
-  .btn, .badge, .find input, .toggle input { border: 1px solid; }
+  .btn, .badge, .find input, .sheet, .toggle input { border: 1px solid; }
   .toggle input:checked { background: Highlight; forced-color-adjust: none; }
 }

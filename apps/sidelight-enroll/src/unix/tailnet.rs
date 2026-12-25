@@ -18,12 +18,17 @@ use tokio::{
 };
 
 pub(super) const HELPER: &str = "could not start the dedicated sidelight-tailnet helper";
-const STATUS: &str = "could not verify Tailscale status";
+pub(super) const STATUS: &str = "could not verify Tailscale status";
 pub(super) const OWNER: &str = "expected distinct untagged devices under the same Tailscale user";
 pub(super) const CHANGED: &str =
     "the linked Tailscale server or owner changed, stop for owner approval";
 pub(super) const UNLINKED: &str = "expected private linked server state, stop and check enrollment";
 pub(super) const SIGN_IN: &str = "server node requires sign-in";
+pub(super) const NOT_APPROVED: &str =
+    "approve the new server in the Tailscale admin console, then link again";
+pub(super) const ADDRESS: &str = "unexpected Tailscale sign-in address";
+pub(super) const ABSENT: &str = "Device address absent from the tailnet";
+pub(super) const OFFLINE: &str = "Device is offline";
 const APPROVAL: &str = "approved-server.json";
 const HELPER_STATE: &str = "tailscaled.state";
 
@@ -74,6 +79,8 @@ impl Node {
 enum Snapshot {
     NoState,
     Starting,
+    /// Signed in, in a tailnet whose admin approves each new device.
+    NeedsMachineAuth,
     NeedsLogin {
         #[serde(rename = "AuthURL")]
         auth_url: Option<String>,
@@ -101,9 +108,7 @@ impl Status {
             .iter()
             .flat_map(|p| p.values())
             .filter(|p| p.has(address));
-        let peer = matches
-            .next()
-            .ok_or("iPad address absent from the tailnet")?;
+        let peer = matches.next().ok_or(ABSENT)?;
         if matches.next().is_some()
             || me.has(address)
             || !peer.untagged()
@@ -113,7 +118,7 @@ impl Status {
             return Err(OWNER);
         }
         if !peer.online {
-            return Err("iPad is offline");
+            return Err(OFFLINE);
         }
         Ok(peer)
     }
@@ -172,11 +177,23 @@ fn check_helper_state(home: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Tailscale's own sign-in page and no other place.
+fn login_page(url: &str) -> bool {
+    url.starts_with("https://login.tailscale.com/")
+        && url.len() <= 512
+        && url
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b":/.-_~%?=&+".contains(&c))
+}
+
 fn isolated_command(exe: &Path, home: &Path) -> Command {
     let mut cmd = Command::new(exe);
     cmd.env_clear().env("HOME", home);
     cmd
 }
+
+/// Gives the sign-in page's address to the person who asked.
+type Show<'a> = &'a dyn Fn(&str) -> Result<()>;
 
 pub struct Helper {
     child: Child,
@@ -262,7 +279,8 @@ impl Helper {
             .map_err(|_| STATUS)
     }
 
-    async fn ready(&self, interactive: bool) -> Result<Status> {
+    /// Waits for the node to run. Where it needs a sign-in, `show` is given the page for it, once; none: it fails.
+    async fn ready(&self, show: Option<Show<'_>>) -> Result<Status> {
         let mut shown = false;
         loop {
             match self.status().await? {
@@ -271,24 +289,25 @@ impl Helper {
                     return Ok(status);
                 }
                 Snapshot::NoState | Snapshot::Starting => (),
-                Snapshot::NeedsLogin { auth_url } if interactive => {
-                    if !shown
-                        && let Some(url) = auth_url.as_deref()
-                        && url.starts_with("https://login.tailscale.com/")
-                        && url.bytes().all(|c| c.is_ascii_graphic())
-                    {
-                        eprintln!("Sign in privately as the iPad owner: {url}");
+                Snapshot::NeedsMachineAuth => return Err(NOT_APPROVED),
+                Snapshot::NeedsLogin { auth_url } => {
+                    let show = show.ok_or(SIGN_IN)?;
+                    if !shown && let Some(url) = auth_url.as_deref().filter(|u| !u.is_empty()) {
+                        if !login_page(url) {
+                            return Err(ADDRESS);
+                        }
+                        show(url)?;
                         shown = true;
                     }
                 }
-                Snapshot::NeedsLogin { .. } => return Err(SIGN_IN),
             }
             sleep(Duration::from_millis(500)).await;
         }
     }
 }
 
-pub async fn link(dir: &Path) -> Result<()> {
+/// `show` is given the page to sign in on, for the device owner alone.
+pub async fn link(dir: &Path, show: impl Fn(&str) -> Result<()>) -> Result<()> {
     state::load(dir)?;
     let existing = match dir.join(APPROVAL).symlink_metadata() {
         Ok(_) => Some(Approval::load(dir)?),
@@ -296,7 +315,7 @@ pub async fn link(dir: &Path) -> Result<()> {
         _ => return Err(UNLINKED),
     };
     let helper = Helper::start(dir, existing.is_none()).await?;
-    let status = helper.ready(true).await?;
+    let status = helper.ready(Some(&show)).await?;
     helper.stop().await?;
     check_helper_state(&dir.join("tailnet"))?;
     if let Some(approved) = existing {
@@ -320,7 +339,7 @@ impl Route {
     pub async fn open(dir: &Path, address: IpAddr) -> Result<Self> {
         let approved = Approval::load(dir)?;
         let helper = Helper::start(dir, false).await?;
-        let status = helper.ready(false).await?;
+        let status = helper.ready(None).await?;
         approved.check(&status)?;
         let peer = status.target(address)?;
         Ok(Self {
@@ -482,6 +501,72 @@ mod tests {
         assert!(child.stdout == b"HOME=/trial\n");
     }
 
+    /// What `ready` says and shows for these statuses in turn.
+    async fn signing_in(statuses: &[serde_json::Value], show: bool) -> (Result<()>, Vec<String>) {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = api.local_addr().unwrap();
+        let answers = async {
+            for status in statuses {
+                let (mut socket, _) = api.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let body = status.to_string();
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n", body.len());
+                let answer = format!("{head}Connection: close\r\n\r\n{body}");
+                socket.write_all(answer.as_bytes()).await.unwrap();
+            }
+            std::future::pending::<()>().await
+        };
+        let helper = Helper {
+            child: Command::new("/usr/bin/true").spawn().unwrap(),
+            hello: Hello {
+                addr,
+                proxy_cred: "test".into(),
+                localapi_cred: "test".into(),
+            },
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        };
+        let shown = std::cell::RefCell::new(Vec::new());
+        let keep = |url: &str| {
+            shown.borrow_mut().push(url.to_owned());
+            Ok(())
+        };
+        let ready = tokio::select! {
+            ready = helper.ready(show.then_some(&keep)) => ready.map(|_| ()),
+            _ = answers => unreachable!(),
+        };
+        (ready, shown.into_inner())
+    }
+
+    #[tokio::test]
+    async fn the_sign_in_page_is_shown_once_and_only_tailscales() {
+        let page = "https://login.tailscale.com/a/example";
+        let login = |url: &str| json!({"BackendState":"NeedsLogin","AuthURL":url});
+        let running = json!({"BackendState":"Running","Self":{"ID":"a","UserID":42}});
+        let statuses = [login(""), login(page), login(page), running];
+        let shown = signing_in(&statuses, true).await;
+        assert_eq!(shown, (Ok(()), vec![page.to_owned()]));
+        assert_eq!(signing_in(&statuses, false).await, (Err(SIGN_IN), vec![]));
+        for url in [
+            "http://login.tailscale.com/a/example",
+            "https://login.tailscale.com.example/a",
+            "https://login.tailscale.com@example.com/a",
+            "https://login.tailscale.com/a\"onclick",
+            "https://example.com/a",
+        ] {
+            assert_eq!(
+                signing_in(&[login(url)], true).await,
+                (Err(ADDRESS), vec![])
+            );
+        }
+        let unapproved = json!({"BackendState":"NeedsMachineAuth","Self":{"ID":"a","UserID":42}});
+        let asked = signing_in(&[unapproved], true).await;
+        assert_eq!(asked, (Err(NOT_APPROVED), vec![]));
+    }
+
     #[tokio::test]
     async fn a_vanished_peer_prevents_a_second_dial() {
         use tokio::{io::AsyncWriteExt, net::TcpListener};
@@ -530,7 +615,7 @@ mod tests {
             for _ in 0..2 {
                 assert!(matches!(
                     route.connect(1).await,
-                    Err("iPad address absent from the tailnet")
+                    Err("Device address absent from the tailnet")
                 ));
             }
             route.stop().await.unwrap();

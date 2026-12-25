@@ -2,6 +2,7 @@ name: sidelight
 services:
   api:
     image: sidelight-api:local
+    pull_policy: never
     restart: unless-stopped
     build: ./apps/sidelight-api
     volumes:
@@ -10,9 +11,10 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     stop_grace_period: 20s
-    networks: [library]
+    networks: [library, storage]
   web:
     image: sidelight-web:local
+    pull_policy: never
     restart: unless-stopped
     build: ./apps/sidelight-web
     depends_on:
@@ -30,6 +32,8 @@ services:
 networks:
   library:
     internal: true
+  # API outbound access for HTTPS source downloads and optional S3.
+  storage: {}
 
 volumes:
   library: {}

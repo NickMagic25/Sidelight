@@ -3,6 +3,8 @@
 - Status: Accepted. Not yet proved on a physical device
 - Date: 2026-12-24
 - Supersedes [0004](0004-separate-device-operations.md)
+- Changed by [0006](0006-apple-sign-in-through-the-web.md), which lets the API pass an Apple sign-in to the worker,
+  and [0009](0009-setup-through-the-web.md), which allows setup from the web page
 
 ## Context
 
@@ -28,7 +30,7 @@ services keep the boundary set in 0004: no pairing record, Apple credentials, si
 worker needs no listening port.
 
 **The desktop app enrolls the device through the API.** The owner starts a receiver on the server, which shows a one-time
-code. In Settings they enter the server's HTTPS address, the owner token and the code. The app then relays the iPad's pairing
+code. In Settings they enter the server's HTTPS address, the owner token and the code. The app then relays the device's pairing
 service over `POST /api/v1/enrollment`, an authenticated HTTP/1.1 upgrade to `sidelight-enrollment-v1`. The API passes those
 bytes to the receiver through a socket in `/jobs` and stores nothing. The server creates and keeps its own pairing key, so no
 key or trust record is copied from the computer.
@@ -36,6 +38,10 @@ key or trust record is copied from the computer.
 **The worker reuses Sidelight's own code** for signing, the device connection and the Tailscale helper, through
 [`sidelight-enroll`](../../apps/sidelight-enroll) and [`sidelight-cli`](../../apps/sidelight-cli). It uses no desktop
 app, its settings or its saved sign-in.
+
+**The signing key stays in the worker.** When the desktop app installs SideStore or AltStore, it gives them its signing certificate
+and key so that they can sign apps too. The server never does, because an app from the library shouldn't be able to take the key
+that signs all the others.
 
 **The desktop app stays complete without a server.** Setting up a server is optional and nothing in the app waits for one.
 Enrollment doesn't change the app's own pairings, Apple sign-ins or refresh list, or switch off any of its actions. The two
@@ -57,7 +63,7 @@ worse.
 **The server can take back only what it can prove it installed.** Before each change, the worker
 [saves a private record](../../apps/sidelight-enroll/src/unix/proof.rs) of what it is about to send. If the answer to a first
 install is lost, or the API loses its list, the owner can choose Install again for the same IPA. The worker then compares the
-record with the device: identity, team, version, installed copy and signing profile. On an exact match that hasn't expired, it
+record with the device: identity, team, version, install options, installed copy and signing profile. On an exact match that hasn't expired, it
 reports the app as installed without writing anything. Otherwise it leaves the app alone.
 
 **Refresh and Update need a record too.** The worker replaces an app only if its records say it put that version there. This

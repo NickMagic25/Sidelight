@@ -98,8 +98,13 @@ func run() (result error) {
 		return fmt.Errorf("load distribution defaults: %w", err)
 	}
 	defer manager.start(ctx)()
+	defer manager.api.startSources(ctx)()
+	listen := addr
+	if os.Getenv("SIDELIGHT_API_LOOPBACK") == "1" {
+		listen = "127.0.0.1" + addr
+	}
 	server := &http.Server{
-		Addr:                         addr,
+		Addr:                         listen,
 		Handler:                      handler,
 		ReadHeaderTimeout:            10 * time.Second,
 		ReadTimeout:                  30 * time.Minute,

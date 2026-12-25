@@ -60,7 +60,7 @@ async fn text(stream: &mut UnixStream) -> Result<String> {
 }
 
 // Data streams are tied to this control connection. Keep both descriptors
-// alive until the Mac has acknowledged success, even when the library returns.
+// alive until the computer has acknowledged success, even when the library returns.
 pub(super) struct Channels<'a> {
     listener: &'a UnixListener,
     control: WriteHalf<'a>,
@@ -112,7 +112,9 @@ pub(super) async fn receive(
     exchange: impl Exchange,
 ) -> Result<()> {
     let (mut control, _) = listener.socket.accept().await.map_err(|_| CLOSED)?;
-    if text(&mut control).await? != name || text(&mut control).await? != code {
+    // Browsers lowercase the HTTPS hostname. The desktop and terminal can
+    // preserve its typed case. The one-time code must still match exactly.
+    if !text(&mut control).await?.eq_ignore_ascii_case(name) || text(&mut control).await? != code {
         return Err(WRONG);
     }
     let mut nonce = [0; 16];
@@ -142,7 +144,7 @@ pub(super) async fn receive(
     if channels.held.len() != 2 {
         return Err(BAD);
     }
-    // A completed pairing is not durable until the Mac has also confirmed
+    // A completed pairing is not durable until the computer has also confirmed
     // the two relays were still alive. No detached copy task outlives the call.
     channels.control.write_u8(READY).await.map_err(|_| CLOSED)?;
     if input.read_u8().await.map_err(|_| CLOSED)? != COMMIT {
@@ -165,12 +167,14 @@ pub(super) trait Device {
     async fn open(&mut self) -> Result<Box<dyn ReadWrite>>;
 }
 
-impl Device for enrollment::UsbIpad {
+impl Device for enrollment::UsbIosDevice {
     fn id(&self) -> &str {
         self.udid()
     }
     async fn open(&mut self) -> Result<Box<dyn ReadWrite>> {
-        let socket = enrollment::UsbIpad::open(self).await.map_err(|e| e.0)?;
+        let socket = enrollment::UsbIosDevice::open(self)
+            .await
+            .map_err(|e| e.0)?;
         Ok(Box::new(socket))
     }
 }
@@ -188,7 +192,7 @@ async fn relay(
     let (mut dev_in, mut dev_out) = tokio::io::split(&mut device);
     let (mut srv_in, mut srv_out) = stream.split();
     tokio::select! {
-        _ = tokio::io::copy(&mut dev_in, &mut srv_out) => Err("iPad disconnected during enrollment"),
+        _ = tokio::io::copy(&mut dev_in, &mut srv_out) => Err("Device disconnected during enrollment"),
         _ = tokio::io::copy(&mut srv_in, &mut dev_out) => Err(CLOSED),
     }
 }

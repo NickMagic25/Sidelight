@@ -12,6 +12,7 @@
 <link rel="icon" type="image/png" href="/icon.png">
 <link rel="apple-touch-icon" href="/icon.png">
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/extras.css">
 <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -28,6 +29,7 @@
   <symbol id="g-reload" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.3-5.4L19.5 9"/><path d="M19.5 4.5V9H15"/></symbol>
   <symbol id="g-default" viewBox="0 0 24 24"><path d="M8 4.5h8a1.5 1.5 0 0 1 1.5 1.5v14L12 16l-5.5 4V6A1.5 1.5 0 0 1 8 4.5z"/></symbol>
   <symbol id="g-device" viewBox="0 0 24 24"><rect x="3.5" y="4" width="12" height="16" rx="2.5"/><path d="M18.5 8.5h.5a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2h-.5M8 17h3"/></symbol>
+  <symbol id="g-person" viewBox="0 0 24 24"><circle cx="12" cy="8.2" r="3.9"/><path d="M4.8 20c.5-3.9 3.4-6 7.2-6s6.7 2.1 7.2 6"/></symbol>
 </svg>
 
 <noscript><p class="noscript">Sidelight needs JavaScript to talk to your server.</p></noscript>
@@ -58,6 +60,7 @@
 <div id="library" class="library">
   <header class="top">
     <p class="brand"><img src="/icon.png" width="32" height="32" alt="">Sidelight</p>
+    <button id="account-open" class="btn account-open" type="button" hidden><svg class="g" aria-hidden="true"><use href="#g-person"/></svg>Apple Account<span id="account-need" class="sr"></span></button>
   </header>
 
   <main id="panes" class="panes">
@@ -66,9 +69,10 @@
         <h1 id="library-title" tabindex="-1">Library</h1>
         <span id="count" class="count"></span>
         <button id="reload" class="iconbtn" type="button" aria-label="Reload library"><svg class="g" aria-hidden="true"><use href="#g-reload"/></svg></button>
+        <button id="sources-open" class="btn" type="button" aria-haspopup="dialog">Sources</button>
         <button id="import" class="btn primary" type="button" hidden><svg class="g" aria-hidden="true"><use href="#g-import"/></svg>Import IPA</button>
       </div>
-      <input id="file" type="file" accept=".ipa,application/octet-stream" multiple hidden>
+      <input id="file" type="file" accept=".ipa,.tipa,application/octet-stream" multiple hidden>
 
       <div id="find" class="find" role="search" hidden>
         <svg class="g" aria-hidden="true"><use href="#g-search"/></svg>
@@ -117,6 +121,9 @@
 <div id="drop" class="drop" aria-hidden="true" hidden>
   <div><svg class="g"><use href="#g-import"/></svg><p>Drop to import</p></div>
 </div>
+
+<dialog id="account" class="sheet" aria-labelledby="account-title"><div id="account-body"></div></dialog>
+<dialog id="inventory" class="sheet" aria-labelledby="inventory-title"><div id="inventory-body"></div></dialog>
 
 <dialog id="confirm" class="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-body confirm-copy">
   <h2 id="confirm-title"></h2>

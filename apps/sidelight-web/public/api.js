@@ -5,6 +5,7 @@
 const BASE = `${location.origin}/api/v1`;
 const CLIENT = ['X-Sidelight-Client', 'web']; // on every request: the API expects it from this page
 const REPLY_TIMEOUT = 20_000;
+const INVENTORY_TIMEOUT = 195_000; // the worker may have to reach the device first
 const APP_ID = /^[0-9a-f]{64}$/;
 
 /** status 0 means no usable reply arrived: offline, timed out or cut off. */
@@ -61,6 +62,7 @@ function readOperation(value) {
   if (!value || typeof value.id !== 'string' || !value.id || !APP_ID.test(value.appId)) throw unexpected();
   return {
     id: value.id,
+    options: value.options,
     action: words(value.action),
     deviceId: words(value.deviceId),
     appId: value.appId,
@@ -80,6 +82,7 @@ function readInstallation(value) {
     appId: value.appId,
     bundleId: words(value.bundleId),
     deviceId: words(value.deviceId),
+    options: value.options,
     expiresAt: words(value.expiresAt),
     autoRefresh: value.autoRefresh === true,
     nextRefreshAt: words(value.nextRefreshAt),
@@ -90,6 +93,72 @@ function readInstallation(value) {
 function readDevice(value) {
   if (!value || typeof value.id !== 'string' || !value.id) throw unexpected();
   return { id: value.id, name: words(value.name) || 'Your device', ready: value.ready === true, reason: words(value.reason) };
+}
+
+const list = (value, read) => {
+  if (!Array.isArray(value)) throw unexpected();
+  return value.map((item) => { if (!item || typeof item !== 'object') throw unexpected(); return read(item); });
+};
+const identified = (value) => { if (typeof value !== 'string' || !value) throw unexpected(); return value; };
+
+/** What each account request answers when it works. Every one can also end in an error, and a sign-in in a challenge. */
+const ACCOUNT_REPLIES = {
+  teams: (value) => ({ teams: list(value.teams, (team) => ({ id: identified(team.id), name: words(team.name), selected: team.selected === true })) }),
+  certificates: (value) => ({ certificates: list(value.certificates, (item) => ({
+    name: words(item.name), machine: words(item.machine), expiresAt: words(item.expiresAt), server: item.server === true })) }),
+  appIds: (value) => ({ appIds: list(value.appIds, (item) => ({ name: words(item.name), bundleId: words(item.bundleId) })) }),
+  inventory: (value) => ({
+    apps: list(value.apps, (item) => ({ name: words(item.name), bundleId: words(item.bundleId), version: words(item.version),
+      build: words(item.build), teamId: words(item.teamId), server: item.server === true })),
+    profiles: list(value.profiles, (item) => ({ name: words(item.name), bundleId: words(item.bundleId), teamId: words(item.teamId), expiresAt: words(item.expiresAt) })),
+  }),
+  cancel: () => ({}),
+};
+const readAccounts = (value) => ({ accounts: list(value.accounts, (item) => ({ id: identified(item.id), email: words(item.email) || item.id,
+  teamId: words(item.teamId), selected: item.selected === true, expired: item.expired === true })) });
+
+function readAccountReply(value, action) {
+  if (value?.status === 'ok') return { status: 'ok', ...(ACCOUNT_REPLIES[action] ?? readAccounts)(value) };
+  if (value?.status === 'error') return { status: 'error', code: words(value.code) };
+  if (value?.status !== 'challenge') throw unexpected();
+  return {
+    status: 'challenge',
+    challengeId: identified(value.challengeId),
+    method: value.method === 'sms' ? 'sms' : 'device',
+    code: words(value.code),
+    phones: list(value.phones ?? [], (phone) => ({ id: identified(phone.id), ending: /^\d{1,4}$/.test(phone.ending) ? phone.ending : '' })),
+  };
+}
+
+/** Only Tailscale's own sign-in page may be opened from here, whatever the server sends. */
+function tailscaleLink(value) {
+  if (typeof value !== 'string' || value.length > 2048 || !value.startsWith('https://login.tailscale.com/')) return '';
+  try {
+    const url = new URL(value);
+    return url.origin === 'https://login.tailscale.com' && !url.username && !url.password ? url.href : '';
+  } catch { return ''; }
+}
+
+function readSetup(value) {
+  if (value?.status === 'error') return { status: 'error', code: words(value.code) };
+  if (value?.status !== 'ok') throw unexpected();
+  const loginUrl = tailscaleLink(value.loginUrl);
+  return {
+    status: 'ok',
+    enabled: value.enabled === true,
+    enrolled: value.enrolled === true,
+    linked: value.linked === true,
+    address: words(value.address),
+    deviceWrites: value.deviceWrites === true,
+    newCertificate: value.newCertificate === true,
+    step: ['receive', 'link', 'probe'].includes(value.step) ? value.step : 'idle',
+    setupId: words(value.setupId),
+    pairingCode: /^\d{8}$/.test(value.pairingCode) ? value.pairingCode : '',
+    loginUrl,
+    badLink: Boolean(value.loginUrl) && !loginUrl,
+    outcome: ['working', 'succeeded', 'failed', 'cancelled'].includes(value.outcome) ? value.outcome : '',
+    code: words(value.code),
+  };
 }
 
 /** One signed-in visit. After end(), everything in flight is cancelled. */
@@ -123,7 +192,7 @@ export class Session {
     return { controller, release: () => sources.forEach((source) => source.removeEventListener('abort', stop)) };
   }
 
-  async #fetch(path, method, controller, body) {
+  async #fetch(path, method, controller, body, keepalive = false) {
     let reply;
     try {
       reply = await fetch(BASE + path, {
@@ -134,6 +203,7 @@ export class Session {
         cache: 'no-store',
         redirect: 'error',
         signal: controller.signal,
+        keepalive,
       });
     } catch (error) {
       throw isAbort(error) ? error : unreachable();
@@ -142,12 +212,12 @@ export class Session {
     return reply;
   }
 
-  async #ask(path, method = 'GET', body = undefined) {
-    const { controller, release } = this.#linked();
+  async #ask(path, method = 'GET', body = undefined, { signal, timeout = REPLY_TIMEOUT, keepalive } = {}) {
+    const { controller, release } = this.#linked(signal);
     let late = false;
-    const timer = setTimeout(() => { late = true; controller.abort(); }, REPLY_TIMEOUT);
+    const timer = setTimeout(() => { late = true; controller.abort(); }, timeout);
     try {
-      const reply = await this.#fetch(path, method, controller, body);
+      const reply = await this.#fetch(path, method, controller, body, keepalive);
       if (reply.status === 204) return null;
       const text = await reply.text();
       try { return JSON.parse(text); } catch { throw unexpected(); }
@@ -206,8 +276,13 @@ export class Session {
   }
 
   /** Asks the server to install, update or refresh. It answers once the work is queued, not once it's done. */
-  async operate(action, deviceId, appId, autoRefresh) {
-    return readOperation(await this.#ask('/operations', 'POST', { action, deviceId, appId, autoRefresh }));
+  async sources(body) {
+    const timeout = ['import', 'check'].includes(body?.action) ? 930_000 : 45_000;
+    return this.#ask('/sources', body ? 'POST' : 'GET', body, { timeout });
+  }
+
+  async operate(action, deviceId, appId, autoRefresh, options) {
+    return readOperation(await this.#ask('/operations', 'POST', { action, deviceId, appId, autoRefresh, options }));
   }
 
   async setAutoRefresh(appId, autoRefresh) {
@@ -217,6 +292,22 @@ export class Session {
   /** Stops looking after an installed app. The app stays on the device. */
   async forget(appId) {
     await this.#ask(`/installations/${appId}`, 'DELETE');
+  }
+
+  /** Everything about the server's Apple Accounts goes through one address, in the body and never in the URL. The reply is
+      { status: 'ok' | 'challenge' | 'error', … }. Nothing sent here is kept or put in an error. */
+  async account(request, options) {
+    return readAccountReply(await this.#ask('/accounts', 'POST', request, options), request.action);
+  }
+
+  /** Pairing, Tailscale and the connection check. The reply can hold a one-time code or a sign-in link: never store it. */
+  async setup(request, options) {
+    return readSetup(await this.#ask('/setup', 'POST', request, options));
+  }
+
+  /** The sideloaded apps and the profiles on the device, as they are now. */
+  async inventory(signal) {
+    return this.account({ action: 'inventory' }, { signal, timeout: INVENTORY_TIMEOUT });
   }
 
   /** XMLHttpRequest, because fetch can't report how much of an upload has been sent. onSent means the whole file has

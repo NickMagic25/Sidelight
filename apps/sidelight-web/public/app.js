@@ -1,4 +1,10 @@
 import { Session, defaultLink, isAbort, isUnanswered, mayHaveHappened } from './api.js';
+import { serverSetup } from './setup.js';
+import { appSources } from './sources.js';
+import { expiryReminders } from './reminders.js';
+import { installOptions } from './options.js';
+import { appleAccounts } from './account.js';
+import { deviceInventory } from './inventory.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -122,6 +128,10 @@ const busyImports = () => imports.some((item) => item.state === 'sending' || ite
 /* Signing in is the browser's job. This page starts signed in, and can only notice when that stops working. */
 
 function signedOut(refused) {
+  reminders.clear();
+  sources.clear();
+  setup.clear();
+  options.clear();
   // What was in flight may still have happened. No names here: this text outlives the library on screen.
   const said = [];
   if (imports.some((item) => item.state === 'checking' || item.state === 'unsure' || item.state === 'sending') && refused !== 'POST') {
@@ -141,6 +151,8 @@ function signedOut(refused) {
   fleet = noFleet();
   starting = refused = switching = null;
   drawnFleet = '';
+  accounts.reset();
+  inventory.close();
   $('fleet').hidden = true;
   wantedId = null;
   history.replaceState(null, '', here());
@@ -332,9 +344,9 @@ function renderRoute({ focus = true } = {}) {
   }
 }
 
-addEventListener('popstate', () => { if (!asking?.pending) closeConfirm(); renderRoute(); });
+addEventListener('popstate', () => { if (!asking?.pending) closeConfirm(); accounts.close(); inventory.close(); setup.close(); renderRoute(); });
 addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.defaultPrevented || asking || !shownId) return;
+  if (event.key !== 'Escape' || event.defaultPrevented || asking || inSheet() || !shownId) return;
   if (event.target === $('search') && $('search').value) return;
   closeApp();
 });
@@ -438,8 +450,8 @@ const ADVICE = {
   receipt_invalid: 'The worker’s report couldn’t be read. Check the worker’s log on the server.',
   internal_error: 'Something went wrong in the worker. Check its log on the server, then try again.',
   // Apple
-  sign_in_required: 'Apple ended the server’s sign-in. Sign in again on the server, as in the worker setup guide.',
-  team_unavailable: 'The server’s Apple account can’t use the chosen team. Check SIDELIGHT_TEAM_ID on the server.',
+  sign_in_required: 'Apple ended the server’s sign-in. Choose Apple Account at the top of the library and sign in again, then try again.',
+  team_unavailable: 'No signed-in Apple Account has the team this app needs. Sign in with the one that does under Apple Account. If SIDELIGHT_TEAM_ID is set on the server, check it too.',
   certificate_consent_required: 'The server needs a new signing certificate. To allow it, set SIDELIGHT_ALLOW_NEW_CERTIFICATE=1 for the worker, restart it and try again.',
   certificate_limit: 'Your Apple team has no room for another signing certificate. The server never revokes one, so free a place yourself, then try again.',
   certificate_unconfirmed: 'The connection to Apple was lost while a signing certificate was being made, so check your Apple team’s certificates too.',
@@ -447,7 +459,7 @@ const ADVICE = {
   apple_refused: 'Apple refused the request. A free Apple ID’s limits on apps can cause this.',
   apple_unavailable: 'Apple’s servers couldn’t be reached. Try again later.',
   // The app
-  ipa_invalid: 'This IPA can’t be installed. Import a different copy.',
+  ipa_invalid: 'This IPA can’t be installed on this device. It may be damaged, or made for another kind of device, such as an iPad-only app on an iPhone. Import a copy made for this one.',
   ipa_mismatch: 'The file doesn’t match its details in your library. Import it again.',
   archive_unavailable: 'The server couldn’t read this IPA from its library. Check the library’s storage, then try again.',
   app_conflict: 'The app is already on the device, and the server can’t confirm that copy as its own, so it left it alone. Keep using whatever installed it.',
@@ -459,6 +471,8 @@ const ADVICE = {
   profile_refused: 'The device refused the renewed signature. Trying again signs and installs the app afresh.',
   expiry_unchanged: 'The expiry date hasn’t changed. The server will try again if automatic refresh is on. Otherwise, refresh before it expires.',
   // The connection
+  app_in_use: 'The app is in use. Close it to let the server try later, or update it manually.',
+  use_unconfirmed: 'The server couldn’t check if this app was open. Close it and update manually, or wait for another check.',
   device_unreachable: `The server couldn’t reach the device. ${REACH}`,
   route_unconfirmed: `The server couldn’t confirm a safe connection to the device. ${REACH}`,
   busy: 'The server was busy with something else. Try again in a moment.',
@@ -499,6 +513,10 @@ let fleetTurn = 0;
 let fleetEdits = 0;       // as with edits: an answer from before a change here is already old
 let misses = 0;
 let drawnFleet = '';
+let accountsRead = false;
+let setupRead = '';       // what the device said when the setup was last read
+let endedBefore = '';
+let eagerUntil = 0;       // after a sign-in the worker takes a moment to say it's ready
 
 async function checkFleet(current = session) {
   clearTimeout(fleetTimer);
@@ -531,6 +549,15 @@ async function checkFleet(current = session) {
     capabilities = can;
     fleet = { ...next, known: true, error: '' };
     const over = next.operations.find((op) => watched.has(op.id) && !isActive(op));
+    const ended = JSON.stringify([next.operations.filter((op) => op.code === 'sign_in_required').map((op) => op.id), next.installations.filter((item) => item.attention === 'sign_in_required').map((item) => item.appId)]);
+    if (next.devices.length && !next.operations.some(isActive) && (!accountsRead || ended !== endedBefore)) { // the sign-in may have changed
+      endedBefore = ended;
+      accounts.load().then((read) => { accountsRead = read; });
+    }
+    const said = JSON.stringify(next.devices[0] ?? null);
+    if (next.devices.length && !next.operations.some(isActive) && setupRead !== said) {
+      setup.load().then((read) => { if (read) setupRead = said; });
+    }
     if (over) toast(over.status === 'succeeded' ? `${DONE[over.action] ?? 'Finished'} ${nameFor(over)} on ${deviceName()}` : outcome(over));
   }
   showFleet();
@@ -541,17 +568,20 @@ async function checkFleet(current = session) {
 function planFleet() {
   clearTimeout(fleetTimer);
   if (document.hidden) return; // looked at again as soon as the page is
-  const soon = activeOp() || (starting && starting.phase !== 'quiet');
+  const soon = activeOp() || (starting && starting.phase !== 'quiet') || Date.now() < eagerUntil;
   const seconds = misses ? Math.min(60, 2 ** (misses + 1)) : soon ? 2 : 60;
   fleetTimer = setTimeout(() => checkFleet(), seconds * 1000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && capabilities) checkFleet(); });
 
 function showFleet() {
+  reminders.update(fleet);
   // Most looks find nothing new. Then nothing is redrawn, so focus, selection and open menus stay put.
-  const key = JSON.stringify([fleet, starting && { ...starting, known: 0, looks: 0 }, refused, switching, capabilities, Math.floor(Date.now() / 3.6e6)]);
+  const key = JSON.stringify([fleet, starting && { ...starting, known: 0, looks: 0 }, refused, switching, capabilities, accounts.need(), setup.need(), setup.enabled(), Math.floor(Date.now() / 3.6e6)]);
   if (key === drawnFleet) return;
   drawnFleet = key;
+  accounts.showButton();
+  setup.redraw();
   renderList();
   if (shownId && appById(shownId)) {
     fillDevice();
@@ -589,12 +619,16 @@ function renderFleet() {
     if (text) troubles.push({ text, id: (item ?? op).appId });
   }
   const paused = fleet.installations.filter(isElsewhere).length;
+  const next = fleet.error ? null : setup.need(); // signing in is one of its steps, so one request at a time
+  const need = fleet.error || next ? null : accounts.need();
   const open = box.querySelector('details')?.open;
   const recent = fleet.operations.filter((op) => !isActive(op)).slice(0, 8);
   redraw(box,
     el('h2', {}, icon('device'), el('bdi', {}, device?.name ?? 'Your device'), el('span', { class: state[1] ? 'badge on' : 'badge' }, state[0])),
     fleet.error ? el('p', {}, `Couldn’t check on the device. ${fleet.error}`) : null,
-    !fleet.error && !active && !device?.ready ? el('p', {}, device?.reason || capabilities.reason || 'The server can’t reach it right now.') : null,
+    !fleet.error && !active && !device?.ready && !next ? el('p', {}, device?.reason || capabilities.reason || 'The server can’t reach it right now.') : null,
+    next ? el('div', { class: 'doubt' }, el('p', {}, next.text), el('button', { class: 'btn', type: 'button', 'data-key': 'setup', on: { click: () => setup.open() } }, next.label)) : null,
+    need ? el('div', { class: 'doubt' }, el('p', {}, need.text), el('button', { class: 'btn', type: 'button', 'data-key': 'signin', on: { click: () => accounts.open(need.account) } }, icon('person'), need.label)) : null,
     active ? el('p', {}, `${doing(active.action)} ${nameFor(active)}${active.status === 'queued' ? ': waiting to start' : '…'}`) : null,
     active && !fleet.error ? bar('Working') : null,
     starting && !active ? el('p', {}, startingText(starting)) : null,
@@ -602,6 +636,8 @@ function renderFleet() {
     troubles.length ? el('ul', { class: 'trouble' }, ...troubles.map(({ text, id }) => el('li', {}, appById(id)
       ? el('button', { type: 'button', 'data-key': `trouble-${id}`, on: { click: () => openApp(id) } }, icon('alert'), el('span', {}, text), icon('chev'))
       : el('p', {}, text)))) : null,
+    target() ? el('button', { class: 'link see', type: 'button', 'data-key': 'inventory', on: { click: () => inventory.open() } }, 'Apps and profiles on the device', icon('chev')) : null,
+    setup.enabled() && !next ? el('button', { class: 'link see', type: 'button', 'data-key': 'setup', on: { click: () => setup.open() } }, 'Server setup', icon('chev')) : null,
     recent.length ? el('details', { open: open === true }, el('summary', { 'data-key': 'recent' }, 'Recent activity', icon('chev')),
       el('ul', {}, ...recent.map((op) => el('li', {},
         el('span', {}, `${op.status === 'succeeded' ? DONE[op.action] ?? 'Finished' : doing(op.action)} ${nameFor(op)}${op.automatic ? ', automatically' : ''}`,
@@ -660,7 +696,7 @@ function fillDevice() {
     mine && !fleet.error ? bar(`${doing(mine.action)} ${app.name}`) : null,
     asked ? el('p', { class: asked.phase === 'sending' ? '' : 'doubt' }, startingText(asked)) : null,
     !asked && last && (last.status === 'uncertain' || last.status === 'needs_attention') ? el('p', { class: 'doubt' }, outcome(last)) : null,
-    firstInstall && sent ? el('p', { class: 'fine' }, `Then choose Install on ${sent.id === app.id ? 'this same copy' : named(sent)}, even if the app is there. If the server can prove it’s the copy it sent, it takes over from there without installing again. Otherwise it stops and leaves the app alone.`) : null,
+    firstInstall && sent ? el('p', { class: 'fine' }, `Then choose Install on ${sent.id === app.id ? 'this same copy' : named(sent)}, with the same choices as before, even if the app is there. If the server can prove it’s the copy it sent, it takes over from there without installing again. Otherwise it stops and leaves the app alone.`) : null,
     !asked && item?.attention && last?.status !== 'needs_attention' && last?.status !== 'uncertain' ? el('p', { class: 'doubt' }, advice(item.attention, true)) : null,
     here || !item ? el('label', { class: 'toggle' }, 'Refresh automatically',
       autoSwitch(app, item, Boolean(fleet.error) || (item ? switching !== null || Boolean(mine) || cannotTurnOn(item) : waits))) : null,
@@ -668,6 +704,7 @@ function fillDevice() {
       : 'Off. The server will only install it, so it needs a refresh before it expires.') : null,
     // One installed app, one automatic refresher. Sidelight on a computer works on its own and isn't told about this server.
     (item ? here && item.autoRefresh : autoChoice(app)) ? el('p', { class: 'fine' }, ONE_REFRESHER) : null,
+    options.control(app, item, last, waits),
     el('button', { class: 'btn primary act', type: 'button', 'data-key': 'act', 'aria-disabled': off && 'true', 'aria-describedby': why ? 'device-why' : undefined,
       on: { click: () => { if (!off) request(action, app, doubtful, other, firstInstall ? sent : null); } } }, label),
     why ? el('p', { id: 'device-why', class: 'fine' }, why) : null,
@@ -747,7 +784,8 @@ async function start(action, app) {
   starting = { action, app, known: new Set(fleet.operations.map((op) => op.id)), phase: 'sending', looks: 0, why: '' };
   showFleet();
   try {
-    const op = await current.operate(action, device.id, app.id, action === 'install' ? auto : undefined);
+    const op = await current.operate(action, device.id, app.id, action === 'install' ? auto : undefined,
+      action === 'install' ? options.value(app, lastOp(app.bundleId)) : undefined);
     if (current !== session) return;
     fleet = { ...fleet, operations: [op, ...fleet.operations.filter((old) => old.id !== op.id)] };
     starting = null;
@@ -1181,7 +1219,7 @@ function askDelete(app) {
 /* Import: one file at a time, in the order chosen */
 
 function refusal(file) {
-  if (!/\.ipa$/i.test(file.name)) return 'Not an IPA. Choose a file that ends in .ipa.';
+  if (!/\.t?ipa$/i.test(file.name)) return 'Choose a file that ends in .ipa or .tipa.';
   if (file.size === 0) return 'This file is empty.';
   if (file.size > capabilities.uploadLimitBytes) return `Too large. This server accepts up to ${size(capabilities.uploadLimitBytes)} per file.`;
   return '';
@@ -1351,7 +1389,7 @@ let dropTimer;
 addEventListener('dragover', (event) => {
   if (!hasFiles(event)) return;
   event.preventDefault();
-  const ready = Boolean(capabilities) && !asking;
+  const ready = Boolean(capabilities) && !asking && !inSheet();
   event.dataTransfer.dropEffect = ready ? 'copy' : 'none';
   $('drop').hidden = !ready;
   // dragover keeps firing while files hover, so silence means they left.
@@ -1363,12 +1401,33 @@ addEventListener('drop', (event) => {
   event.preventDefault();
   clearTimeout(dropTimer);
   $('drop').hidden = true;
-  if (capabilities && !asking) addFiles([...event.dataTransfer.files]);
+  if (capabilities && !asking && !inSheet()) addFiles([...event.dataTransfer.files]);
 });
 
 addEventListener('beforeunload', (event) => { if (busyImports()) event.preventDefault(); });
 
+/* The server's Apple Accounts, and what is on its device. */
+
+const accounts = appleAccounts({ $, el, icon, plain, when, confirmThen, toast,
+  session: () => session,
+  device: () => fleet.devices[0],
+  changed: (soon) => {
+    if (soon) { eagerUntil = Date.now() + 20_000; if (capabilities) checkFleet(); }
+    if (fleet.known) showFleet();
+  } });
+const inventory = deviceInventory({ $, el, icon, plain, when, session: () => session, deviceName, advice: (code) => ADVICE[code] });
+const setup = serverSetup({ $, el, icon, copy, toast, accounts,
+  session: () => session,
+  changed: (soon) => {
+    if (soon) { eagerUntil = Date.now() + 20_000; if (capabilities) checkFleet(); }
+    if (fleet.known) showFleet();
+  } });
+const inSheet = () => accounts.isOpen() || inventory.isOpen() || Boolean(document.querySelector('dialog[open]'));
+
 history.replaceState(null, '', here()); // a reload starts at the library, not at an entry this page can't restore
 document.title = 'Library · Sidelight';
 session = new Session((from, method) => { if (from === session) signedOut(method); });
+const sources = appSources({ $, el, icon, when, session, refresh: async () => { await refreshCatalog(session); if (session) checkFleet(); }, openApp, toast });
+const options = installOptions({ el, icon, changed: fillDevice });
+const reminders = expiryReminders({ $, el, icon, when, appById, openApp, isElsewhere, recheck: () => checkFleet() });
 reload();
