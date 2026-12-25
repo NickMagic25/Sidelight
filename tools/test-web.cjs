@@ -44,6 +44,10 @@ async function setup(page) {
   await add.locator('label').filter({ hasText: 'Apple TV' }).click();
   await add.locator('button[type=submit]').click();
   const tv = page.locator('dialog.setup[open]');
+  // Still on the real helper. Exercise only the local file fallback here.
+  await tv.locator('[data-key=tv-find]').waitFor();
+  await tv.getByRole('heading', { name: 'Connect to Tailscale' }).waitFor();
+  await tv.locator('[data-key=by-file]').click();
   await tv.locator('input[type=file]').setInputFiles({
     name: 'TV.sltv', mimeType: 'application/octet-stream', buffer: Buffer.from('invalid'),
   });
@@ -60,6 +64,93 @@ async function setup(page) {
   await page.keyboard.press('Escape');
   await files.locator('input[name=password]').waitFor({ state: 'detached' });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+}
+
+async function pairTv(page) {
+  // test-worker.py verifies the simulated helper mount before this run.
+  const slot = await choose(page, 'Studio TV');
+  const path = '/api/v1/devices/' + slot + '/tv-setup';
+  const dialog = page.locator('dialog.setup[open]');
+  const button = key => dialog.locator('[data-key="' + key + '"]');
+  const code = dialog.locator('#tv-code');
+  const secrets = new Set(['038517', '938517']);
+  const surfaces = [];
+  const calls = [];
+  const record = request => {
+    const url = new URL(request.url());
+    surfaces.push(url.href);
+    if (request.method() !== 'POST') return;
+    if (url.pathname.endsWith('/tv-setup')) {
+      calls.push(url.pathname === path ? request.postDataJSON().action : 'wrong device');
+    } else if (url.pathname === '/api/v1/setup' && request.postDataJSON().action === 'link') {
+      calls.push('link');
+    }
+  };
+  const log = message => surfaces.push(message.text());
+  page.on('request', record);
+  page.on('console', log);
+
+  async function submit(key, action, endpoint = path) {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === endpoint &&
+        r.request().method() === 'POST' && r.request().postDataJSON().action === action),
+      button(key).click(),
+    ]);
+    assert.equal(response.status(), 200);
+    const reply = await response.json();
+    if (reply.setupId) secrets.add(reply.setupId);
+    return reply;
+  }
+
+  async function selectTv() {
+    const found = await submit('tv-find', 'discover');
+    assert.equal(found.status, 'choose');
+    assert(found.setupId);
+    const choice = dialog.getByRole('radio', { name: 'Screening Room' });
+    await choice.waitFor();
+    assert.equal(await dialog.locator('input[name=tv]:checked').count(), 0);
+    await choice.check();
+    const challenge = await submit('tv-choose', 'select');
+    assert.equal(challenge.status, 'code');
+    assert.equal(challenge.setupId, found.setupId);
+    await code.waitFor();
+    assert.equal(await code.inputValue(), '');
+    assert.equal(await code.getAttribute('autocomplete'), 'off');
+    return found.setupId;
+  }
+
+  await page.locator('#fleet [data-key=setup]').click();
+  await dialog.getByText(/Remote App and Devices/).filter({ visible: true }).waitFor();
+  await dialog.getByRole('heading', { name: 'Check the device connection' }).waitFor();
+  assert.equal(await dialog.getByRole('heading', { name: /Connect to Tailscale/ }).count(), 0);
+  const cancelled = await selectTv();
+  await code.fill('938517');
+  assert.deepEqual(await submit('cancel', 'cancel'), { status: 'ok' });
+  await button('tv-find').waitFor();
+  assert.equal(await code.count(), 0);
+
+  assert.notEqual(await selectTv(), cancelled);
+  await code.fill('038517');
+  assert.deepEqual(await submit('tv-pair', 'code'), { status: 'ok' });
+  const address = dialog.locator('#setup-address');
+  await address.waitFor();
+  assert.equal(await code.count(), 0);
+  assert.equal(await dialog.locator('[data-key=link], [data-key=tailscale]').count(), 0);
+  assert.equal(await address.inputValue(), '');
+  await address.fill('100.64.0.32');
+  const probe = await submit('probe', 'probe', '/api/v1/setup');
+  assert.equal(probe.network, 'external');
+  assert(probe.enrolled && probe.linked && probe.setupId);
+  await button('probe').filter({ hasText: 'Check again' }).waitFor();
+  assert.deepEqual(calls, ['discover', 'select', 'cancel', 'discover', 'select', 'code']);
+  surfaces.push(await page.evaluate(() => JSON.stringify([
+    location.href, history.state, document.cookie, localStorage, sessionStorage,
+    document.documentElement.outerHTML, [...document.querySelectorAll('input')].map(input => input.value),
+  ])));
+  assert([...secrets].every(secret => surfaces.every(text => !text.includes(secret))), 'TV setup data exposed');
+  page.off('request', record);
+  page.off('console', log);
+  await page.keyboard.press('Escape');
 }
 
 async function signIn(page) {
@@ -195,6 +286,8 @@ async function exercise() {
       await page.keyboard.press('Escape');
       await manage(page, first, second);
       console.log('PASS  Chrome, simulated SMS and code retry, device choice, options, update, refresh and signed download');
+      await pairTv(page);
+      console.log('PASS  Chrome, simulated direct Apple TV pairing, cancellation, privacy and external probe');
     } else {
       await setup(page);
       console.log('PASS  Mobile Chrome, account form, receiver and cancellation, source preview, TV and signing forms');

@@ -38,6 +38,8 @@ pub struct Device {
     pub platform: String,
     pub address: String,
     pub address_pinned: bool,
+    pub external: bool,
+    routed: bool,
     address_path: PathBuf,
 }
 fn pin() -> String {
@@ -100,7 +102,8 @@ pub fn init(state: &Path) -> Result<()> {
 pub fn available(s: &AppState) -> bool {
     slots(&s.state).is_ok()
 }
-fn device(state: &Path, primary: bool, slot: Slot) -> Device {
+fn device(s: &AppState, primary: bool, slot: Slot) -> Device {
+    let state = &s.state;
     let dir = if primary {
         state.join("enrollment")
     } else {
@@ -111,7 +114,7 @@ fn device(state: &Path, primary: bool, slot: Slot) -> Device {
         .ok()
         .filter(|x| primary && !x.is_empty());
     let address_pinned = fixed.is_some();
-    let address = fixed
+    let address: String = fixed
         .or_else(|| serde_json::from_slice(&fs::read(&address_path).ok()?).ok())
         .unwrap_or_default();
     Device {
@@ -119,6 +122,8 @@ fn device(state: &Path, primary: bool, slot: Slot) -> Device {
         id: slot.id,
         name: slot.name,
         platform: slot.platform,
+        external: s.network.is_some(),
+        routed: s.routes_device(&address),
         address,
         address_pinned,
         address_path,
@@ -132,7 +137,7 @@ pub fn resolve(s: &AppState, id: &str) -> Result<Device> {
         .enumerate()
         .find(|(_, x)| only || x.id == id)
         .ok_or_else(|| anyhow::anyhow!("choose a device"))?;
-    Ok(device(&s.state, idx == 0, item))
+    Ok(device(s, idx == 0, item))
 }
 pub fn set_address(d: &Device, address: &str) -> Result<()> {
     ensure!(!d.address_pinned, "address pinned");
@@ -190,10 +195,12 @@ impl Device {
             } else {
                 "Complete USB enrollment in desktop Settings."
             }
-        } else if !self.dir.join("approved-server.json").is_file() {
+        } else if !self.external && !self.dir.join("approved-server.json").is_file() {
             "Link this device’s server connection to Tailscale."
         } else if self.address.parse::<std::net::IpAddr>().is_err() {
             "Check the device’s Tailscale address."
+        } else if !self.routed {
+            "Check the device’s Tailscale address and its route in the server deployment."
         } else if !enabled("SIDELIGHT_ALLOW_DEVICE_WRITES") {
             "Enable device changes on the server after checking the wireless connection."
         } else {
@@ -234,7 +241,7 @@ async fn list(State(s): State<Shared>) -> Response {
     let rows: Vec<_> = items
         .into_iter()
         .enumerate()
-        .map(|(i, item)| device(&s.state, i == 0, item).public(&team))
+        .map(|(i, item)| device(&s, i == 0, item).public(&team))
         .collect();
     Json(json!({"devices":rows})).into_response()
 }
@@ -268,7 +275,7 @@ async fn add(State(s): State<Shared>, Json(req): Json<New>) -> Response {
         name: name.into(),
         platform: req.platform,
     };
-    let d = device(&s.state, false, item.clone());
+    let d = device(&s, false, item.clone());
     all.push(item);
     if private_dir(&d.dir).is_err() || write_json(&s.state.join("devices.json"), &all).is_err() {
         return storage_error();

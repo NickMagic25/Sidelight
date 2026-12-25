@@ -18,6 +18,8 @@ and refresh apps with every desktop computer switched off. To run it, start with
 | [0010: One Rust server image beside the web image](0010-one-rust-server.md) | Accepted, not yet proved on a cluster or device | Two images instead of three. Simpler to run, with a thinner wall around the secrets |
 | [0011: Several devices on one server, including Apple TV](0011-several-devices.md) | Accepted, not yet proved on a device | One library and sign-in, with separate pairings, apps and schedules |
 | [0012: Offer the desktop's signing features on the server](0012-full-signing-features.md) | Accepted, not yet proved on a device | The risky ones need a person to confirm each time |
+| [0013: Let the deployment own the Tailscale connection](0013-deployment-managed-tailscale.md) | Accepted, not yet proved on a network, cluster or device | One tagged connection for the page and the devices. The pairing proves the device, and access rules limit who connects |
+| [0014: Pair an Apple TV from the web page](0014-pair-apple-tv-on-the-web-page.md) | Accepted, not yet proved with an Apple TV | No command needed when the server can find the TV. The pairing file stays as the fallback |
 
 **Accepted** means the code follows the decision. **Proposed** means it is a direction that still needs evidence.
 

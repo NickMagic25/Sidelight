@@ -7,6 +7,7 @@
   and [0009](0009-setup-through-the-web.md), which allows setup from the web page
 - Changed by [0011](0011-several-devices.md), which allows several devices, and [0012](0012-full-signing-features.md), which allows
   replacing an app, sharing the signing key and revoking a certificate when a person confirms it
+- Changed by [0013](0013-deployment-managed-tailscale.md), which lets the deployment provide the Tailscale connection
 
 > The separate worker container, the `/jobs` volume and the table of who holds what below are history. The rules about proof, uncertain
 > results, retries and one refresher for each app still apply.
@@ -133,5 +134,5 @@ while the server manages the installation. Choosing **Stop managing** releases i
 - Moving an app from the desktop to the server with its data becomes important.
 - A second device is needed. The state layout, operations and one-at-a-time rule all assume one.
 - Enrollment must work without a desktop, for example with the device plugged into the server.
-- The Tailscale connection should move to a sidecar or the Kubernetes operator. The enrollment check accepts only
-  untagged nodes belonging to the device's owner, so a tagged proxy needs another way to confirm the device.
+- ~~The Tailscale connection should move to a sidecar or the Kubernetes operator.~~ Decided in
+  [0013](0013-deployment-managed-tailscale.md). The pairing and the device's own ID confirm the device.

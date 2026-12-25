@@ -490,7 +490,7 @@ const ADVICE = {
   app_conflict: 'An app already uses this identifier on the device. The server left it alone. To keep both apps, choose a different identifier for the new one. To update a managed app, open it in the library and choose Update.',
   app_missing: 'The app isn’t on the device any more. To put it back, choose Stop managing, then Install.',
   version_mismatch: 'The device has a different version from the one the server has on record, so the server left it alone. If an update from here ended without a clear result, choose Update on the version that’s there. Otherwise choose Stop managing, and keep using whatever installed it.',
-  too_large_for_route: 'The app is too big for this connection. A direct Tailscale connection allows more than a relayed one.',
+  too_large_for_route: 'The app is too big for this connection. The limit is 100 MB through a relay, or when Tailscale is part of the server’s deployment.',
   no_space: 'The device or the server is out of space. Free some, then try again.',
   install_refused: 'The device refused the app. It may need a newer system version, or not allow going back to an older app version.',
   profile_refused: 'The device refused the renewed signature. Trying again signs and installs the app afresh.',

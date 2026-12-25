@@ -1,0 +1,21 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sidelight
+spec:
+  template:
+    spec:
+      containers:
+        # Keep HTTP off a secondary LAN interface used for TV discovery.
+        - name: web
+          env:
+            - name: SIDELIGHT_WEB_BIND
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+        - name: api
+          env:
+            - name: SIDELIGHT_NETWORK
+              value: external
+            - name: SIDELIGHT_TAILSCALE_SERVICES
+              value: '{"100.90.0.10":"sidelight-tv","100.90.0.11":"sidelight-phone"}'

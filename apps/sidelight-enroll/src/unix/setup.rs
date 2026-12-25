@@ -26,6 +26,7 @@ enum Ask {
 #[serde(rename_all = "snake_case")]
 enum Why {
     NotAllowed,
+    NotConfigured,
     InvalidRequest,
     Busy,
     TimeLimit,
@@ -67,7 +68,10 @@ impl Why {
             tailnet::UNLINKED => Self::NotLinked,
             tailnet::SIGN_IN => Self::SignInRequired,
             tailnet::NOT_APPROVED => Self::ApprovalRequired,
-            tailnet::HELPER | tailnet::STATUS | tailnet::ADDRESS => Self::TailscaleUnavailable,
+            tailnet::MANAGED | tailnet::MISCONFIGURED => Self::NotConfigured,
+            tailnet::HELPER | tailnet::STATUS | tailnet::ADDRESS | tailnet::UNAVAILABLE => {
+                Self::TailscaleUnavailable
+            }
             tailnet::ABSENT => Self::DeviceNotFound,
             tailnet::OFFLINE => Self::DeviceOffline,
             probe::REFUSED => Self::PairingRefused,
@@ -134,6 +138,10 @@ async fn work(
         return Err(Why::NotAllowed);
     }
     let ask: Ask = serde_json::from_slice(line).map_err(|_| Why::InvalidRequest)?;
+    // Where the deployment runs Tailscale there is nothing to link, whatever else is or isn't set up.
+    if matches!(ask, Ask::Link {}) && !matches!(tailnet::Network::read(&get), Ok(None)) {
+        return Err(Why::NotConfigured);
+    }
     state::directory(dir).map_err(|_| Why::InternalError)?;
     // The steps and the installs use the same Tailscale node, one at a time.
     let _held = execute::lock(dir).map_err(|e| match e {
@@ -364,6 +372,88 @@ mod tests {
         assert_eq!(linked, Err(Why::TailscaleUnavailable));
     }
 
+    #[tokio::test]
+    async fn a_deployment_managed_network_is_never_linked_here() {
+        let dir = scratch().unwrap();
+        let say = |_| panic!("started");
+        state::save(dir.path(), ID, &RpPairingFile::generate("offline")).unwrap();
+        for (network, proxy) in [
+            ("external", Some("127.0.0.1:1055")),
+            ("external", None),
+            ("embedded", Some("127.0.0.1:1055")),
+            ("other", None),
+        ] {
+            let get = |name: &str| match name {
+                "SIDELIGHT_ALLOW_WEB_SETUP" => Some("1".to_owned()),
+                "SIDELIGHT_NETWORK" => Some(network.to_owned()),
+                "SIDELIGHT_TAILSCALE_SOCKS5" => proxy.map(str::to_owned),
+                _ => None,
+            };
+            let asked = Box::pin(work(dir.path(), br#"{"action":"link"}"#, get, &say)).await;
+            assert_eq!(asked, Err(Why::NotConfigured));
+        }
+        assert!(!dir.path().join("tailnet").exists());
+    }
+
+    /// The whole probe in a process set up as the deployment sets it. No helper is beside the test program and
+    /// nothing is linked, so the embedded way would answer `not_linked`.
+    #[tokio::test]
+    async fn a_probe_goes_through_the_deployments_proxy_or_fails() {
+        const CHILD: &str = "SIDELIGHT_EXTERNAL_PROBE_TEST";
+        let get = |name: &str| std::env::var(name).ok();
+        if let Some(code) = get(CHILD) {
+            let dir = scratch().unwrap();
+            state::save(dir.path(), ID, &RpPairingFile::generate("offline")).unwrap();
+            let say = |_| panic!("a probe says nothing on its way");
+            let probe = br#"{"action":"probe","address":"100.90.0.10"}"#;
+            let asked = Box::pin(work(dir.path(), probe, get, &say)).await;
+            assert_eq!(outcome(asked)["code"], code);
+            assert!(tailnet::link(dir.path(), |_| Ok(())).await.is_err());
+            assert!(!dir.path().join("tailnet").exists());
+            assert!(!dir.path().join("approved-server.json").exists());
+            return;
+        }
+        let run = async |code: &str, set: &[(&str, &str)]| {
+            let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .env_clear()
+                .env(CHILD, code)
+                .env("SIDELIGHT_ALLOW_WEB_SETUP", "1")
+                .envs(set.iter().copied())
+                .args([
+                    "--exact",
+                    "unix::setup::tests::a_probe_goes_through_the_deployments_proxy_or_fails",
+                ]);
+            let ended = child.output().await.unwrap();
+            let said = String::from_utf8_lossy(&ended.stdout).into_owned();
+            assert!(
+                ended.status.success() && said.contains("1 passed"),
+                "{said}"
+            );
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap().to_string();
+        let asked = RefCell::new(Vec::new());
+        let external = ("SIDELIGHT_NETWORK", "external");
+        let socks = ("SIDELIGHT_TAILSCALE_SOCKS5", at.as_str());
+        let set = [external, socks];
+        tokio::select! {
+            () = run("device_unreachable", &set) => (),
+            () = tailnet::proxy(listener, 5, &asked) => (),
+        }
+        let asked = asked.into_inner();
+        let tv: IpAddr = "100.90.0.10".parse().unwrap();
+        assert!(!asked.is_empty() && asked.iter().all(|to| to.ip() == tv));
+
+        // The proxy is gone now.
+        run("tailscale_unavailable", &set).await;
+        run("not_configured", &[external]).await;
+        run("not_configured", &[socks]).await;
+        let other = r#"{"100.90.0.11":"sidelight-phone"}"#;
+        let services = ("SIDELIGHT_TAILSCALE_SERVICES", other);
+        run("device_not_found", &[external, services]).await;
+    }
+
     #[test]
     fn outcomes_hold_a_code_and_never_words() {
         assert_eq!(outcome(Ok(())), json!({"outcome": "succeeded"}));
@@ -378,6 +468,9 @@ mod tests {
             (tailnet::NOT_APPROVED, Why::ApprovalRequired),
             (tailnet::ABSENT, Why::DeviceNotFound),
             (tailnet::OFFLINE, Why::DeviceOffline),
+            (tailnet::MANAGED, Why::NotConfigured),
+            (tailnet::MISCONFIGURED, Why::NotConfigured),
+            (tailnet::UNAVAILABLE, Why::TailscaleUnavailable),
             (probe::ANOTHER, Why::DeviceIdentityMismatch),
             (probe::UNCONFIRMED, Why::RouteUnconfirmed),
         ] {

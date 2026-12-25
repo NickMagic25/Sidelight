@@ -5,6 +5,8 @@
 - Changes [0005](0005-headless-device-worker.md): enrollment and Tailscale no longer have to be started in a terminal
 - Changed by [0010](0010-one-rust-server.md), where the worker's settings belong to the server, and
   [0011](0011-several-devices.md), where each device is set up separately
+- Extended by [0014](0014-pair-apple-tv-on-the-web-page.md), which pairs an Apple TV from the page. With
+  [0013](0013-deployment-managed-tailscale.md), the page has no Tailscale step
 
 ## Context
 

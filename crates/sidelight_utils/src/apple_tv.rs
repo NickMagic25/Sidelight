@@ -28,8 +28,14 @@ const PAIRED: &str = "_remotepairing._tcp.local.";
 /// The TVs paired with this computer, in the data folder. Each one's pairing is beside it as `plume_<udid>.plist`,
 /// named as a phone's is.
 const LIST: &str = "apple-tvs.json";
-/// The name Sidelight pairs under.
-const HOST: &str = "Sidelight";
+/// Each server pairing is independent of the desktop and uses a distinct host name.
+enum PairAs {
+    Desktop,
+    #[cfg(unix)]
+    ServerFile,
+    #[cfg(unix)]
+    Web,
+}
 
 /// How long a search of the network waits for answers.
 pub const SEARCH: Duration = Duration::from_secs(4);
@@ -105,7 +111,7 @@ fn another_kind(model: &str) -> bool {
 
 /// Every TV showing its pairing page, as found within `wait`.
 pub async fn waiting(wait: Duration) -> Result<Vec<Waiting>, Error> {
-    let found = browse(PAIRING_PAGE, wait, |_| false).await?;
+    let found = browse(PAIRING_PAGE, wait).await?;
     Ok(found
         .iter()
         .filter_map(|service| {
@@ -130,7 +136,7 @@ where
     F: Fn() -> Fut,
     Fut: Future<Output = String>,
 {
-    let (tv, pairing, tunnel) = pair_fresh(tv, HOST, code).await?;
+    let (tv, pairing, tunnel) = pair_fresh(tv, PairAs::Desktop, code).await?;
     replace_file(&pairing_path(dir, &tv.udid), &pairing.to_bytes())?;
     let mut list = to_change(dir)?;
     list.retain(|old| old.udid != tv.udid);
@@ -139,11 +145,11 @@ where
     Ok(Device::apple_tv(tv.name, tv.udid, Some(tunnel)))
 }
 
-/// Create an independent pairing under `host` using the code displayed by the selected TV.
+/// Create an independent pairing using the code displayed by the selected TV.
 /// The caller owns the new credentials. No existing desktop state is read or written.
 async fn pair_fresh<F, Fut>(
     tv: &Waiting,
-    host: &str,
+    purpose: PairAs,
     code: F,
 ) -> Result<(PairedTv, RpPairingFile, TunnelLink), Error>
 where
@@ -155,6 +161,11 @@ where
     let stream = timeout(Duration::from_secs(10), TcpStream::connect(tv.address))
         .await
         .map_err(|_| Error::Other(format!("{} didn't answer", tv.name)))??;
+    let host = match purpose {
+        PairAs::Desktop => "Sidelight",
+        #[cfg(unix)]
+        PairAs::ServerFile | PairAs::Web => "Sidelight Server",
+    };
     let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), host, &mut pairing);
     client.connect(|()| code(), ()).await?;
     let peer = client.paired_peer_device()?.clone();
@@ -165,6 +176,14 @@ where
     }
 
     let address = find(&pairing, tv.address.ip()).await?;
+    // find checked that the authenticated service advertised this exact IP.
+    // Its first address could still be a different interface or an off-LAN address.
+    #[cfg(unix)]
+    let address = if matches!(purpose, PairAs::Web) {
+        server::paired_address(tv.address.ip(), address)?
+    } else {
+        address
+    };
     let (tunnel, udid) = open(address, &mut pairing).await?;
     let tv = PairedTv {
         udid,
@@ -238,7 +257,7 @@ pub async fn present(dir: &Path, wait: Duration) -> Result<Vec<String>, Error> {
     if tags.is_empty() {
         return Ok(Vec::new());
     }
-    let found = browse(PAIRED, wait, |_| false).await?;
+    let found = browse(PAIRED, wait).await?;
     Ok(tags
         .into_iter()
         .filter(|(_, irk)| found.iter().any(|service| tagged_for(service, irk)))
@@ -261,12 +280,16 @@ async fn find(
         tagged_for(service, &irk)
             && near.is_none_or(|ip| service.get_addresses().iter().any(|a| a.to_ip_addr() == ip))
     };
-    let found = browse(PAIRED, Duration::from_secs(10), &ours).await?;
-    found
-        .iter()
-        .filter(|service| ours(service))
-        .find_map(address_of)
-        .ok_or_else(|| Error::Other("the Apple TV isn't answering on this network".into()))
+    let mut address = None;
+    visit(PAIRED, Duration::from_secs(10), |service| {
+        if !ours(&service) {
+            return false;
+        }
+        address = address_of(&service);
+        true
+    })
+    .await?;
+    address.ok_or_else(|| Error::Other("the Apple TV isn't answering on this network".into()))
 }
 
 /// Opens the tunnel through the door at `address`, and reads the TV's UDID from its service list.
@@ -326,32 +349,49 @@ fn address_of(service: &ResolvedService) -> Option<SocketAddr> {
     Some(SocketAddr::new(*addresses.first()?, service.get_port()))
 }
 
-/// Every instance of `kind` resolved within `wait`, ending early once `enough` is true of one.
-async fn browse(
+/// Every instance of `kind` resolved within `wait`.
+async fn browse(kind: &str, wait: Duration) -> Result<Vec<ResolvedService>, Error> {
+    let mut found = Vec::new();
+    visit(kind, wait, |service| {
+        found.push(service);
+        false
+    })
+    .await?;
+    Ok(found)
+}
+
+/// Stop when the consumer is done. A closed channel returns false so web
+/// discovery can distinguish an interrupted search from an empty LAN.
+async fn visit(
     kind: &str,
     wait: Duration,
-    enough: impl Fn(&ResolvedService) -> bool,
-) -> Result<Vec<ResolvedService>, Error> {
+    mut on_service: impl FnMut(ResolvedService) -> bool,
+) -> Result<bool, Error> {
     if crate::no_real_devices() {
         tokio::time::sleep(wait).await; // the pairing screen looks again as soon as a look ends
-        return Ok(Vec::new());
+        return Ok(true);
     }
     let bonjour = |e: mdns_sd::Error| Error::Other(format!("Bonjour: {e}"));
     let daemon = ServiceDaemon::new().map_err(bonjour)?;
     let events = daemon.browse(kind).map_err(bonjour)?;
     let end = Instant::now() + wait;
-    let mut found = Vec::new();
-    while let Ok(Ok(event)) = timeout_at(end, events.recv_async()).await {
-        if let ServiceEvent::ServiceResolved(service) = event {
-            let done = enough(&service);
-            found.push(*service);
-            if done {
+    let mut completed = true;
+    while Instant::now() < end {
+        let service = match timeout_at(end, events.recv_async()).await {
+            Ok(Ok(ServiceEvent::ServiceResolved(service))) => service,
+            Ok(Ok(_)) => continue,
+            Ok(Err(_)) => {
+                completed = false;
                 break;
             }
+            Err(_) => break,
+        };
+        if on_service(*service) {
+            break;
         }
     }
     let _ = daemon.shutdown();
-    Ok(found)
+    Ok(completed)
 }
 
 #[cfg(test)]

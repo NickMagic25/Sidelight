@@ -8,6 +8,7 @@
 }
 
 :{$SIDELIGHT_WEB_PORT:8080} {
+	bind "{$SIDELIGHT_WEB_BIND}"
 	header {
 		-Server
 		X-Content-Type-Options nosniff

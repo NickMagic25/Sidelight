@@ -31,6 +31,43 @@ env = dict(store["ENV"], SIDELIGHT_DEVICE_ADDRESS="100.64.0.1",
 # the binary for this test project only. Each simulated result has a new expiry.
 STAND_IN = r"""#!/bin/sh
 set -eu
+if [ "$1" = web-tv ] || [ "$1" = setup ]; then
+    [ "$#" -eq 2 ]
+    case "$2" in /state/devices/*) ;; *) exit 1 ;; esac
+    [ "$SIDELIGHT_DEVICE_PLATFORM" = tvos ]
+    [ "$SIDELIGHT_ALLOW_WEB_SETUP" = 1 ]
+    [ ! -e "$2/approved-server.json" ]
+    if [ "$1" = web-tv ]; then
+        [ ! -e "$2/ipad.plist" ]
+        echo '{"status":"choose","devices":[{"id":"0","name":"Kitchen"},{"id":"1","name":"Screening Room"}]}'
+        IFS= read -r choice
+        [ "$choice" = '{"action":"select","id":"1"}' ]
+        echo '{"status":"code"}'
+        IFS= read -r answer
+        case "$answer" in
+            '{"action":"code","code":"038517"}') ;;
+            '{"action":"code","code":"938517"}') echo '{"status":"error","code":"pairing_failed"}'; exit 0 ;;
+            *) exit 1 ;;
+        esac
+        umask 077
+        set -C
+        printf 'synthetic-tv-%s' "${2##*/}" > "$2/ipad.plist"
+        echo '{"status":"ok"}'
+    else
+        [ "$SIDELIGHT_NETWORK" = external ]
+        [ "$SIDELIGHT_TAILSCALE_SOCKS5" = 127.0.0.1:1055 ]
+        [ -s "$2/ipad.plist" ]
+        IFS= read -r probe
+        case "$probe" in
+            '{"action":"probe","address":"100.64.0.30"}')
+                echo '{"outcome":"failed","code":"device_identity_mismatch"}' ;;
+            '{"action":"probe","address":"100.64.0.31"}'|'{"action":"probe","address":"100.64.0.32"}')
+                echo '{"outcome":"succeeded"}' ;;
+            *) exit 1 ;;
+        esac
+    fi
+    exit 0
+fi
 if [ "$1" = inventory ]; then
     echo '{"status":"ok","model":"Fixture Phone","system":"iOS 18.0","developerMode":false,"apps":[{"bundleId":"org.example.test","name":"Sidelight Test","teamId":"ABCDE12345","version":"1.1","build":"1","server":false,"expiresAt":"2030-06-15T00:00:00Z"}],"profiles":[{"name":"Previous profile","bundleId":"org.example.test","teamId":"ABCDE12345","expiresAt":"2025-01-01T00:00:00Z","old":true}]}'
     exit 0
@@ -125,6 +162,19 @@ def check_sources(request):
     check(rejected["error"]["code"] == "invalid_link", "insecure source accepted")
 
 
+def check_private(compose, private_values):
+    logs = compose("logs", "--no-color")
+    check(all(value not in logs for value in private_values), "setup in logs")
+    # Inspect only this test project's volumes. Keep all fixture data in memory.
+    for folder in ("api:/data", "api:/state"):
+        archive = compose("cp", folder, "-", binary=True)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as files:
+            for item in files:
+                content = files.extractfile(item).read() if item.isfile() else b""
+                check(all(value.encode() not in content and value not in item.name for value in private_values),
+                      "setup saved in " + folder)
+
+
 def check_setup(request, compose, tablet):
     def setup(action, **fields):
         return request("POST", "setup", 200, dict(action=action, deviceId="default", **fields), "browser")
@@ -134,7 +184,8 @@ def check_setup(request, compose, tablet):
     accounts = request("POST", "accounts", 200, {"action": "accounts"}, "browser")
     check(accounts == {"status": "ok", "accounts": []}, "initial account list")
     initial = setup("status")
-    check(initial["enabled"] and not initial["enrolled"] and not initial["linked"], "unexpected setup state")
+    check(initial["network"] == "embedded" and initial["enabled"] and not initial["enrolled"]
+          and not initial["linked"], "unexpected setup state")
     check(initial["deviceWrites"] and not initial["newCertificate"], "worker permissions changed")
     session = setup("receive", host="store.example")["setupId"]
 
@@ -159,17 +210,7 @@ def check_setup(request, compose, tablet):
     check(end["outcome"] == "cancelled" and end["step"] == "idle" and not end["enrolled"] and
           "pairingCode" not in end, "cancellation did not clear setup")
     compose("exec", "-T", "api", "test", "!", "-e", "/state/enroll.sock")
-    logs = compose("logs", "--no-color")
-    private_values = (code, session, "login.tailscale.com/")
-    check(all(value not in logs for value in private_values), "setup in logs")
-    # Read the fresh test volumes as tar streams in memory, before importing any IPA.
-    for folder in ("api:/data", "api:/state"):
-        archive = compose("cp", folder, "-", binary=True)
-        with tarfile.open(fileobj=io.BytesIO(archive)) as files:
-            for item in files:
-                content = files.extractfile(item).read() if item.isfile() else b""
-                check(all(value.encode() not in content and value not in item.name for value in private_values),
-                      "setup saved in " + folder)
+    check_private(compose, (code, session, "login.tailscale.com/"))
     print("PASS  Private routes and schema, source preview, empty accounts, private receiver and cancellation")
 
 
@@ -214,8 +255,103 @@ def check_pairing(request, tv):
     check(request("POST", path, 200, pairing, "browser") == {"status": "ok"}, "TV transfer failed")
     request("POST", path, 409, pairing, "browser")
     status = request("POST", "setup", 200, {"deviceId": tv, "action": "status"}, "browser")
-    check(status["enrolled"] and not status["linked"] and not status["address"], "unexpected TV status")
+    check(status["network"] == "embedded" and status["enrolled"] and not status["linked"]
+          and not status["address"], "unexpected TV status")
     print("PASS  Real helper rejected invalid TV data, accepted a synthetic pairing once and kept it separate")
+
+
+def setup_status(request, slot, **fields):
+    return request("POST", "setup", 200, dict(action="status", deviceId=slot, **fields), "browser")
+
+
+def check_external_tv(request, compose, device, slot, address):
+    status = setup_status(request, slot)
+    check(status["network"] == "external" and status["linked"] and status["enrolled"]
+          and status["address"] == address and device(slot)["ready"], "missing external TV setup")
+    folder = "/state/devices/" + slot
+    check(compose("exec", "-T", "api", "stat", "-c", "%a", folder + "/ipad.plist") == "600",
+          "TV pairing file is not private")
+    check(compose("exec", "-T", "api", "cat", folder + "/ipad.plist") == "synthetic-tv-" + slot,
+          "TV paired to the wrong slot")
+    compose("exec", "-T", "api", "test", "!", "-e", folder + "/approved-server.json")
+    compose("exec", "-T", "api", "test", "!", "-e", folder + "/tailnet")
+    saved = compose("exec", "-T", "api", "cat", folder + "/device-address.json")
+    check(json.loads(saved) == address, "successful probe was not persisted")
+
+
+def check_direct_pairing(request, compose, device, slot, other):
+    path = f"devices/{slot}/tv-setup"
+    discover = {"action": "discover"}
+    request("POST", path, 401, discover, auth=None)
+    request("POST", path, 403, discover, "no-origin")
+    request("POST", "devices/default/tv-setup", 400, discover, "browser")
+    request("POST", "devices/missing/tv-setup", 404, discover, "browser")
+    request("POST", path, 400, dict(discover, address="100.64.0.31"), "browser")
+    request("POST", path + "?extra=yes", 400, discover, "browser")
+    spec = request("GET", "openapi.json", auth=None)
+    op = spec["paths"]["/devices/{deviceId}/tv-setup"]["post"]
+    check(op.get("security", spec["security"]) and "401" in op["responses"], "TV setup schema auth")
+
+    def tv(action, target=slot, **fields):
+        return request("POST", f"devices/{target}/tv-setup", 200, dict(action=action, **fields), "browser")
+
+    def setup(action, **fields):
+        return request("POST", "setup", 200, dict(action=action, deviceId=slot, **fields), "browser")
+
+    def refused(code):
+        return {"status": "error", "code": code}
+
+    def probe(address):
+        attempt = setup("probe", address=address)
+        check(attempt["status"] == "ok" and attempt["step"] == "probe", "TV probe did not start")
+        ticket = attempt["setupId"]
+        secrets.add(ticket)
+        return wait_for(lambda: setup_status(request, slot, setupId=ticket),
+                        lambda s: s.get("outcome") != "working", "TV probe did not finish")
+
+    initial = setup_status(request, slot)
+    check(initial["network"] == "external" and initial["linked"] and not initial["enrolled"]
+          and not initial["address"] and not device(slot)["ready"], "external network bypassed pairing")
+    other_before = setup_status(request, other)
+    secrets = {"038517", "938517", "login.tailscale.com/"}
+    choices = [{"id": "0", "name": "Kitchen"}, {"id": "1", "name": "Screening Room"}]
+    for action in ("cancel", "wrong-code", "pair"):
+        found = tv("discover")
+        ticket = found.get("setupId", "")
+        check(ticket and ticket not in secrets and found == {"status": "choose", "setupId": ticket,
+              "devices": choices}, "invalid TV choices or reused setup ID")
+        secrets.add(ticket)
+        if action == "cancel":
+            check(tv("discover", other) == refused("busy"), "parallel TV discovery allowed")
+            check(tv("cancel", other, setupId=ticket) == refused("expired"), "cross-device cancel")
+            check(tv("select", other, setupId=ticket, id="1") == refused("expired"), "cross-device choice")
+            check(setup_status(request, slot) == initial, "unrelated tab saw a TV pairing session")
+            request("POST", path, 400, {"action": "select", "setupId": ticket, "id": "10.0.0.1"}, "browser")
+        chosen = tv("select", setupId=ticket, id="1")
+        check(chosen == {"status": "code", "setupId": ticket}, "wrong TV code challenge")
+        if action == "cancel":
+            check(tv("cancel", setupId=ticket) == {"status": "ok"}, "TV cancellation failed")
+            check(tv("code", setupId=ticket, code="038517") == refused("expired"), "cancelled code accepted")
+        elif action == "wrong-code":
+            check(tv("code", setupId=ticket, code="938517") == refused("pairing_failed"), "wrong code accepted")
+        else:
+            check(tv("code", setupId=ticket, code="038517") == {"status": "ok"}, "TV did not pair")
+            break
+        check(setup_status(request, slot) == initial and not device(slot)["ready"], "TV paired after cancellation or error")
+
+    paired = setup_status(request, slot)
+    check(paired["enrolled"] and paired["linked"] and not paired["address"] and not device(slot)["ready"],
+          "paired TV ready without a verified address")
+    check(tv("discover") == refused("enrollment_invalid"), "existing TV pairing may be overwritten")
+    check(setup("link") == refused("not_configured"), "external mode offered a Tailscale link")
+    bad = probe("100.64.0.30")
+    check(bad["outcome"] == "failed" and bad["code"] == "device_identity_mismatch"
+          and not bad["address"] and not device(slot)["ready"], "failed probe saved an address")
+    check(probe("100.64.0.31")["outcome"] == "succeeded", "TV probe failed")
+    check_external_tv(request, compose, device, slot, "100.64.0.31")
+    check(setup_status(request, other) == other_before and not device(other)["ready"], "second TV was changed")
+    check_private(compose, secrets)
+    print("PASS  Simulated TV discovery, scoped cancellation, wrong code, private pairing and external probe")
 
 
 def check_assets(request):
@@ -298,6 +434,12 @@ def smoke(tmp, browser=None, setup_browser=None):
 
     def start(*services):
         compose(*store["UP"], *services)
+
+    def verify_stand_in():
+        # Never send a discovery request unless this project is actually using
+        # the offline fixture. Recheck after each container replacement.
+        helper = compose("exec", "-T", "api", "cat", "/usr/local/bin/sidelight-enroll", binary=True)
+        check(helper == STAND_IN.encode(), "simulated TV helper not mounted")
 
     def save_fixture(path, data):
         compose("exec", "-T", "api", "tee", path, stdin=json.dumps(data))
@@ -422,6 +564,8 @@ def smoke(tmp, browser=None, setup_browser=None):
         fixture = tmp / "stand-in"
         fixture.write_text(STAND_IN)
         fixture.chmod(0o755)
+        config["services"]["api"]["environment"] = {
+            "SIDELIGHT_NETWORK": "external", "SIDELIGHT_TAILSCALE_SOCKS5": "127.0.0.1:1055"}
         config["services"]["api"]["volumes"] = [
             {"type": "bind", "source": str(fixture),
              "target": "/usr/local/bin/sidelight-enroll", "read_only": True}]
@@ -429,6 +573,10 @@ def smoke(tmp, browser=None, setup_browser=None):
         start("--force-recreate")
         host, port = compose("port", "web", "8080").rsplit(":", 1)
         check(host == "127.0.0.1" and device()["ready"] and device(tablet)["ready"], "lost devices")
+        verify_stand_in()
+        direct = add_device("Lab TV", "tvos")
+        studio = add_device("Studio TV", "tvos")
+        check_direct_pairing(request, compose, device, direct, studio)
         run("install", first, "installed")
         run("install", first, "installed", options={"entitlementsId": asset, "singleProfile": True}, device_id=tablet)
         # A user may replace an unmanaged app. An identifier already managed
@@ -463,6 +611,9 @@ def smoke(tmp, browser=None, setup_browser=None):
         start("--force-recreate")
         host, port = compose("port", "web", "8080").rsplit(":", 1)
         check(host == "127.0.0.1" and device()["ready"] and device(tablet)["ready"], "lost device after restart")
+        verify_stand_in()
+        check_external_tv(request, compose, device, direct, "100.64.0.31")
+        check(not setup_status(request, studio)["enrolled"], "restart paired the wrong TV")
         check(installations() == {"default": before, tablet: other}, "lost or changed managed app")
         run("refresh", second, "refreshed")
         item = installations()["default"]
@@ -485,6 +636,9 @@ def smoke(tmp, browser=None, setup_browser=None):
         print("PASS  Simulated signing, two installations, pin, update, export, restart, refresh and scoped opt-out")
         if browser is not None:
             browser(port, basic, first, second)
+            check_external_tv(request, compose, device, studio, "100.64.0.32")
+            check_external_tv(request, compose, device, direct, "100.64.0.31")
+            check_private(compose, ("038517", "938517", "login.tailscale.com/"))
         check_logs()
     finally:
         compose("down", "--volumes")

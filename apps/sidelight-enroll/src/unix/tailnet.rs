@@ -1,5 +1,14 @@
 //! Connect through the dedicated server helper. The trial also requires
 //! host egress to the target IP to be blocked outside the helper's netstack.
+//! Where the deployment runs Tailscale itself, `external` is the way instead, and the helper never starts.
+mod external;
+mod network;
+
+#[cfg(test)]
+pub(super) use external::tests::proxy;
+pub(super) use external::{MANAGED, MISCONFIGURED, UNAVAILABLE};
+pub(super) use network::Network;
+
 use super::{Result, state};
 use idevice::ReadWrite;
 use serde::{Deserialize, Serialize};
@@ -308,6 +317,9 @@ impl Helper {
 
 /// `show` is given the page to sign in on, for the device owner alone.
 pub async fn link(dir: &Path, show: impl Fn(&str) -> Result<()>) -> Result<()> {
+    if Network::current().map_err(|_| MISCONFIGURED)?.is_some() {
+        return Err(MANAGED);
+    }
     state::load(dir)?;
     let existing = match dir.join(APPROVAL).symlink_metadata() {
         Ok(_) => Some(Approval::load(dir)?),
@@ -327,7 +339,52 @@ pub async fn link(dir: &Path, show: impl Fn(&str) -> Result<()>) -> Result<()> {
     Ok(())
 }
 
-pub struct Route {
+/// The way to one device, through the server's own node or the deployment's.
+pub enum Route {
+    Linked(Box<Linked>),
+    External(external::Route),
+}
+
+impl Route {
+    pub async fn open(dir: &Path, address: IpAddr) -> Result<Self> {
+        Ok(match Network::current().map_err(|_| MISCONFIGURED)? {
+            None => Self::Linked(Box::new(Linked::open(dir, address).await?)),
+            Some(network) => Self::External(external::Route::open(network, address).await?),
+        })
+    }
+
+    pub async fn connect(&self, port: u16) -> Result<Box<dyn ReadWrite>> {
+        match self {
+            Self::Linked(route) => route.connect(port).await,
+            Self::External(route) => route.connect(port).await,
+        }
+    }
+
+    pub fn failure(&self) -> Option<&'static str> {
+        match self {
+            Self::Linked(route) => route.failure(),
+            Self::External(_) => None,
+        }
+    }
+
+    /// How the device is reached now. Nothing tells whether the deployment's node goes direct, so its way has a name
+    /// of its own, and is held to the relayed size.
+    pub async fn check(&self) -> Result<&'static str> {
+        match self {
+            Self::Linked(route) => route.check().await,
+            Self::External(_) => Ok("external"),
+        }
+    }
+
+    pub async fn stop(self) -> Result<()> {
+        match self {
+            Self::Linked(route) => route.stop().await,
+            Self::External(_) => Ok(()),
+        }
+    }
+}
+
+pub struct Linked {
     helper: Helper,
     address: IpAddr,
     peer_id: String,
@@ -335,8 +392,8 @@ pub struct Route {
     failed: OnceLock<&'static str>,
 }
 
-impl Route {
-    pub async fn open(dir: &Path, address: IpAddr) -> Result<Self> {
+impl Linked {
+    async fn open(dir: &Path, address: IpAddr) -> Result<Self> {
         let approved = Approval::load(dir)?;
         let helper = Helper::start(dir, false).await?;
         let status = helper.ready(None).await?;
@@ -351,7 +408,7 @@ impl Route {
         })
     }
 
-    pub async fn connect(&self, port: u16) -> Result<Box<dyn ReadWrite>> {
+    async fn connect(&self, port: u16) -> Result<Box<dyn ReadWrite>> {
         self.check().await?;
         let hello = &self.helper.hello;
         let stream = tokio_socks::tcp::Socks5Stream::connect_with_password(
@@ -366,11 +423,11 @@ impl Route {
         Ok(Box::new(stream.into_inner()))
     }
 
-    pub fn failure(&self) -> Option<&'static str> {
+    fn failure(&self) -> Option<&'static str> {
         self.failed.get().copied()
     }
 
-    pub async fn check(&self) -> Result<&'static str> {
+    async fn check(&self) -> Result<&'static str> {
         // Discovery attempts several ports concurrently. Once a peer or
         // approval check fails, no later attempt can re-enable this probe.
         if let Some(reason) = self.failed.get() {
@@ -403,7 +460,7 @@ impl Route {
         })
     }
 
-    pub async fn stop(self) -> Result<()> {
+    async fn stop(self) -> Result<()> {
         self.helper.stop().await
     }
 }
@@ -592,7 +649,7 @@ mod tests {
                 socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
             }
         };
-        let route = Route {
+        let route = Linked {
             helper: Helper {
                 child: Command::new("/usr/bin/true").spawn().unwrap(),
                 hello: Hello {

@@ -3,6 +3,7 @@
 mod accounts;
 mod enrollment;
 mod setup;
+mod tv;
 
 use crate::{Shared, invalid, random_id as ticket, valid_id as valid_ticket};
 use axum::body::to_bytes;
@@ -26,6 +27,7 @@ use tokio::time::timeout;
 pub struct Control {
     accounts: accounts::Accounts,
     setup: setup::Setup,
+    tv: tv::Pairing,
     #[cfg(unix)]
     relays: Arc<Semaphore>,
 }
@@ -35,6 +37,7 @@ impl Default for Control {
         Self {
             accounts: Default::default(),
             setup: Default::default(),
+            tv: Default::default(),
             #[cfg(unix)]
             relays: Arc::new(Semaphore::new(3)),
         }
@@ -43,6 +46,7 @@ impl Default for Control {
 
 impl Control {
     pub async fn shutdown(&self) {
+        self.tv.shutdown().await;
         self.accounts.shutdown().await;
         self.setup.shutdown().await;
     }
@@ -53,6 +57,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/v1/accounts", post(accounts::handle))
         .route("/api/v1/setup", post(setup::handle))
         .route("/api/v1/enrollment", post(enrollment::handle))
+        .route("/api/v1/devices/{id}/tv-setup", post(tv::handle))
 }
 
 type Result<T> = std::result::Result<T, &'static str>;

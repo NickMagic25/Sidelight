@@ -3,6 +3,8 @@
 - Status: Accepted. Not yet proved with real devices
 - Date: 2026-12-24
 - Changes [0005](0005-headless-device-worker.md), which allowed one iPhone or iPad per server
+- Changed by [0013](0013-deployment-managed-tailscale.md), where one deployment-managed connection can serve every device, and
+  [0014](0014-pair-apple-tv-on-the-web-page.md), which also pairs an Apple TV from the web page
 
 ## Context
 
@@ -24,8 +26,10 @@ for each app on each device.
 **Apple TV is paired on its own network, then handed to the server.** The TV shows a code to a Mac or Linux computer on the same network.
 That computer runs `sidelight-cli apple-tv pair --for-server TV.sltv`, which makes a new pairing for the server alone and saves it to a
 private file. It doesn't read or change the desktop app's own pairings. The owner uploads the file and then deletes the local copy. The
-server can't do this itself, because the TV announces its pairing page only on its own network. The command is in `sidelight-cli` because
-releases already include that tool.
+command is in `sidelight-cli` because releases already include that tool.
+
+> **Corrected on 2026-12-25.** This record said the server can't pair a TV itself. That holds only when the server can't hear the TV's
+> announcement on its network. When it can, [the web page does it](0014-pair-apple-tv-on-the-web-page.md), and the file is the fallback.
 
 **A saved pairing is never replaced.** If a TV stops accepting its pairing, the owner stops managing its apps under the old entry, then
 adds the TV again as a new device with a new pairing file. They link and check the new entry before turning on automatic refresh there.
@@ -38,7 +42,7 @@ another identifier, isn't supported.
 
 **`SIDELIGHT_DEVICE_ADDRESS` applies only to the first device.** The others use the address saved during their setup.
 
-**Each device gets its own Tailscale node on the server,** with its own sign-in link and expiry. That node and the device must belong to
+**With the built-in connection, each device gets its own Tailscale node on the server,** with its own sign-in link and expiry. That node and the device must belong to
 the same Tailscale user, because the check that the right device answered depends on it. Different devices can have different users.
 
 **The server still has one owner.** Whoever holds the owner token controls every device, and all of them share the Apple sign-ins and
@@ -62,7 +66,7 @@ signing keys.
 - A long install on one device makes the others wait.
 - **A device can't be renamed or removed in the first version.** The owner can stop managing its apps, but the server keeps its pairing.
   A TV that had to be paired again leaves its old entry in the list.
-- Each device adds a server node to Tailscale, and each sign-in has to be renewed separately.
+- With the built-in connection, each device adds a server node to Tailscale, and each sign-in has to be renewed separately.
 - Someone whose device is on the server has to trust its owner, who can install apps on it.
 
 ## Revisit when

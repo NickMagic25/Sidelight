@@ -119,11 +119,43 @@ docker run -d --name sidelight-server-only -p 127.0.0.1:8788:8080 \
 docker exec sidelight-server-only sidelight-server token
 ```
 
-Build the web image separately with `docker build -t sidelight-web:local apps/sidelight-web`. Compose puts the two services on a private network. The API also has a network for outbound connections: to S3, app downloads, Apple and Tailscale. Only the web service publishes a port, on this computer's loopback address. When using a different orchestrator, give the web container a writable temporary filesystem at `/tmp` if its root is read-only.
+Build the web image separately with `docker build -t sidelight-web:local apps/sidelight-web`. Compose puts the two services on a private network. The API also has a network for outbound connections: to S3, app downloads, Apple and Tailscale. Only the web service publishes a port, on this computer's loopback address. With [`compose.tailscale.yaml`](../compose.tailscale.yaml), both services and the Tailscale sidecar join the namespace held by `network`. No port is published. The page then opens only at its Tailscale address, not at `127.0.0.1:8787`. When using a different orchestrator, give the web container a writable temporary filesystem at `/tmp` if its root is read-only.
 
 To move local builds between trusted hosts without a registry, run `docker image save -o sidelight-images.tar sidelight-server:local sidelight-web:local` on the build host and `docker image load -i sidelight-images.tar` on the target. Use images matching the target architecture. Transfer the Compose files separately. The archive contains no library data.
 
+### Preview the web page from a phone
+
+If you already run Tailscale on your Mac, you can try the two local images in a separate empty project. From the
+repository root, with the default settings and port 8787 free, run
+
+```sh
+docker compose -f compose.yaml -p sidelight-preview up -d --no-build --wait
+docker compose -f compose.yaml -p sidelight-preview exec api sidelight-server token
+tailscale serve status
+```
+
+Keep the token private. If HTTPS port 8443 is unused, [serve the page on your tailnet](https://tailscale.com/docs/reference/tailscale-cli/serve).
+
+```sh
+tailscale serve --bg --https=8443 http://127.0.0.1:8787
+```
+
+On a phone connected to Tailscale, open the HTTPS address that Serve prints. Sign in as `sidelight` with the token
+as the password. The Mac must stay awake. This only connects the browser to the server. The preview uses the default
+embedded device network and leaves web setup and device writes off. For an always-on server with a tagged identity
+and outbound device access, use [the sidecar or operator](server-worker.md#connect-the-server-to-tailscale).
+
+To stop this preview, remove just the route you created, then stop the project. Its volumes are retained.
+
+```sh
+tailscale serve --https=8443 off
+docker compose -f compose.yaml -p sidelight-preview down
+```
+
 ### Remote access
+
+**The easiest way is Tailscale.** [Connect the server to Tailscale](server-worker.md#connect-the-server-to-tailscale) gives it a private
+HTTPS address, and the same connection reaches your devices. The rest of this section is for a gateway of your own.
 
 Put a trusted HTTPS gateway in front of the web proxy. Route both `/` and `/api/*` to that proxy.
 Only the web service needs to be reachable. The default HTTP listener is for local use.
@@ -155,10 +187,11 @@ All other requests, including the web assets, require authentication. A native c
 | `DELETE /apps/{id}` | 204 after removing that archive. Other versions and installed apps are untouched. |
 | `GET /sources` | The apps this server follows. |
 | `POST /sources` | Preview, import, follow or check a [public link](server-worker.md#get-apps-from-a-link), stop following it, or turn its updates on or off for one device. Send JSON with an `action`. With several devices, include `deviceId` when changing device updates. |
-| `POST /setup` | Read or run the [setup steps](server-worker.md#2-set-up-a-device) for a device. Send its `deviceId`. Steps run only if the server allows web setup. **The reply can hold a one-time code or sign-in link, so never log it.** |
+| `POST /setup` | Read or run the [setup steps](server-worker.md#2-set-up-a-device) for a device. Send its `deviceId`. Steps run only if the server allows web setup. When `network` is `external`, skip `link`. **The reply can hold a one-time code or sign-in link, so never log it.** |
 | `POST /accounts` | Manage the server's Apple sign-ins, look up teams, certificates, App IDs and what's on a device, or revoke a certificate, which needs `"confirm": true`. Send JSON with an `action`. Allow over 3 minutes for a reply. **The request can hold an Apple password or code, so never log it.** |
 | `GET /devices` | A `devices` array with `id`, `name`, `platform` (`ios` or `tvos`), `ready` and `reason`. |
 | `POST /devices` | Add a place for a device. Send JSON with `name` and `platform`. Returns 201. Pair it next. |
+| `POST /devices/{deviceId}/tv-setup` | [Pair an Apple TV](server-worker.md#pair-an-apple-tv) that the server can find on its network. See [the steps](#pair-an-apple-tv-through-the-api). Needs web setup. **A request can hold the TV's code, so never log it.** |
 | `POST /devices/{deviceId}/tv-pairing` | Send an Apple TV's [pairing file](server-worker.md#pair-an-apple-tv), up to 16384 bytes. Needs web setup. A saved pairing is never replaced. **The file gives access to the TV, so never log it.** |
 | `POST /enrollment` | Used by the desktop app to [pair an iPhone or iPad](server-worker.md#pair-an-iphone-or-ipad). An HTTP/1.1 upgrade to `sidelight-enrollment-v1` that works only while the server is waiting for a device. Otherwise it returns 409. |
 | `POST /operations` | Start work. Returns 409 if the server is busy or the device isn't ready. Send JSON with `action` (`install`, `update`, `refresh` or `export`), `deviceId`, `appId` and optionally `autoRefresh`. An install or export can include `options`. See [confirmations](#options-and-confirmations). Returns 202 with the operation. |
@@ -191,6 +224,24 @@ Use web and server images from the same build.
   `shareKey` option, **send it with every install, export and update**, or the operation stops with `share_key_confirmation_required`.
   A refresh needs it only after stopping with that code.
 - `"confirm": true` on the `revoke` account action [revokes a certificate](server-worker.md#revoke-a-certificate).
+
+### Pair an Apple TV through the API
+
+The TV has to be on its Remote App and Devices screen. Send these to `tv-setup` in order, and wait up to 60 seconds for each reply.
+
+| Send | Reply |
+| --- | --- |
+| `{"action":"discover"}` | `{"status":"choose","setupId":"…","devices":[{"id":"0","name":"Living Room"}]}` |
+| `{"action":"select","setupId":"…","id":"0"}` | `{"status":"code","setupId":"…"}`. The TV now shows a code |
+| `{"action":"code","setupId":"…","code":"123456"}` | `{"status":"ok"}`. The pairing is saved |
+
+- **Let a person choose the TV,** even if there is only one in the list.
+- The whole exchange has 3 minutes, and other device work waits. If the person gives up, send `{"action":"cancel","setupId":"…"}`.
+- A failed step answers HTTP 200 with `{"status":"error","code":"…"}`. Start again with `discover`. With `busy`, wait a moment first.
+- **If a reply is lost,** send `{"action":"status","deviceId":"…"}` to `POST /setup`. When `enrolled` is true, the pairing was saved.
+- With `no_devices` or `discovery_failed`, offer the pairing file and `tv-pairing` instead.
+
+### Operations and errors
 
 An operation has `id`, `action`, `deviceId`, `appId`, `bundleId`, `status`, `createdAt`, `automatic`, `autoRefresh` and sometimes `options`, `code` and `exportUntil`. Its `status` is `queued`, `running`, `succeeded`, `needs_attention` or `uncertain`. **Never retry an `uncertain` operation automatically.** Ask the user to [check the device first](server-worker.md#if-something-needs-you). An installation has `appId`, `bundleId`, `installedBundleId`, `deviceId`, `autoRefresh` and sometimes `expiresAt`, `options`, `nextRefreshAt` and `attention`. Times use RFC 3339.
 

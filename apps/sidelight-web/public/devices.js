@@ -50,7 +50,7 @@ export function addDevice({ el, icon, session, added }) {
     });
     dialog.replaceChildren(
       el('div', { class: 'account-head' }, title, el('button', { class: 'iconbtn', type: 'button', 'aria-label': 'Close', on: { click: close } }, icon('close'))),
-      el('p', {}, 'Each device has its own pairing, Tailscale connection, apps and history on this server.'), form);
+      el('p', {}, 'Each device has its own pairing, apps and history on this server.'), form);
     dialog.showModal();
     title.focus({ preventScroll: true });
   }

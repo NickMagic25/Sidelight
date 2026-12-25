@@ -5,9 +5,9 @@ off**. It reaches each device over Tailscale, and you control it from a web page
 
 | | |
 | --- | --- |
-| **What runs** | Two containers: the web page, and one server that does everything else |
+| **What runs** | Two Sidelight containers: the web page, and one server that does everything else. Tailscale runs beside them |
 | **Setting up an iPhone or iPad** | Once, over USB, with the Sidelight desktop app |
-| **Setting up an Apple TV** | Once, with a command on a Mac or Linux computer on the TV's network |
+| **Setting up an Apple TV** | Once, on the web page if the server can find the TV. Otherwise with a command on a Mac or Linux computer |
 | **After that** | Everything happens on the web page or through the API |
 | **What to protect** | The owner token. **Anyone who has it controls every device on the server** |
 
@@ -21,37 +21,98 @@ off**. It reaches each device over Tailscale, and you control it from a web page
 
 - A Linux server that stays on, with Docker and Compose or Kubernetes. Docker Desktop on the computer you use for setup won't
   do, because it stops with that computer.
-- **An HTTPS address for the server** with a certificate your computer trusts. [Set this up first](server-store.md#remote-access).
-  Setup sends the owner token and pairings through it, so plain HTTP isn't accepted.
+- **A Tailscale network whose settings you can change.** It gives the server a private HTTPS address and a way to reach your devices.
+  If you'd rather use your own gateway, see [Other ways to connect](#other-ways-to-connect).
 - For each device, the Tailscale app, signed in and connected.
 - **For an iPhone or iPad:** iOS or iPadOS 17.4 or later with Developer Mode on. For setup only, a computer with a USB cable and
   the Sidelight desktop app [built from this branch](../BUILDING.md). Released versions don't have this step.
-- **For an Apple TV:** for setup only, a Mac or Linux computer on the TV's network, with `sidelight-cli` built from this branch.
+- **For an Apple TV:** nothing more if the server can find it. Otherwise, for setup only, a Mac or Linux computer on the TV's network, with
+  `sidelight-cli` built from this branch.
 - An Apple ID to sign apps with, or [your own certificate](#use-your-own-certificate).
 
-**Upgrading from the version with a separate worker?** Follow [Upgrade](#upgrade-from-three-images) instead of the setup below.
+**Already running a server?** Follow [Move an existing server to this connection](#move-an-existing-server-to-this-connection), or
+[Upgrade from three images](#upgrade-from-three-images) if it still has a separate worker.
 
 ## Set up once
 
-**On Kubernetes,** follow the [Kubernetes guide](../deploy/kubernetes/README.md) for the server commands and settings. The steps on
-the web page, computer and devices are the same as here.
+**On Kubernetes,** follow the [Kubernetes guide](../deploy/kubernetes/README.md) for the server commands and settings, including Tailscale's
+operator. The access rules and the steps on the web page, computer and devices are the same as here.
 
-Run the server commands from the repository root on the server, in a private terminal that isn't being recorded. If your
-library uses S3, add `-f compose.yaml -f compose.s3.yaml` after `docker compose` in every command.
+Run the server commands from the repository root on the server, in a private terminal that isn't being recorded.
+
+### Connect the server to Tailscale
+
+One Tailscale container carries the web page in and the connections to your devices out. Do these in the
+[Tailscale admin console](https://login.tailscale.com/admin) first.
+
+1. **Turn on MagicDNS and HTTPS certificates** under DNS. This publishes the server's full Tailscale name in a public list of
+   certificates, so choose a name that gives nothing away. The page itself stays private.
+2. **Add a tag and access rules.** This example lets you open the page, and lets the server reach two devices. Replace the email address and
+   the device addresses, and merge it with the rules you have.
+
+   ```json
+   {
+     "tagOwners": {"tag:sidelight": ["you@example.com"]},
+     "grants": [
+       {"src": ["you@example.com"], "dst": ["tag:sidelight"], "ip": ["tcp:443"]},
+       {"src": ["tag:sidelight"], "dst": ["100.90.0.10", "100.90.0.11"], "ip": ["tcp:*"]}
+     ]
+   }
+   ```
+
+   **On Kubernetes,** use two tags instead: `tag:sidelight-web` in the first rule and `tag:sidelight-egress` in the second. The operator has to
+   own both.
+
+   The server needs every TCP port on a device, because the device picks some of them each time.
+
+   **Before you start the server, remove any rule that lets others reach everything,** including the one a new Tailscale network usually comes
+   with. Rules only add access, so while it's there these two restrict nothing: anyone on your Tailscale network can open the page, and the server
+   can reach everything on it. First add rules for whatever else you use on your Tailscale network, or it will stop working. Nothing should reach
+   the server's tag except on port 443.
+3. **Create an auth key** with the tag `tag:sidelight`. Leave **Reusable** and **Ephemeral** off. On the server, save it in a file outside the
+   repository. With ordinary Docker on Linux, the file should belong to `root` with mode `0600`. The key is needed for the first sign-in only.
+   The server then stays connected, even after the key expires. Keep the file in place, because Compose looks for it on every `up`.
+
+Then tell Compose to use this connection, and where the key is:
+
+```sh
+export COMPOSE_FILE=compose.yaml:compose.tailscale.yaml
+export SIDELIGHT_TAILSCALE_AUTHKEY_FILE=/etc/sidelight/tailscale-authkey
+export SIDELIGHT_TAILSCALE_HOSTNAME=sidelight    # optional: the server's name in Tailscale
+```
+
+**Set these again in every new terminal** before a `docker compose` command. Without the first one, `up` starts the server without this
+connection. If your library uses S3, add `:compose.s3.yaml` to the end of the first line.
+
+With this connection, the page opens only at the server's Tailscale address. `http://127.0.0.1:8787` on the server itself no longer works.
+
+Compose starts two Sidelight containers, **web** and **api**, plus **tailscale** and **network**. The last two use the same
+pinned Tailscale image. **network** runs only `sleep` and keeps their shared network alive if any of the others restarts.
+If you replace **network** itself, recreate all four together with your usual options and `--force-recreate`.
+
+**If the Docker host can already route to devices**, keep that route separate from this deployment. For an address the
+sidecar doesn't recognize, its [SOCKS proxy can use the system route](https://github.com/tailscale/tailscale/blob/v1.106.6/net/tsdial/tsdial.go#L645-L674). To enforce the sidecar's tag,
+block direct traffic from the Docker networks to `100.64.0.0/10` and `fd7a:115c:a1e0::/48` at the host or network firewall.
+The sidecar still needs normal Internet access. The server always verifies the pairing and device ID.
+
+**Reaching the page isn't the same as controlling the server.** Tailscale decides who can open the page. It still asks for the owner token.
 
 ### 1. Start the server
 
 ```sh
 docker compose build
-SIDELIGHT_ALLOW_WEB_SETUP=1 docker compose up -d --no-build --pull never --wait
+SIDELIGHT_ALLOW_WEB_SETUP=1 docker compose up -d --no-build --wait
 docker compose exec api sidelight-server token
 ```
 
-The last command prints the owner token. Open the server at its HTTPS address and sign in as **sidelight**, with the token as
-the password.
+The last command prints the owner token. Open the server at its HTTPS address, such as `https://sidelight.example.ts.net`. The Tailscale admin
+console shows the full name. Sign in as **sidelight**, with the token as the password.
+
+**If the address doesn't open,** run `docker compose logs tailscale` on the server. The containers can start even when Tailscale couldn't sign in,
+for example because the key was already used or doesn't have the tag. The first certificate can also take a moment.
 
 `SIDELIGHT_ALLOW_WEB_SETUP=1` allows setup from the web page. While it's on, **anyone with the owner token can pair a
-device and connect the server to Tailscale**, so [turn it off](#4-allow-device-changes) when you finish. If you'd rather leave it
+device**, so [turn it off](#4-allow-device-changes) when you finish. If you'd rather leave it
 off, [use a terminal](#set-up-in-a-terminal) instead.
 
 ### 2. Set up a device
@@ -77,29 +138,55 @@ The server makes its own pairing. The computer's own trust record isn't copied.
 #### Pair an Apple TV
 
 1. On the Apple TV, open **Settings → Remotes and Devices → Remote App and Devices** and stay on that screen.
-2. On the computer, in a checkout of this branch with the [build tools](../BUILDING.md) installed, run these. Choose the TV, then type
-   the code it shows. The code isn't shown as you type.
+2. On the web page, choose **Find Apple TVs**.
+3. Choose your TV by name, then **Show code on TV**.
+4. Type the 6-digit code and choose **Pair**. You have 3 minutes from the search.
+
+On the TV, the server is listed as **Sidelight Server**. This pairing is separate from any the desktop app has with the same TV.
+If the page loses the connection, open **Device setup** again. It shows whether the pairing was saved.
+
+**If no TV is found,** the server probably can't hear the TV's network. That is usual in Docker and Kubernetes.
+[Use a pairing file](#if-the-server-cant-find-the-apple-tv) instead.
+
+#### Check the connection
+
+1. Keep the device on its network, with an iPhone or iPad unplugged and on Wi-Fi. Copy its address from the Tailscale app on the device. It starts
+   with `100.` or `fd7a:`.
+2. On the web page, enter the address and choose **Check connection**. This installs nothing. If it passes, the server saves the address.
+3. **If a computer helped with pairing, shut it down and check again.** Go on only if it still passes.
+
+The server knows a device by its pairing and its own ID, not by its address. A wrong address fails the check. It can't
+lead to an app being installed on another device.
+
+**Repeat step 2 for each device.** You can also come back and add more later. Add each new device's address to the access rules.
+
+#### If the server can't find the Apple TV
+
+A TV announces its pairing screen with Bonjour, also called mDNS. **These announcements stay on the TV's own network.** Tailscale doesn't carry them,
+and neither do the networks Docker and Kubernetes normally give a container. Only pairing needs them. Afterwards, the server
+reaches the TV through Tailscale.
+
+**Use a pairing file.** On a Mac or Linux computer on the TV's network:
+
+1. Keep the TV on **Remote App and Devices**. In a checkout of this branch with the [build tools](../BUILDING.md) installed, run these. Choose the TV,
+   then type the code it shows. The code isn't shown as you type.
 
    ```sh
    cargo build --locked --release -p sidelight-cli
    target/release/sidelight-cli apple-tv pair --for-server TV.sltv
    ```
 
-3. On the web page, choose `TV.sltv` under **Pairing file**, then **Send pairing file**.
-4. **When the page says the pairing is saved, delete the file from the computer.** Anyone who has it can access the TV.
+2. On the web page, open **Use a pairing file instead**, choose `TV.sltv`, then **Send pairing file**.
+3. **When the page says the pairing is saved, delete the file from the computer.** Anyone who has it can access the TV.
 
-If sending is interrupted, open **Device setup** again to see whether the pairing was saved before you send the file again. On the
-TV, the server is listed as **Sidelight Server**. This pairing is separate from any the desktop app has with the same TV.
+If sending is interrupted, open **Device setup** again to see whether the pairing was saved before you send the file again.
 
-#### Connect it
+**To make Find Apple TVs work instead,** the server's container needs its own address on the same network (subnet) as the TV. It isn't enough for
+your browser or the host to be there. An mDNS reflector alone isn't enough either: it passes the announcements on, but the server refuses a TV on
+a network it isn't directly connected to.
 
-1. **Connect to Tailscale.** Choose **Connect to Tailscale**, then **Open Tailscale**, and sign in **as the same Tailscale user as
-   this device**. Don't give the server a tag. Each device gets its own connection, so different devices can belong to different users.
-2. **Check the connection.** Keep the device on its network, with an iPhone or iPad unplugged and on Wi-Fi. Enter its address from the
-   Tailscale app and choose **Check connection**. This installs nothing. If it passes, the server saves the address.
-3. **Shut down the computer and check again.** Go on only if it still passes.
-
-**Repeat step 2 for each device.** You can also come back and add more later.
+If you already have a Docker or Kubernetes network attached to the TV's network, [connect the server to it](../deploy/APPLE-TV.md). Sidelight doesn't
+create one for you. For one or two TVs, the file is less work.
 
 ### 3. Sign in to Apple
 
@@ -107,8 +194,8 @@ Choose **Apple Account** and sign in with your Apple ID. You do this once for al
 at `localhost`. If Apple asks for a code, type it within three minutes, or ask for a text instead. When Apple ends the sign-in later,
 sign in again the same way.
 
-**Your Apple password passes through your gateway and both containers.** They don't keep it. Sign in only on a server you control,
-over HTTPS. Nothing is copied from Sidelight on a desktop, and its sign-ins don't change.
+**Your Apple password passes through Tailscale's container, or your own gateway, and both Sidelight containers.** They don't keep it. Sign in
+only on a server you control, over HTTPS. Nothing is copied from Sidelight on a desktop, and its sign-ins don't change.
 
 To keep the password away from the web page and gateway, sign in from a terminal instead. It isn't shown as you type it.
 
@@ -128,7 +215,7 @@ These are set where the server runs, not on the page.
 ```sh
 export SIDELIGHT_ALLOW_DEVICE_WRITES=1       # lets the server change apps on your devices and export signed files
 export SIDELIGHT_ALLOW_NEW_CERTIFICATE=1     # for the first install only
-docker compose up -d --no-build --pull never --wait
+docker compose up -d --no-build --wait
 ```
 
 This also turns web setup off, unless you set `SIDELIGHT_ALLOW_WEB_SETUP` in this terminal. Open the page. Each device should be shown
@@ -147,6 +234,7 @@ your team. Once it has worked, run `unset SIDELIGHT_ALLOW_NEW_CERTIFICATE` and t
 ### Set up in a terminal
 
 Web setup can stay off for the first device if it's an iPhone or iPad. Use the web page for any others.
+Skip step 2 if the server uses [the connection above](#connect-the-server-to-tailscale), which is already signed in.
 
 1. Start the receiver. Replace `store.example` with the host name from your HTTPS address, without `https://` or a port. It prints a
    one-time code and waits three minutes. Then [pair from the desktop app](#pair-an-iphone-or-ipad), using that code.
@@ -181,6 +269,39 @@ docker compose exec api rm -f /state/enroll.sock
 ```
 
 If you can't use the desktop app, there is a [manual way with a Mac and SSH](server-enrollment.md#supervised-trial).
+
+### Other ways to connect
+
+Without `compose.tailscale.yaml`, the server makes its own Tailscale connections, as earlier versions did. Leave `COMPOSE_FILE` unset, and
+add `-f compose.yaml -f compose.s3.yaml` after `docker compose` if you use S3. The differences are:
+
+- **You need your own HTTPS address,** with a certificate your computer trusts. [Set it up first](server-store.md#remote-access). Setup sends the
+  owner token and pairings through it, so plain HTTP isn't accepted.
+- **Each device has one more step,** between pairing and checking. Choose **Connect to Tailscale**, then **Open Tailscale**, and sign in **as the same
+  Tailscale user as this device**. While web setup is on, anyone with the owner token can do this.
+- **Don't give these connections a tag.** The server refuses a tagged connection here, or one that belongs to a different user. Different devices can
+  belong to different users.
+- **Each sign-in runs out,** after 180 days by default. See [what to do then](#if-something-needs-you).
+- **Larger apps fit,** [up to 1 GB](#apps-over-100-mb) when Tailscale connects directly.
+
+`SIDELIGHT_NETWORK` chooses between the two: `external` for the Tailscale container or operator, and `embedded`, or nothing, for this one. The
+supplied files set it for you.
+
+### Move an existing server to this connection
+
+Your library, pairings, Apple sign-ins and managed apps stay as they are.
+
+1. Wait until nothing is queued or running, then [back up](#back-up).
+2. Follow [Connect the server to Tailscale](#connect-the-server-to-tailscale), including the rules for each device and removing any that allow
+   everything. The server's old connections need to reach your devices until you've finished, so add a rule for them if you want the option of
+   going back.
+3. Run the `up` command from [step 4](#4-allow-device-changes), with your usual settings and `SIDELIGHT_ALLOW_WEB_SETUP=1`.
+4. Open the page at its new address and run **Check connection** for every device.
+5. Turn web setup off. When everything works, remove the server's old connections from the Tailscale admin console. Keep the new one, and your
+   devices.
+
+To go back before step 5, unset `COMPOSE_FILE` and run `docker compose up -d --no-build --wait --remove-orphans` with your usual
+settings.
 
 ## Everyday use
 
@@ -410,10 +531,12 @@ renewal needs manual confirmation.
 Common reasons for needing attention:
 
 - **The device can't be reached.** Turn Tailscale on. An iPhone or iPad must also join a Wi-Fi network, because mobile data alone
-  [isn't enough](refresh-from-anywhere.md).
+  [isn't enough](refresh-from-anywhere.md). Check that the access rules let the server's tag reach this device's current address. On
+  Kubernetes, the device also needs its own Service.
 - **Apple ended the sign-in.** Choose **Apple Account** on the page and sign in again with the account
   that signed the app, then start the action again.
-- **The Tailscale sign-in ran out.** It lasts 180 days by default, separately for each device. Allow web setup, open **Device
+- **The Tailscale sign-in ran out.** This applies only if the server [makes its own connections](#other-ways-to-connect). Each lasts 180 days by
+  default. Allow web setup, open **Device
   setup** for that device, run **Check connection**, then choose **Connect again**. For the first device, you can run the `link`
   command [in a terminal](#set-up-in-a-terminal) instead. To stop it running out, turn off key expiry for the server's nodes in the
   Tailscale admin console.
@@ -435,17 +558,26 @@ Common reasons for needing attention:
   [approve it](#give-an-app-your-signing-key).
 - **The app can't be installed on this device** (`ipa_invalid` or `platform_mismatch`). The file may be damaged or made for another kind of device, such as
   an iPad-only app on an iPhone. An Apple TV needs apps made for tvOS. Import a copy made for yours.
-- **The app is too big for the connection.** Installing or signing again can send up to 100 MB through a Tailscale relay, or
-  1 GB over a direct connection. A refresh that only renews the profile isn't limited.
+- **The app is too big for the connection** (`too_large_for_route`). See [Apps over 100 MB](#apps-over-100-mb).
 - **Apple limits.** A free Apple ID's apps last 7 days, with at most 3 apps on a device.
   [More about the limits](troubleshooting.md#limits-of-a-free-apple-id).
+
+### Apps over 100 MB
+
+With the Tailscale container or operator, **the server can't install an app that is over 100 MB unpacked and signed**. Tailscale may be sending it
+through a relay, which can be slow, and the server can't tell. Allowing the connection in your access rules doesn't change this.
+
+- A refresh that only renews the profile isn't limited. One that has to install the app again is.
+- Leaving out [add-ons](#choose-which-add-ons-to-keep) can make the app small enough.
+- [The server's own connections](#other-ways-to-connect) allow up to 1 GB when Tailscale connects directly.
 
 ## Keep it safe
 
 | Storage | Holds | If someone copies it |
 | --- | --- | --- |
-| `/state` | Every device's pairing and Tailscale connection, Apple sessions, signing keys, signing files, and records of the apps it installed | They may be able to reach your devices, use your Apple session and sign apps as you |
+| `/state` | Every device's pairing, any Tailscale connections the server made itself, Apple sessions, signing keys, signing files, and records of the apps it installed | They may be able to reach your devices, use your Apple session and sign apps as you |
 | `/data` | The owner token, the lists of apps the server manages and follows, and, without S3, your IPAs | They can use the server and install apps on your devices |
+| `tailscale-state` | The Tailscale container's sign-in | They can join your Tailscale network as the server and reach whatever its tag can |
 
 **The owner token is the key to everything.** Whoever has it can install apps on every device, download signed files and your signing key,
 and revoke certificates. The confirmations prevent mistakes. They don't stop someone who has the token. There are no separate accounts,
@@ -456,8 +588,10 @@ apart. Import apps and signing files only from sources you trust, and let only p
 
 - Keep both storages private and encrypt their backups. Never put them in Git, an image or a support request.
 - Run one server for each pair of storages. Never start a copy of them on another machine.
-- Use [private HTTPS](server-store.md#remote-access) for any access from another machine. Your gateway handles the token, passwords
-  and pairings, so use only one you control.
+- Allow the server's tag to reach only the devices it looks after, and only people you trust to reach the server, on port 443 alone.
+- Use private HTTPS for any access from another machine. Tailscale's container, or [your own gateway](server-store.md#remote-access), handles
+  the token, passwords and pairings, so use only one you control.
+- Keep the Tailscale auth key out of Git, images and logs. After the first sign-in, a key that isn't reusable can't add another machine.
 - Deleting the server's files doesn't make a device forget the server. An Apple TV lists it under Remote App and Devices, where you can
   remove it.
 
@@ -472,7 +606,9 @@ bucket at the same time.
   install options, and the server takes the app back if its record matches. If the IPA was lost too, import the same file first.
 - **If `/state` is lost, the server can't refresh or update the apps it already installed.** You also have to pair every device and sign in
   again. To manage such an app again, you'd have to delete it from the device with its data, or confirm replacing it.
-- **`docker compose down --volumes` deletes both.**
+- **If `tailscale-state` is lost,** create a new auth key and start again. Check that the server's name, and so its address, is the same. The
+  devices stay paired.
+- **`docker compose down --volumes` deletes all of them.**
 
 ### Upgrade from three images
 
@@ -499,7 +635,8 @@ changed since then is lost.
 - iPhone and iPad need a computer with USB, once. The desktop app enrolls only a device that already trusts that computer, with no
   other iPhone or iPad plugged in. It connects straight to the server, so it won't work through a system proxy or an address that
   redirects.
-- `--for-server` works on macOS and Linux only.
+- An Apple TV can be paired on the web page only if the server receives its announcements. `--for-server` works on macOS and Linux only.
+- With the Tailscale container or operator, [apps over 100 MB](#apps-over-100-mb) can't be installed.
 - Signing in and signing use the same outside [Anisette servers](apple-changes.md) as the desktop app, so the server isn't
   fully self-contained.
 - An app being in the library doesn't mean that Apple or the device will accept it.
@@ -517,6 +654,7 @@ of them, with their own temporary storage. All but the last need the images buil
 | `python3 tools/test-worker.py` | Setup steps, sign-in replies, and installs, updates and refreshes with a stand-in for signing and devices. Add `--browser` to include the web page. That needs Chrome, Node.js and `playwright` |
 | `python3 tools/test-store-migration.py` | An upgrade from the three old images, which must still be on the computer |
 | `python3 deploy/kubernetes/test.py --docker` | The containers arranged as in the Kubernetes Pod. It uses Docker, not a cluster |
+| `python3 tools/test-tv-discovery.py` | Finding, choosing and cancelling a stand-in Apple TV on a Docker network, and a refused pairing |
 | `tools/test-enrollment.sh` | The [offline rehearsal](server-enrollment.md#rehearse-without-a-device) of USB pairing |
 
 Before relying on the server, check these yourself on each kind of device, with a test app **and your computer off**:
@@ -526,6 +664,9 @@ Before relying on the server, check these yourself on each kind of device, with 
 3. Refresh B and check that its expiry date moves later.
 4. Restart the server and let one automatic refresh happen.
 5. With several devices, switch one off and check that the others still refresh.
+6. Pair an iPhone or iPad through the server's Tailscale address. That uses a special connection that hasn't been tried through Tailscale yet.
+7. From a device or person your access rules leave out, check that the server's page doesn't open.
+8. From a device that can open the page, check that `http://` and the server's Tailscale name with `:8081` at the end doesn't open.
 
 If you also use the desktop app, check that the server hasn't changed it:
 

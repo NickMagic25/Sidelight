@@ -34,10 +34,10 @@ In **Install options**, leave the ones you need checked before the first install
 | --- | --- | --- |
 | iPhone and iPad | Yes | Yes, with iOS or iPadOS 17.4 or later |
 | Several devices | Yes | Yes. One job at a time, and a device can't be renamed or removed |
-| Apple TV | [Yes](apple-tv.md) | [Yes](server-worker.md#pair-an-apple-tv). A Mac or Linux computer pairs it once |
+| Apple TV | [Yes](apple-tv.md) | [Yes](server-worker.md#pair-an-apple-tv). Paired once, on the web page if the server can find the TV, or with a Mac or Linux computer |
 | This Mac | Yes, on a Mac with Apple silicon | No |
 | Install over a cable | Yes | No. The cable is only for setting up an iPhone or iPad |
-| Install away from home | Refreshes and updates, [with Tailscale](refresh-from-anywhere.md) | Everything, with Tailscale. An iPhone or iPad must be on Wi-Fi |
+| Install away from home | Refreshes and updates, [with Tailscale](refresh-from-anywhere.md) | Everything, with Tailscale. An iPhone or iPad must be on Wi-Fi. [Apps over 100 MB](server-worker.md#apps-over-100-mb) may not fit |
 
 ## Apple ID and signing
 
@@ -69,11 +69,11 @@ each of these [needs your yes every time](server-worker.md#three-actions-that-ne
 
 Installing, updating and refreshing are done from the web page. These steps aren't:
 
-- starting the server
+- starting the server and connecting it to Tailscale
 - allowing device changes, a new signing certificate, or [setup on the web page](server-worker.md#1-start-the-server)
 - backups and upgrades
-- making an Apple TV's pairing file, on a computer near the TV
+- making an Apple TV's pairing file, on a computer near the TV, if the server can't find the TV
 
-Pairing, connecting to Tailscale and checking the connection can be done on the web page if you allow it, or in a terminal.
+Pairing and checking the connection can be done on the web page if you allow it. For an iPhone or iPad, a terminal works too.
 
 The [architecture decisions](adr/README.md) explain how the server is built.

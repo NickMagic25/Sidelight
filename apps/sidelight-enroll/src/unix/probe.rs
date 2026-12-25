@@ -1,4 +1,4 @@
-//! Use only a server-owned pairing and the helper's tailnet route.
+//! Use only a server-owned pairing and the helper's or the deployment's tailnet route.
 use super::{Result, state, state::Platform, tailnet::Route};
 use idevice::remote_pairing::RpPairingFile;
 use sidelight_utils::{Device, Error, enrollment::matches_product, link::DeviceLink, remote};
@@ -204,7 +204,13 @@ pub(super) async fn check(
     let route = Route::open(dir, address)
         .await
         .inspect_err(|_| skipped(0))?;
-    println!("Approved server and distinct same-owner untagged peer verified.");
+    println!(
+        "{}",
+        match &route {
+            Route::Linked(_) => "Approved server and distinct same-owner untagged peer verified.",
+            Route::External(_) => "Using the deployment's own Tailscale network.",
+        }
+    );
     let result = probe(&route, expected, pairing).await;
     let stopped = route.stop().await;
     result.and(stopped)

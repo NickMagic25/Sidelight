@@ -12,7 +12,6 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -66,11 +65,7 @@ impl Ask {
 }
 
 fn tailnet_address(address: &str) -> bool {
-    match address.parse() {
-        Ok(IpAddr::V4(ip)) => matches!(ip.octets(), [100, 64..=127, _, _]),
-        Ok(IpAddr::V6(ip)) => matches!(ip.segments(), [0xfd7a, 0x115c, 0xa1e0, ..]),
-        Err(_) => false,
-    }
+    address.parse().is_ok_and(crate::network::device_address)
 }
 
 fn safe_link(link: &str) -> bool {
@@ -236,7 +231,11 @@ fn has(dir: &Path, name: &str) -> bool {
 fn status(device: &Device) -> Value {
     json!({
         "status":"ok", "step":"idle", "enabled":enabled("SIDELIGHT_ALLOW_WEB_SETUP"),
-        "enrolled":has(&device.dir, "ipad.plist"), "linked":has(&device.dir, "approved-server.json"),
+        "enrolled":has(&device.dir, "ipad.plist"),
+        // "linked" means that no sign-in step is outstanding. Only a
+        // successful probe can establish a working route to this device.
+        "network":if device.external { "external" } else { "embedded" },
+        "linked":device.external || has(&device.dir, "approved-server.json"),
         "address":device.address,
         "deviceWrites":enabled("SIDELIGHT_ALLOW_DEVICE_WRITES"),
         "newCertificate":enabled("SIDELIGHT_ALLOW_NEW_CERTIFICATE")
@@ -278,6 +277,9 @@ async fn begin(s: &Shared, ask: Ask) -> Result<Value> {
     }
     let permit = s.worker.clone().try_acquire_owned().map_err(|_| "busy")?;
     let device = resolve()?;
+    if ask.action == "probe" && !s.routes_device(&ask.address) {
+        return Err("device_not_found");
+    }
     let mut command = crate::helper();
     command.env("SIDELIGHT_ENROLL_SOCKET_PATH", s.state.join("enroll.sock"));
     sessions.start(device, ask, command, permit)
@@ -295,6 +297,7 @@ impl Sessions {
         let receiving = ask.action == "receive";
         if (out["enrolled"] == receiving)
             || (receiving && device.platform.eq_ignore_ascii_case("tvos"))
+            || (device.external && ask.action == "link")
             || (ask.action == "probe" && out["linked"] != true)
         {
             return Err("not_configured");

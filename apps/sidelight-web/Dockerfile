@@ -6,5 +6,8 @@ ENV XDG_DATA_HOME=/tmp
 USER 65532:65532
 EXPOSE 8080
 # Check readiness through the same proxy clients use, without an owner token.
-HEALTHCHECK --interval=15s --timeout=3s --start-period=3s --retries=3 CMD wget -q -O /dev/null "http://127.0.0.1:${SIDELIGHT_WEB_PORT:-8080}/healthz"
+HEALTHCHECK --interval=15s --timeout=3s --start-period=3s --retries=3 CMD \
+    host="${SIDELIGHT_WEB_BIND:-127.0.0.1}"; \
+    case "$host" in *:*) host="[$host]" ;; esac; \
+    wget -q -O /dev/null "http://$host:${SIDELIGHT_WEB_PORT:-8080}/healthz"
 CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

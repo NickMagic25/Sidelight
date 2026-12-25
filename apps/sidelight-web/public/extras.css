@@ -74,6 +74,16 @@
   .headline #import, .headline #sources-open { padding-inline: 8px; }
 }
 /* Setup: the light marks the step you're on. */
+.pair { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.steps .pair .btn { flex: 1 1 130px; margin-top: 0; }
+.steps .pick { padding-block: 10px; border-block-start: 1px solid var(--ln); }
+.steps .pick input { margin-inline-start: 5px; }
+.steps .pick bdi { min-width: 0; overflow-wrap: anywhere; }
+.by-file { margin-top: 14px; border-top: 1px solid var(--ln); }
+.by-file summary { display: flex; align-items: center; justify-content: space-between; min-height: 44px; color: var(--acc); font-size: 15px; cursor: pointer; list-style: none; }
+.by-file summary::-webkit-details-marker { display: none; }
+.by-file summary .g { width: 16px; height: 16px; transition: rotate .15s; }
+.by-file[open] summary .g { rotate: 90deg; }
 .setup .doubt { margin-top: 14px; }
 .steps, .todo { list-style: none; }
 .steps { margin-top: 14px; }

@@ -87,3 +87,43 @@ fn invalid_input_and_wrong_platform_never_start_an_enrollment() {
     }
     assert_eq!(dir.path().read_dir().unwrap().count(), 0);
 }
+
+#[test]
+fn web_tv_helper_checks_the_slot_and_speaks_first_on_real_pipes() {
+    let dir = directory();
+    let run = |platform: &str, enabled: &str, expected: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_sidelight-enroll"))
+            .env_clear()
+            .env("SIDELIGHT_DEVICE_PLATFORM", platform)
+            .env("SIDELIGHT_ALLOW_WEB_SETUP", enabled)
+            .env("RUST_LOG", "trace")
+            .current_dir(dir.path())
+            .args(["web-tv", "."])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _open = child.stdin.take().unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success() && out.stderr.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+            serde_json::json!({"status":"error","code":expected})
+        );
+    };
+    run("ios", "1", "invalid_request");
+    run("tvos", "0", "invalid_request");
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    if sidelight_utils::no_real_devices() {
+        run("tvos", "1", "no_devices");
+    }
+    let lock = fs::File::create(dir.path().join("execute.lock")).unwrap();
+    lock.try_lock().unwrap();
+    run("tvos", "1", "busy");
+    drop(lock);
+    let saved = dir.path().join("ipad.plist");
+    fs::write(&saved, b"unchanged").unwrap();
+    run("tvos", "1", "enrollment_invalid");
+    assert_eq!(fs::read(saved).unwrap(), b"unchanged");
+}

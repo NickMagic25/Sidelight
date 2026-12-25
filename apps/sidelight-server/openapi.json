@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Sidelight Server",
-    "version": "1.4.0",
+    "version": "1.5.0",
     "description": "A private IPA library and device manager for one owner, shared by web and native clients. An app ID identifies one immutable archive. A server can manage several iPhones, iPads and Apple TVs. Every device action names its device. Use trusted HTTPS only."
   },
   "servers": [
@@ -68,7 +68,7 @@
       "post": {
         "operationId": "manageSetup",
         "summary": "Check and configure a device's first-run setup",
-        "description": "Requires deployment opt-in to make changes. Use status with the returned setupId to read the one-time pairing code or login link and check completion. Only a successful probe saves an address. Each device has its own pairing, Tailscale sign-in and address. Only one step can run at a time across all devices. An Apple TV uses the tv-pairing upload instead of receive.",
+        "description": "Requires deployment opt-in to make changes. Use status with the returned setupId to read the one-time pairing code or login link and check completion. Only a successful probe saves an address. Each device has its own pairing and address. When network is embedded, each also has its own Tailscale sign-in. When it is external, link is refused. Only one step can run at a time across all devices. An Apple TV uses tv-setup or the tv-pairing upload instead of receive.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1387,6 +1387,78 @@
         }
       }
     },
+    "/devices/{deviceId}/tv-setup": {
+      "parameters": [
+        {
+          "name": "deviceId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "setUpAppleTv",
+        "summary": "Pair an Apple TV on the server's own network",
+        "description": "Send discover, then select with one of the listed TVs, then code with the six digits the TV shows. The TV must be on its Remote App and Devices screen, on a network the server is directly connected to and receives Bonjour announcements from. Always let a person choose, even when one TV is listed. Requires web setup to be enabled, and a device with platform tvos that isn't paired yet. Each request answers within 45 seconds, so wait for 60. The whole exchange has 180 seconds, and no other device work runs meanwhile. Send cancel if the person gives up. Except for busy, an error to a request with this setupId ends the attempt, so start again with discover. After ok, an error or a lost reply, read enrolled from the setup status to see whether the pairing was saved. When the server can't find the TV, use the tv-pairing upload.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TvSetupRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The next step. A failed step also answers 200, with status error and a code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TvSetupReply"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not an Apple TV, or an invalid action or fields (invalid_request)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "description": "Untrusted origin, or web setup is disabled (setup_disabled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown device (device_not_found)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/devices/{deviceId}/tv-pairing": {
       "parameters": [
         {
@@ -2440,7 +2512,16 @@
             "type": "boolean"
           },
           "linked": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Always true when network is external, where the deployment owns the Tailscale connection."
+          },
+          "network": {
+            "type": "string",
+            "enum": [
+              "embedded",
+              "external"
+            ],
+            "description": "How the server reaches devices. With embedded, each device needs the link step. With external, skip link and go straight to probe. Treat a missing value as embedded."
           },
           "address": {
             "type": "string"
@@ -3435,6 +3516,212 @@
             "description": "Certificates only. The earlier of the certificate's end and its last profile's end."
           }
         }
+      },
+      "TvSetupRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "action"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "discover"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "action",
+              "setupId",
+              "id"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "select"
+                ]
+              },
+              "setupId": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "id": {
+                "type": "string",
+                "pattern": "^([0-9]|[12][0-9]|3[01])$",
+                "description": "An id from the choose reply"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "action",
+              "setupId",
+              "code"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "code"
+                ]
+              },
+              "setupId": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "code": {
+                "type": "string",
+                "pattern": "^[0-9]{6}$",
+                "description": "The code shown on the TV. Never log it."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "action",
+              "setupId"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "cancel"
+                ]
+              },
+              "setupId": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        ]
+      },
+      "TvSetupReply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "status",
+              "setupId",
+              "devices"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "choose"
+                ]
+              },
+              "setupId": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "devices": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "name"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^([0-9]|[12][0-9]|3[01])$",
+                      "description": "An id from the choose reply"
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "status",
+              "setupId"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "code"
+                ]
+              },
+              "setupId": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "ok"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "status",
+              "code"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "error"
+                ]
+              },
+              "code": {
+                "type": "string",
+                "enum": [
+                  "no_devices",
+                  "discovery_failed",
+                  "pairing_failed",
+                  "invalid_request",
+                  "enrollment_invalid",
+                  "busy",
+                  "expired",
+                  "internal_error",
+                  "time_limit"
+                ]
+              }
+            }
+          }
+        ]
       }
     }
   }

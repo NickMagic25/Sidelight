@@ -422,6 +422,7 @@ pub fn route(reason: &'static str) -> Code {
         tailnet::OWNER | tailnet::CHANGED | tailnet::UNLINKED | tailnet::SIGN_IN => {
             Code::EnrollmentInvalid
         }
+        tailnet::MISCONFIGURED => Code::NotConfigured,
         tailnet::HELPER => Code::InternalError,
         _ => Code::DeviceUnreachable,
     }
@@ -1506,6 +1507,8 @@ mod tests {
         assert_eq!(apple(&dropped), Code::AppleUnavailable);
         assert_eq!(route(probe::REFUSED), Code::PairingRefused);
         assert_eq!(route(tailnet::CHANGED), Code::EnrollmentInvalid);
+        assert_eq!(route(tailnet::MISCONFIGURED), Code::NotConfigured);
+        assert_eq!(route(tailnet::UNAVAILABLE), Code::DeviceUnreachable);
         assert_eq!(route("device is offline"), Code::DeviceUnreachable);
     }
 

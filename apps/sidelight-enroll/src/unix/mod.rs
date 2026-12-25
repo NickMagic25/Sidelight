@@ -12,6 +12,7 @@ mod simulation;
 mod state;
 mod tailnet;
 mod tv;
+mod web_tv;
 
 use rand::{Rng, rngs::OsRng};
 use std::io::IsTerminal;
@@ -37,6 +38,7 @@ For the server's worker, with no terminal:
   asset FOLDER           Linux: check and prepare one uploaded signing file
   inventory STATE        Linux: list the device's apps and profiles as JSON
   import-tv STATE        Read one private .sltv file on stdin (up to 16384 bytes)
+  web-tv STATE           Linux: pair an Apple TV on the server's LAN through web setup
   setup STATE            Linux: one setup step from the web page, if allowed
   The desktop app keeps working by itself or beside a server. Let only one of
   them refresh a given install automatically.
@@ -202,6 +204,9 @@ pub async fn run() -> Result<()> {
         }
         [cmd, dir] if cmd == "import-tv" => {
             tv::import(Path::new(dir), std::io::stdin().lock(), answers_only()?)?;
+        }
+        [cmd, dir] if cmd == "web-tv" => {
+            web_tv::run(Path::new(dir), answers_only()?).await?;
         }
         [cmd, dir] if cmd == "link" => {
             server_terminal()?;

@@ -1,0 +1,78 @@
+# Use with compose.yaml. Append compose.s3.yaml for an S3 library.
+# Set SIDELIGHT_TAILSCALE_AUTHKEY_FILE to a private file outside this checkout.
+services:
+  tailscale:
+    image: &tailscale-image tailscale/tailscale:v1.106.6@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
+    network_mode: service:network
+    depends_on:
+      network:
+        condition: service_started
+        restart: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      TS_HOSTNAME: "${SIDELIGHT_TAILSCALE_HOSTNAME:-sidelight}"
+      TS_AUTHKEY: file:/run/secrets/tailscale_authkey
+      TS_AUTH_ONCE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_ACCEPT_DNS: "false"
+      # Userspace mode can forward tailnet traffic to 127.0.0.1. Keep the
+      # proxy, API and web on a separate loopback IP. Grant only TCP 443 inbound.
+      TS_SOCKS5_SERVER: "127.0.0.2:1055"
+      TS_SERVE_CONFIG: /config/serve.json
+    secrets: [tailscale_authkey]
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+      - type: bind
+        source: ./deploy/tailscale
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: false
+  # A Docker restart gives a network owner a new namespace, stranding other
+  # services on the old loopback. Keep it independent of all three processes.
+  network:
+    image: *tailscale-image
+    entrypoint: ["/bin/sleep", "infinity"]
+    init: true
+    user: "65532:65532"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      disable: true
+    networks: [storage]
+  api:
+    networks: !reset []
+    network_mode: service:network
+    depends_on:
+      network:
+        condition: service_started
+        restart: true
+    environment:
+      SIDELIGHT_LISTEN: "127.0.0.2:8080"
+      SIDELIGHT_NETWORK: external
+      SIDELIGHT_TAILSCALE_SOCKS5: "127.0.0.2:1055"
+  web:
+    networks: !reset []
+    # Serve is the sole entry point. Remove the base host port.
+    ports: !reset []
+    network_mode: service:network
+    depends_on:
+      network:
+        condition: service_started
+        restart: true
+    environment:
+      SIDELIGHT_WEB_BIND: "127.0.0.2"
+      SIDELIGHT_WEB_PORT: "8081"
+      SIDELIGHT_API_UPSTREAM: "127.0.0.2:8080"
+
+secrets:
+  tailscale_authkey:
+    file: ${SIDELIGHT_TAILSCALE_AUTHKEY_FILE:?Set the absolute path to a tagged Tailscale auth key file}
+
+volumes:
+  tailscale-state: {}

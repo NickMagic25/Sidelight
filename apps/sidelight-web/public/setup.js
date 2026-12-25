@@ -1,9 +1,10 @@
-// First-run setup of one device: pairing (over USB, or for an Apple TV with a file made on its own network), Tailscale and
-// a connection check. The one-time code and the sign-in
+// First-run setup of one device: pairing (over USB, or for an Apple TV over the network or with a file), Tailscale unless
+// the deployment brings its own, and a connection check. The one-time code and the sign-in
 // link live in this module's memory while their step runs. They are never stored, logged, announced or put in a message.
 
 import { mayHaveHappened } from './api.js';
 import { said, wordsFor } from './account.js';
+import { tvPairing } from './tv.js';
 
 const WORDS = {
   // Pairing
@@ -43,8 +44,19 @@ const WORDS = {
 };
 /** Linking again puts these right. */
 const RELINK = ['sign_in_required', 'approval_required', 'not_linked'];
-const why = (code) => WORDS[code] ?? wordsFor(code);
-const whyError = (error) => WORDS[error.code] ?? said(error);
+const UNCONNECTED = 'The server isn’t connected to Tailscale. That connection is set up where the server is deployed, so check it there, then try again.';
+/** The same troubles when the deployment runs Tailscale: nothing on this page can sign the server in. */
+const EXTERNAL = {
+  device_not_found: 'The server’s deployment has no route to that address. Copy the address from the Tailscale app on the device. If it’s right, add the device where the server is deployed.',
+  device_unreachable: 'The device didn’t answer. Check that it’s on, on Wi-Fi and connected to Tailscale, and that your tailnet’s access rules let the server reach it.',
+  not_configured: 'The server’s Tailscale settings are missing or conflict. Check them where the server is deployed.',
+  owner_mismatch: 'Tailscale says that address isn’t a device this server may use. Check that it’s the device’s address, not the server’s, and who owns the device in the Tailscale admin console.',
+  server_changed: 'The server’s Tailscale connection isn’t the one it used before. Check it where the server is deployed.',
+  approval_required: UNCONNECTED,
+  sign_in_required: UNCONNECTED,
+  tailscale_unavailable: UNCONNECTED,
+  not_linked: UNCONNECTED,
+};
 
 const DOING = { receive: 'Pairing', link: 'Connecting to Tailscale', probe: 'Checking the connection' };
 const DONE = {
@@ -86,18 +98,23 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
   let turn = 0;
   let gone = false;
   let drawn = '';
+  let stage = '';        // the part of a TV pairing last drawn: a new one takes the focus
   let tvFile = null;     // the chosen pairing file, until it is sent
+  let byFile = false;    // the pairing file's instructions are unfolded
   const isTv = () => device()?.platform === 'tvos';
   const label = () => `\u2068${device()?.name ?? 'your device'}\u2069`;
 
-  const off = () => sending || Boolean(run) || elsewhere();
+  const external = () => state?.network === 'external';
+  const why = (code) => (external() && EXTERNAL[code]) || (WORDS[code] ?? wordsFor(code));
+  const whyError = (error) => (external() && EXTERNAL[error.code]) || (WORDS[error.code] ?? said(error));
+  const off = () => sending || Boolean(run) || tv.active() || elsewhere();
   const elsewhere = () => !run && Boolean(state) && state.step !== 'idle';
 
   /* What the library page shows */
 
   function need() {
     if (!state?.enabled) return null;
-    if (run) return { text: `${DOING[run.step]}…`, label: 'Show setup' };
+    if (run || tv.active()) return { text: `${DOING[run?.step ?? 'receive']}…`, label: 'Show setup' };
     if (!state.enrolled) return { text: `Pair ${isTv() ? 'the Apple TV' : 'an iPhone or iPad'} with this server, so it can install and refresh apps with your computers off.`, label: 'Set up device' };
     if (!state.linked) return { text: 'The device is paired. Next, connect the server to Tailscale so it can reach the device.', label: 'Continue setup' };
     if (!state.address) return { text: 'Next, check that the server can reach the device.', label: 'Continue setup' };
@@ -105,28 +122,28 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
   }
 
   function keep(reply) {
-    const { enabled, enrolled, linked, address: saved, deviceWrites, newCertificate, step } = reply;
-    state = { enabled, enrolled, linked, address: saved, deviceWrites, newCertificate, step };
+    const { enabled, enrolled, network, linked, address: saved, deviceWrites, newCertificate, step } = reply;
+    state = { enabled, enrolled, network, linked, address: saved, deviceWrites, newCertificate, step };
     if (address === null && saved) address = saved;
     if (step === 'idle') lost = false;
   }
 
-  /** Reads how things stand. False when the server couldn't say. */
-  async function load() {
+  /** Reads how things stand. False when the server couldn't say. Quiet is for a TV pairing that looks whether it was saved. */
+  async function load(quiet = false) {
     const current = session();
-    if (!current || gone || !isSecureContext || run || sending) return false;
+    if (!current || gone || !isSecureContext || run || sending || (tv.active() && !quiet)) return false;
     const mine = ++turn;
     try {
       const reply = await current.setup({ action: 'status', deviceId });
       if (current !== session() || mine !== turn || gone) return false;
       if (reply.status === 'ok') keep(reply);
       else if (reply.code === 'not_configured') state = { enabled: false, step: 'idle' };
-      else { if (dialog.open) problem = why(reply.code); return false; }
+      else { if (dialog.open && !quiet) problem = why(reply.code); return false; }
       return true;
     } catch (error) {
       if (current !== session() || mine !== turn || gone) return false;
       if ([404, 405, 501].includes(error.status)) { state = { enabled: false, step: 'idle' }; return true; }
-      if (dialog.open) problem = whyError(error);
+      if (dialog.open && !quiet) problem = whyError(error);
       return false;
     } finally {
       // Whoever asked, a step seen running gets looked at again, or its buttons would stay off.
@@ -247,16 +264,51 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
     look('cancel');
   }
 
+  /* An Apple TV paired over the network. Its own module does the talking. */
+
+  const button = (key, label, click, kind = 'btn', busy = off()) => el('button', { class: kind, type: 'button', 'data-key': key, 'aria-disabled': busy && 'true',
+    on: { click: () => { if (!busy) click(); } } }, label);
+
+  const tv = tvPairing({ el, button, session, deviceId, fail, why,
+    moved() {
+      turn += 1; // a look that was under way is older than this
+      problem = notice = '';
+      live.textContent = { finding: 'Looking for Apple TVs', selecting: 'Asking the Apple TV for a code', pairing: 'Pairing with the Apple TV' }[tv.stage()] ?? '';
+      draw();
+      changed(false);
+    },
+    async enrolled() { return await load(true) && state.enrolled; },
+    async ended({ paired, name, notice: note = '', problem: trouble = '', useFile }) {
+      const say = () => {
+        if (state?.enrolled) { notice = name ? `Paired with \u2068${name}\u2069.` : 'Pairing saved.'; problem = ''; } else { notice = note; problem = paired ? 'The server didn’t save the pairing. Try again.' : trouble; }
+      };
+      if (paired) state = { ...state, enrolled: true };
+      if (useFile) byFile = true;
+      say();
+      draw();
+      const mine = turn + 1;
+      await load();
+      if (gone || turn !== mine) return; // something newer has the window by now
+      // The server's own record decides, whatever became of the replies.
+      say();
+      live.textContent = notice || problem;
+      if (!dialog.open) toast(`${label()}: ${notice || problem}`);
+      draw();
+      plan();
+      changed(true);
+    } });
+
   /* The sheet */
 
   function open() {
     if (dialog.open || gone || !session()) return;
-    if (!run) problem = notice = live.textContent = '';
+    if (!run && !tv.active()) problem = notice = live.textContent = '';
+    byFile = false;
     drawn = '';
     dialog.showModal();
     draw();
     $('setup-title').focus();
-    if (!run) load().then(plan);
+    if (!run && !tv.active()) load().then(plan);
   }
 
   function close() {
@@ -265,22 +317,22 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
     drawn = '';
     if (dialog.open) dialog.close();
     if (!run) clearTimeout(timer);
+    tv.hide();
   }
-
-  const button = (key, label, click, kind = 'btn', busy = off()) => el('button', { class: kind, type: 'button', 'data-key': key, 'aria-disabled': busy && 'true',
-    on: { click: () => { if (!busy) click(); } } }, label);
 
   function draw() {
     if (!dialog.open) return;
     const signedIn = accounts.ready();
-    const key = JSON.stringify([state, device()?.name, tvFile?.name, run, sending, lost, relink, problem, notice, signedIn, accounts.need()?.text]);
+    const key = JSON.stringify([state, device()?.name, tvFile?.name, byFile, tv.key(), run, sending, lost, relink, problem, notice, signedIn, accounts.need()?.text]);
     if (key === drawn) return;
     drawn = key;
+    const moved = tv.stage() !== stage;
+    stage = tv.stage();
     const held = body.contains(document.activeElement) ? document.activeElement.id || document.activeElement.dataset.key : null;
     const steps = state?.enabled ? [
       isTv() ? ['receive', 'Pair the Apple TV', state.enrolled, pairingTv] : ['receive', 'Pair over USB', state.enrolled, pairing],
-      ['link', 'Connect to Tailscale', state.linked, linking],
-      ['probe', 'Check the connection', checked, checking],
+      ...(external() ? [] : [['link', 'Connect to Tailscale', state.linked, linking]]),
+      ['probe', external() ? 'Check the device connection' : 'Check the connection', checked, checking],
       ['account', 'Sign in with an Apple Account', signedIn, signing],
       ['allow', 'Allow device changes', state.deviceWrites, allowing],
     ] : [];
@@ -298,7 +350,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
         el('div', {}, el('h3', {}, title, done ? el('span', { class: 'sr' }, ', done') : null), ...fill(index === now, done).filter(Boolean))))) : null,
       steps.length && now === -1 ? el('p', { class: 'fine' }, checked ? 'Setup is complete.' : 'Everything is set up. To be sure the server still reaches the device, check the connection.') : null,
     ].filter(Boolean));
-    if (held) (document.getElementById(held) ?? body.querySelector(`[data-key="${held}"]`) ?? $('setup-title')).focus({ preventScroll: true });
+    if (held) ((moved ? document.getElementById(tv.focus()) : null) ?? document.getElementById(held) ?? body.querySelector(`[data-key="${held}"]`) ?? $('setup-title')).focus({ preventScroll: true });
   }
 
   const working = (label) => [
@@ -341,23 +393,35 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
     ];
   }
 
-  /** An Apple TV has no USB port. A command on a computer beside it does the pairing and saves it as a file. */
+  /** An Apple TV has no USB port. The server pairs with it over the network. If it can't see the TV, a command on a computer
+      beside the TV does the pairing and saves it as a file. */
   function pairingTv(now, done) {
     if (done) return [el('p', { class: 'fine' }, 'The server has its own pairing with the Apple TV.')];
     if (!now) return [];
-    const command = el('code', { class: 'mono', tabindex: '0' }, 'sidelight-cli apple-tv pair --for-server TV.sltv');
+    if (tv.active()) return tv.view();
     return [
-      el('p', {}, 'You need a Mac or Linux computer with Sidelight’s command-line tool once, on the same network as the Apple TV.'),
+      el('p', {}, 'On the Apple TV, open Settings, then Remotes and Devices, then Remote App and Devices. Stay on that screen.'),
+      el('p', { class: 'fine' }, 'The server has to be on the same network as the TV. Pairing lets it do more than refresh apps, so only use a server you control.'),
+      button('tv-find', 'Find Apple TVs', tv.find, 'btn primary'),
+      byFileInstead(),
+    ];
+  }
+
+  function byFileInstead() {
+    const command = el('code', { class: 'mono', tabindex: '0' }, 'sidelight-cli apple-tv pair --for-server TV.sltv');
+    const box = el('details', { class: 'by-file', on: { toggle: () => { byFile = box.open; } } }, el('summary', { 'data-key': 'by-file' }, 'Use a pairing file instead', icon('chev')),
+      el('p', {}, 'For a server that can’t see the TV, as is common in Docker and Kubernetes. You need a Mac or Linux computer with Sidelight’s command-line tool once, on the same network as the TV.'),
       el('ol', { class: 'todo' },
-        el('li', {}, 'On the Apple TV, open Settings, then Remotes and Devices, then Remote App and Devices. Stay on that screen.'),
+        el('li', {}, 'Keep the TV on that same screen.'),
         el('li', {}, 'On the computer, run this command and follow what it says. If TV.sltv is already there, use another name.',
           el('div', { class: 'cmd' }, command, el('button', { class: 'iconbtn', type: 'button', 'data-key': 'copy', 'aria-label': 'Copy command', on: { click: () => copy(command.textContent, 'Command copied', command) } }, icon('copy')))),
         el('li', {}, 'Choose the file it made and send it.')),
       el('p', { class: 'fine' }, 'The file lets whoever has it control the Apple TV. Don’t share it, and delete it from the computer once it’s sent.'),
       el('label', { class: 'field file', for: 'setup-tv' }, 'Pairing file', el('input', { id: 'setup-tv', type: 'file', accept: '.sltv', on: { change: (event) => { tvFile = event.target.files[0] ?? null; problem = ''; draw(); } } })),
       tvFile ? el('p', { class: 'fine' }, 'Chosen: ', el('bdi', {}, tvFile.name)) : null,
-      button('pair-tv', sending ? 'Sending…' : 'Send pairing file', sendTv, 'btn primary'),
-    ];
+      button('pair-tv', sending ? 'Sending…' : 'Send pairing file', sendTv));
+    box.open = byFile;
+    return box;
   }
 
   async function sendTv() {
@@ -411,7 +475,9 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
     if (run?.step === 'probe') return working('Reaching the device. This can take 2 minutes…');
     if (!state.enrolled || !state.linked) return [];
     return [
-      done ? el('p', {}, 'Turn off the computer you used for pairing, then check again. If it still works, the server doesn’t need that computer.')
+      external() ? el('p', { class: 'fine' }, 'The server’s own Tailscale connection is part of its deployment, so there’s nothing to sign in to here.') : null,
+      isTv() ? el('p', {}, done ? 'The server reached the Apple TV by itself. You can check again at any time.' : 'Keep the Apple TV on, with Tailscale connected. Copy its address from the Tailscale app on the TV. This installs nothing.')
+        : done ? el('p', {}, 'Turn off the computer you used for pairing, then check again. If it still works, the server doesn’t need that computer.')
         : el('p', {}, 'Unplug the device, unlock it and keep it on Wi-Fi with Tailscale connected. Copy its address from the Tailscale app. This installs nothing.'),
       text('setup-address', 'The device’s Tailscale address', address ?? '', { placeholder: '100.', inputmode: 'text' }, (value) => { address = value; }),
       button('probe', done ? 'Check again' : 'Check connection', () => {
@@ -456,6 +522,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
   dialog.addEventListener('close', () => { if (!dialog.open && body.childElementCount) close(); });
   // Leaving the page loses the step's ID, so end the step rather than leave it running unseen.
   addEventListener('pagehide', () => {
+    if (tv.active() && !gone) { tv.leave(); close(); }
     if (!run || gone) return;
     session()?.setup({ action: 'cancel', setupId: run.setupId, deviceId }, { keepalive: true }).catch(() => {});
     run = null;
@@ -466,6 +533,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
   return { open, close, load, need, redraw: draw, isOpen: () => dialog.open, enabled: () => state?.enabled === true, clear() {
     gone = true;
     clearTimeout(timer);
+    tv.clear();
     state = run = null;
     address = tvFile = null;
     site = problem = notice = '';

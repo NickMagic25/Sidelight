@@ -1,14 +1,29 @@
 //! Code-approved server pairing on the Apple TV's LAN. This path never opens
 //! desktop settings, copies a saved pairing or logs a code or pairing record.
-use super::{SEARCH, Waiting, pair_fresh, waiting};
+use super::{PairAs, SEARCH, Waiting, pair_fresh, waiting};
 use crate::enrollment::{matches_product, valid_device};
 use idevice::remote_pairing::RpPairingFile;
 use serde::{Deserialize, Serialize};
 use sidelight_core::developer::Platform;
 use std::io::{IsTerminal, Read, Write};
+use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
+
+pub mod web;
+
+/// The paired Bonjour record must identify the original LAN peer. Never
+/// follow another address listed alongside it.
+pub(super) fn paired_address(
+    selected: IpAddr,
+    advertised: SocketAddr,
+) -> std::result::Result<SocketAddr, crate::Error> {
+    if advertised.port() < 1024 {
+        return Err(crate::Error::Other("invalid TV service port".into()));
+    }
+    Ok(SocketAddr::new(selected, advertised.port()))
+}
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -173,13 +188,30 @@ pub async fn pair(
         cancelled.notify_one();
         std::future::pending().await
     };
-    let fresh = pair_fresh(selected, "Sidelight Server", prompt);
-    let (tv, pairing, tunnel) = tokio::select! {
+    let fresh = pair_fresh(selected, PairAs::ServerFile, prompt);
+    let verified = tokio::select! {
         _ = cancelled.notified() => return Err("cancelled"),
         paired = tokio::time::timeout(Duration::from_secs(180), fresh) =>
             paired.map_err(|_| "pairing timed out")?
                 .map_err(|_| "could not pair and verify the TV. Reopen its pairing page and try again")?,
     };
+    let bytes = package(selected, verified).await?;
+    write_file(path, &bytes)?;
+    let shown: String = path
+        .to_string_lossy()
+        .chars()
+        .flat_map(char::escape_debug)
+        .collect();
+    println!(
+        "Pairing saved to {shown}. Upload it to this TV on your server over HTTPS, then delete this copy. Anyone with the file can access the TV."
+    );
+    Ok(())
+}
+
+async fn package(
+    selected: &Waiting,
+    (tv, pairing, tunnel): (super::PairedTv, RpPairingFile, super::TunnelLink),
+) -> Result<Vec<u8>> {
     let open = tunnel.0.lock().await;
     let product = open
         .1
@@ -193,18 +225,8 @@ pub async fn pair(
     {
         return Err("the device does not match the selected Apple TV");
     }
-    let bytes = Package::encode(&tv.udid, product, &pairing)
-        .map_err(|_| "could not confirm the Apple TV pairing")?;
-    write_file(path, &bytes)?;
-    let shown: String = path
-        .to_string_lossy()
-        .chars()
-        .flat_map(char::escape_debug)
-        .collect();
-    println!(
-        "Pairing saved to {shown}. Upload it to this TV on your server over HTTPS, then delete this copy. Anyone with the file can access the TV."
-    );
-    Ok(())
+    Package::encode(&tv.udid, product, &pairing)
+        .map_err(|_| "could not confirm the Apple TV pairing")
 }
 
 fn six_digits(code: &str) -> bool {

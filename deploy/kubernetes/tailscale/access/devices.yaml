@@ -1,0 +1,23 @@
+# One standalone egress proxy per device. The operator replaces externalName.
+# Match the example addresses and Service names to deployment.yaml before use.
+apiVersion: v1
+kind: Service
+metadata:
+  name: sidelight-tv
+  annotations:
+    tailscale.com/tailnet-ip: "100.90.0.10"
+    tailscale.com/tags: tag:sidelight-egress
+spec:
+  type: ExternalName
+  externalName: pending.invalid
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sidelight-phone
+  annotations:
+    tailscale.com/tailnet-ip: "100.90.0.11"
+    tailscale.com/tags: tag:sidelight-egress
+spec:
+  type: ExternalName
+  externalName: pending.invalid

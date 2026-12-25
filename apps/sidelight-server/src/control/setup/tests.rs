@@ -19,6 +19,8 @@ fn only_tailnet_targets_and_expected_fields_reach_the_helper() {
     for address in [
         "100.63.0.1",
         "100.128.0.1",
+        "100.100.100.100",
+        "fd7a:115c:a1e0::53",
         "::ffff:100.64.0.1",
         "fd7a:115c:a1e0::1%en0",
         "127.0.0.1",
@@ -39,6 +41,50 @@ fn only_tailnet_targets_and_expected_fields_reach_the_helper() {
         "https://login.tailscale.com.wrong.invalid/a/fixture"
     ));
     assert!(!safe_link("http://login.tailscale.com/a/fixture"));
+}
+
+#[tokio::test]
+async fn external_proxies_skip_linking_but_still_require_a_pairing_and_a_routable_device() {
+    use crate::network::Network;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = crate::test_state(tmp.path()).await;
+    let id = add_tv(&s);
+    let tv = || devices::resolve(&s, &id).unwrap();
+    fs::remove_file(tv().dir.join("approved-server.json")).unwrap();
+    devices::set_address(&tv(), "100.90.0.11").unwrap();
+    assert_eq!(status(&tv())["network"], "embedded");
+    assert_eq!(status(&tv())["linked"], false);
+    assert!(tv().reason().contains("Link"));
+
+    let map = [("100.90.0.10".parse().unwrap(), "sidelight-tv".to_owned())].into();
+    Arc::get_mut(&mut s).unwrap().network = Some(Network::Services(map));
+    let tv = || devices::resolve(&s, &id).unwrap();
+    let reply = status(&tv());
+    assert_eq!(reply["network"], "external");
+    assert_eq!(reply["linked"], true);
+    assert!(tv().reason().contains("route"));
+    let mut sessions = Sessions::default();
+    assert_eq!(
+        sessions.start(
+            tv(),
+            ask(json!({"action":"link","deviceId":id})),
+            fixture("exit 1"),
+            s.worker.clone().try_acquire_owned().unwrap(),
+        ),
+        Err("not_configured")
+    );
+    assert!(sessions.task.is_none());
+    assert_eq!(s.worker.available_permits(), 1);
+    devices::set_address(&tv(), "100.90.0.10").unwrap();
+    assert!(tv().reason().is_empty() || tv().reason().contains("Enable device changes"));
+    fs::remove_file(tv().dir.join("ipad.plist")).unwrap();
+    assert!(tv().reason().contains("Pair"));
+
+    let proxy = "127.0.0.1:1055".parse().unwrap();
+    Arc::get_mut(&mut s).unwrap().network = Some(Network::Socks5(proxy));
+    assert!(s.routes_device("100.90.0.11"));
+    assert!(!s.routes_device("100.100.100.100"));
+    assert!(!s.routes_device("127.0.0.1"));
 }
 
 fn add_tv(s: &Shared) -> String {

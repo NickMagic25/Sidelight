@@ -166,7 +166,9 @@ function readSetup(value) {
     status: 'ok',
     enabled: value.enabled === true,
     enrolled: value.enrolled === true,
-    linked: value.linked === true,
+    // The deployment can bring its own Tailscale. Then there is nothing to sign in to here.
+    network: value.network === 'external' ? 'external' : 'embedded',
+    linked: value.linked === true || value.network === 'external',
     address: words(value.address),
     deviceWrites: value.deviceWrites === true,
     newCertificate: value.newCertificate === true,
@@ -178,6 +180,15 @@ function readSetup(value) {
     outcome: ['working', 'succeeded', 'failed', 'cancelled'].includes(value.outcome) ? value.outcome : '',
     code: words(value.code),
   };
+}
+
+function readTvSetup(value) {
+  if (value?.status === 'ok') return { status: 'ok' };
+  if (value?.status === 'error') return { status: 'error', code: words(value.code) };
+  if (value?.status === 'code') return { status: 'code', setupId: identified(value.setupId) };
+  if (value?.status !== 'choose') throw unexpected();
+  const devices = list(value.devices, (one) => ({ id: identified(one.id), name: words(one.name) || 'Unnamed Apple TV' }));
+  return devices.length ? { status: 'choose', setupId: identified(value.setupId), devices } : { status: 'error', code: 'no_devices' };
 }
 
 /** One signed-in visit. After end(), everything in flight is cancelled. */
@@ -313,6 +324,11 @@ export class Session {
   /** The file holds the keys to the TV. It goes straight into one request. */
   async pairTv(deviceId, file) {
     await this.#ask(`/devices/${encodeURIComponent(deviceId)}/tv-pairing`, 'POST', file, { timeout: 60_000 });
+  }
+
+  /** One step of pairing a TV over the server's network. Never store what is sent: it can hold the TV's code. */
+  async tvSetup(deviceId, request, options) {
+    return readTvSetup(await this.#ask(`/devices/${encodeURIComponent(deviceId)}/tv-setup`, 'POST', request, { timeout: 60_000, ...options }));
   }
 
   async assets() {

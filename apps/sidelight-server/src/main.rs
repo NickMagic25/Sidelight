@@ -4,6 +4,9 @@ mod auth;
 mod catalog;
 mod control;
 mod devices;
+// Parse the deployment's routing contract identically in both binaries.
+#[path = "../../sidelight-enroll/src/unix/tailnet/network.rs"]
+mod network;
 mod ops;
 mod sources;
 
@@ -34,6 +37,7 @@ type Shared = Arc<AppState>;
 struct AppState {
     data: PathBuf,
     state: PathBuf,
+    network: Option<network::Network>,
     catalog: catalog::Catalog,
     sources: sources::Sources,
     control: control::Control,
@@ -42,6 +46,19 @@ struct AppState {
     // The desktop signer and sign-in helper share account and key state.
     worker: Arc<Semaphore>,
     stop: tokio::sync::watch::Sender<bool>,
+}
+
+impl AppState {
+    fn routes_device(&self, address: &str) -> bool {
+        let Ok(ip) = address.parse() else {
+            return false;
+        };
+        network::device_address(ip)
+            && match &self.network {
+                Some(network::Network::Services(map)) => map.contains_key(&ip),
+                Some(network::Network::Socks5(_)) | None => true,
+            }
+    }
 }
 
 fn problem(status: u16, code: &str, message: &str) -> Response {
@@ -103,6 +120,11 @@ fn helper() -> Command {
         "SIDELIGHT_ALLOW_WEB_SETUP",
         "SIDELIGHT_ALLOW_DEVICE_WRITES",
         "SIDELIGHT_ALLOW_NEW_CERTIFICATE",
+        // The deployment owns the Tailscale identity. Only routing settings
+        // are passed along, never an auth key or tailscaled control socket.
+        "SIDELIGHT_NETWORK",
+        "SIDELIGHT_TAILSCALE_SOCKS5",
+        "SIDELIGHT_TAILSCALE_SERVICES",
     ] {
         if let Some(value) = env::var_os(key).filter(|v| !v.is_empty()) {
             cmd.env(key, value);
@@ -272,6 +294,34 @@ fn location(key: &str, default: &str) -> PathBuf {
         .unwrap_or_else(|| default.into())
 }
 
+// The Docker sidecar serves HTTPS in this network namespace. Its tailnet
+// listener can forward ports to 127.0.0.1, so the API uses a separate loopback.
+fn health_address(mut listen: std::net::SocketAddr) -> std::net::SocketAddr {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    if !listen.ip().is_loopback() {
+        listen.set_ip(match listen.ip() {
+            IpAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+            IpAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+        });
+    }
+    listen
+}
+
+#[test]
+fn probes_stay_local_and_follow_the_configured_loopback() {
+    for (listen, expected) in [
+        ("0.0.0.0:8080", "127.0.0.1:8080"),
+        ("127.0.0.2:8080", "127.0.0.2:8080"),
+        ("127.0.0.1:1234", "127.0.0.1:1234"),
+        ("[::]:8080", "[::1]:8080"),
+    ] {
+        assert_eq!(
+            health_address(listen.parse().unwrap()).to_string(),
+            expected
+        );
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
@@ -295,12 +345,19 @@ async fn main() -> Result<()> {
             .redirect(reqwest12::redirect::Policy::none())
             .build()?;
         let response = client
-            .get(format!("http://127.0.0.1:{}/healthz", address.port()))
+            .get(format!("http://{}/healthz", health_address(address)))
             .send()
             .await?;
         ensure!(response.status() == 200, "server unavailable");
         return Ok(());
     }
+    let network = network::Network::current().map_err(|_| {
+        anyhow::anyhow!(
+            "Invalid SIDELIGHT_NETWORK configuration. External mode needs exactly one of \
+             SIDELIGHT_TAILSCALE_SOCKS5 (loopback) or SIDELIGHT_TAILSCALE_SERVICES (device map). \
+             Omit both in embedded mode."
+        )
+    })?;
     let _ = rustls::crypto::ring::default_provider().install_default();
     let state = location("SIDELIGHT_STATE_DIR", "/state");
     let _data_lock = lock_volume(&data, "library.lock")?;
@@ -318,6 +375,7 @@ async fn main() -> Result<()> {
     let s = Arc::new(AppState {
         data,
         state,
+        network,
         catalog,
         gate: Mutex::new(()),
         worker: Arc::new(Semaphore::new(1)),
@@ -363,6 +421,7 @@ async fn test_state(root: &Path) -> Shared {
     Arc::new(AppState {
         data,
         state,
+        network: None,
         catalog,
         gate: Mutex::new(()),
         worker: Arc::new(Semaphore::new(1)),
