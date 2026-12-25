@@ -106,6 +106,15 @@ fn receiver_socket(dir: &Path, set: Option<String>) -> Result<std::path::PathBuf
     }
 }
 
+// Server-side terminal commands run outside the API's worker semaphore.
+// Coordinate with removal and recheck the slot after taking the lock.
+fn terminal_lock(dir: &Path) -> Result<std::fs::File> {
+    state::directory(dir)?;
+    let lock = execute::lock(dir).map_err(|_| "cannot lock the device for setup")?;
+    state::directory(dir)?;
+    Ok(lock)
+}
+
 fn one_time_code() -> String {
     format!("{:08}", OsRng.gen_range(0..100_000_000u32))
 }
@@ -146,6 +155,7 @@ pub async fn run() -> Result<()> {
             server_terminal()?;
             state::usb_only()?;
             let dir = Path::new(dir);
+            let _lock = terminal_lock(dir)?;
             state::vacant(dir)?;
             // In the container the API may relay this single consent session.
             // The pairing record stays on the worker's private volume.
@@ -210,6 +220,7 @@ pub async fn run() -> Result<()> {
         }
         [cmd, dir] if cmd == "link" => {
             server_terminal()?;
+            let _lock = terminal_lock(Path::new(dir))?;
             limited(
                 180,
                 tailnet::link(Path::new(dir), |url| {
@@ -222,6 +233,7 @@ pub async fn run() -> Result<()> {
         [cmd, dir] if cmd == "probe" => {
             server_terminal()?;
             let dir = Path::new(dir);
+            let _lock = terminal_lock(dir)?;
             let (id, pairing) = state::load(dir)?;
             let address = dialoguer::Password::new()
                 .with_prompt("Enrolled device's Tailscale address")

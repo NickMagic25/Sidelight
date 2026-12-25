@@ -309,3 +309,85 @@ async fn rejected_json_returns_only_a_public_error() {
         assert!(!v.to_string().contains("private"));
     }
 }
+
+#[tokio::test]
+async fn removing_a_device_forgets_its_records_and_exports_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = test_state(tmp.path()).await;
+    let now = Utc::now();
+    let mut l = Ledger::default();
+    let mut exports = Vec::new();
+    for device in ["phone", "tv"] {
+        l.queue(job(device, "install"));
+        l.finish(success("installed", now), now);
+        l.installations.last_mut().unwrap().pending_update = Some(Pending {
+            app_id: if device == "tv" { "b" } else { "c" }.repeat(64),
+            after: now,
+            skipped: false,
+        });
+        let op = job(device, "export");
+        let path = s.state.join("exports").join(format!("{}.ipa", op.id));
+        fs::write(&path, b"synthetic export").unwrap();
+        exports.push(path);
+        l.queue(op);
+        l.finish(success("exported", now), now);
+    }
+    l.save(&s).unwrap();
+    let ledger = s.data.join("operations.json");
+    let kept = json!({"operations":[l.operations[2], l.operations[3]],
+        "installations":[l.installations[0]]});
+    assert!(pinned(&s, &"b".repeat(64)));
+
+    assert!(check_removal(&s).unwrap());
+    remove_device(&s, "tv").unwrap();
+    let after = fs::read(&ledger).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&after).unwrap(), kept);
+    assert!(exports[0].exists() && !exports[1].exists());
+    assert!(!pinned(&s, &"b".repeat(64)) && pinned(&s, &"c".repeat(64)));
+
+    // As after a crash: again, for a device nothing is known of, and for the last one.
+    for id in ["tv", "unknown", ""] {
+        remove_device(&s, id).unwrap();
+        assert_eq!(fs::read(&ledger).unwrap(), after);
+    }
+    remove_device(&s, "phone").unwrap();
+    let l = load(&s).unwrap();
+    assert!(l.operations.is_empty() && l.installations.is_empty());
+    assert!(!exports[1].exists() && check_removal(&s).unwrap() && healthy(&s));
+}
+
+#[tokio::test]
+async fn a_removal_waits_for_every_operation_and_a_readable_ledger() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = test_state(tmp.path()).await;
+    let ledger = s.data.join("operations.json");
+    for status in ["queued", "running"] {
+        let mut op = job("phone", "install");
+        op.status = status.into();
+        let mut l = Ledger::default();
+        l.queue(op);
+        l.save(&s).unwrap();
+        let before = fs::read(&ledger).unwrap();
+        assert!(!check_removal(&s).unwrap());
+        assert!(remove_device(&s, "phone").is_err());
+        assert_eq!(fs::read(&ledger).unwrap(), before);
+    }
+    // An export that can't be deleted keeps its record, so a retry still finds it.
+    let mut op = job("phone", "export");
+    op.status = "succeeded".into();
+    let stuck = s.state.join("exports").join(format!("{}.ipa", op.id));
+    fs::create_dir(&stuck).unwrap();
+    let mut l = Ledger::default();
+    l.queue(op);
+    l.save(&s).unwrap();
+    assert!(remove_device(&s, "phone").is_err());
+    assert_eq!(load(&s).unwrap().operations.len(), 1);
+    fs::remove_dir(&stuck).unwrap();
+    remove_device(&s, "phone").unwrap();
+    assert!(load(&s).unwrap().operations.is_empty());
+
+    fs::write(&ledger, "broken").unwrap();
+    assert!(check_removal(&s).is_err());
+    assert!(remove_device(&s, "phone").is_err());
+    assert_eq!(fs::read(&ledger).unwrap(), b"broken");
+}

@@ -11,7 +11,7 @@ export function deviceInventory({ $, el, icon, plain, when, session, device, dev
   function draw(...content) {
     const kept = body.contains(document.activeElement);
     body.replaceChildren(
-      el('div', { class: 'account-head' }, el('h2', { id: 'inventory-title', tabindex: '-1' }, `On ${deviceName()}`),
+      el('div', { class: 'account-head' }, el('h2', { id: 'inventory-title', tabindex: '-1' }, `On ${deviceName(deviceId || undefined)}`),
         el('button', { class: 'iconbtn', type: 'button', 'aria-label': 'Close', on: { click: close } }, icon('close'))),
       ...content.filter(Boolean));
     if (kept || dialog.open) $('inventory-title').focus({ preventScroll: true });

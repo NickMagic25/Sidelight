@@ -343,6 +343,55 @@ fn save(s: &AppState, rows: &[Subscription]) -> Result<()> {
     crate::write_json(&s.data.join("sources.json"), &rows).map_err(|_| Error::Storage)
 }
 
+/// Taken before the gate, as everywhere else, and held until the removal ends.
+pub(crate) async fn lock_for_removal(s: &AppState) -> tokio::sync::MutexGuard<'_, ()> {
+    s.sources.mutations.lock().await
+}
+
+// Read the original bindings under the mutation lock. Unlike load(), this
+// must not reacquire the scheduler gate to migrate old subscriptions.
+fn read_for_removal(s: &AppState) -> anyhow::Result<Vec<Subscription>> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    match std::fs::File::open(s.data.join("sources.json")) {
+        Ok(file) => file.take(MAX_DOCUMENT + 1).read_to_end(&mut data)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    anyhow::ensure!(data.len() as u64 <= MAX_DOCUMENT, "oversized sources");
+    parse(&data).map_err(|_| anyhow::anyhow!("cannot read source subscriptions"))
+}
+
+/// Refuse to mark a slot for deletion if we cannot read its subscriptions.
+pub(crate) fn check_removal(s: &AppState) -> anyhow::Result<()> {
+    read_for_removal(s).map(drop)
+}
+
+/// Ends the device's automatic updates and keeps every subscription. Safe to
+/// repeat. Call it before `ops::remove_device`: a legacy subscription names no
+/// device, only an installation that the ledger still has to hold. Those of
+/// other devices stay as they are, for `load` to resolve.
+pub(crate) fn remove_device(s: &AppState, device_id: &str) -> anyhow::Result<()> {
+    let mut rows = read_for_removal(s)?;
+    let mut changed = false;
+    for row in &mut rows {
+        if row.bindings.remove(device_id).is_some() {
+            row.auto_update = !row.bindings.is_empty();
+            changed = true;
+        } else if !row.generation.is_empty() && ops::has_generation(s, device_id, &row.generation)?
+        {
+            row.generation.clear();
+            row.disable();
+            row.info.code = "update_paused".into();
+            changed = true;
+        }
+    }
+    if changed {
+        save(s, &rows).map_err(|_| anyhow::anyhow!("cannot save source subscriptions"))?;
+    }
+    Ok(())
+}
+
 /// A failed read can be retried. Only a successful read may revoke consent.
 pub async fn authorized(
     s: &AppState,

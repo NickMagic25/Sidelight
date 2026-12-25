@@ -14,6 +14,110 @@ async function choose(page, name) {
   return label.locator('input[name=device]').inputValue();
 }
 
+const devices = page => page.evaluate(async () => {
+  const reply = await fetch('/api/v1/devices', { cache: 'no-store' });
+  if (!reply.ok) throw new Error('Could not read devices');
+  return (await reply.json()).devices;
+});
+
+async function removeDevice(page, id, name) {
+  const before = await devices(page);
+  assert(before.some(one => one.id === id && one.name === name));
+  const fleet = page.locator('#fleet');
+  const remove = fleet.locator('[data-key=remove-device]');
+  const confirm = page.locator('#confirm[open]');
+  const path = '/api/v1/devices/' + encodeURIComponent(id);
+  const writes = [];
+  const record = r => {
+    const url = new URL(r.url());
+    if (r.method() === 'DELETE' || (r.method() === 'POST' && url.pathname === '/api/v1/operations')) {
+      writes.push([r.method(), url.pathname + url.search]);
+    }
+  };
+  page.on('request', record);
+  try {
+    await remove.click();
+    await confirm.locator('#confirm-title').filter({ hasText: name }).waitFor();
+    await confirm.locator('#confirm-no').click();
+    await confirm.waitFor({ state: 'hidden' });
+    assert.deepEqual(await devices(page), before);
+    assert.deepEqual(writes, []);
+
+    await remove.click();
+    await confirm.locator('#confirm-title').filter({ hasText: name }).waitFor();
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === 'DELETE' && new URL(r.url()).pathname === path),
+      confirm.locator('#confirm-yes').click(),
+    ]);
+    assert.equal(response.status(), 204);
+    assert.equal(response.request().postData(), null);
+    assert.equal(response.request().headers()['x-sidelight-client'], 'web');
+    await confirm.waitFor({ state: 'hidden' });
+    const remaining = before.filter(one => one.id !== id);
+    assert.deepEqual(await devices(page), remaining);
+    if (remaining.length) {
+      await fleet.locator('input[name=device][value="' + id + '"]').waitFor({ state: 'detached' });
+      assert.equal(await fleet.locator('input[name=device]:checked').inputValue(), remaining[0].id);
+    } else {
+      await fleet.locator('h2').filter({ hasText: 'No devices' }).waitFor();
+      assert.equal(await fleet.locator('input[name=device], [data-key=remove-device]').count(), 0);
+    }
+    assert.deepEqual(writes, [['DELETE', path]]);
+  } finally {
+    page.off('request', record);
+  }
+}
+
+// Simulate an interruption in another tab. The existing setup suggestion
+// must give way to the recovery advice without a full page navigation.
+async function pendingRemoval(page, id) {
+  const fleet = page.locator('#fleet');
+  const setup = fleet.locator('[data-key=setup]');
+  await setup.waitFor();
+  const rows = await devices(page);
+  const reason = 'Removal is incomplete. Check the server’s storage, then choose Remove device again.';
+  const marked = rows.map(row => row.id === id ? { ...row, ready: false, reason } : row);
+  const pending = route => route.fulfill({ json: { devices: marked } });
+  const missing = route => route.request().postDataJSON().deviceId === id
+    ? route.fulfill({ json: { status: 'error', code: 'device_not_found' } }) : route.continue();
+  await page.route('**/api/v1/devices', pending);
+  await page.route('**/api/v1/setup', missing);
+  try {
+    await page.locator('#reload').click();
+    await fleet.getByText(reason, { exact: true }).waitFor();
+    await setup.waitFor({ state: 'hidden' });
+    await fleet.locator('[data-key=remove-device]').waitFor();
+  } finally {
+    await page.unroute('**/api/v1/devices', pending);
+    await page.unroute('**/api/v1/setup', missing);
+  }
+  await page.locator('#reload').click();
+  await setup.waitFor();
+}
+
+async function removeLast(page, id) {
+  const fleet = page.locator('#fleet');
+  const name = 'Lab TV';
+  assert.deepEqual((await devices(page)).map(one => one.id), [id]);
+  await removeDevice(page, id, name);
+  await page.reload();
+  await fleet.locator('h2').filter({ hasText: 'No devices' }).waitFor();
+  assert.deepEqual(await devices(page), []);
+  assert.equal(await fleet.locator('input[name=device], [data-key=remove-device]').count(), 0);
+  await page.locator('#apps [data-id]').first().waitFor();
+  await fleet.locator('[data-key=add-device]').click();
+  const add = page.locator('dialog.devices[open]');
+  await add.locator('input[name=name]').fill(name);
+  await add.locator('label').filter({ hasText: 'Apple TV' }).click();
+  await add.locator('button[type=submit]').click();
+  await fleet.locator('h2').filter({ hasText: name }).waitFor();
+  await fleet.locator('[data-key=remove-device]').waitFor();
+  const [fresh] = await devices(page);
+  assert.notEqual(fresh.id, id);
+  assert(!fresh.ready);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+}
+
 async function setup(page) {
   await page.locator('#account-open').click();
   await page.locator('#account').getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -57,6 +161,8 @@ async function setup(page) {
   assert.equal((await rejected).status(), 400);
   await tv.getByRole('alert').filter({ hasText: /isn’t a pairing file/ }).waitFor();
   await page.keyboard.press('Escape');
+  await pendingRemoval(page, id);
+  await removeDevice(page, id, 'Travel TV');
   await page.locator('#fleet [data-key=assets]').click();
   const files = page.locator('dialog.assets');
   await files.locator('[data-add=certificate]').click();
@@ -255,7 +361,7 @@ async function manage(page, first, second) {
 }
 
 async function exercise() {
-  const { port, basic, first, second } = JSON.parse(fs.readFileSync(0, 'utf8'));
+  const { port, basic, first, second, last } = JSON.parse(fs.readFileSync(0, 'utf8'));
   assert(/^\d+$/.test(port));
   const origin = 'http://127.0.0.1:' + port;
   const password = Buffer.from(basic.slice(6), 'base64').toString().split(':')[1];
@@ -276,7 +382,10 @@ async function exercise() {
     });
     await page.goto(origin);
     await page.locator('#sources-open').waitFor();
-    if (first) {
+    if (last) {
+      await removeLast(page, last);
+      console.log('PASS  Mobile Chrome, last paired device removed, library retained and fresh setup required');
+    } else if (first) {
       await signIn(page);
       await page.locator('#fleet [data-key=inventory]').click();
       const inventory = page.locator('#inventory');
@@ -290,7 +399,7 @@ async function exercise() {
       console.log('PASS  Chrome, simulated direct Apple TV pairing, cancellation, privacy and external probe');
     } else {
       await setup(page);
-      console.log('PASS  Mobile Chrome, account form, receiver and cancellation, source preview, TV and signing forms');
+      console.log('PASS  Mobile Chrome, account, receiver, source preview, TV removal and cancellation, signing forms');
     }
     assert.deepEqual(errors, []);
   } finally {

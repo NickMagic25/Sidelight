@@ -33,7 +33,7 @@ In **Install options**, leave the ones you need checked before the first install
 | Feature | Desktop app | Server and web page |
 | --- | --- | --- |
 | iPhone and iPad | Yes | Yes, with iOS or iPadOS 17.4 or later |
-| Several devices | Yes | Yes. One job at a time, and a device can't be renamed or removed |
+| Several devices | Yes | Yes. One job at a time. A device can be [removed](server-worker.md#remove-a-device), but not renamed |
 | Apple TV | [Yes](apple-tv.md) | [Yes](server-worker.md#pair-an-apple-tv). Paired once, on the web page if the server can find the TV, or with a Mac or Linux computer |
 | This Mac | Yes, on a Mac with Apple silicon | No |
 | Install over a cable | Yes | No. The cable is only for setting up an iPhone or iPad |

@@ -45,6 +45,10 @@ impl Default for Control {
 }
 
 impl Control {
+    pub async fn forget_setup(&self, dir: &std::path::Path) {
+        self.setup.forget(dir).await;
+    }
+
     pub async fn shutdown(&self) {
         self.tv.shutdown().await;
         self.accounts.shutdown().await;

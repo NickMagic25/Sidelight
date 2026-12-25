@@ -151,6 +151,12 @@ def check_sources(request):
         check(op.get("security", spec["security"]) and "401" in op["responses"], "schema auth " + path)
         request(method.upper(), path[1:], 401, auth=None)
 
+    remove = spec["paths"]["/devices/{deviceId}"]["delete"]
+    check(remove.get("security", spec["security"]) and "requestBody" not in remove
+          and {"204", "401", "403", "404", "409", "503"} <= remove["responses"].keys(), "device removal schema")
+    request("DELETE", "devices/default", 401, auth=None)
+    request("DELETE", "devices/default", 403, auth="no-origin")
+
     check(request("GET", "sources") == {"sources": []}, "new server has sources")
     # Direct IPA preview parses the link locally. Never request an external download.
     preview = {"action": "preview", "url": "https://example.invalid/test.ipa"}
@@ -205,6 +211,10 @@ def check_setup(request, compose, tablet):
         check(wrong.get("code") == "setup_expired" and private.isdisjoint(wrong), "cross-device setup")
     check(poll().get("pairingCode") == code, "another device interrupted setup")
     check(setup("receive", host="store.example").get("code") == "busy", "second receiver accepted")
+    # The receiver holds the global worker permit. This avoids racing a short simulated install.
+    busy = request("DELETE", "devices/" + tablet, 409, auth="browser")
+    check(busy["error"]["code"] == "busy" and poll().get("pairingCode") == code,
+          "device removal interrupted an active receiver")
     setup("cancel", setupId=session)
     end = wait_for(poll, lambda s: s.get("outcome") != "working", "cancel timed out")
     check(end["outcome"] == "cancelled" and end["step"] == "idle" and not end["enrolled"] and
@@ -214,13 +224,18 @@ def check_setup(request, compose, tablet):
     print("PASS  Private routes and schema, source preview, empty accounts, private receiver and cancellation")
 
 
-def check_subscriptions(request, save_fixture, first, tablet, tv):
+def seed_subscription(save_fixture, app, version):
     # Seed a just-checked subscription to exercise the public controls without a network fetch.
     source = {"id": "a" * 64, "url": "https://example.invalid/feed.json", "kind": "feed", "key": "b" * 64,
-              "name": "Sidelight Test", "bundleId": "org.example.test", "version": "1.1", "appId": first,
+              "name": "Sidelight Test", "bundleId": "org.example.test", "version": version, "appId": app,
               "checkedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "code": "current",
               "selector": "org.example.test", "autoUpdate": False}
     save_fixture("/data/sources.json", [source])
+    return source
+
+
+def check_subscriptions(request, save_fixture, first, tablet, tv):
+    source = seed_subscription(save_fixture, first, "1.1")
 
     def change(target, enabled, expected):
         body = {"action": "autoUpdate", "id": source["id"], "deviceId": target, "autoUpdate": enabled}
@@ -421,6 +436,56 @@ def check_exports(request, run, compose, tv, assets):
     print("PASS  Real offline keep, ad hoc and self-signed exports, unchanged library and TV platform check")
 
 
+def remove_device(request, slot, auth="bearer"):
+    path = "devices/" + slot
+    check(request("DELETE", path, 204, auth=auth) == b"", "device removal returned a body")
+    stale = request("DELETE", path, 404, auth=auth)
+    check(stale["error"]["code"] == "device_not_found", "stale device was not rejected")
+
+
+def check_removal(request, compose, tablet, exports):
+    # Both devices manage the same app. Removing the original must never promote
+    # the next device to its pairing directory or its pinned address.
+    status = setup_status(request, "default")
+    check(status["enrolled"] and not status["enabled"] and not status["deviceWrites"], "removal permissions")
+    other = setup_status(request, tablet)
+    check(other["enrolled"] and other["address"] == "100.64.0.2", "missing tablet pairing")
+    devices = request("GET", "devices")["devices"]
+    history = request("GET", "operations")
+    check({row["deviceId"] for row in history["installations"] if row.get("nextRefreshAt")} == {"default", tablet},
+          "expected two active schedules before removal")
+    source, = request("GET", "sources")["sources"]
+    check(set(source["autoUpdateDevices"]) == {"default", tablet}, "missing automatic updates")
+
+    def absent(path):
+        compose("exec", "-T", "api", "test", "!", "-e", path)
+
+    for slot, auth in [("default", "browser"), (tablet, "bearer")]:
+        export = exports[slot]
+        path = "operations/" + export
+        check(request("GET", path)["deviceId"] == slot and request("GET", path + "/ipa"), "missing signed file")
+        remove_device(request, slot, auth)
+        devices = [d for d in devices if d["id"] != slot]
+        check(request("GET", "devices")["devices"] == devices, "removal changed another device")
+        for key in ("installations", "operations"):
+            history[key] = [row for row in history[key] if row["deviceId"] != slot]
+        check(request("GET", "operations") == history, "incorrect history or schedule after removal")
+        request("GET", path, 404)
+        request("GET", path + "/ipa", 404)
+        absent("/state/exports/" + export + ".ipa")
+        targets = [tablet] if slot == "default" else []
+        check(request("GET", "sources")["sources"] ==
+              [dict(source, autoUpdateDevices=targets, autoUpdate=bool(targets))], "incorrect subscription cleanup")
+        if slot == "default":
+            absent("/state/enrollment/ipad.plist")
+            absent("/state/enrollment/approved-server.json")
+            absent("/state/device-address.json")
+            check(setup_status(request, tablet) == other, "tablet inherited the original pairing or address")
+        else:
+            absent("/state/devices/" + tablet)
+    print("PASS  Original and paired device removal, busy and stale guards, scoped history, exports and schedules")
+
+
 def smoke(tmp, browser=None, setup_browser=None):
     override = tmp / "isolation.json"
     config = {"services": {"api": {}}, "networks": {"storage": {"internal": True}}}
@@ -440,6 +505,14 @@ def smoke(tmp, browser=None, setup_browser=None):
         # the offline fixture. Recheck after each container replacement.
         helper = compose("exec", "-T", "api", "cat", "/usr/local/bin/sidelight-enroll", binary=True)
         check(helper == STAND_IN.encode(), "simulated TV helper not mounted")
+
+    def restart():
+        nonlocal port
+        override.write_text(json.dumps(config))
+        start("--force-recreate")
+        host, port = compose("port", "web", "8080").rsplit(":", 1)
+        check(host == "127.0.0.1", "nonlocal listener after restart")
+        verify_stand_in()
 
     def save_fixture(path, data):
         compose("exec", "-T", "api", "tee", path, stdin=json.dumps(data))
@@ -550,7 +623,8 @@ def smoke(tmp, browser=None, setup_browser=None):
         check(repeat.get("code") == "not_configured", "receiver offered to replace existing pairing")
         original = ipa("1", plistlib.FMT_XML)
         first = request("POST", "apps", 201, original)["id"]
-        second = request("POST", "apps", 201, ipa("2", plistlib.FMT_BINARY))["id"]
+        update = ipa("2", plistlib.FMT_BINARY)
+        second = request("POST", "apps", 201, update)["id"]
         for options in ({"removeUrlSchemes": True}, {"entitlementsId": asset}, {"signing": "adhoc"},
                         {"signing": "keep", "name": "Other"}, {"shareKey": True, "confirmShareKey": True}):
             request("POST", "operations", 400, {"action": "install", "appId": first,
@@ -569,11 +643,8 @@ def smoke(tmp, browser=None, setup_browser=None):
         config["services"]["api"]["volumes"] = [
             {"type": "bind", "source": str(fixture),
              "target": "/usr/local/bin/sidelight-enroll", "read_only": True}]
-        override.write_text(json.dumps(config))
-        start("--force-recreate")
-        host, port = compose("port", "web", "8080").rsplit(":", 1)
-        check(host == "127.0.0.1" and device()["ready"] and device(tablet)["ready"], "lost devices")
-        verify_stand_in()
+        restart()
+        check(device()["ready"] and device(tablet)["ready"], "lost devices")
         direct = add_device("Lab TV", "tvos")
         studio = add_device("Studio TV", "tvos")
         check_direct_pairing(request, compose, device, direct, studio)
@@ -608,10 +679,8 @@ def smoke(tmp, browser=None, setup_browser=None):
         download = "operations/" + exported["id"] + "/ipa"
         request("GET", download, 401, auth=None)
         check(request("GET", download) == original, "incorrect export bytes")
-        start("--force-recreate")
-        host, port = compose("port", "web", "8080").rsplit(":", 1)
-        check(host == "127.0.0.1" and device()["ready"] and device(tablet)["ready"], "lost device after restart")
-        verify_stand_in()
+        restart()
+        check(device()["ready"] and device(tablet)["ready"], "lost device after restart")
         check_external_tv(request, compose, device, direct, "100.64.0.31")
         check(not setup_status(request, studio)["enrolled"], "restart paired the wrong TV")
         check(installations() == {"default": before, tablet: other}, "lost or changed managed app")
@@ -626,8 +695,6 @@ def smoke(tmp, browser=None, setup_browser=None):
         check(installations() == {tablet: other}, "other device changed")
         request("DELETE", "installations/" + first + "?deviceId=" + tablet, 204)
         check(not installations(), "still managed")
-        request("DELETE", "assets/" + asset, 204, auth="browser")
-        check(not request("GET", "assets")["assets"], "deleted asset still present")
         sharing = {"shareKey": True}
         run("export", first, "share_key_confirmation_required", "needs_attention", options=sharing)
         confirmed = run("export", first, "exported", options=sharing, confirmShareKey=True)
@@ -639,15 +706,88 @@ def smoke(tmp, browser=None, setup_browser=None):
             check_external_tv(request, compose, device, studio, "100.64.0.32")
             check_external_tv(request, compose, device, direct, "100.64.0.31")
             check_private(compose, ("038517", "938517", "login.tailscale.com/"))
+        else:
+            # The desktop browser flow already installed this version on Tablet.
+            run("install", second, "installed", device_id=tablet)
+
+        check_logs()  # Container replacement discards the login and TV test logs.
+        run("install", second, "installed")
+        feed = seed_subscription(save_fixture, second, "1.2")
+        for target in ("default", tablet):
+            request("POST", "sources", 200, {"action": "autoUpdate", "id": feed["id"],
+                    "deviceId": target, "autoUpdate": True}, "browser")
+        save_fixture("/state/device-address.json", "100.64.0.1")
+        accounts_path = "/state/config/Sidelight/accounts.json"
+        accounts = compose("exec", "-T", "api", "cat", accounts_path)
+        shared = request("GET", "assets")
+        check([item["id"] for item in shared["assets"]] == [asset], "shared signing file missing")
+        config["services"]["api"]["environment"].update(
+            SIDELIGHT_ALLOW_WEB_SETUP="0", SIDELIGHT_ALLOW_DEVICE_WRITES="0")
+        restart()
+        check_removal(request, compose, tablet, {"default": confirmed["id"], tablet: exported["id"]})
+        for slot in (tv, studio):
+            remove_device(request, slot)
+        restart()
+        check([one["id"] for one in request("GET", "devices")["devices"]] == [direct], "removed device returned")
+        surviving = setup_status(request, direct)
+        check(surviving["enrolled"] and surviving["address"] == "100.64.0.31", "surviving TV pairing changed")
+        if browser is not None:
+            browser(port, basic, last=direct)
+        else:
+            remove_device(request, direct)
+            check(request("GET", "devices") == {"devices": []}, "last device was not removed")
+            add_device("Lab TV", "tvos")
+        fresh, = request("GET", "devices")["devices"]
+        check(fresh["name"] == "Lab TV" and fresh["platform"] == "tvos" and fresh["id"] != direct,
+              "re-added TV reused a deleted slot")
+        # A delayed confirmation from an old tab must not remove the same-named replacement.
+        stale = request("DELETE", "devices/" + direct, 404, auth="browser")
+        check(stale["error"]["code"] == "device_not_found" and device(fresh["id"]) == fresh,
+              "stale removal affected the replacement TV")
+        setup = setup_status(request, fresh["id"])
+        check(not setup["enrolled"] and not setup["address"], "re-added TV inherited private state")
+        compose("exec", "-T", "api", "test", "!", "-e", "/state/devices/" + direct)
+        # A malformed subscription file must not turn a refused removal into
+        # a permanent outage. Then simulate a failure after the durable marker.
+        sources = json.loads(compose("exec", "-T", "api", "cat", "/data/sources.json"))
+        save_fixture("/data/sources.json", {"invalid": True})
+        path = "devices/" + fresh["id"]
+        request("DELETE", path, 503, auth="browser")
+        check(device(fresh["id"]) == fresh, "failed preflight changed the device")
+        registry = json.loads(compose("exec", "-T", "api", "cat", "/state/devices.json"))
+        check(len(registry) == 1 and registry[0]["id"] == fresh["id"] and not registry[0].get("removing"),
+              "failed preflight marked the device")
+        registry[0]["removing"] = True
+        save_fixture("/state/devices.json", registry)
+        restart()
+        pending = device(fresh["id"])
+        check(not pending["ready"] and "Remove device" in pending["reason"], "missing removal retry")
+        check(request("GET", "apps/" + first + "/ipa") == original, "incomplete removal blocked the library")
+        save_fixture("/data/sources.json", sources)
+        print("PASS  Broken subscriptions refused before deletion, library and retry available after restart")
+        check_logs()
+        remove_device(request, fresh["id"])
+        restart()
+        check(request("GET", "devices") == {"devices": []}, "empty registry did not survive restart")
+        check(request("GET", "operations") == {"operations": [], "installations": []}, "device records returned")
+        source, = request("GET", "sources")["sources"]
+        check(source["id"] == feed["id"] and not source["autoUpdateDevices"], "source lost or still bound")
+        check(request("GET", "apps/" + first + "/ipa") == original
+              and request("GET", "apps/" + second + "/ipa") == update, "shared IPA changed")
+        check(compose("exec", "-T", "api", "cat", accounts_path) == accounts, "shared account changed")
+        check(request("GET", "assets") == shared, "shared signing file changed")
+        request("DELETE", "assets/" + asset, 204, auth="browser")
+        check(not request("GET", "assets")["assets"], "deleted asset still present")
+        print("PASS  Last device removed, new setup required, empty registry and shared data preserved on restart")
         check_logs()
     finally:
         compose("down", "--volumes")
 
 
-def web_flow(port, basic, first=None, second=None):
+def web_flow(port, basic, first=None, second=None, last=None):
     # Only the generated token for this isolated Compose project reaches Chrome.
     command = ["node", str(Path(__file__).with_name("test-web.cjs"))]
-    subprocess.run(command, input=json.dumps(dict(port=port, basic=basic, first=first, second=second)),
+    subprocess.run(command, input=json.dumps(dict(port=port, basic=basic, first=first, second=second, last=last)),
                    text=True, check=True)
 
 

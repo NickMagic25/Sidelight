@@ -137,7 +137,9 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
       const reply = await current.setup({ action: 'status', deviceId });
       if (current !== session() || mine !== turn || gone) return false;
       if (reply.status === 'ok') keep(reply);
-      else if (reply.code === 'not_configured') state = { enabled: false, step: 'idle' };
+      // Here we asked only for status. A missing slot can be pending
+      // removal, so clear any old pairing prompt and show its reason.
+      else if (reply.code === 'not_configured' || reply.code === 'device_not_found') state = { enabled: false, step: 'idle' };
       else { if (dialog.open && !quiet) problem = why(reply.code); return false; }
       return true;
     } catch (error) {

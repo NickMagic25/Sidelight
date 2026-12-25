@@ -321,6 +321,11 @@ export class Session {
     return readDevice(await this.#ask('/devices', 'POST', { name, platform }));
   }
 
+  /** The server forgets the device and all it kept for it. Nothing changes on the device. IDs aren't used again, so asking twice is safe. */
+  async removeDevice(id) {
+    await this.#ask(`/devices/${encodeURIComponent(id)}`, 'DELETE', undefined, { timeout: 60_000 });
+  }
+
   /** The file holds the keys to the TV. It goes straight into one request. */
   async pairTv(deviceId, file) {
     await this.#ask(`/devices/${encodeURIComponent(deviceId)}/tv-pairing`, 'POST', file, { timeout: 60_000 });

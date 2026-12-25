@@ -1,5 +1,6 @@
 //! Named slots are stable across restarts and independent of the selected Apple ID.
-//! Only the first uses the pre-migration enrollment path and environment address.
+//! Only the original slot uses the pre-migration enrollment path and environment address.
+mod removal;
 use crate::{
     AppState, Shared, busy, catalog, enabled, helper, invalid, private_dir, problem, random_id,
     storage_error, valid_id, write_json,
@@ -10,8 +11,9 @@ use axum::{
     extract::{Path as Param, Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
+pub(crate) use removal::recover;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -28,6 +30,16 @@ struct Slot {
     id: String,
     name: String,
     platform: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    removing: bool,
+}
+impl Slot {
+    // Legacy IDs were "default" or the 16-byte pairing digest. New IDs
+    // always have 64 digits, even if the original slot has since gone.
+    fn original(&self) -> bool {
+        self.id == "default"
+            || (self.id.len() == 32 && self.id.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -57,17 +69,15 @@ fn digest(path: &Path, team: &str) -> Option<String> {
         .finalize();
     Some(hex::encode(&hash[..16]))
 }
-fn slots(state: &Path) -> Result<Vec<Slot>> {
+fn registry(state: &Path) -> Result<Vec<Slot>> {
     let list: Vec<Slot> = serde_json::from_slice(&fs::read(state.join("devices.json"))?)?;
-    ensure!(!list.is_empty(), "no primary slot");
+    ensure!(
+        list.iter().filter(|s| s.removing).count() <= 1,
+        "invalid pending removal"
+    );
     let mut seen = std::collections::HashSet::new();
     for (i, item) in list.iter().enumerate() {
-        let valid = if i == 0 {
-            item.id == "default"
-                || (item.id.len() == 32 && item.id.bytes().all(|b| b.is_ascii_hexdigit()))
-        } else {
-            valid_id(&item.id)
-        };
+        let valid = valid_id(&item.id) || (i == 0 && item.original());
         ensure!(
             valid
                 && seen.insert(item.id.as_str())
@@ -93,16 +103,18 @@ pub fn init(state: &Path) -> Result<()> {
                 id,
                 name: "iPhone or iPad".into(),
                 platform: "ios".into(),
+                removing: false,
             }],
         )?;
     }
-    slots(state)?;
+    registry(state)?;
     Ok(())
 }
 pub fn available(s: &AppState) -> bool {
-    slots(&s.state).is_ok()
+    registry(&s.state).is_ok()
 }
-fn device(s: &AppState, primary: bool, slot: Slot) -> Device {
+fn device(s: &AppState, slot: Slot) -> Device {
+    let primary = slot.original();
     let state = &s.state;
     let dir = if primary {
         state.join("enrollment")
@@ -130,14 +142,13 @@ fn device(s: &AppState, primary: bool, slot: Slot) -> Device {
     }
 }
 pub fn resolve(s: &AppState, id: &str) -> Result<Device> {
-    let all = slots(&s.state)?;
+    let all = registry(&s.state)?;
     let only = all.len() == 1 && id.is_empty();
-    let (idx, item) = all
+    let item = all
         .into_iter()
-        .enumerate()
-        .find(|(_, x)| only || x.id == id)
+        .find(|x| !x.removing && (only || x.id == id))
         .ok_or_else(|| anyhow::anyhow!("choose a device"))?;
-    Ok(device(s, idx == 0, item))
+    Ok(device(s, item))
 }
 pub fn set_address(d: &Device, address: &str) -> Result<()> {
     ensure!(!d.address_pinned, "address pinned");
@@ -219,6 +230,7 @@ impl Device {
 pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/api/v1/devices", get(list).post(add))
+        .route("/api/v1/devices/{id}", delete(removal::remove))
         .route("/api/v1/devices/{id}/tv-pairing", post(tv))
         .route("/api/v1/capabilities", get(capabilities))
 }
@@ -234,14 +246,25 @@ async fn capabilities() -> Json<Value> {
     )
 }
 async fn list(State(s): State<Shared>) -> Response {
-    let Ok(items) = slots(&s.state) else {
+    let Ok(items) = registry(&s.state) else {
         return storage_error();
     };
     let team = selected(&s);
     let rows: Vec<_> = items
         .into_iter()
-        .enumerate()
-        .map(|(i, item)| device(&s, i == 0, item).public(&team))
+        .map(|item| {
+            // Keep a pending entry visible for a retry, but never use its
+            // partially erased pairing or advertise it as a working target.
+            if item.removing {
+                json!({
+                    "id": item.id, "platform": item.platform, "name": item.name,
+                    "ready": false,
+                    "reason": "Removal is incomplete. Check the server’s storage, then choose Remove device again."
+                })
+            } else {
+                device(&s, item).public(&team)
+            }
+        })
         .collect();
     Json(json!({"devices":rows})).into_response()
 }
@@ -261,7 +284,7 @@ async fn add(State(s): State<Shared>, Json(req): Json<New>) -> Response {
         return invalid();
     }
     let _guard = s.gate.lock().await;
-    let Ok(mut all) = slots(&s.state) else {
+    let Ok(mut all) = registry(&s.state) else {
         return storage_error();
     };
     if all
@@ -274,8 +297,9 @@ async fn add(State(s): State<Shared>, Json(req): Json<New>) -> Response {
         id: random_id(),
         name: name.into(),
         platform: req.platform,
+        removing: false,
     };
-    let d = device(&s, false, item.clone());
+    let d = device(&s, item.clone());
     all.push(item);
     if private_dir(&d.dir).is_err() || write_json(&s.state.join("devices.json"), &all).is_err() {
         return storage_error();
@@ -305,6 +329,11 @@ async fn tv(State(s): State<Shared>, Param(id): Param<String>, req: Request) -> 
     }
     let Ok(_permit) = s.worker.try_acquire() else {
         return busy();
+    };
+    // A slow upload may have outlived this slot. Never import into a
+    // directory just because it existed before we read the body.
+    let Ok(d) = resolve(&s, &id) else {
+        return problem(404, "device_not_found", "Choose an Apple TV.");
     };
     if d.dir.join("ipad.plist").exists() {
         return problem(409, "enrollment_invalid", "This device is already paired.");

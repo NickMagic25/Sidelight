@@ -154,7 +154,9 @@ kubectl set env deployment/sidelight --containers=api SIDELIGHT_ALLOW_WEB_SETUP=
 kubectl rollout status deployment/sidelight
 ```
 
-**Terminal alternative for the first iPhone or iPad.** Web setup may stay disabled. Start the receiver in a private terminal and complete USB pairing from the desktop app. Replace `store.example` with the HTTPS hostname. The image already points the receiver at the server's enrollment socket.
+**Removing a device.** Use [Remove device](../../docs/server-worker.md#remove-a-device) on the web page. With the operator, then delete its egress Service, its entry in the Service map and its address in the access rules. If it was the server's original first device, also clear `SIDELIGHT_DEVICE_ADDRESS`.
+
+**Terminal alternative for the first iPhone or iPad.** This works only for the server's original first device. It refuses to run after you remove that device. Web setup may stay disabled. Start the receiver in a private terminal and complete USB pairing from the desktop app. Replace `store.example` with the HTTPS hostname. The image already points the receiver at the server's enrollment socket.
 
 ```sh
 kubectl exec -it deployment/sidelight -c api -- sidelight-enroll receive /state/enrollment store.example

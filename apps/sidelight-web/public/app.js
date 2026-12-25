@@ -115,6 +115,7 @@ let choosing = null;      // { id, on } while the server is changing a default
 let doubts = [];          // { kind, on, app, why, phase }: changes the server never confirmed (see Unconfirmed changes)
 let fleet = noFleet();    // the server's devices, what is installed on them and what the server did lately
 let picked = sessionStorage.getItem('device') ?? ''; // the device the page is about. Its ID is no secret, and lasts as long as the tab.
+let lost = null;          // the name of the device the page was about, once the server no longer has it: the owner picks the next one
 let starting = null;      // { action, app, deviceId, known, phase, looks, why }: a request to the device the server hasn't confirmed taking
 let refused = null;       // { id, deviceId, text }: why the server turned down the last request for a copy
 let switching = null;     // { appId, deviceId } whose automatic refresh is being changed
@@ -140,6 +141,7 @@ function signedOut(refused) {
   adding.clear();
   sessionStorage.removeItem('device');
   picked = '';
+  lost = null;
   // What was in flight may still have happened. No names here: this text outlives the library on screen.
   const said = [];
   if (imports.some((item) => item.state === 'checking' || item.state === 'unsure' || item.state === 'sending') && refused !== 'POST') {
@@ -413,13 +415,15 @@ function noFleet() { return { known: false, error: '', devices: [], operations: 
 
 const isActive = (op) => op.status === 'queued' || op.status === 'running';
 const activeOp = () => fleet.operations.find(isActive);
-const device = () => fleet.devices.find(({ id }) => id === picked) ?? fleet.devices[0];
+/** The first one until the owner picks. None while the one they saw is gone, so a button never turns to another device unseen. */
+const device = () => (lost === null ? fleet.devices.find(({ id }) => id === picked) ?? fleet.devices[0] : undefined);
 /** The server's stand-in IDs, for a worker that is away or not set up yet, say nothing about what is on a device. */
 const isStandIn = ({ id }) => id === 'offline' || id === 'setup';
-const target = () => { const now = device(); return now && !isStandIn(now) ? now.id : null; };
+/** The device's ID, '' when there is none, or null when the server can't say which. */
+const target = () => { const now = device(); return now ? (isStandIn(now) ? null : now.id) : fleet.known ? '' : null; };
 const isOn = (thing, id) => id === null || thing.deviceId === id;
 /** True for work done for a device the server no longer has: nothing here can say what is on that one now. */
-const isElsewhere = (thing) => fleet.devices.some((one) => !isStandIn(one)) && !fleet.devices.some(({ id }) => id === thing.deviceId);
+const isElsewhere = (thing) => fleet.known && !fleet.devices.some(isStandIn) && !fleet.devices.some(({ id }) => id === thing.deviceId);
 const several = () => fleet.devices.length > 1;
 const lastOp = (bundleId, id = target()) => fleet.operations.find((op) => op.bundleId === bundleId && op.action !== 'export' && isOn(op, id));
 const isUnsureUpdate = (op) => op?.status === 'uncertain' && op.action === 'update';
@@ -573,10 +577,13 @@ async function checkFleet(current = session) {
       } else if ((starting.looks += 1) >= 3) starting.phase = 'quiet';
     }
     capabilities = can;
+    const shown = device() ?? (picked && !fleet.known ? { id: picked, name: '' } : null);
+    const first = !fleet.devices.length && next.devices.length > 0;
     fleet = { ...next, known: true, error: '' };
+    if (shown && !isStandIn(shown) && !next.devices.some((one) => one.id === shown.id || isStandIn(one))) deviceGone(shown);
     const over = next.operations.find((op) => watched.has(op.id) && !isActive(op));
     const ended = JSON.stringify([next.operations.filter((op) => op.code === 'sign_in_required').map((op) => op.id), next.installations.filter((item) => item.attention === 'sign_in_required').map((item) => item.appId)]);
-    if (next.devices.length && !next.operations.some(isActive) && (!accountsRead || ended !== endedBefore)) { // the sign-in may have changed
+    if (!next.operations.some(isActive) && (!accountsRead || first || ended !== endedBefore)) { // the sign-in may have changed
       endedBefore = ended;
       accounts.load().then((read) => { accountsRead = read; });
       assets.load();
@@ -587,6 +594,77 @@ async function checkFleet(current = session) {
   showFleet();
   planFleet();
   return !error;
+}
+
+/** Lets go of what the page kept for a device the server no longer has. */
+function letGo(id) {
+  setups.get(id)?.clear();
+  setups.delete(id);
+  setupRead.delete(id);
+  if (starting?.deviceId === id && starting.phase !== 'sending') starting = null;
+  if (refused?.deviceId === id) refused = null;
+  wantAuto = null;
+  picked = '';
+  sessionStorage.removeItem('device');
+}
+
+/** Someone removed the device this page is about. What was open for it closes, and the owner picks the next one. */
+function deviceGone({ id, name }) {
+  letGo(id);
+  lost = fleet.devices.length ? name : null;
+  options.close();
+  inventory.close();
+  if (asking?.deviceId === id && !asking.pending) closeConfirm();
+  if (removing !== id) toast(name ? `This server no longer has ${plain(name)}` : 'This server no longer has the device you chose');
+}
+
+let removing = '';        // the device this page is removing
+/** The server forgets a device. The request names it by ID, whatever the page shows by the time it is sent. */
+function askRemove({ id, name, platform }) {
+  const kind = platform === 'tvos' ? 'Apple TV' : 'iPhone or iPad';
+  const count = fleet.installations.filter((item) => item.deviceId === id).length;
+  confirmThen({
+    title: `Remove ${plain(name)}?`,
+    deviceId: id,
+    body: `This server forgets this ${kind}: its pairing and connection, app records, history and signed files made for it.${count ? ` It stops refreshing and updating ${count === 1 ? 'the app' : `the ${count} apps`} it manages there. ${count === 1 ? 'That app stays' : 'Those apps stay'} on the device until you delete ${count === 1 ? 'it, but stops' : 'them, but stop'} opening when ${count === 1 ? 'its' : 'their'} signing expires.` : ' Nothing changes on the device itself.'}`
+      + '\n\nYour library, sources, signing files and Apple Account stay. So does anything you set up in Tailscale. To use the device here again, you have to add it and set it up from the start.',
+    yes: 'Remove device',
+    waiting: 'Removing…',
+    deletes: true,
+    run: async () => {
+      const current = session;
+      removing = id;
+      try {
+        await current.removeDevice(id);
+      } catch (error) {
+        if (current !== session) return null;
+        if (!(error.status === 404 && error.code === 'device_not_found')) { // already gone is what was asked for
+          fleetEdits += 1;
+          const looked = await checkFleet(current);
+          if (current !== session) return null;
+          if (!(looked && !fleet.devices.some((one) => one.id === id || isStandIn(one)))) {
+            throw mayHaveHappened(error) ? new Error(`The server didn’t confirm this${looked ? ', and still lists the device' : ', so the device may already be gone'}. It’s safe to try again.`)
+              : error.code === 'busy' ? new Error('The server is busy with a device right now. Wait until it’s done, then try again.')
+              : [404, 405].includes(error.status) ? new Error('This server can’t remove devices. It may need an update.') : error;
+          }
+        }
+      } finally { if (removing === id) removing = ''; }
+      if (current !== session) return null;
+      return () => {
+        fleetEdits += 1;
+        const was = lost === null ? device()?.id : id; // it may have gone from the list while this waited
+        const keep = (thing) => thing.deviceId !== id;
+        fleet = { ...fleet, devices: fleet.devices.filter((one) => one.id !== id), operations: fleet.operations.filter(keep), installations: fleet.installations.filter(keep) };
+        if (was === id || !was) { letGo(id); lost = null; }
+        showFleet();
+        readSetup();
+        checkFleet(current);
+        toast(`Removed ${plain(name)}.${device() ? ` Now showing ${deviceName()}.` : ''}`);
+        // Not on the next device's own Remove button.
+        ($('fleet').querySelector('input:checked') ?? $('fleet').querySelector('[data-key=add-device]'))?.focus({ preventScroll: true });
+      };
+    },
+  });
 }
 
 /** Each device has a setup of its own, made when the page first needs it. */
@@ -615,6 +693,7 @@ function readSetup() {
 function pickDevice(id) {
   if (device()?.id === id) return;
   picked = id;
+  lost = null;
   sessionStorage.setItem('device', id);
   wantAuto = null;
   showFleet();
@@ -633,7 +712,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && ca
 function showFleet() {
   reminders.update(fleet);
   // Most looks find nothing new. Then nothing is redrawn, so focus, selection and open menus stay put.
-  const key = JSON.stringify([fleet, device()?.id, starting && { ...starting, known: 0, looks: 0 }, refused, switching, capabilities, accounts.need(), setup()?.need(), setup()?.enabled(), assets.supported(), assets.list('certificate').length, Math.floor(Date.now() / 3.6e6)]);
+  const key = JSON.stringify([fleet, device()?.id, lost, starting && { ...starting, known: 0, looks: 0 }, refused, switching, capabilities, accounts.need(), setup()?.need(), setup()?.enabled(), assets.supported(), assets.list('certificate').length, Math.floor(Date.now() / 3.6e6)]);
   if (key === drawnFleet) return;
   drawnFleet = key;
   accounts.showButton();
@@ -692,21 +771,24 @@ function renderFleet() {
   const box = $('fleet');
   const now = device();
   const at = target();
-  box.hidden = !now && !fleet.operations.length && !fleet.installations.length;
+  box.hidden = !now && !fleet.known;
   if (box.hidden) { box.replaceChildren(); return; }
   const active = activeOp();
+  const waits = Boolean(active) || Boolean(starting && starting.phase !== 'quiet');
   const [words, good] = stateOf(now);
   const troubles = troublesOn(at);
   const paused = fleet.installations.filter(isElsewhere).length;
   const next = fleet.error ? null : setup()?.need(); // signing in is one of its steps, so one request at a time
-  const need = fleet.error || next ? null : accounts.need();
+  const need = fleet.error || next || !now ? null : accounts.need();
   const open = box.querySelector('details')?.open;
   const recent = fleet.operations.filter((op) => !isActive(op) && (isOn(op, at) || isElsewhere(op))).slice(0, 8);
   redraw(box,
-    several() ? picker(now) : null,
-    several() ? null : el('h2', {}, deviceIcon(now), el('bdi', {}, now?.name ?? 'Your device'), el('span', { class: good ? 'badge on' : 'badge' }, words)),
+    several() || lost !== null ? picker(now) : null,
+    several() || lost !== null ? null : now ? el('h2', {}, deviceIcon(now), el('bdi', {}, now.name), el('span', { class: good ? 'badge on' : 'badge' }, words)) : el('h2', {}, deviceIcon(), 'No devices'),
+    lost !== null ? el('p', { class: 'doubt' }, `This server no longer has ${lost ? plain(lost) : 'the device you chose'}. Choose another device to continue.`) : null,
+    !now && lost === null && !fleet.error ? el('p', {}, 'Add an iPhone, iPad or Apple TV to install apps on it from here. Your library works without one.') : null,
     fleet.error ? el('p', {}, `Couldn’t check on the device. ${fleet.error}`) : null,
-    !fleet.error && !active && !now?.ready && !next ? el('p', {}, now?.reason || capabilities.reason || 'The server can’t reach it right now.') : null,
+    now && !fleet.error && !active && !now.ready && !next ? el('p', {}, now.reason || capabilities.reason || 'The server can’t reach it right now.') : null,
     next ? el('div', { class: 'doubt' }, el('p', {}, next.text), el('button', { class: 'btn', type: 'button', 'data-key': 'setup', on: { click: () => setup()?.open() } }, next.label)) : null,
     need ? el('div', { class: 'doubt' }, el('p', {}, need.text), el('button', { class: 'btn', type: 'button', 'data-key': 'signin', on: { click: () => accounts.open(need.account) } }, icon('person'), need.label)) : null,
     active ? el('p', {}, `${doing(active.action)} ${nameFor(active)}${several() ? ` ${active.action === 'export' ? 'for' : 'on'} ${deviceName(active.deviceId)}` : ''}${active.status === 'queued' ? ': waiting to start' : '…'}`) : null,
@@ -719,7 +801,8 @@ function renderFleet() {
     target() ? el('button', { class: 'link see', type: 'button', 'data-key': 'inventory', on: { click: () => inventory.open() } }, 'Apps and profiles on the device', icon('chev')) : null,
     setup()?.enabled() && !next ? el('button', { class: 'link see', type: 'button', 'data-key': 'setup', on: { click: () => setup()?.open() } }, 'Device setup', icon('chev')) : null,
     assets.supported() ? el('button', { class: 'link see', type: 'button', 'data-key': 'assets', on: { click: () => assets.open() } }, 'Signing files', icon('chev')) : null,
-    at ? el('button', { class: 'link see', type: 'button', 'data-key': 'add-device', on: { click: () => adding.open() } }, 'Add device', icon('chev')) : null,
+    at !== null ? el('button', { class: now || lost !== null ? 'link see' : 'btn primary', type: 'button', 'data-key': 'add-device', on: { click: () => adding.open() } }, 'Add device', now || lost !== null ? icon('chev') : null) : null,
+    at ? el('button', { class: 'link see bad', type: 'button', 'data-key': 'remove-device', 'aria-haspopup': 'dialog', 'aria-disabled': waits && 'true', on: { click: () => { if (!waits) askRemove(now); } } }, 'Remove device', icon('trash')) : null,
     recent.length ? el('details', { open: open === true }, el('summary', { 'data-key': 'recent' }, 'Recent activity', icon('chev')),
       el('ul', {}, ...recent.map((op) => el('li', {},
         el('span', {}, `${op.status === 'succeeded' ? DONE[op.action] ?? 'Finished' : doing(op.action)} ${nameFor(op)}${op.automatic ? ', automatically' : ''}`,
@@ -740,8 +823,9 @@ function fillDevice() {
     return;
   }
   const item = installationOf(app.bundleId);
-  if (!now && !item) {
-    redraw(box, heading, el('p', {}, capabilities.reason || 'This server isn’t set up to install apps.'));
+  if (!now) {
+    redraw(box, heading, el('p', {}, lost !== null ? 'Choose a device in your library first.' : 'To install this app from here, add a device in your library first.'),
+      ...earlier(app, Boolean(activeOp()) || Boolean(starting && starting.phase !== 'quiet')));
     return;
   }
 
@@ -870,7 +954,7 @@ function askExport(app, now, last) {
         showText($('detail-error'), ''); // it may be about the last file
         start('export', app, now.id, { options: chosen, confirmShareKey: chosen?.shareKey === true ? true : undefined });
       };
-      if (chosen?.shareKey === true) confirmThen({ ...SHARING(app), run: async () => send });
+      if (chosen?.shareKey === true) confirmThen({ ...SHARING(app), deviceId: now.id, run: async () => send });
       else send();
     } });
 }
@@ -926,7 +1010,7 @@ function request(action, app, { doubtful, other, sent, taken }) {
   if (!questions.length) { send(); return; }
   const lead = questions[0];
   confirmThen({ title: lead.title, body: [lead.body, ...questions.slice(1).flatMap((next) => [next.title, next.body])].join('\n\n'),
-    yes: questions.length > 1 ? 'Go ahead with both' : lead.yes, deletes: questions.some((one) => one.deletes), run: async () => send });
+    yes: questions.length > 1 ? 'Go ahead with both' : lead.yes, deletes: questions.some((one) => one.deletes), deviceId: now.id, run: async () => send });
 }
 
 /** `more` holds the options of a first install or an export, and what the owner just agreed to. */
@@ -990,6 +1074,7 @@ function askForget(app, item) {
       : `The app stays on ${deviceName(item.deviceId)}, but this server won’t refresh or update it any more, and may not be able to manage it again while it’s there.`)
       + `${isDate(item.expiresAt) && !isPast(item.expiresAt) ? ` The installed copy stops opening after ${when(item.expiresAt, true)}.` : ''}`,
     yes: 'Stop managing',
+    deviceId: item.deviceId,
     waiting: 'Stopping…',
     deletes: true,
     run: async () => {
@@ -1260,9 +1345,10 @@ async function download(app, signed = null) {
 
 let asking = null; // { run, deletes, pending }
 
-function confirmThen({ title, body, copy: which = '', yes, waiting = '', deletes = false, run }) {
+/** With a `deviceId`, the question is dropped if the server loses that device. */
+function confirmThen({ title, body, copy: which = '', yes, waiting = '', deletes = false, deviceId = '', run }) {
   if (asking) return;
-  asking = { run, deletes, waiting, yes, pending: false };
+  asking = { deviceId, run, deletes, waiting, yes, pending: false };
   $('confirm-yes').className = deletes ? 'btn danger' : 'btn primary';
   $('confirm-title').textContent = title;
   $('confirm-body').textContent = body;
@@ -1575,7 +1661,7 @@ const accounts = appleAccounts({ ...lent, device, hasCertificate: () => assets.l
 const inventory = deviceInventory({ ...lent, device, deviceName, advice: (code) => ADVICE[code] });
 const adding = addDevice({ ...lent, async added(one) {
   const current = session;
-  if (one) { picked = one.id; sessionStorage.setItem('device', one.id); wantAuto = null; }
+  if (one) { picked = one.id; lost = null; sessionStorage.setItem('device', one.id); wantAuto = null; }
   fleetEdits += 1;
   await checkFleet(current);
   if (!one || current !== session) return;

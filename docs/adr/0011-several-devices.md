@@ -31,6 +31,10 @@ command is in `sidelight-cli` because releases already include that tool.
 > **Corrected on 2026-12-25.** This record said the server can't pair a TV itself. That holds only when the server can't hear the TV's
 > announcement on its network. When it can, [the web page does it](0014-pair-apple-tv-on-the-web-page.md), and the file is the fallback.
 
+**A device can be removed, but only from the server** (added on 2026-12-25). The owner confirms it by name, and the server deletes its pairing, install
+records, schedules, history and exports. It never contacts the device or uninstalls anything, and shared files and accounts stay. Any
+device can go, including the first and the last. The server must be idle, so that no running job loses its records halfway.
+
 **A saved pairing is never replaced.** If a TV stops accepting its pairing, the owner stops managing its apps under the old entry, then
 adds the TV again as a new device with a new pairing file. They link and check the new entry before turning on automatic refresh there.
 
@@ -64,12 +68,11 @@ signing keys.
 - Apple's limits are shared. A free Apple ID allows 10 App IDs a week across all devices, and 3 apps on each device.
 - Whether an app is in use can't be read from an Apple TV, so an automatic update there may close it.
 - A long install on one device makes the others wait.
-- **A device can't be renamed or removed in the first version.** The owner can stop managing its apps, but the server keeps its pairing.
-  A TV that had to be paired again leaves its old entry in the list.
+- **Removing a device also removes the proof of what the server installed there.** If it's added again, its apps have to be replaced or
+  installed again. A device can't be renamed.
 - With the built-in connection, each device adds a server node to Tailscale, and each sign-in has to be renewed separately.
 - Someone whose device is on the server has to trust its owner, who can install apps on it.
 
 ## Revisit when
 
-- People need to remove a device they sold or lost. Its pairing should then be deleted from the server too.
 - Waiting for other devices becomes a problem.

@@ -261,6 +261,12 @@ impl Session {
         deadline: Instant,
     ) -> Result<Arc<Self>> {
         let permit = s.worker.clone().try_acquire_owned().map_err(|_| "busy")?;
+        // The registry may have changed while the request body arrived.
+        if !devices::resolve(s, &device.id)
+            .is_ok_and(|current| current.platform == "tvos" && current.dir == device.dir)
+        {
+            return Err("device_not_found");
+        }
         if !vacant(device) {
             return Err(OCCUPIED);
         }

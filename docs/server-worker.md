@@ -228,12 +228,13 @@ your team. Once it has worked, run `unset SIDELIGHT_ALLOW_NEW_CERTIFICATE` and t
 
 | Optional setting | What it does |
 | --- | --- |
-| `SIDELIGHT_DEVICE_ADDRESS` | Fixes the Tailscale address of the **first** device. The others always use the address saved during setup |
+| `SIDELIGHT_DEVICE_ADDRESS` | Fixes the Tailscale address of the **first** device, the one a new server comes with. The others always use the address saved during setup |
 | `SIDELIGHT_TEAM_ID` | Signs for one Apple team only, for every device. Apps already signed for another team can't be updated or refreshed until you remove it |
 
 ### Set up in a terminal
 
-Web setup can stay off for the first device if it's an iPhone or iPad. Use the web page for any others.
+Web setup can stay off for the first device, the one a new server comes with, if it's an iPhone or iPad. Use the web page for any others.
+They refuse to run once you've [removed that device](#remove-a-device).
 Skip step 2 if the server uses [the connection above](#connect-the-server-to-tailscale), which is already signed in.
 
 1. Start the receiver. Replace `store.example` with the host name from your HTTPS address, without `https://` or a port. It prints a
@@ -345,6 +346,33 @@ Installing an app closes it, so the server checks before it does that on its own
 While it waits, the page says the app is in use, or that the server couldn't check. You don't need to do anything except close the
 app. To check, the server reads the device's activity log for a few seconds and keeps none of it. An app that's open but doing
 nothing may not show up as in use.
+
+### Remove a device
+
+Choose the device at the top of the page, then **Remove device**, and confirm. This works for a test entry you never paired, too. The server has to
+be idle, so wait until nothing is queued or running on any device.
+
+- **Removed from the server:** the device's entry, pairing and saved address, its list of managed apps, refreshes, automatic updates, history and signed
+  exports.
+- **Kept:** the library, sources, signing files, Apple sign-ins and your other devices.
+- **The device isn't touched.** Its apps stay, but the server stops renewing them, so they stop opening when they expire.
+
+**You can't undo this.** To use the device again, add it and set it up from the start. The server won't recognize the apps it installed before, so
+installing one again asks you to [confirm replacing it](#replace-an-app-the-server-didnt-install).
+
+**If the page can't confirm the removal,** reload the list. An incomplete removal leaves the device listed as **Not ready**.
+Check the server's storage and permissions, then choose **Remove device** again. The server also retries unfinished removals when it starts.
+
+Some things outside the server you remove yourself:
+
+- **On an Apple TV,** remove **Sidelight Server** under **Settings → Remotes and Devices → Remote App and Devices**.
+- **In Tailscale,** take the device's address out of the server's access rules. If the server [made its own connection](#other-ways-to-connect) for
+  this device, remove that from the admin console too. On Kubernetes, also remove the device's Service and its entry in the list.
+- **Old backups** still contain the pairing.
+
+**If you remove the first device a new server came with,** remove `SIDELIGHT_DEVICE_ADDRESS` from your settings too. It applies only to that device, never
+to one you add later. The commands under [Set up in a terminal](#set-up-in-a-terminal) also work only for that device, so set up any
+other on the web page.
 
 ### Expiry reminders
 
@@ -540,9 +568,9 @@ Common reasons for needing attention:
   setup** for that device, run **Check connection**, then choose **Connect again**. For the first device, you can run the `link`
   command [in a terminal](#set-up-in-a-terminal) instead. To stop it running out, turn off key expiry for the server's nodes in the
   Tailscale admin console.
-- **The device refuses the pairing, or it was reset** (`pairing_refused`). The server never replaces a saved pairing. Choose **Stop
-  managing** for its apps, then use **Add device** to pair it as a new one. Connect and check it before you turn on automatic
-  refresh there. The old entry stays in the list.
+- **The device refuses the pairing, or it was reset** (`pairing_refused`). The server never replaces a saved pairing. Use **Add
+  device** to pair it as a new one, under another name, and check the connection. Then [remove the old entry](#remove-a-device).
+  The new entry doesn't take over its apps, so install them again there and confirm replacing them.
 - **The signing team or setup changed** (`target_changed`). If you set or changed `SIDELIGHT_TEAM_ID`, put it back. Refreshes then
   carry on by themselves.
 - **There's no room for another certificate** (`certificate_limit`). [Revoke one](#revoke-a-certificate) only after reading what it
@@ -592,7 +620,7 @@ apart. Import apps and signing files only from sources you trust, and let only p
 - Use private HTTPS for any access from another machine. Tailscale's container, or [your own gateway](server-store.md#remote-access), handles
   the token, passwords and pairings, so use only one you control.
 - Keep the Tailscale auth key out of Git, images and logs. After the first sign-in, a key that isn't reusable can't add another machine.
-- Deleting the server's files doesn't make a device forget the server. An Apple TV lists it under Remote App and Devices, where you can
+- Removing a device or deleting the server's files doesn't make the device forget the server. An Apple TV lists it under Remote App and Devices, where you can
   remove it.
 
 ### Back up
@@ -630,7 +658,7 @@ changed since then is lost.
 
 - **One owner token, with full access.** There are no separate users.
 - **One job at a time** across all devices. A long install makes the others wait.
-- **A device can't be renamed or removed.** You can stop managing its apps, but its entry and pairing stay on the server.
+- **A device can't be renamed.** You can [remove it](#remove-a-device) and add it again, which means setting it up from the start.
 - One copy of each library app on a device. The same app can be on several devices.
 - iPhone and iPad need a computer with USB, once. The desktop app enrolls only a device that already trusts that computer, with no
   other iPhone or iPad plugged in. It connects straight to the server, so it won't work through a system proxy or an address that

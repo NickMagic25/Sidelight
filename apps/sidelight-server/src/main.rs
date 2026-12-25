@@ -383,6 +383,11 @@ async fn main() -> Result<()> {
         sources: Default::default(),
         stop: tokio::sync::watch::channel(false).0,
     });
+    // A failed cleanup leaves the slot fenced off by the durable marker.
+    // Keep the library and the retry action available for the owner.
+    if devices::recover(&s).is_err() {
+        eprintln!("Device removal is incomplete. Check server storage, then retry Remove device.");
+    }
     let app = routes(s.clone(), token);
     let sources = tokio::spawn(sources::run(s.clone()));
     let worker = tokio::spawn(ops::run(s.clone()));

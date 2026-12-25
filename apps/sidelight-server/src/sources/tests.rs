@@ -361,3 +361,96 @@ async fn legacy_consent_maps_one_installation_and_verified_updates_wait_per_devi
         Err(Error::Busy)
     );
 }
+
+#[tokio::test]
+async fn removing_a_device_ends_only_its_consents() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = crate::test_state(dir.path()).await;
+    let path = s.data.join("sources.json");
+    remove_device(&s, "phone").unwrap();
+    assert!(!path.exists());
+
+    let row = |n: u8, devices: &[&str]| {
+        let mut row = prior();
+        row.info.id = format!("{n:064x}");
+        row.info.bundle_id = format!("org.example.demo{n}");
+        row.generation.clear();
+        for device in devices {
+            row.bindings
+                .insert((*device).into(), format!("on-{device}"));
+        }
+        row.auto_update = !devices.is_empty();
+        row
+    };
+    let rows = [
+        row(1, &["phone", "tv"]),
+        row(2, &["tv"]),
+        row(3, &["phone"]),
+        row(4, &[]),
+    ];
+    save(&s, &rows).unwrap();
+    let held = lock_for_removal(&s).await;
+    remove_device(&s, "tv").unwrap();
+    drop(held);
+    let mut expected = rows.clone();
+    expected[0] = row(1, &["phone"]);
+    expected[1] = row(2, &[]);
+    assert_eq!(load(&s).await.unwrap(), expected);
+    // A check that began before the removal can't bring the consent back.
+    assert_eq!(
+        finish(&s, &rows[1], Err(Error::Unavailable)).await,
+        Err(Error::Busy)
+    );
+    let after = std::fs::read(&path).unwrap();
+    for id in ["tv", "unknown", ""] {
+        remove_device(&s, id).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), after);
+    }
+
+    std::fs::write(&path, "broken").unwrap();
+    assert!(remove_device(&s, "phone").is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"broken");
+}
+
+#[tokio::test]
+async fn a_legacy_consent_ends_with_its_own_device_and_never_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = crate::test_state(dir.path()).await;
+    let path = s.data.join("sources.json");
+    let old = prior();
+    let install = |device: &str, generation: &str| {
+        json!({"deviceId":device,"appId":old.info.app_id,"bundleId":old.info.bundle_id,
+            "installedBundleId":"org.example.demo.ABCDE12345","identity":"fixture",
+            "autoRefresh":false,"generation":generation})
+    };
+    let ledger = |installs: Value| {
+        let all = json!({"operations":[],"installations":installs});
+        crate::write_json(&s.data.join("operations.json"), &all).unwrap();
+    };
+    ledger(json!([
+        install("phone", "old-slot"),
+        install("tv", "other-slot")
+    ]));
+    save(&s, std::slice::from_ref(&old)).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    remove_device(&s, "tv").unwrap();
+    ops::remove_device(&s, "tv").unwrap();
+    // Still the legacy record, which resolves to the device it always meant.
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let phone = load(&s).await.unwrap().pop().unwrap();
+    assert_eq!(phone.public()["autoUpdateDevices"], json!(["phone"]));
+
+    // Two records of one generation select no device, and must not once one is gone.
+    ledger(json!([
+        install("phone", "old-slot"),
+        install("tv", "old-slot")
+    ]));
+    for _ in 0..2 {
+        remove_device(&s, "phone").unwrap();
+        ops::remove_device(&s, "phone").unwrap();
+        let ended = load(&s).await.unwrap().pop().unwrap();
+        assert_eq!(ended.public()["autoUpdateDevices"], json!([]));
+        assert_eq!(ended.info.code, "update_paused");
+        assert_eq!(ended.info.app_id, old.info.app_id);
+    }
+}

@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Sidelight Server",
-    "version": "1.5.0",
+    "version": "1.6.0",
     "description": "A private IPA library and device manager for one owner, shared by web and native clients. An app ID identifies one immutable archive. A server can manage several iPhones, iPads and Apple TVs. Every device action names its device. Use trusted HTTPS only."
   },
   "servers": [
@@ -870,12 +870,12 @@
             "$ref": "#/components/responses/StateUnavailable"
           }
         },
-        "description": "There is always at least one, even before it is paired."
+        "description": "A new server starts with one, not yet paired. The list is empty after every device has been removed."
       },
       "post": {
         "operationId": "addDevice",
         "summary": "Add a device to set up",
-        "description": "Pair it afterwards. A device cannot be renamed or removed.",
+        "description": "Pair it afterwards. A device can be removed but not renamed.",
         "requestBody": {
           "required": true,
           "content": {
@@ -964,6 +964,64 @@
           },
           "413": {
             "description": "Request too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/devices/{deviceId}": {
+      "parameters": [
+        {
+          "name": "deviceId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "delete": {
+        "operationId": "removeDevice",
+        "summary": "Remove a device from the server",
+        "description": "Any device can be removed, including the first and the last, whether or not it is paired. This deletes the server's pairing with it, its saved address, its managed app records, refresh schedules, operation history, exports and automatic update choices. It contacts nothing: apps stay on the device until they expire. Library files, sources, signing files and Apple accounts are kept. It can't be undone. Adding the device again needs a new setup, and the server no longer recognizes the apps it installed there. Ask for confirmation by name first.",
+        "responses": {
+          "204": {
+            "description": "Removed from the server. The device itself is unchanged."
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "description": "Unknown or already removed device (device_not_found)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Work is queued or running on any device (busy). Nothing was removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage could not be read or saved. A device with an unfinished removal stays listed with ready=false. Repair storage and repeat the same request. The server also retries unfinished removals at startup.",
             "content": {
               "application/json": {
                 "schema": {

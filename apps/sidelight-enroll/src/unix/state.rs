@@ -41,6 +41,9 @@ pub fn directory(dir: &Path) -> Result<()> {
     if !meta.is_dir() || !private(&meta) {
         return Err(PRIVATE);
     }
+    if dir.join(".removed").try_exists().map_err(|_| PRIVATE)? {
+        return Err("this device was removed, add a new device on the server");
+    }
     Ok(())
 }
 
@@ -160,6 +163,17 @@ fn load_for(dir: &Path, kind: Platform) -> Result<(String, RpPairingFile)> {
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn terminal_setup_cannot_reuse_a_removed_slot() {
+        let dir = super::super::scratch().unwrap();
+        let held = super::super::terminal_lock(dir.path()).unwrap();
+        assert!(super::super::terminal_lock(dir.path()).is_err());
+        drop(held);
+        fs::write(dir.path().join(".removed"), "true").unwrap();
+        assert!(super::super::terminal_lock(dir.path()).is_err());
+        assert!(vacant(dir.path()).is_err());
+    }
 
     #[test]
     fn tv_and_legacy_usb_records_cannot_be_used_as_each_other() {

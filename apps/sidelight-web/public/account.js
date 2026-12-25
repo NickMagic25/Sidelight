@@ -101,7 +101,7 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
 
   function showButton() {
     const button = $('account-open');
-    button.hidden = !supported || !device();
+    button.hidden = !supported || !(device() || list);
     const wanted = Boolean(need());
     button.classList.toggle('wanted', wanted);
     $('account-need').textContent = wanted ? ', needs attention' : '';

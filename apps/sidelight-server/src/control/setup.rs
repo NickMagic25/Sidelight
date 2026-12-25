@@ -209,6 +209,11 @@ struct Sessions {
 }
 
 impl Setup {
+    // Removal holds the worker permit, so only a finished attempt can remain.
+    pub(super) async fn forget(&self, dir: &std::path::Path) {
+        self.sessions.lock().await.attempts.remove(dir);
+    }
+
     pub(super) async fn shutdown(&self) {
         let mut sessions = self.sessions.lock().await;
         for attempt in sessions.attempts.values() {

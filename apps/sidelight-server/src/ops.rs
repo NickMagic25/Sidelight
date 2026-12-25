@@ -208,6 +208,49 @@ pub fn init(data: &Path, state: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether a device can be removed now: nothing is queued or running, for any device.
+/// The caller holds the gate and the worker permit until the removal ends.
+pub(crate) fn check_removal(s: &AppState) -> Result<bool> {
+    Ok(!load(s)?.operations.iter().any(Job::active))
+}
+/// Forgets the device's managed apps, history and exports. Safe to repeat.
+/// Call it after `sources::remove_device`, which still needs these records.
+pub(crate) fn remove_device(s: &AppState, id: &str) -> Result<()> {
+    let mut ledger = load(s)?;
+    let (gone, kept): (Vec<_>, Vec<_>) = ledger
+        .operations
+        .into_iter()
+        .partition(|op| op.device_id == id);
+    anyhow::ensure!(
+        !gone.iter().any(Job::active),
+        "device has an active operation"
+    );
+    // Files go first: once the history is gone, nothing names them.
+    for op in &gone {
+        if op.action == "export" && valid_id(&op.id) {
+            match fs::remove_file(s.state.join("exports").join(format!("{}.ipa", op.id))) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => (),
+            }
+        }
+    }
+    ledger.operations = kept;
+    let before = ledger.installations.len();
+    ledger.installations.retain(|i| i.device_id != id);
+    if !gone.is_empty() || ledger.installations.len() != before {
+        ledger.save(s)?;
+    }
+    Ok(())
+}
+/// Whether an app on this device has the generation an old subscription names.
+pub(crate) fn has_generation(s: &AppState, id: &str, generation: &str) -> Result<bool> {
+    let ledger = load(s)?;
+    Ok(ledger
+        .installations
+        .iter()
+        .any(|i| i.device_id == id && i.generation == generation))
+}
+
 fn by_account(o: &Value) -> bool {
     o.get("certificateId").is_none() && o.get("signing").is_none_or(|mode| mode == "certificate")
 }

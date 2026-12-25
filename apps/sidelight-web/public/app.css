@@ -342,6 +342,8 @@ h3 { font-size: 15px; font-weight: 600; }
 .fleet .doubt .btn { margin-top: 10px; background: var(--sf); color: var(--tx); }
 .fleet .see { width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 0; margin-top: 4px; }
 .fleet .see .g { width: 16px; height: 16px; }
+.fleet .see[aria-disabled] { opacity: .5; cursor: default; }
+.fleet > .btn { margin-top: 12px; }
 
 .toast { pointer-events: none; position: fixed; z-index: 6; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%);
   width: max-content; max-width: calc(100vw - 32px); padding: 11px 18px; border-radius: 22px; background: #17223a; color: #eef3fb;
