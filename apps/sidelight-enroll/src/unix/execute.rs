@@ -102,6 +102,14 @@ pub enum Code {
     ProfileExpired,
     DeviceNotInProfile,
     SignedOtherwise,
+    #[serde(rename = "takeover_device")]
+    TakeOverDevice,
+    #[serde(rename = "takeover_team")]
+    TakeOverTeam,
+    #[serde(rename = "takeover_identifier")]
+    TakeOverIdentifier,
+    #[serde(rename = "takeover_missing")]
+    TakeOverMissing,
 
     Busy,
     AppInUse,
@@ -158,7 +166,11 @@ impl Code {
             | ProfileMissing
             | ProfileExpired
             | DeviceNotInProfile
-            | SignedOtherwise => Status::NeedsAttention,
+            | SignedOtherwise
+            | TakeOverDevice
+            | TakeOverTeam
+            | TakeOverIdentifier
+            | TakeOverMissing => Status::NeedsAttention,
             Busy | AppInUse | UseUnconfirmed | DeviceUnreachable | RouteUnconfirmed
             | AppleUnavailable | NoSpace | ProfileRefused | TimeLimit | Interrupted
             | InternalError => Status::Retry,
@@ -206,6 +218,37 @@ impl From<Run<Done>> for Reply {
     }
 }
 
+/// The app this install is to go over, as the desktop that put it there knows it. A person chose it there, so it stands
+/// for `confirm_replace` too, but only for this very app.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TakeOver {
+    installed_bundle_id: String,
+    team_id: String,
+    udid: String,
+}
+
+impl TakeOver {
+    /// UDIDs come with a dash or without, and in either case.
+    fn is_device(&self, udid: &str) -> bool {
+        let plain = |udid: &str| udid.replace('-', "").to_ascii_lowercase();
+        let asked = plain(&self.udid);
+        !asked.is_empty() && asked == plain(udid)
+    }
+
+    /// Whether what is about to be installed under `id` by `team` is this app, and it is `there` now. Asked before
+    /// anything changes on the device or at Apple.
+    fn allows(&self, id: &str, team: &str, there: bool) -> Run<()> {
+        if self.team_id != team {
+            return Err(Code::TakeOverTeam);
+        }
+        if self.installed_bundle_id != id {
+            return Err(Code::TakeOverIdentifier);
+        }
+        there.then_some(()).ok_or(Code::TakeOverMissing)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
@@ -230,6 +273,7 @@ struct Request {
     confirm_replace: bool,
     #[serde(default)]
     confirm_share_key: bool,
+    take_over: Option<TakeOver>,
     /// The bundle IDs of the other apps the server manages on this device.
     #[serde(default)]
     reserved_bundle_ids: Vec<String>,
@@ -270,7 +314,10 @@ impl Request {
                 .iter()
                 .all(|id| bundle_id_ok(id))
             && (!request.automatic || !first && !request.confirm_share_key)
-            && (!request.confirm_replace || first);
+            && (!request.confirm_replace || first)
+            && request.take_over.as_ref().is_none_or(|app| {
+                request.action == Action::Install && bundle_id_ok(&app.installed_bundle_id)
+            });
         valid.then_some(request).ok_or(Code::InvalidRequest)
     }
 
@@ -597,7 +644,9 @@ fn recovered(request: &Request, id: &str, proof: Option<&Proof>) -> Option<Done>
 /// An install that finds an app under its ID: done already, or going over that app, which only a person may allow.
 fn put_there_already(request: &Request, id: &str, proof: Option<&Proof>) -> Run<Option<Done>> {
     match recovered(request, id, proof) {
-        None if !request.confirm_replace => Err(Code::ReplaceConfirmationRequired),
+        None if !request.confirm_replace && request.take_over.is_none() => {
+            Err(Code::ReplaceConfirmationRequired)
+        }
         done => Ok(done),
     }
 }
@@ -763,6 +812,9 @@ impl Job<'_> {
         let keep = |proofs: &Proofs| proofs.save(self.dir, id).map_err(|_| Code::InternalError);
         let mut proofs = Proofs::load(self.dir, id);
         let (found, proof) = look(device, &proofs, id, udid, team).await?;
+        if let Some(app) = &request.take_over {
+            app.allows(id, team, found.is_some())?;
+        }
         let replaces = request.action == Action::Install && found.is_some();
         if replaces && let Some(done) = put_there_already(request, id, proof.as_ref())? {
             (proofs.confirmed, proofs.pending) = (proof, None);
@@ -1082,6 +1134,11 @@ async fn work(
         Err(_) if exports && !asked.options.by_apple_id() => None,
         Err(_) => return Err(Code::EnrollmentInvalid),
     };
+    if let (Some(app), Some((udid, _))) = (&asked.take_over, &enrolled)
+        && !app.is_device(udid)
+    {
+        return Err(Code::TakeOverDevice);
+    }
     let _held = lock(dir)?;
     sidelight_utils::remove_left_stages(); // a killed run's copies of an app
     let (opened, bundle) = open(ipa, &asked, platform)?;
@@ -1914,6 +1971,92 @@ mod tests {
         assert_eq!(answer("1.0", "refresh"), Ok(()));
         assert_eq!(answer("1.1", "refresh"), Err(Code::VersionMismatch));
         assert_eq!(as_it_was(Some(&there), None), Some(there));
+    }
+
+    #[test]
+    fn a_take_over_is_for_one_app_of_one_team_on_one_device() {
+        const UDID: &str = "00008101-001A2B3C4D5E6F70";
+        let signed = "org.example.app.ABCDE12345";
+        let mut asked = request("install", None);
+        asked["takeOver"] = json!({"installedBundleId": signed, "teamId": TEAM, "udid": UDID});
+        let whole = parse(&asked).unwrap();
+        let app = whole.take_over.as_ref().unwrap();
+        for (udid, same) in [
+            (UDID, true),
+            ("00008101001a2b3c4d5e6f70", true),
+            ("00008101-001A2B3C4D5E6F71", false),
+            ("", false),
+        ] {
+            assert_eq!(app.is_device(udid), same, "{udid}");
+        }
+        assert_eq!(app.allows(signed, TEAM, true), Ok(()));
+        for (id, team, there, refusal) in [
+            (signed, "OTHER12345", true, Code::TakeOverTeam),
+            ("org.example.app", TEAM, true, Code::TakeOverIdentifier),
+            (signed, TEAM, false, Code::TakeOverMissing),
+        ] {
+            assert_eq!(app.allows(id, team, there), Err(refusal));
+            assert_eq!(refusal.status(), Status::NeedsAttention);
+        }
+        for (code, text) in [
+            (Code::TakeOverDevice, "takeover_device"),
+            (Code::TakeOverTeam, "takeover_team"),
+            (Code::TakeOverIdentifier, "takeover_identifier"),
+            (Code::TakeOverMissing, "takeover_missing"),
+        ] {
+            assert_eq!(serde_json::to_value(code).unwrap(), text);
+        }
+        // It is the person's leave to replace that app.
+        assert!(put_there_already(&whole, signed, None).unwrap().is_none());
+
+        for field in ["installedBundleId", "teamId", "udid"] {
+            let mut part = asked.clone();
+            part["takeOver"].as_object_mut().unwrap().remove(field);
+            assert!(parse(&part).is_err(), "{field}");
+        }
+        for (action, prior) in [
+            ("export", None),
+            ("update", Some(signed)),
+            ("refresh", Some(signed)),
+        ] {
+            let mut other = request(action, prior);
+            other["takeOver"] = asked["takeOver"].clone();
+            assert!(parse(&other).is_err(), "{action}");
+        }
+        asked["automatic"] = true.into();
+        assert!(parse(&asked).is_err());
+    }
+
+    /// Refused from the enrollment alone, before the file is opened or any connection is made.
+    #[tokio::test]
+    async fn another_device_is_never_taken_over() {
+        use super::super::state;
+        let dir = scratch().unwrap();
+        let pairing = idevice::remote_pairing::RpPairingFile::generate("test");
+        state::save(dir.path(), "00000000-1111111111111111", &pairing).unwrap();
+        let mut asked = request("install", None);
+        let file = dir.path().join("request");
+        let get = |name: &str| match name {
+            "SIDELIGHT_ALLOW_DEVICE_WRITES" => Some("1".into()),
+            "XDG_CONFIG_HOME" => Some("/nowhere".into()),
+            "SIDELIGHT_TEAM_ID" => Some(TEAM.into()),
+            "SIDELIGHT_DEVICE_ADDRESS" => Some("192.0.2.1".into()),
+            _ => None,
+        };
+        for (udid, code) in [
+            ("00000000-2222222222222222", Code::TakeOverDevice),
+            ("000000001111111111111111", Code::InternalError), // goes on to the missing file
+        ] {
+            asked["takeOver"] = json!({"installedBundleId": "org.example.app.ABCDE12345",
+                "teamId": TEAM, "udid": udid});
+            std::fs::write(&file, asked.to_string()).unwrap();
+            let private = std::fs::Permissions::from_mode(0o600);
+            std::fs::set_permissions(&file, private).unwrap();
+            let progress = Progress::default();
+            let ipa = dir.path().join("missing.ipa");
+            let done = Box::pin(work(dir.path(), &file, &ipa, get, &progress)).await;
+            assert_eq!(done.err(), Some(code));
+        }
     }
 
     #[test]
