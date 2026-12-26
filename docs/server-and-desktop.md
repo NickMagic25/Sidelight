@@ -144,6 +144,7 @@ You can add a server at any time. The desktop app carries on as before, and neit
 
 - **[Link the desktop app to the server](link-to-a-server.md)** to see its library, devices and apps in Sidelight, and to install, update and refresh
   from there. Accounts, users, signing files, sources and device setup are still on the web page.
+- **[Transfer an app to the server](link-to-a-server.md#transfer-an-app-to-the-server)** that the desktop app installed. It keeps its data, and only the server refreshes it afterwards.
 - **[Pair an iPhone or iPad with the server](server-worker.md#pair-an-iphone-or-ipad)** over USB, from **Settings → Self-hosted library** in the desktop app. The server gets
   a pairing of its own.
 - **[Copy a saved Apple TV pairing to the server](server-worker.md#copy-the-pairing-from-the-desktop-app)** from the same place, with no code or terminal. The desktop
@@ -156,7 +157,8 @@ Both need the desktop app [built from this branch](../BUILDING.md). Released ver
 ### What isn't shared
 
 Copying an Apple TV pairing happens once, when you choose it, and copies nothing else. A link lets the desktop app show and use the server. It
-doesn't merge the two, and only a file you choose to import is sent. **These never move between them by themselves:**
+doesn't merge the two. It sends only a file you choose to import, or what an app you transfer needs: its original file and its signing options. **These never move
+between them by themselves:**
 
 - Apple sign-ins, teams and signing keys
 - apps, their files and install options
@@ -165,7 +167,8 @@ doesn't merge the two, and only a file you choose to import is sent. **These nev
 
 ### Things to watch
 
-- **Let only one of them refresh and update each app.** Neither takes the other's apps into account, even when they're linked, and they can replace each other's signature.
+- **Let only one of them refresh and update each app.** Apart from a transfer, neither takes the other's apps into account, even when they're linked, and they can replace each other's
+  signature.
   [How to choose, or move an app](server-worker.md#using-the-desktop-app-as-well).
 - **With the same Apple ID on both,** they share Apple's limits. Revoking a certificate on one can stop apps the other installed. A separate Apple
   ID for the server avoids that.
@@ -179,6 +182,7 @@ doesn't merge the two, and only a file you choose to import is sent. **These nev
 - **Desktop app:** automated tests, and real devices including an iPad and an Apple TV. Each feature's page says how it was tested.
 - **Linking the desktop app:** automated tests with a stand-in server, and one check of the owner-token link against the server program on the same computer.
   Not tried over HTTPS, with a real device or with an identity provider.
+- **Transferring an app to the server:** automated tests of the desktop app with a stand-in server. Not tried against the server program or with a real device.
 - **Copying an Apple TV pairing:** not tried with a real Apple TV. It isn't known how a TV behaves if both use the shared pairing at the same moment.
 
 The [architecture decisions](adr/README.md) explain how the server is built.

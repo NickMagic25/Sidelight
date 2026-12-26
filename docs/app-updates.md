@@ -106,6 +106,10 @@ button each.
   up, the notice says when it can be asked again.
 - **Open GitHub Page**, or **Open Source's Website** for an app from a source: opens it in your browser.
 - **Stop Updating:** the app stays on your device; Sidelight just stops following it.
+- **Transfer to Server…**, only while Sidelight is linked to a server: the server
+  [takes the app over](link-to-a-server.md#transfer-an-app-to-the-server), with its data. The app isn't updated here while
+  that runs, and Sidelight stops following it once the server has it. For an app that Auto Refresh keeps too, it's in the
+  **Auto-Refresh Apps** menu instead. **Apps and Profiles** has it in the app's **…** menu.
 
 Turning the **Updates from** row off on the install page also stops following that app on that device.
 
