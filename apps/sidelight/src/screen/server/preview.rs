@@ -40,6 +40,7 @@ impl Server {
             return;
         }
         self.preview_link(Mode::Token);
+        self.preview_unlock();
         self.tab = match board {
             25 | 29 => Tab::Library,
             26 => Tab::Activity,
@@ -60,7 +61,7 @@ impl Server {
             (28, _) => vec![Message::Address(
                 "https://sidelight.example.net".to_owned().into(),
             )],
-            _ => Vec::new(),
+            (_, said) => Self::preview_area(said),
         };
         Task::batch(pressed.into_iter().map(Task::done))
     }

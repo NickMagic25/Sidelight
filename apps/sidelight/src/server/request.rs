@@ -74,7 +74,6 @@ impl Call {
     }
 
     /// A call that only reads, though it isn't a GET (`/accounts` with `status`): a lost answer changed nothing.
-    #[allow(dead_code, reason = "the management screens read with this")]
     pub fn ask(method: Method, path: &[&str]) -> Self {
         Self::new(Kind::Look, method, path)
     }
@@ -89,9 +88,16 @@ impl Call {
         self
     }
 
+    /// How this call's lost answer is told.
+    pub(super) fn lost(&self) -> Error {
+        lost(self.kind)
+    }
+
     /// The text sent is wiped from memory afterwards: it may hold a password.
     pub fn json(mut self, body: &impl Serialize) -> Self {
-        let text = Zeroizing::new(serde_json::to_vec(body).expect("a request's own JSON"));
+        // Room enough that it isn't moved while it grows, which would leave a copy behind.
+        let mut text = Zeroizing::new(Vec::with_capacity(8 * 1024));
+        serde_json::to_writer(&mut *text, body).expect("a request's own JSON");
         self.body = Some(("application/json".into(), Outgoing::bytes(text)));
         self
     }
@@ -103,10 +109,6 @@ impl Call {
     }
 
     /// A `multipart/form-data` body.
-    #[allow(
-        dead_code,
-        reason = "the signing files' screen sends its forms with this"
-    )]
     pub fn form(mut self, form: Form) -> Self {
         let (media, body) = form.finish();
         self.body = Some((media, body));
@@ -254,19 +256,11 @@ impl Body for Outgoing {
 }
 
 /// A `multipart/form-data` body, for calls that send files with fields beside them.
-#[allow(
-    dead_code,
-    reason = "the signing files' screen sends its forms with this"
-)]
 pub struct Form {
     boundary: String,
     body: Outgoing,
 }
 
-#[allow(
-    dead_code,
-    reason = "the signing files' screen sends its forms with this"
-)]
 impl Form {
     pub fn new() -> Self {
         Self {
@@ -291,11 +285,6 @@ impl Form {
         self.body.push_file(path).await?;
         self.body.push_bytes(Bytes::from_static(b"\r\n"));
         Ok(self)
-    }
-
-    /// Follows the sending from outside: ask once every part is in.
-    pub fn sent(&self) -> Sent {
-        self.body.sent()
     }
 
     fn head(&mut self, name: &str, file: Option<&str>) {
