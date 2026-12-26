@@ -340,6 +340,10 @@ settings.
 With several devices, choose one at the top of the page first. Each has its own apps, dates and automatic refreshes. The library, Apple
 sign-ins and signing files are shared.
 
+The library shows each app once, with its latest version. Opening it shows the newest copy for the device you chose. **Other copies of this
+app**, at the bottom, lists the rest. iPhone and Apple TV versions share a row if they have the same name and the same bundle ID, or
+IDs that differ only in a final `.ios` or `.tvos`.
+
 | Action | When it's offered | What it does |
 | --- | --- | --- |
 | **Install** | The server isn't managing this app on this device yet | Signs the chosen version and installs it. **Refresh automatically** is on unless you turn it off |
@@ -549,7 +553,7 @@ Recreate the API container with its existing volumes, then check the counters in
 | Setting | Default | What it controls |
 | --- | ---: | --- |
 | `SIDELIGHT_FOLLOWED_MAX_APPS` | 64 | Number of apps you can follow |
-| `SIDELIGHT_FOLLOWED_APP_MAX_RELEASES` | 10 | Automatic imports kept per app |
+| `SIDELIGHT_FOLLOWED_APP_MAX_RELEASES` | 10 | Automatic imports kept per app and platform |
 | `SIDELIGHT_FOLLOWED_APP_MAX_MB` | 4000 | Their combined size in MB |
 | `SIDELIGHT_FOLLOWED_TOTAL_MAX_RELEASES` | 100 | Automatic imports kept across all apps |
 | `SIDELIGHT_FOLLOWED_TOTAL_MAX_MB` | 10000 | Their combined size in MB |
@@ -572,10 +576,17 @@ Lowering a limit does not delete anything on startup.
 
 **What gets replaced.** A scheduled check or **Check now** counts as an automatic import. If a new release
 would exceed a limit, the server saves the validated replacement first, then removes the oldest eligible
-automatic imports of that same bundle, in import order, until both limits fit. This can take several versions.
+automatic imports of that same bundle and platform, in import order, until both limits fit. This can take several versions.
 A download or publication failure leaves previous versions intact. Allow temporary space for the new version
 alongside existing copies, including up to two 1 GiB temporary files on `/data`.
 
+- **iPhone and Apple TV versions have separate per-app limits,** also when they appear as one app in the library. The
+  limits across all apps are shared. You can follow each bundle ID only once, so if both versions share one, only one of
+  them can be followed at a time.
+- If the server can't tell a copy's platform, it counts toward the limits of both and is never replaced automatically.
+- **Going back to a server from before this,** automatic imports of both versions count together again if they share a
+  bundle ID. A new release can then replace the other version's copies. Before going back, stop following such an app or
+  raise its limits.
 - Manual uploads, the initial import from a link and versions stored before automatic imports were tracked
   are exempt from both counting and cleanup.
 - Defaults and versions used by installations, pending updates or active jobs count if automatically imported,
@@ -768,17 +779,18 @@ changed since then is lost.
 ## What has been tested
 
 **Nothing here has been tried with a real iPhone, iPad, Apple TV, Apple account or Tailscale network.** The tests below use stand-ins for all
-of them, with their own temporary storage. All but the linking test and the last need the images built first.
+of them, with their own temporary storage. Those without a note need the images built first.
 
 | Command | What it checks |
 | --- | --- |
 | `python3 tools/test-store.py` | The library, access rules and storage across restarts |
 | `python3 tools/test-worker.py` | Setup steps, sign-in replies, and installs, updates and refreshes with a stand-in for signing and devices. Add `--browser` to include the web page. That needs Chrome, Node.js and `playwright` |
+| `node --test tools/test-library.mjs` | Which versions the library page shows as one app, and which is the latest. It needs no images |
 | `echo '{"linking":true}' \| node tools/test-web.cjs` | Approving, refusing and removing a linked computer on the web page, with a stand-in for the server. Needs Chrome and `playwright`, but not the images |
 | `python3 tools/test-store-migration.py` | An upgrade from the three old images, which must still be on the computer |
 | `python3 deploy/kubernetes/test.py --docker` | The containers arranged as in the Kubernetes Pod. It uses Docker, not a cluster |
 | `python3 tools/test-tv-discovery.py` | Finding, choosing and cancelling a stand-in Apple TV on a Docker network, and a refused pairing |
-| `tools/test-enrollment.sh` | The [offline rehearsal](server-enrollment.md#rehearse-without-a-device) of USB pairing |
+| `tools/test-enrollment.sh` | The [offline rehearsal](server-enrollment.md#rehearse-without-a-device) of USB pairing. It needs no images |
 
 Before relying on the server, check these yourself on each kind of device, with a test app **and your computer off**:
 

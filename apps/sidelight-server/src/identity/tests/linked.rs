@@ -9,6 +9,7 @@ const LINK_OPEN: &[&str] = &[
     "GET /apps",
     "POST /apps",
     "GET /apps/{id}",
+    "GET /apps/{id}/icon",
     "GET /apps/{id}/ipa",
     "GET /devices",
     "POST /accounts",

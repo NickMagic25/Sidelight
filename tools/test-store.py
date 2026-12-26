@@ -8,9 +8,12 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import struct
 import subprocess
+import time
 import uuid
 import zipfile
+import zlib
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,7 +39,19 @@ def check(condition, label):
         raise RuntimeError(label)
 
 
-def ipa(build, fmt, bundle="org.example.test"):
+def picture(side):
+    """A plain square PNG."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    pixels = (b"\0" + bytes((60, 120, 200, 255)) * side) * side
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+
+ICON = picture(120)
+
+
+def ipa(build, fmt, bundle="org.example.test", platform="iphoneos"):
     buf = io.BytesIO()
     metadata = {
         "CFBundleDisplayName": "Sidelight Test",
@@ -45,10 +60,15 @@ def ipa(build, fmt, bundle="org.example.test"):
         "CFBundleVersion": build,
         "CFBundlePackageType": "APPL",
         "CFBundleExecutable": "Test",
+        "DTPlatformName": platform,
     }
+    if platform == "iphoneos":
+        metadata["CFBundleIcons"] = {"CFBundlePrimaryIcon": {"CFBundleIconFiles": ["AppIcon60x60"]}}
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("Payload/Test.app/Info.plist", plistlib.dumps(metadata, fmt=fmt))
         z.writestr("Payload/Test.app/Test", b"test data only")
+        if platform == "iphoneos":
+            z.writestr("Payload/Test.app/AppIcon60x60@2x.png", ICON)
         addon = "Share" if build == "1" else "New"
         for name in ["Widget", addon]:
             z.writestr("Payload/Test.app/PlugIns/" + name + ".appex/Info.plist",
@@ -162,6 +182,10 @@ def smoke():
     check(second.get("addons") == ["New.appex", "Widget.appex"], "updated add-on list")
     check(second["id"] == hashlib.sha256(updated).hexdigest(), "incorrect IPA digest")
     check(second["sizeBytes"] == len(updated), "incorrect size")
+    check(second["platform"] == "ios" and second["hasIcon"], "platform or icon not read")
+    request("GET", path + "/" + second["id"] + "/icon", 401, auth=False)
+    request("GET", path + "/" + "0" * 64 + "/icon", 404)
+    check(request("GET", path + "/" + second["id"] + "/icon") == ICON, "wrong icon")
     request("POST", path, 409, updated)
     check(request("GET", path)["apps"] == [second, first], "ordering or metadata")
     for action in ("install", "refresh", "update", "export"):
@@ -187,11 +211,25 @@ def smoke():
     check(request("GET", stable, headers={"Range": "bytes=0-20", "If-Range": '"' + second["id"] + '"'}) == original,
           "mixed versions across a resumed download")
 
+    # Leave one record as a server from before platforms and icons wrote it. The next one fills it in.
+    record_path = "/data/catalog/library/apps/" + second["id"] + "/app.json"
+    record = json.loads(compose("exec", "-T", "api", "cat", record_path))
+    for key in ("platform", "hasIcon", "icon", "details"):
+        record.pop(key, None)
+        record.get("app", {}).pop(key, None)
+    compose("exec", "-T", "api", "sh", "-c", 'printf %s "$1" > "$2"', "sh", json.dumps(record), record_path)
+
     # Replace both containers, including their writable layers. Reuse only
     # this test project's named volumes and the token from the first process.
     compose(*UP, "--force-recreate")
     port = web_port()
-    check(request("GET", path)["apps"] == [second, first], "library or token lost")
+    for _ in range(50):
+        if request("GET", path)["apps"] == [second, first]:
+            break
+        time.sleep(.2)
+    check(request("GET", path)["apps"] == [second, first], "library or token lost, or an old record not filled in")
+    check(request("GET", path + "/" + second["id"] + "/icon") == ICON, "icon not filled in")
+    check(json.loads(compose("exec", "-T", "api", "cat", record_path))["details"], "old record not saved")
     check(request("GET", stable) == original, "distribution rollback lost")
     request("DELETE", first_path + "/default", 204)
     request("GET", stable, 404)
