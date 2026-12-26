@@ -34,7 +34,7 @@ export const ASSET_WORDS = {
 };
 const why = (error) => ASSET_WORDS[error.code] ?? error.message;
 
-export function signingFiles({ $, el, icon, plain, when, confirmThen, toast, session, changed }) {
+export function signingFiles({ $, el, icon, plain, when, confirmThen, toast, session, isAdmin, changed }) {
   const dialog = el('dialog', { class: 'sheet extra assets', 'aria-labelledby': 'assets-title' });
   document.body.append(dialog);
   let files = null;      // once the server has said
@@ -45,7 +45,7 @@ export function signingFiles({ $, el, icon, plain, when, confirmThen, toast, ses
 
   async function load() {
     const current = session();
-    if (!current || !supported || gone) return false;
+    if (!current || !supported || gone || !isAdmin()) return false;
     const mine = ++turn;
     try {
       const list = await current.assets();

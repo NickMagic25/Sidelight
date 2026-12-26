@@ -2,7 +2,9 @@
 //! Only the original slot uses the pre-migration enrollment path and environment address.
 mod removal;
 use crate::{
-    AppState, Shared, busy, catalog, enabled, helper, invalid, private_dir, problem, random_id,
+    AppState, Shared,
+    auth::{Caller, signed_out},
+    busy, catalog, enabled, helper, invalid, ops, private_dir, problem, random_id, sources,
     storage_error, valid_id, write_json,
 };
 use anyhow::{Result, ensure};
@@ -11,13 +13,14 @@ use axum::{
     extract::{Path as Param, Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
-pub(crate) use removal::recover;
+pub(crate) use removal::{Removal, recover, remove_all_of};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{HashMap, HashSet},
     env, fs,
     path::{Path, PathBuf},
     process::Stdio,
@@ -32,6 +35,9 @@ struct Slot {
     platform: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     removing: bool,
+    /// Who registered it, or was given it. None: only admins see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<String>,
 }
 impl Slot {
     // Legacy IDs were "default" or the 16-byte pairing digest. New IDs
@@ -75,12 +81,13 @@ fn registry(state: &Path) -> Result<Vec<Slot>> {
         list.iter().filter(|s| s.removing).count() <= 1,
         "invalid pending removal"
     );
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     for (i, item) in list.iter().enumerate() {
         let valid = valid_id(&item.id) || (i == 0 && item.original());
         ensure!(
             valid
                 && seen.insert(item.id.as_str())
+                && item.owner.as_deref().is_none_or(valid_id)
                 && matches!(item.platform.as_str(), "ios" | "tvos"),
             "invalid device registry"
         );
@@ -104,6 +111,7 @@ pub fn init(state: &Path) -> Result<()> {
                 name: "iPhone or iPad".into(),
                 platform: "ios".into(),
                 removing: false,
+                owner: None,
             }],
         )?;
     }
@@ -141,14 +149,55 @@ fn device(s: &AppState, slot: Slot) -> Device {
         address_path,
     }
 }
-pub fn resolve(s: &AppState, id: &str) -> Result<Device> {
-    let all = registry(&s.state)?;
+/// The registry as this caller may know it. A device that is someone else's
+/// is missing from it, so it can't be told from one that never existed.
+fn registered(s: &AppState, who: &Caller) -> Result<Vec<Slot>> {
+    let mut all = registry(&s.state)?;
+    all.retain(|slot| who.sees(slot.owner.as_deref()));
+    Ok(all)
+}
+pub fn resolve(s: &AppState, who: &Caller, id: &str) -> Result<Device> {
+    let all = registered(s, who)?;
     let only = all.len() == 1 && id.is_empty();
     let item = all
         .into_iter()
         .find(|x| !x.removing && (only || x.id == id))
         .ok_or_else(|| anyhow::anyhow!("choose a device"))?;
     Ok(device(s, item))
+}
+/// Every device `resolve` would find for this caller.
+pub fn usable(s: &AppState, who: &Caller) -> Result<Vec<Device>> {
+    let all = registered(s, who)?.into_iter();
+    Ok(all.filter(|x| !x.removing).map(|x| device(s, x)).collect())
+}
+/// Which devices' records a caller may read or change.
+pub struct Reach(Option<HashSet<String>>);
+impl Reach {
+    #[cfg(test)]
+    pub fn everything() -> Self {
+        Self(None)
+    }
+    pub fn has(&self, device_id: &str) -> bool {
+        self.0.as_ref().is_none_or(|ids| ids.contains(device_id))
+    }
+    pub fn unlimited(&self) -> bool {
+        self.0.is_none()
+    }
+}
+pub fn reach(s: &AppState, who: &Caller) -> Result<Reach> {
+    if who.everything() {
+        return Ok(Reach(None));
+    }
+    let all = registered(s, who)?;
+    Ok(Reach(Some(all.into_iter().map(|slot| slot.id).collect())))
+}
+/// How many devices each person has.
+pub fn owned(s: &AppState) -> Result<HashMap<String, usize>> {
+    let mut counts = HashMap::new();
+    for owner in registry(&s.state)?.into_iter().filter_map(|x| x.owner) {
+        *counts.entry(owner).or_default() += 1;
+    }
+    Ok(counts)
 }
 pub fn set_address(d: &Device, address: &str) -> Result<()> {
     ensure!(!d.address_pinned, "address pinned");
@@ -163,7 +212,7 @@ pub fn selected(s: &AppState) -> String {
     #[derive(Deserialize)]
     struct Saved {
         selected_account: Option<String>,
-        accounts: std::collections::HashMap<String, Account>,
+        accounts: HashMap<String, Account>,
     }
     let fixed = pin();
     let Ok(file) = fs::File::open(s.state.join("config/Sidelight/accounts.json")) else {
@@ -231,6 +280,7 @@ pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/api/v1/devices", get(list).post(add))
         .route("/api/v1/devices/{id}", delete(removal::remove))
+        .route("/api/v1/devices/{id}/owner", put(assign))
         .route("/api/v1/devices/{id}/tv-pairing", post(tv))
         .route("/api/v1/capabilities", get(capabilities))
 }
@@ -242,20 +292,22 @@ async fn capabilities() -> Json<Value> {
         "Enable device changes on the server after checking the wireless connection."
     };
     Json(
-        json!({"version":"v1","uploadLimitBytes":catalog::MAX_IPA,"install":on,"update":on,"refresh":on,"export":on,"reason":reason}),
+        json!({"version":"v1","uploadLimitBytes":catalog::MAX_IPA,"install":on,"update":on,"refresh":on,"export":on,"reason":reason,
+            "webSetup":enabled("SIDELIGHT_ALLOW_WEB_SETUP")}),
     )
 }
-async fn list(State(s): State<Shared>) -> Response {
-    let Ok(items) = registry(&s.state) else {
+async fn list(State(s): State<Shared>, who: Caller) -> Response {
+    let Ok(items) = registered(&s, &who) else {
         return storage_error();
     };
     let team = selected(&s);
     let rows: Vec<_> = items
         .into_iter()
         .map(|item| {
+            let unowned = s.identity.is_some() && item.owner.is_none();
             // Keep a pending entry visible for a retry, but never use its
             // partially erased pairing or advertise it as a working target.
-            if item.removing {
+            let mut row = if item.removing {
                 json!({
                     "id": item.id, "platform": item.platform, "name": item.name,
                     "ready": false,
@@ -263,7 +315,11 @@ async fn list(State(s): State<Shared>) -> Response {
                 })
             } else {
                 device(&s, item).public(&team)
+            };
+            if unowned {
+                row["unowned"] = json!(true);
             }
+            row
         })
         .collect();
     Json(json!({"devices":rows})).into_response()
@@ -274,7 +330,7 @@ struct New {
     name: String,
     platform: String,
 }
-async fn add(State(s): State<Shared>, Json(req): Json<New>) -> Response {
+async fn add(State(s): State<Shared>, who: Caller, Json(req): Json<New>) -> Response {
     let name = req.name.trim();
     if name.is_empty()
         || name.chars().count() > 60
@@ -284,12 +340,19 @@ async fn add(State(s): State<Shared>, Json(req): Json<New>) -> Response {
         return invalid();
     }
     let _guard = s.gate.lock().await;
+    // Someone removed since this request was let in must not leave a device
+    // behind that nobody can see.
+    if !who.current(&s) {
+        return signed_out();
+    }
     let Ok(mut all) = registry(&s.state) else {
         return storage_error();
     };
+    // A clash with someone else's device would give away that it exists.
+    let owner = who.id().map(str::to_owned);
     if all
         .iter()
-        .any(|d| d.name.to_lowercase() == name.to_lowercase())
+        .any(|d| (s.identity.is_none() || d.owner == owner) && same_name(&d.name, name))
     {
         return problem(409, "name_in_use", "Choose a different device name.");
     }
@@ -298,6 +361,7 @@ async fn add(State(s): State<Shared>, Json(req): Json<New>) -> Response {
         name: name.into(),
         platform: req.platform,
         removing: false,
+        owner,
     };
     let d = device(&s, item.clone());
     all.push(item);
@@ -306,11 +370,100 @@ async fn add(State(s): State<Shared>, Json(req): Json<New>) -> Response {
     }
     (StatusCode::CREATED, Json(d.public(&selected(&s)))).into_response()
 }
-async fn tv(State(s): State<Shared>, Param(id): Param<String>, req: Request) -> Response {
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+/// The name, or the first numbered one that `taken` allows.
+fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut free = name.to_owned();
+    let mut n = 2;
+    while taken(&free) {
+        let suffix = format!(" ({n})");
+        let short: String = name.chars().take(60 - suffix.len()).collect();
+        free = format!("{}{suffix}", short.trim_end());
+        n += 1;
+    }
+    free
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Assign {
+    user_id: String,
+}
+/// Admins only. Waits for no job, but refuses while any work could still be
+/// acting for the previous owner: every step on a device holds the worker or
+/// is in the ledger.
+async fn assign(
+    State(s): State<Shared>,
+    who: Caller,
+    Param(id): Param<String>,
+    Json(req): Json<Assign>,
+) -> Response {
+    // In the order that a removal takes them.
+    let _sources = sources::lock_for_removal(&s).await;
+    let _gate = s.gate.lock().await;
+    if !who.current(&s) {
+        return signed_out();
+    }
+    let Ok(mut all) = registry(&s.state) else {
+        return storage_error();
+    };
+    let Some(index) = all
+        .iter()
+        .position(|slot| slot.id == id && !slot.removing && who.sees(slot.owner.as_deref()))
+    else {
+        return problem(404, "device_not_found", "This device isn't on the server.");
+    };
+    let known = |people: &crate::identity::Identity| people.name(&req.user_id).is_some();
+    if !s.identity.as_ref().is_some_and(known) {
+        return problem(404, "user_not_found", "This person hasn't signed in yet.");
+    }
+    let owner = Some(req.user_id);
+    if all[index].owner == owner {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    let Ok(_worker) = s.worker.try_acquire() else {
+        return busy();
+    };
+    match ops::check_removal(&s) {
+        Ok(true) => (),
+        Ok(false) => return busy(),
+        Err(_) => return storage_error(),
+    }
+    // Names are unique per owner, but refusing a clash would tell the admin
+    // what the other person calls theirs.
+    let name = free_name(&all[index].name, |name| {
+        all.iter()
+            .any(|slot| slot.owner == owner && same_name(&slot.name, name))
+    });
+    all[index].name = name;
+    // Letting a source update it was the caller's choice, and only an admin
+    // could take that back. It ends before the device changes hands, so that
+    // no failure in between can carry it over.
+    if owner.as_deref() != who.id()
+        && (sources::remove_device(&s, &id).is_err() || ops::drop_update(&s, &id).is_err())
+    {
+        return storage_error();
+    }
+    all[index].owner = owner;
+    if write_json(&s.state.join("devices.json"), &all).is_err() {
+        return storage_error();
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+async fn tv(
+    State(s): State<Shared>,
+    who: Caller,
+    Param(id): Param<String>,
+    req: Request,
+) -> Response {
     if !enabled("SIDELIGHT_ALLOW_WEB_SETUP") {
         return problem(403, "setup_disabled", "Enable web setup on the server.");
     }
-    let Ok(d) = resolve(&s, &id) else {
+    import_tv(s, who, id, req).await
+}
+pub(crate) async fn import_tv(s: Shared, who: Caller, id: String, req: Request) -> Response {
+    let Ok(d) = resolve(&s, &who, &id) else {
         return problem(404, "device_not_found", "Choose an Apple TV.");
     };
     if d.platform != "tvos" || req.uri().query().is_some() {
@@ -332,9 +485,12 @@ async fn tv(State(s): State<Shared>, Param(id): Param<String>, req: Request) -> 
     };
     // A slow upload may have outlived this slot. Never import into a
     // directory just because it existed before we read the body.
-    let Ok(d) = resolve(&s, &id) else {
+    let Ok(d) = resolve(&s, &who, &id) else {
         return problem(404, "device_not_found", "Choose an Apple TV.");
     };
+    if !who.current(&s) {
+        return signed_out();
+    }
     if d.dir.join("ipad.plist").exists() {
         return problem(409, "enrollment_invalid", "This device is already paired.");
     }

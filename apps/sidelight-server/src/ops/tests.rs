@@ -116,7 +116,7 @@ async fn legacy_pairing_binds_before_an_upgrade_and_rejects_new_trust() {
     let path = state.join("enrollment/ipad.plist");
     fs::write(&path, b"synthetic pairing").unwrap();
     let s = test_state(tmp.path()).await;
-    let d = devices::resolve(&s, "").unwrap();
+    let d = devices::resolve(&s, &crate::auth::SYSTEM, "").unwrap();
     assert_ne!(d.id, "default");
     let mut l = Ledger::default();
     let mut legacy = job(&d.id, "install");
@@ -127,7 +127,7 @@ async fn legacy_pairing_binds_before_an_upgrade_and_rejects_new_trust() {
     assert!(i.matches(&d));
     fs::write(&path, b"unrelated pairing").unwrap();
     assert!(!i.matches(&d));
-    assert!(devices::resolve(&s, "../../state").is_err());
+    assert!(devices::resolve(&s, &crate::auth::SYSTEM, "../../state").is_err());
 }
 
 #[tokio::test]
@@ -150,7 +150,7 @@ async fn export_never_manages_an_app_and_is_unavailable_at_expiry() {
     assert!(l.installations.is_empty());
     assert!(!l.operations[0].confirm_share_key);
     l.save(&s).unwrap();
-    let read = || dispatch::download(State(s.clone()), Param(id.clone()));
+    let read = || dispatch::download(State(s.clone()), auth::SYSTEM.clone(), Param(id.clone()));
     assert_eq!(read().await.status(), 200);
     l.operations[0].export_until = Some(now);
     l.save(&s).unwrap();
@@ -194,11 +194,18 @@ async fn only_read_probes_and_the_schema_bypass_authentication() {
                 .unwrap();
             let public = matches!(method, "GET" | "HEAD")
                 && matches!(path.as_str(), "/healthz" | "/api/v1/openapi.json");
-            assert_eq!(
-                res.status(),
-                if public { 200 } else { 401 },
-                "{method} {path}"
-            );
+            // Reachable without the token, but there is no provider to go to.
+            let sign_in = method == "GET"
+                && matches!(
+                    path.as_str(),
+                    "/api/v1/auth/login" | "/api/v1/auth/callback"
+                );
+            let expected = match (public, sign_in) {
+                (true, _) => 200,
+                (_, true) => 404,
+                _ => 401,
+            };
+            assert_eq!(res.status(), expected, "{method} {path}");
             assert_eq!(res.headers()["cache-control"], "no-store");
         }
     }
@@ -390,4 +397,34 @@ async fn a_removal_waits_for_every_operation_and_a_readable_ledger() {
     assert!(check_removal(&s).is_err());
     assert!(remove_device(&s, "phone").is_err());
     assert_eq!(fs::read(&ledger).unwrap(), b"broken");
+}
+
+#[tokio::test]
+async fn schedules_run_for_an_owned_device_with_nobody_signed_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = test_state(tmp.path()).await;
+    let id = "d".repeat(64);
+    let dir = s.state.join("devices").join(&id);
+    private_dir(&dir).unwrap();
+    fs::write(dir.join("ipad.plist"), b"paired").unwrap();
+    fs::write(dir.join("approved-server.json"), b"linked").unwrap();
+    let slot = json!([{"id":id,"name":"Phone","platform":"ios","owner":"a".repeat(64)}]);
+    write_json(&s.state.join("devices.json"), &slot).unwrap();
+    let d = devices::resolve(&s, &auth::SYSTEM, &id).unwrap();
+    devices::set_address(&d, "100.64.1.12").unwrap();
+    let now = Utc::now();
+    let mut l = Ledger::default();
+    let mut op = job(&id, "install");
+    op.identity = d.identity().unwrap();
+    l.queue(op);
+    l.finish(success("installed", now), now);
+    l.installations[0].next_refresh_at = Some(now);
+    l.save(&s).unwrap();
+    schedule::schedule(&s).await.unwrap();
+    let l = load(&s).unwrap();
+    assert_eq!(l.installations[0].attention, None);
+    assert_eq!(l.active(), enabled("SIDELIGHT_ALLOW_DEVICE_WRITES"));
+    if l.active() {
+        assert_eq!(l.operations[0].action, "refresh");
+    }
 }

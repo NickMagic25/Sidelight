@@ -73,6 +73,30 @@
   .extra { padding-inline: 16px; }
   .headline #import, .headline #sources-open { padding-inline: 8px; }
 }
+/* Who is signed in, when people sign in with an identity provider. */
+.top .brand { margin-inline-end: auto; }
+.you-open { min-width: 44px; max-width: 220px; padding: 0 14px 0 7px; background: var(--sf); font-size: 15px; }
+.you-open .tile { width: 30px; height: 30px; border-radius: 50%; font-size: 14px; }
+.you-open bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 525px) {
+  .you-open { padding: 0 7px; }
+  .top:has(#account-open:not([hidden])) .you-open bdi { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@media (max-width: 359px) { .top:has(#account-open:not([hidden])):has(#you-open:not([hidden])) .brand { font-size: 0; gap: 0; } }
+.people > .btn { margin-top: 18px; }
+.people > .btn + .btn { margin-top: 10px; }
+.people > .btn + .fine { margin-top: 14px; }
+.people .lines li > div { flex-wrap: wrap; }
+.people .lines .badge { margin-inline-start: 0; }
+.fleet .two { flex-wrap: wrap; margin-top: 0; }
+.fleet .two .btn { flex-basis: 130px; }
+.people .lines .acts { display: flex; flex-wrap: wrap; column-gap: 20px; }
+.steps .token { margin-top: 10px; }
+.steps .token .cmd { margin-top: 6px; }
+.steps .token .link { padding: 0; }
+.enter .token { padding-bottom: 4px; }
+.enter .token .cmd { background: var(--sf); }
+
 /* Setup: the light marks the step you're on. */
 .pair { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
 .steps .pair .btn { flex: 1 1 130px; margin-top: 0; }

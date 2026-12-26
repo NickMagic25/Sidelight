@@ -49,7 +49,7 @@ async fn external_proxies_skip_linking_but_still_require_a_pairing_and_a_routabl
     let tmp = tempfile::tempdir().unwrap();
     let mut s = crate::test_state(tmp.path()).await;
     let id = add_tv(&s);
-    let tv = || devices::resolve(&s, &id).unwrap();
+    let tv = || devices::resolve(&s, &crate::auth::SYSTEM, &id).unwrap();
     fs::remove_file(tv().dir.join("approved-server.json")).unwrap();
     devices::set_address(&tv(), "100.90.0.11").unwrap();
     assert_eq!(status(&tv())["network"], "embedded");
@@ -58,7 +58,7 @@ async fn external_proxies_skip_linking_but_still_require_a_pairing_and_a_routabl
 
     let map = [("100.90.0.10".parse().unwrap(), "sidelight-tv".to_owned())].into();
     Arc::get_mut(&mut s).unwrap().network = Some(Network::Services(map));
-    let tv = || devices::resolve(&s, &id).unwrap();
+    let tv = || devices::resolve(&s, &crate::auth::SYSTEM, &id).unwrap();
     let reply = status(&tv());
     assert_eq!(reply["network"], "external");
     assert_eq!(reply["linked"], true);
@@ -70,6 +70,7 @@ async fn external_proxies_skip_linking_but_still_require_a_pairing_and_a_routabl
             ask(json!({"action":"link","deviceId":id})),
             fixture("exit 1"),
             s.worker.clone().try_acquire_owned().unwrap(),
+            || true,
         ),
         Err("not_configured")
     );
@@ -109,12 +110,12 @@ async fn one_device_and_tab_own_the_step_and_can_cancel_it() {
     let tmp = tempfile::tempdir().unwrap();
     let s = crate::test_state(tmp.path()).await;
     let status = ask(json!({"action":"status"}));
-    let initial = begin(&s, status).await.unwrap();
+    let initial = begin(&s, &crate::auth::SYSTEM, status).await.unwrap();
     assert_eq!(initial["enrolled"], false);
     assert_eq!(initial["enabled"], enabled("SIDELIGHT_ALLOW_WEB_SETUP"));
     let tv = add_tv(&s);
     assert_eq!(
-        begin(&s, ask(json!({"action":"status"}))).await,
+        begin(&s, &crate::auth::SYSTEM, ask(json!({"action":"status"}))).await,
         Err("device_not_found")
     );
     let request = ask(json!({"action":"receive","host":"test.example","deviceId":"default"}));
@@ -129,9 +130,11 @@ async fn one_device_and_tab_own_the_step_and_can_cancel_it() {
     "#,
     );
     let mut sessions = s.control.setup.sessions.lock().await;
-    let device = devices::resolve(&s, "default").unwrap();
+    let device = devices::resolve(&s, &crate::auth::SYSTEM, "default").unwrap();
     let permit = s.worker.clone().try_acquire_owned().unwrap();
-    let result = sessions.start(device, request, helper, permit).unwrap();
+    let result = sessions
+        .start(device, request, helper, permit, || true)
+        .unwrap();
     let id = result["setupId"].as_str().unwrap().to_owned();
     let step = sessions.attempts[&s.state.join("enrollment")].clone();
     drop(sessions);
@@ -146,6 +149,7 @@ async fn one_device_and_tab_own_the_step_and_can_cancel_it() {
     let status = |device: &str, id: &str| {
         begin(
             &s,
+            &crate::auth::SYSTEM,
             ask(json!({"action":"status","deviceId":device,"setupId":id})),
         )
     };
@@ -162,6 +166,7 @@ async fn one_device_and_tab_own_the_step_and_can_cancel_it() {
     assert_eq!(
         begin(
             &s,
+            &crate::auth::SYSTEM,
             ask(json!({"action":"cancel","deviceId":"default","setupId":ticket()}))
         )
         .await,
@@ -173,6 +178,7 @@ async fn one_device_and_tab_own_the_step_and_can_cancel_it() {
     );
     begin(
         &s,
+        &crate::auth::SYSTEM,
         ask(json!({"action":"cancel","deviceId":"default","setupId":id})),
     )
     .await
@@ -195,7 +201,7 @@ async fn save_only_confirmed_addresses_in_the_selected_slot() {
     let mut sessions = s.control.setup.sessions.lock().await;
     let permit = || s.worker.clone().try_acquire_owned().unwrap();
     let probe = |address: &str| ask(json!({"action":"probe","deviceId":tv,"address":address}));
-    let current = || devices::resolve(&s, &tv).unwrap();
+    let current = || devices::resolve(&s, &crate::auth::SYSTEM, &tv).unwrap();
     for (address, script) in [
         (
             "100.64.0.1",
@@ -211,16 +217,31 @@ async fn save_only_confirmed_addresses_in_the_selected_slot() {
         ),
     ] {
         sessions
-            .start(current(), probe(address), fixture(script), permit())
+            .start(current(), probe(address), fixture(script), permit(), || {
+                true
+            })
             .unwrap();
         sessions.task.take().unwrap().await.unwrap();
         assert_eq!(current().address, "100.64.0.1");
         assert!(!s.state.join("device-address.json").exists());
     }
+    // Confirmed only after the session that asked had ended.
+    let found = fixture(r#"read -r input; echo '{"outcome":"succeeded"}'"#);
+    sessions
+        .start(current(), probe("100.64.0.5"), found, permit(), || false)
+        .unwrap();
+    sessions.task.take().unwrap().await.unwrap();
+    assert_eq!(current().address, "100.64.0.1");
     let mut pinned = current();
     pinned.address_pinned = true;
     assert_eq!(
-        sessions.start(pinned, probe("100.64.0.4"), fixture("exit 1"), permit()),
+        sessions.start(
+            pinned,
+            probe("100.64.0.4"),
+            fixture("exit 1"),
+            permit(),
+            || true
+        ),
         Err("address_pinned")
     );
 }
@@ -267,5 +288,166 @@ async fn validate_events_and_the_terminal_exit_before_success() {
             events(&mut helper, &ask(json!({"action":"link"})), &step).await,
             result
         );
+    }
+}
+
+#[tokio::test]
+async fn the_shared_receiver_is_only_for_whose_device_it_waits() {
+    use crate::{
+        auth::{Caller, SYSTEM},
+        control::enrollment,
+        identity::{Person, Role},
+    };
+    use axum::body::Body;
+    use tokio::net::UnixListener;
+    // Short enough for a socket's path on macOS.
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let s = crate::test_state(tmp.path()).await;
+    let person = |id: &str, role| {
+        let id = id.repeat(64);
+        let (name, email) = (id.clone(), String::new());
+        Caller::browser(
+            Person { id, name, email },
+            role,
+            String::new(),
+            chrono::Utc::now(),
+        )
+    };
+    let (ada, bob) = (person("a", Role::User), person("b", Role::User));
+    let (boss, chief) = (person("c", Role::Admin), person("d", Role::Admin));
+    crate::write_json(
+        &s.state.join("devices.json"),
+        &json!([
+            {"id":"default","platform":"ios","name":"Hall"},
+            {"id":"1".repeat(64),"platform":"ios","name":"Phone","owner":ada.id()},
+            {"id":"2".repeat(64),"platform":"ios","name":"Phone","owner":bob.id()},
+            {"id":"3".repeat(64),"platform":"ios","name":"Phone","owner":boss.id()}
+        ]),
+    )
+    .unwrap();
+    let listener = UnixListener::bind(s.state.join("enroll.sock")).unwrap();
+    let connect = async |who: &Caller| {
+        let req = Request::post("/api/v1/enrollment")
+            .header("authorization", "Bearer fixture")
+            .header("connection", "Upgrade")
+            .header("upgrade", "sidelight-enrollment-v1")
+            .body(Body::empty())
+            .unwrap();
+        let res = enrollment::handle(State(s.clone()), who.clone(), req).await;
+        let accepted = timeout(Duration::from_millis(50), listener.accept()).await;
+        // A refusal must not have used up the receiver's one attempt.
+        assert_eq!(accepted.is_ok(), res.status() == 101);
+        res.status().as_u16()
+    };
+    // Started in a terminal, as far as the server can tell.
+    assert_eq!(connect(&ada).await, 409);
+    assert_eq!(connect(&boss).await, 101);
+    assert_eq!(connect(&SYSTEM).await, 101);
+
+    let id = "1".repeat(64);
+    let device = devices::resolve(&s, &ada, &id).unwrap();
+    crate::private_dir(&device.dir).unwrap();
+    let dir = device.dir.clone();
+    let request = ask(json!({"action":"receive","host":"test.example","deviceId":id}));
+    // It says nothing until told: before a code, nothing shows who listens.
+    let helper = fixture(
+        r#"
+        read -r input
+        while [ ! -e "$1/go" ]; do /bin/sleep 0.02; done
+        echo '{"pairingCode":"12345678"}'
+        exec /bin/sleep 10
+    "#,
+    );
+    let permit = s.worker.clone().try_acquire_owned().unwrap();
+    let mut sessions = s.control.setup.sessions.lock().await;
+    sessions
+        .start(device, request, helper, permit, || true)
+        .unwrap();
+    let step = sessions.attempts[&dir].clone();
+    drop(sessions);
+    assert_eq!(connect(&ada).await, 409);
+    assert_eq!(connect(&boss).await, 409);
+    fs::write(dir.join("go"), b"").unwrap();
+    timeout(Duration::from_secs(3), async {
+        while step.lock().await.pairing_code.is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await
+        }
+    })
+    .await
+    .unwrap();
+    for other in [&bob, &boss, &chief] {
+        assert_eq!(connect(other).await, 409);
+    }
+    assert_eq!(connect(&ada).await, 101);
+    s.control.setup.shutdown().await;
+    assert_eq!(connect(&ada).await, 409);
+}
+
+#[tokio::test]
+async fn a_step_is_not_cancelled_after_the_session_ended() {
+    use crate::identity::{
+        Role,
+        tests::{ended_while, signed_in},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let (s, who) = signed_in(tmp.path(), Role::Admin).await;
+    let device = devices::resolve(&s, &who, "default").unwrap();
+    let dir = device.dir.clone();
+    let mut sessions = s.control.setup.sessions.lock().await;
+    let request = ask(json!({"action":"receive","host":"test.example","deviceId":"default"}));
+    let permit = s.worker.clone().try_acquire_owned().unwrap();
+    let helper = fixture("exec /bin/sleep 10");
+    let started = sessions
+        .start(device, request, helper, permit, || true)
+        .unwrap();
+    let step = sessions.attempts[&dir].clone();
+    drop(sessions);
+    let cancel =
+        || ask(json!({"action":"cancel","deviceId":"default","setupId":started["setupId"]}));
+    let held = step.lock().await;
+    let late = ended_while(&s, begin(&s, &who, cancel()), held).await;
+    assert_eq!(late, Err(SIGNED_OUT));
+    assert!(step.lock().await.cancel.is_some());
+    begin(&s, &crate::auth::SYSTEM, cancel()).await.unwrap();
+    s.control.shutdown().await;
+}
+
+// Here, because what a removal waits for between two devices is private.
+#[tokio::test]
+async fn a_removal_stops_where_it_was_when_the_session_ended() {
+    use crate::{
+        devices::{Removal, remove_all_of},
+        identity::{
+            Role,
+            tests::{ended_while, signed_in},
+        },
+    };
+    // The last device goes, but not what only comes after all of them.
+    for (count, left) in [(2, 1), (1, 0)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (s, who) = signed_in(tmp.path(), Role::Admin).await;
+        let bob = "b".repeat(64);
+        let ids: Vec<_> = (0..count).map(|_| ticket()).collect();
+        let slots: Vec<_> = ids
+            .iter()
+            .map(|id| json!({"id":id,"platform":"ios","name":id[..9],"owner":bob}))
+            .collect();
+        for id in &ids {
+            crate::private_dir(&s.state.join("devices").join(id)).unwrap();
+        }
+        let path = s.state.join("devices.json");
+        crate::write_json(&path, &slots).unwrap();
+        let mut last = false;
+        let held = s.control.setup.sessions.lock().await;
+        let remove = remove_all_of(&s, &who, &bob, || {
+            last = true;
+            Ok(())
+        });
+        let result = ended_while(&s, remove, held).await.unwrap();
+        assert!(matches!(result, Removal::SignedOut));
+        assert!(!last);
+        let rows: Vec<Value> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(rows.len(), left);
+        assert!(rows.iter().all(|row| row["removing"] != true));
     }
 }
