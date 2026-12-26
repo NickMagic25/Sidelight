@@ -104,11 +104,11 @@ pub(super) fn kind_words(kind: Kind) -> [String; 4] {
     ["title", "add", "about", "file"].map(|part| t!(format!("manage_files_{key}_{part}")).into())
 }
 
-fn file_name(path: &Path) -> String {
+pub(super) fn file_name(path: &Path) -> String {
     crate::server::plain(&path.file_name().unwrap_or_default().to_string_lossy(), 80)
 }
 
-fn asset_name(asset: &Asset) -> String {
+pub(super) fn asset_name(asset: &Asset) -> String {
     match crate::server::plain(&asset.name, 80) {
         name if name.is_empty() => t!("manage_unnamed").into(),
         name => name,
@@ -116,7 +116,11 @@ fn asset_name(asset: &Asset) -> String {
 }
 
 /// The computer's own box for choosing files, for those that end as the server takes them.
-async fn choose(title: String, kinds: &'static [&'static str], many: bool) -> Vec<PathBuf> {
+pub(super) async fn choose(
+    title: String,
+    kinds: &'static [&'static str],
+    many: bool,
+) -> Vec<PathBuf> {
     let what = if many { Choose::Files } else { Choose::File };
     let only = Some((title.as_str(), kinds));
     if let Some(picked) = picker::without_desktop(what, &title, only, None).await {

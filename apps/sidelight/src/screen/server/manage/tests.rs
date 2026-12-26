@@ -10,7 +10,7 @@ use crate::enrollment::{self, Target};
 use crate::server::manage::{Challenge, Kind, Setup, SetupStep, SignIn, refusal};
 use crate::server::stand_in::{self, Reply, serve};
 
-fn page(admin: bool) -> Server {
+pub(super) fn page(admin: bool) -> Server {
     let mut page = Server::preview();
     page.preview_link(Mode::Oidc);
     page.preview_unlock();
@@ -26,11 +26,11 @@ fn page(admin: bool) -> Server {
     page
 }
 
-fn press(page: &mut Server, message: impl Into<Page>) {
+pub(super) fn press(page: &mut Server, message: impl Into<Page>) {
     let _ = page.update(message.into());
 }
 
-fn open(page: &mut Server, area: Area) {
+pub(super) fn open(page: &mut Server, area: Area) {
     press(page, Message::Open(area));
 }
 
@@ -43,7 +43,7 @@ fn say_yes(page: &mut Server, sure: Sure) {
     press(page, Page::Yes);
 }
 
-fn note(page: &Server) -> &str {
+pub(super) fn note(page: &Server) -> &str {
     page.note.as_ref().map_or("", |note| &note.words)
 }
 
@@ -330,13 +330,13 @@ fn a_tvs_code_is_sent_once_and_only_whole() {
     );
 }
 
-fn unlocked(origin: crate::server::Origin) -> Linked {
+pub(super) fn unlocked(origin: crate::server::Origin) -> Linked {
     let mut linked = stand_in::linked(origin, Mode::Token);
     linked.unlock(stand_in::management(5));
     linked
 }
 
-fn say(value: serde_json::Value) -> Reply {
+pub(super) fn say(value: serde_json::Value) -> Reply {
     Reply::Json(200, value.to_string())
 }
 
@@ -478,7 +478,10 @@ fn the_screens_fit_the_smallest_window() {
         (phone(), "usb"),
         (Area::Device("tv".into()), "tv_choose"),
         (Area::Device("tv".into()), "tv_code"),
+        (Area::Device("tv".into()), "tv_file"),
         (Area::App("com.example.pixelarcade".into()), ""),
+        (Area::Options, "options"),
+        (Area::Options, "export"),
     ];
     for (area, said) in screens {
         let mut page = page(true);
@@ -486,6 +489,11 @@ fn the_screens_fit_the_smallest_window() {
             page.tab = Tab::Library;
         }
         page.manage.at = Some(area.clone());
+        if area == Area::Options {
+            for message in Server::preview_area(said) {
+                press(&mut page, message);
+            }
+        }
         page.pretend(said);
         let mut shown = page.area(Look::LIGHT).expect("the screen");
         let mut tree = Tree::new(&shown);

@@ -10,6 +10,7 @@ use super::super::parts::{
     self, box_title, box_words, choices, gutter, headed, in_group, indent, line, menu, menu_item,
     menu_row, middle, over_window, page_list, progress, setting, setting_with, small, words,
 };
+use super::library::{Group, group_of, groups, newest_first};
 use super::manage::{self, Area};
 use super::words as say;
 use super::{Busy, Dialog, InstallBox, Message, Phase, SCROLL, Server, Tab};
@@ -61,7 +62,10 @@ impl Server {
             );
             page = page.push(banner(look, problem.clone(), look.red, Some(again)));
         }
-        page = page.push(self.importing(look)).push(self.under_way(look));
+        page = page
+            .push(self.importing(look))
+            .push(self.downloading(look))
+            .push(self.under_way(look));
         page = page.push(match (linked, self.record.is_some()) {
             (true, _) => match (self.area(look), self.tab) {
                 (Some(area), _) => area,
@@ -112,6 +116,9 @@ impl Server {
             let (said, ink) = match starting.phase {
                 Phase::Sending => (t!("server_sending", doing = doing), look.text),
                 Phase::Unsure(_) => (t!("server_unsure", doing = doing), look.amber_text),
+                Phase::Quiet if order.action == Action::Export => {
+                    (t!("server_quiet_export", doing = doing), look.amber_text)
+                }
                 Phase::Quiet => (
                     t!("server_quiet", doing = doing, device = device),
                     look.amber_text,
@@ -347,7 +354,7 @@ impl Server {
             MENU_GAP_NEAR,
             Message::Menu(None),
         );
-        app_row(look, lines, Some(more))
+        app_row(look, self.icon(&held.app_id), lines, Some(more))
     }
 
     /// How an app's own refreshing stands.
@@ -385,12 +392,13 @@ impl Server {
                     Message::Go(Action::Refresh, app.clone(), device.clone()),
                 ));
             }
-            // The newest in the library, if that's another one.
+            // The newest in the library that fits, if that's another one.
             let newest = self
                 .apps()
                 .iter()
                 .filter(|listed| listed.bundle_id == held.bundle_id)
-                .max_by_key(|listed| listed.uploaded_at);
+                .filter(|listed| self.misfit(listed, &device).is_none())
+                .min_by(|a, b| newest_first(a, b));
             if let Some(newest) = newest.filter(|n| n.id != held.app_id && can(Action::Update)) {
                 rows.push(item(
                     Symbol::Import,
@@ -439,19 +447,27 @@ impl Server {
                 press,
             )
         });
-        let newest = newest(self.apps());
-        let mut rows: Vec<Element<'_, Message>> = newest
+        let mut rows: Vec<Element<'_, Message>> = groups(self.apps())
             .iter()
-            .map(|(app, count)| {
-                let mut about = vec![say::version(app)];
-                if *count > 1 {
-                    about.push(t!("server_versions", count = count).into());
+            .map(|group| {
+                let app = group.apps[0];
+                let several = say::platforms_differ(&group.newest);
+                let mut about: Vec<String> = match several {
+                    true => group.newest.iter().map(|a| say::copy(a, true)).collect(),
+                    false => vec![say::version(app)],
+                };
+                if group.apps.len() > group.newest.len() {
+                    about.push(t!("server_versions", count = group.apps.len()).into());
                 }
-                about.push(sidelight_utils::size_text(app.size_bytes));
+                if !several {
+                    about.push(sidelight_utils::size_text(app.size_bytes));
+                }
+                let stands = self.standing(group, admin);
                 let lines = column![
                     words(say::plain_name(&app.name), appearance::TEXT, look.text),
                     words(about.join(" · "), appearance::TEXT_HELP, look.dim)
                 ]
+                .push(stands.map(|said| words(said, appearance::TEXT_HELP, look.dim)))
                 .spacing(2)
                 .width(Fill);
                 let choose = (!self.devices().is_empty() && self.problem.is_none())
@@ -463,7 +479,12 @@ impl Server {
                     small(look, t!("manage_versions").into(), None, Some(open.into()))
                 });
                 let ends = row![].push(versions).push(install).spacing(8);
-                app_row(look, lines, Some(ends.into()))
+                app_row(
+                    look,
+                    self.group_icon(group, &app.id),
+                    lines,
+                    Some(ends.into()),
+                )
             })
             .collect();
         if rows.is_empty() {
@@ -474,6 +495,43 @@ impl Server {
             rows.push(dim(look, said.into()));
         }
         boxed(look, t!("server_tab_library").into(), import, rows)
+    }
+
+    /// Which copy other clients get, for admins, and where the app is.
+    fn standing(&self, group: &Group<'_>, admin: bool) -> Option<String> {
+        let mut said = Vec::new();
+        let chosen: Vec<&App> = group
+            .apps
+            .iter()
+            .copied()
+            .filter(|a| a.is_default)
+            .collect();
+        let several = say::platforms_differ(&group.apps);
+        if admin && !chosen.is_empty() {
+            let all = chosen.len() == group.newest.len()
+                && group.newest.iter().all(|newest| newest.is_default);
+            said.push(match all {
+                true => t!("manage_default").into_owned(),
+                false => {
+                    let which: Vec<_> = chosen.iter().map(|a| say::copy(a, several)).collect();
+                    t!("server_default_is", version = which.join(", ")).into()
+                }
+            });
+        }
+        let on: Vec<_> = self
+            .devices()
+            .iter()
+            .filter(|device| {
+                self.installations().iter().any(|held| {
+                    held.device_id == device.id && group.apps.iter().any(|a| a.id == held.app_id)
+                })
+            })
+            .map(|device| say::plain_name(&device.name))
+            .collect();
+        if !on.is_empty() {
+            said.push(t!("server_on_devices", devices = on.join(", ")).into());
+        }
+        (!said.is_empty()).then(|| said.join(" · "))
     }
 
     // ---- Activity
@@ -740,19 +798,16 @@ impl Server {
         let action = self.action_for(app, device);
         let mut inside = Column::new().spacing(10);
 
-        let mut versions: Vec<&App> = self
-            .apps()
-            .iter()
-            .filter(|listed| listed.bundle_id == app.bundle_id)
-            .collect();
-        versions.sort_by_key(|listed| std::cmp::Reverse(listed.uploaded_at));
+        let versions = group_of(self.apps(), &app.id).map(|group| group.apps);
+        let versions = versions.unwrap_or_default();
+        let several = say::platforms_differ(&versions);
         if versions.len() > 1 {
             let rows: Vec<_> = versions
                 .iter()
                 .map(|listed| {
                     menu_row(
                         look,
-                        say::version(listed),
+                        say::copy(listed, several),
                         None,
                         listed.id == app.id,
                         Message::Version(listed.id.clone()),
@@ -768,7 +823,7 @@ impl Server {
             let field = parts::select(
                 look,
                 chosen.versions,
-                say::version(app),
+                say::copy(app, several),
                 Fill,
                 Message::Versions(!chosen.versions),
                 Message::Versions(false),
@@ -816,9 +871,6 @@ impl Server {
                 } else {
                     inside = inside.push(print(t!("server_lasting").into(), look.dim));
                 }
-                if options != Default::default() {
-                    inside = inside.push(print(t!("server_options_kept").into(), look.dim));
-                }
             }
             Action::Update => {
                 let held = self.installation(&app.bundle_id, device);
@@ -830,6 +882,7 @@ impl Server {
             }
             _ => inside = inside.push(print(t!("server_action_refresh").into(), look.dim)),
         }
+        inside = inside.push(self.options_row(look, app, device));
         // A copy that isn't signed with an Apple Account can't be refreshed in place.
         let lasting = action == Action::Refresh
             && self
@@ -837,7 +890,11 @@ impl Server {
                 .is_some_and(|held| !held.options.renewable());
         let why = match lasting {
             true => Some(t!("server_lasting").into()),
-            false => self.why_not(action, device),
+            false => {
+                let misfit = self.misfit(app, device);
+                let misfit = misfit.filter(|_| action != Action::Refresh);
+                misfit.or_else(|| self.why_not(action, device))
+            }
         };
         let go = why
             .is_none()
@@ -862,27 +919,6 @@ impl Server {
         ];
         over_window(look, body)
     }
-}
-
-/// Each app once, by name: its newest version, and how many there are.
-pub(super) fn newest(apps: &[App]) -> Vec<(&App, usize)> {
-    let mut newest: Vec<(&App, usize)> = Vec::new();
-    for app in apps {
-        match newest
-            .iter_mut()
-            .find(|(listed, _)| listed.bundle_id == app.bundle_id)
-        {
-            Some((listed, count)) => {
-                *count += 1;
-                if app.uploaded_at > listed.uploaded_at {
-                    *listed = app;
-                }
-            }
-            None => newest.push((app, 1)),
-        }
-    }
-    newest.sort_by_cached_key(|(app, _)| (app.name.to_lowercase(), app.bundle_id.clone()));
-    newest
 }
 
 fn kind(device: &Device) -> Symbol {
@@ -935,7 +971,10 @@ pub(super) fn boxed<'a>(
     headed(look, title, control, false, body)
 }
 
-fn boxed_in<'a>(look: Look, body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+pub(super) fn boxed_in<'a>(
+    look: Look,
+    body: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
     container(body)
         .padding([10, 12])
         .width(Fill)
@@ -964,10 +1003,11 @@ pub(super) fn dim(look: Look, said: String) -> Element<'static, Message> {
 
 fn app_row<'a>(
     look: Look,
+    icon: Option<iced::widget::image::Handle>,
     lines: Column<'a, Message>,
     control: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let icon = super::super::package::icon_picture(look, None, ICON, 1.0);
+    let icon = super::super::package::icon_picture(look, icon, ICON, 1.0);
     container(row![icon, lines].push(control).spacing(12).align_y(Center))
         .padding([8, 12])
         .into()
