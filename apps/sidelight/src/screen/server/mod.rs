@@ -111,8 +111,10 @@ pub enum Message {
     Versions(bool),
     On(String),
     Auto(bool),
-    /// Refresh or change an app on a device, or install the box's choice. Asks first where it matters.
+    /// Refresh or change an app on a device. Asks first where it matters.
     Go(Action, String, String),
+    /// The install box's button, with the box's number and what it said it would do.
+    Install(u64, Action, String, String),
     /// Install over an app this server didn't put there, after the server stopped to ask (by the operation's ID).
     Replace(String),
     AutoRefresh(String, String, bool),
@@ -201,6 +203,10 @@ pub struct Server {
     note: Option<Note>,
     menu: Option<(String, String)>,
     dialog: Option<Dialog>,
+    /// Numbers the install boxes, so a click that comes late doesn't count for another one.
+    boxes: u64,
+    /// The app being transferred to the server just now, for the question before unlinking.
+    pub transferring: Option<String>,
 
     fleet: Option<Fleet>,
     /// Why the last look failed, over what the one before it brought.
@@ -255,6 +261,8 @@ impl Server {
             note: None,
             menu: None,
             dialog: None,
+            boxes: 0,
+            transferring: None,
             fleet: None,
             problem: None,
             misses: 0,
@@ -279,9 +287,10 @@ impl Server {
         }
     }
 
-    /// A transfer heard that the server no longer knows the link.
-    pub fn link_ended(&mut self) -> Task<Message> {
-        self.ended()
+    /// A transfer heard that the server no longer knows `link`. `None` if that isn't the link there is now.
+    pub fn link_ended(&mut self, link: &Record) -> Option<Task<Message>> {
+        let ours = self.record.as_ref().is_some_and(|now| now.is(link));
+        ours.then(|| self.ended())
     }
 
     pub fn has_dialog(&self) -> bool {
@@ -687,7 +696,7 @@ impl Server {
         background::task(
             Threads::One,
             move || async move {
-                if let Err(error) = vault.forget(&record.origin) {
+                if let Err(error) = vault.forget(&record) {
                     log::warn!("The ended link couldn't be removed: {error}");
                 }
             },
@@ -729,11 +738,10 @@ impl Server {
         ask(
             move || async move {
                 let name = crate::remote::computer_name();
-                let work = handshake::link(origin, &name, proof(token), &vault);
-                or_cancelled(work, cancelled).await
+                handshake::link(origin, &name, proof(token), &vault, cancelled).await
             },
             // Cancelled: the turn has moved on, so this one says nothing.
-            move |linked| Message::Linked(attempt, linked.unwrap_or(Err(Error::Denied))),
+            move |linked| Message::Linked(attempt, linked),
         )
     }
 
@@ -781,7 +789,7 @@ impl Server {
                     Some(linked) => api::unlink(linked).await,
                     None => Err(Error::Vault),
                 };
-                let here = vault.forget(&record.origin);
+                let here = vault.forget(&record);
                 if let Err(error) = &here {
                     log::warn!("The link couldn't be removed: {error}");
                 }

@@ -332,6 +332,15 @@ impl Sidelight {
                 }
                 held => held,
             };
+            let original = app_file.get_bundle_identifier().unwrap_or_default();
+            let data = crate::defaults::get_data_path();
+            if let Some(device) = onto
+                && crate::server::transfer::holds_install(&data, &device.udid, &original)
+            {
+                let words = t!("transfer_holds_install");
+                let _ = steps.send((format!("Error: {words}"), -1));
+                return;
+            }
             let installed = crate::install::run_installation(
                 &app_file,
                 device.as_ref(),

@@ -125,7 +125,11 @@ A finished refresh reads `accounts.json` again and changes only its own app's sc
 
 ### Transferred to a server
 
-While an app is being [transferred to a server](link-to-a-server.md#transfer-an-app-to-the-server), Auto Refresh and Refresh Now leave it alone. The transfer is noted in `server-transfers.json` beside `accounts.json`, so this also holds after a restart. The hold ends when the transfer does. It also runs out by the clock, 2 hours after the transfer started or, once the server was asked, 2 hours after that. Only an app the server has said it has stays held longer, for up to 7 days, until that is saved here. `left_to_server()` in `refresh.rs` checks it again once the phone is held, so a refresh and a transfer can't pass each other. Only when the server has the app and refreshes it is its entry, with its kept copy, removed here.
+While an app is being [transferred to a server](link-to-a-server.md#transfer-an-app-to-the-server), Auto Refresh and Refresh Now leave it alone. The transfer is noted in `server-transfers.json` beside `accounts.json`, so this also holds after a restart. The hold ends when the transfer does. It also runs out by the clock, 2 hours after the transfer started, after the server was asked, or after the server last said it was working on it. So it lasts as long as the server is at work, and ends if the server can't be reached. An app the server has said it has stays held until that is saved here.
+
+Near its expiry, the app comes first: with less than 3 hours left on the kept copy's profile, and more than an hour after the server was asked, Auto Refresh refreshes it despite the hold. App Updates still waits. Both sides sign with the same identifier and team, so either can install over the other.
+
+`left_to_server()` in `refresh.rs` checks it again once the phone is held, so a refresh and a transfer can't pass each other. Installs from this computer and from the phone's page check it the same way (`holds_install`). Only when the server has the app and refreshes it is its entry, with its kept copy, removed here, and only if it's still the entry the transfer began with. An app installed here again meanwhile stays.
 
 ## Limits and known issues
 

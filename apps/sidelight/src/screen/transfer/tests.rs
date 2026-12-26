@@ -174,19 +174,41 @@ fn every_refusal_has_words_of_its_own() {
         .0;
     assert!(said.insert(words));
     // Nothing says it's done, or that nothing happened, where that isn't known.
-    for end in [End::Uncertain(None), End::Unconfirmed, End::NotRefreshed] {
+    let ended = |sent| {
+        let origin = Origin::parse("https://sidelight.example.net").unwrap();
+        let record = Box::new(stand_in::linked(origin, Mode::Token).record);
+        End::LinkEnded { record, sent }
+    };
+    for end in [
+        End::Uncertain(None),
+        End::Unconfirmed,
+        End::NotRefreshed,
+        End::NoLink { told: false },
+        ended(true),
+    ] {
         let (words, warns) = outcome(&end, "Tiny", "iPhone", true).unwrap();
         assert!(
             warns && words.contains("Nothing was turned off here"),
             "{words}"
         );
+        assert!(!words.contains(&*t!("transfer_stays", app = "Tiny")));
     }
+    // Before the order, it certainly is looked after here.
+    let words = outcome(&ended(false), "Tiny", "iPhone", true).unwrap().0;
+    assert!(words.ends_with(&*t!("transfer_stays", app = "Tiny")));
+    let both = outcome(&End::BothHave, "Tiny", "iPhone", true).unwrap();
+    assert!(both.1 && both.0.contains("Let only one of them"));
+    assert!(outcome(&End::NoLink { told: true }, "Tiny", "iPhone", true).is_none());
+    let ended = End::Refused(Error::Ended(crate::server::Access::Management));
+    let words = outcome(&ended, "Tiny", "iPhone", true).unwrap().0;
+    assert!(words.starts_with("Management is locked"), "{words}");
 }
 
 fn running(step: Step) -> Transfer {
     let mut transfer = Transfer::new(None);
     transfer.runs.push(Run {
         no: 1,
+        id: "one".into(),
         udid: "U1".into(),
         installed_id: "com.example.tiny.ABCDE12345".into(),
         name: "Tiny".into(),
@@ -209,7 +231,7 @@ fn a_run_can_be_stopped_until_the_order_and_ends_in_its_box() {
     let _ = transfer.update(Message::Stepped(1, Step::Ordering));
     assert!(transfer.runs[0].cancel.is_none());
     let (_, after) = transfer.update(Message::Ended(1, End::Done(Settled::default())));
-    assert!(matches!(after, After::Settled(_)) && transfer.moving("U1").is_empty());
+    assert!(matches!(after, After::Settled(..)) && transfer.moving("U1").is_empty());
     assert!(matches!(
         &transfer.shown,
         Some(Shown::Said { warns: false, .. })
@@ -225,8 +247,15 @@ fn a_run_can_be_stopped_until_the_order_and_ends_in_its_box() {
     assert!(choice.original.is_none() && choice.why.as_ref().unwrap().contains("1.3"));
 
     let mut transfer = running(Step::Working);
-    let (_, after) = transfer.update(Message::Ended(1, End::LinkEnded));
-    assert!(matches!(after, After::LinkEnded));
+    let origin = Origin::parse("https://sidelight.example.net").unwrap();
+    let record = Box::new(stand_in::linked(origin, Mode::Token).record);
+    let ended = End::LinkEnded {
+        record: record.clone(),
+        sent: true,
+    };
+    assert_eq!(transfer.under_way().as_deref(), Some("Tiny"));
+    let (_, after) = transfer.update(Message::Ended(1, ended));
+    assert!(matches!(after, After::LinkEnded(of) if of == record));
 }
 
 /// Every box has its buttons in the smallest window.
@@ -261,6 +290,7 @@ fn the_boxes_fit_the_smallest_window() {
         shown(Shown::Asking(1, "Tiny".into())),
         shown(Shown::Said { words, warns: true }),
         running(Step::Quiet),
+        running(Step::Unsaved("the settings file is damaged".into())),
         running(Step::Downloading(0.5)),
     ] {
         for look in [Look::DARK, Look::LIGHT] {
@@ -271,4 +301,29 @@ fn the_boxes_fit_the_smallest_window() {
             assert!(tall > 80.0 && tall < least.height, "{tall}");
         }
     }
+}
+
+/// The record of a transfer that worked goes only after its kept copy has.
+#[test]
+fn the_record_goes_last() {
+    let data = stand_in::folder("record-last");
+    transfer::tests::hold(&data, "U1", "com.example.tiny.ABCDE12345");
+    let mut transfer = running(Step::Working);
+    transfer.data = Some(data.clone());
+    transfer.runs[0].id = transfer::pending(&data)[0].id.clone();
+    let (_, after) = transfer.update(Message::Ended(1, End::Done(Settled::default())));
+    let After::Settled(_, ended) = after else {
+        panic!("not settled")
+    };
+    assert_eq!(transfer::pending(&data).len(), 1);
+    // It isn't taken up again meanwhile.
+    let vault = Vault::nowhere();
+    let _ = transfer.resume(Link {
+        linked: None,
+        vault,
+    });
+    assert!(transfer.runs.is_empty());
+    ended();
+    assert!(transfer::pending(&data).is_empty());
+    std::fs::remove_dir_all(data).unwrap();
 }

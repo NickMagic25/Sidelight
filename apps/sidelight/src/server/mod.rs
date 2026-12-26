@@ -145,6 +145,13 @@ pub struct Record {
     pub expires: DateTime<Utc>,
 }
 
+impl Record {
+    /// The same link on the same server.
+    pub fn is(&self, other: &Self) -> bool {
+        self.origin == other.origin && self.id == other.id
+    }
+}
+
 impl fmt::Debug for Record {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Record([private])")
