@@ -486,6 +486,9 @@ yours in its place, where it opens with the other app's saved data and may damag
 If the server already manages that identifier on this device, it refuses the replacement even if you confirm it.
 Choose another identifier or use **Update** on the managed app. You can use the same identifier on a different device.
 
+A [linked desktop app](users.md#linked-computers) can hand over an app it installed. That replaces the desktop's copy too, but the server first checks that it's the same app, signed
+by the same Apple team, on the same device.
+
 ### Give an app your signing key
 
 SideStore, AltStore and LiveContainer with SideStore can sign apps themselves if they have your certificate and its private key.
@@ -664,6 +667,11 @@ Common reasons for needing attention:
   - **Something else installed or updated it:** choose **Stop managing** if it's offered, and keep using whatever installed it.
 - **Another app has the same identifier** (`replace_confirmation_required`). See
   [Replace an app the server didn't install](#replace-an-app-the-server-didnt-install).
+- **An app couldn't be taken over from the desktop.** Nothing was changed, so the desktop can go on looking after it.
+  - `takeover_device`: another device was chosen on the server than the one the app is on.
+  - `takeover_team`: the server would sign with another Apple team. Sign it in to the same Apple Account and choose the same team.
+  - `takeover_identifier`: the server would install it under another identifier, for example because an install option differs.
+  - `takeover_missing`: the app isn't on the device any more. Install it as usual.
 - **The signing key would have to be shared again** (`share_key_confirmation_required`). Use the button on the app's page to
   [approve it](#give-an-app-your-signing-key).
 - **The app can't be installed on this device** (`ipa_invalid` or `platform_mismatch`). The file may be damaged or made for another kind of device, such as
@@ -690,7 +698,7 @@ through a relay, which can be slow, and the server can't tell. Allowing the conn
 | `tailscale-state` | The Tailscale container's sign-in | They can join your Tailscale network as the server and reach whatever its tag can |
 
 **The owner token is the key to everything.** Whoever has it can install apps on every device, download signed files and your signing key,
-and revoke certificates. The confirmations prevent mistakes. They don't stop someone who has the token. If other people
+and revoke certificates. The confirmations prevent mistakes. They don't stop someone who has the token. Unless people sign in with an identity provider, changing it also ends every linked computer. If other people
 need access, [give them their own sign-in](users.md) instead of the token. Either way, add another person's device only if they trust you with it.
 
 **The part that accepts uploads runs in the same container, as the same user, as the part that holds your keys.** The earlier version kept them
@@ -738,7 +746,7 @@ changed since then is lost.
 
 ## Limits
 
-- **One owner token, with full access.** Separate users need [an identity provider](users.md), and still share one library and the Apple sign-ins.
+- **One owner token, with full access.** [Linked computers](users.md#linked-computers) don't keep it. Separate users need [an identity provider](users.md), and still share one library and the Apple sign-ins.
 - **One job at a time** across all devices. A long install makes the others wait.
 - **A device can't be renamed.** You can [remove it](#remove-a-device) and add it again, which means setting it up from the start.
 - One copy of each library app on a device. The same app can be on several devices.
@@ -757,12 +765,13 @@ changed since then is lost.
 ## What has been tested
 
 **Nothing here has been tried with a real iPhone, iPad, Apple TV, Apple account or Tailscale network.** The tests below use stand-ins for all
-of them, with their own temporary storage. All but the last need the images built first.
+of them, with their own temporary storage. All but the linking test and the last need the images built first.
 
 | Command | What it checks |
 | --- | --- |
 | `python3 tools/test-store.py` | The library, access rules and storage across restarts |
 | `python3 tools/test-worker.py` | Setup steps, sign-in replies, and installs, updates and refreshes with a stand-in for signing and devices. Add `--browser` to include the web page. That needs Chrome, Node.js and `playwright` |
+| `echo '{"linking":true}' \| node tools/test-web.cjs` | Approving, refusing and removing a linked computer on the web page, with a stand-in for the server. Needs Chrome and `playwright`, but not the images |
 | `python3 tools/test-store-migration.py` | An upgrade from the three old images, which must still be on the computer |
 | `python3 deploy/kubernetes/test.py --docker` | The containers arranged as in the Kubernetes Pod. It uses Docker, not a cluster |
 | `python3 tools/test-tv-discovery.py` | Finding, choosing and cancelling a stand-in Apple TV on a Docker network, and a refused pairing |

@@ -2,6 +2,7 @@
 
 - Status: Accepted. Tried with Keycloak only
 - Date: 2026-12-26
+- Added to by [0017](0017-link-the-desktop-app.md), which gives the desktop app more than device setup
 - Changes [0002](0002-authenticate-every-route.md), where one owner token was the only way in, and
   [0011](0011-several-devices.md), where the server had one owner
 
@@ -61,9 +62,10 @@ owner. HTTP Basic is refused. Turning OIDC off makes the server ignore owners, w
 
 | Path | What a caller can learn |
 | --- | --- |
-| `/signin`, `/signin.js`, `/app.css`, `/icon.png` | A static page that is the same for everyone. The web service serves it in both modes |
+| `/signin`, `/signin.js`, `/handoff.js`, `/app.css`, `/icon.png` | A static page that is the same for everyone. The web service serves it in both modes |
 | `/api/v1/auth/login` | Which provider the server uses. 404 without OIDC |
 | `/api/v1/auth/callback` | Nothing without a sign-in that the same browser started |
+| `/api/v1/auth/link`, `/api/v1/auth/link/token` | Whether the server uses OIDC. Nothing more without a code and its secret. See [0017](0017-link-the-desktop-app.md) |
 
 ## Alternatives considered
 

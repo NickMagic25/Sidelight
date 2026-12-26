@@ -22,6 +22,7 @@ and refresh apps with every desktop computer switched off. To run it, start with
 | [0014: Pair an Apple TV from the web page](0014-pair-apple-tv-on-the-web-page.md) | Accepted, not yet proved with an Apple TV | No command needed when the server can find the TV. The pairing file stays as the fallback |
 | [0015: Copy an Apple TV pairing from the desktop app](0015-copy-an-apple-tv-pairing-from-the-desktop.md) | Accepted, not yet proved with an Apple TV | No terminal needed, but the desktop app and the server share one pairing |
 | [0016: Sign in through an identity provider](0016-sign-in-through-an-identity-provider.md) | Accepted, tried with Keycloak only | Optional. Groups make people admins or users, and everyone sees only their own devices |
+| [0017: Link the desktop app to a server](0017-link-the-desktop-app.md) | Accepted, not yet proved with a real provider or device | A 30-day link for everyday work, and a separate approval, for an hour at most, for what is sensitive |
 
 **Accepted** means the code follows the decision. **Proposed** means it is a direction that still needs evidence.
 

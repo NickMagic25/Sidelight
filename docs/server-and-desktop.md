@@ -21,6 +21,7 @@ Follow the [setup guide](server-worker.md) to install it.
 - **An [HTTP API](server-store.md)** that does everything the page does, for other apps to use.
 - One owner token gives full access. **For several people,** [connect an identity provider](users.md). Its groups decide who is an admin, and
   everyone sees only their own devices.
+- **[Linked computers](users.md#linked-computers):** the desktop app can sign in to the server for 30 days. Anything sensitive needs another approval.
 
 ### Networking
 
