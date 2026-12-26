@@ -30,7 +30,62 @@ Once linked, a link button beside the cogwheel on the main page opens the server
 - You see what the web page would show you. Someone who isn't an admin sees only their own devices.
 - **Let only one place refresh each app.** If the server does, keep Auto Refresh off for that app on your computers.
 - If an answer from the server is lost, Sidelight looks for the request in the server's list. It never sends it again by itself.
-- Signing options, accounts, users, signing files, sources and device setup are still on the web page.
+- Signing options, accounts, users, signing files, sources and device setup are still on the web page. A transferred app
+  keeps the options it has.
+
+## Transfer an app to the server
+
+If Sidelight on this computer installed an app, the server can take it over. **The app stays on the device with its data,** and
+from then on the server refreshes it instead of this computer.
+
+1. The server needs the device, and must be signed in to **the same Apple Account and team** that signed the app here.
+2. Open **Settings → Apps and Profiles**, and choose **Transfer to Server…** in the app's **…** menu. It's in the menu bar or tray too, under the app. You
+   see it only for apps this computer refreshes or updates, and only while Sidelight is linked.
+3. Check that the right server device is chosen. Two devices can have the same name.
+4. Choose **Transfer**. The server installs the same version over the copy on the device.
+
+**The server needs the original app file.** The copy Sidelight keeps is already signed, so it can't be used. Sidelight looks in this order:
+
+1. the server's library
+2. the GitHub page or source the app came from, if it still gives that version with a checksum
+3. a file you choose. It has to be the same app and version
+
+Only an admin can add a file to the library. Anyone else sees a message to ask one.
+
+**Signing options go along:** name, version, identifier, add-ons and the rest. An icon, tweaks or entitlements are files, so an admin has to
+[unlock management](#management) first. If an option can't be carried over, Sidelight says which one and doesn't start. These can't be
+transferred:
+
+- apps signed with your own certificate, or not signed with an Apple Account
+- SideStore, AltStore and LiveContainer with SideStore, which contain this computer's signing key
+- apps on this Mac
+- apps with an icon that isn't a `.png`, entitlements in an `.xml` file, or tweaks that are folders (`.framework` or `.bundle`)
+
+If App Updates doesn't follow the app, Sidelight has no record of its options and reads them from the signed copy it keeps. It can't tell there whether you
+used your own entitlements file, and says so before you start.
+
+### While it runs
+
+- Sidelight doesn't refresh or update that app. Other apps carry on.
+- You can cancel until the server is asked to take over. After that you can close the box, or Sidelight. It finds out how it went the next time it
+  starts.
+- **Auto Refresh and App Updates stop for that app on that device only once the server says it's done** and lists the app with automatic refresh on.
+  If the transfer fails, nothing changes here.
+- If the server doesn't say how it went within 2 hours, Sidelight refreshes the app here again, and keeps asking for 7 days.
+- If the answer to the request is lost, Sidelight looks for it in the server's list and never sends it twice. If it can't find it, it says so. Look at
+  the device before you try again.
+
+### If the server refuses
+
+| What it says | What to do |
+| --- | --- |
+| The copy is signed by **another Apple team** | On the server, sign in with the Apple Account that signed the app here and choose the same team |
+| It isn't **the device** this app is on | Choose the right device, or add it to the server |
+| It would get **another identifier** | Update the app here, then try again |
+| The app **isn't on the device** any more | Install it again first |
+| The server **already looks after this app** there | Choose **Stop Auto Refresh** and **Stop Updating** here |
+
+In each case nothing on the device was changed.
 
 ## Management
 
@@ -52,7 +107,10 @@ computers** on the web page.
   Apple sign-ins.
 - The server's address, this computer's name on the server and the link's end date are in `server-link.json` in the data folder.
 - The management token stays in memory only. The owner token is never saved.
-- Sidelight contacts the server only when you link or while the Server page is open. An import you started continues if you leave the page.
+- A transfer that isn't finished is noted in `server-transfers.json` in the data folder: the app, the device, the server's address and how far it got. The
+  note goes when the transfer ends.
+- Sidelight contacts the server when you link, while the Server page is open, and for a transfer: when you choose it and until it ends, also after a
+  restart. An import you started continues if you leave the page.
 
 ## If it doesn't work
 
