@@ -11,6 +11,7 @@ How each part of Sidelight works: what it does, how to use it, the design behind
 | [Sign-in and users](users.md) | Optional: let several people sign in to the server through your identity provider, each with their own devices |
 | [Architecture decisions](adr/README.md) | Why the server is built the way it is, how authentication works and when to revisit storage |
 | [What Sidelight can do: server, desktop, or both](server-and-desktop.md) | Every feature and limit of the server, the desktop app, and the two together |
+| [Link Sidelight to your server](link-to-a-server.md) | Optional: see and use your server from the desktop app, what the link can do and how to end it |
 | [Enrollment and the physical trial](server-enrollment.md) | Rehearse pairing an iPhone or iPad with the server, and what a trial on a real device must prove |
 | [Auto Refresh](auto-refresh.md) | Renewing apps before they stop opening: timing, warnings and retries |
 | [App Updates](app-updates.md) | Installing from an app's GitHub page or an AltStore, SideStore or Feather source, and keeping it up to date by itself |

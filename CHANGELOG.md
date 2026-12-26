@@ -4,6 +4,10 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ## [Unreleased]
 
+### Added
+- **Link Sidelight to your own server.** See its library, devices and apps in the desktop app, and install, update and refresh
+  from there. ([link-to-a-server.md](docs/link-to-a-server.md))
+
 ### Fixed
 - **Signing in works again when Apple answers -20970** ("Your account information was entered incorrectly") to the right
   email and password. Since 25 December Apple gives that answer to any sign-in that doesn't say which app it comes from,

@@ -588,8 +588,8 @@ alongside existing copies, including up to two 1 GiB temporary files on `/data`.
 ## Using the desktop app as well
 
 Setting up a server doesn't change anything in the desktop app, even if you [copy an Apple TV pairing](#copy-the-pairing-from-the-desktop-app) from it. Its devices, Apple sign-ins, Auto Refresh list and buttons
-stay as they are, and it never waits for the server. The server doesn't know about apps installed from the desktop, and the
-desktop doesn't know about apps installed by the server.
+stay as they are, and it never waits for the server. The server doesn't know about apps installed from the desktop. The
+desktop can [show the server's apps](link-to-a-server.md) once you link it, but its own Auto Refresh doesn't take them into account.
 
 **Let only one of them refresh each app.** If both do, each can replace the other's signature, and neither knows what the
 other did. The same goes for the desktop's automatic [App Updates](app-updates.md).
