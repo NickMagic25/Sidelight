@@ -4,6 +4,7 @@
 //! The state outlives the page, as management stays unlocked and an import goes on while another page shows. Nothing
 //! is asked of the server unless the page shows (`shown`), apart from what a person started here.
 mod asking;
+mod manage;
 mod preview;
 mod view;
 mod words;
@@ -129,6 +130,9 @@ pub enum Message {
     Sending(u64, Option<Sent>),
     Imported(u64, Imported),
     CancelImport,
+
+    /// The management screens (`manage`).
+    Manage(manage::Message),
 }
 
 /// What a person waits for that isn't an app's work.
@@ -213,6 +217,7 @@ pub struct Server {
     /// A switch or a removal on its way.
     changing: bool,
     import: Option<Sending>,
+    manage: manage::Manage,
 }
 
 fn ask<F>(
@@ -263,6 +268,7 @@ impl Server {
             starting: None,
             changing: false,
             import: None,
+            manage: manage::Manage::default(),
         }
     }
 
@@ -305,6 +311,7 @@ impl Server {
         self.menu = None;
         self.dialog = None;
         self.form.token = Private::default();
+        self.leave_area();
     }
 
     fn read(&mut self) -> Task<Message> {
@@ -467,6 +474,7 @@ impl Server {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Tab(tab) => {
+                self.leave_area();
                 self.tab = tab;
                 self.menu = None;
             }
@@ -571,6 +579,7 @@ impl Server {
                         }
                         self.dialog.take_if(|d| matches!(d, Dialog::Unlock(..)));
                         self.note = None;
+                        return Task::batch([self.management_began(), self.look(false)]);
                     }
                     Err(Error::Ended(Access::Everyday)) => return self.ended(),
                     Err(error) => {
@@ -586,11 +595,8 @@ impl Server {
                 return self.look(false);
             }
             Message::Unlocked(..) => {}
-            Message::Lock => {
-                if let Some(linked) = &mut self.linked {
-                    linked.lock();
-                }
-            }
+            Message::Lock => return self.lock(),
+            Message::Manage(message) => return self.on_manage(message),
 
             Message::Ordered(turn, job) => {
                 if turn == self.turn {
@@ -667,6 +673,7 @@ impl Server {
         (self.record, self.linked, self.fleet, self.problem) = (None, None, None, None);
         (self.starting, self.import, self.dialog, self.menu) = (None, None, None, None);
         (self.changing, self.misses) = (false, 0);
+        self.manage = manage::Manage::default();
     }
 
     /// The server no longer knows the link: its token is forgotten here, and the address stays typed for a new one.

@@ -358,6 +358,85 @@ async fn a_real_server_agrees() {
             .is_some()
     );
 
+    // The management screens' own requests, as far as they go without Apple, GitHub or a device.
+    use super::super::manage::{self as server, AskSetup, Kind, NewAsset};
+    // Accounts are listed by the server's worker program, which a plain build doesn't have beside it.
+    match server::accounts(&held).await {
+        Ok(accounts) => assert!(accounts.is_empty()),
+        Err(error) => assert_eq!(error.code(), Some("worker_unavailable")),
+    }
+    assert!(server::sources(&held).await.unwrap().is_empty());
+    // No worker, so nothing says whether it was revoked: never told as a plain no.
+    let unsure = server::revoke(&held, "nobody", "c1").await.unwrap_err();
+    assert_eq!(unsure, Error::Unknown);
+
+    let path = folder.join("mine.entitlements");
+    let plist =
+        r#"<?xml version="1.0"?><plist version="1.0"><dict><key>a</key><true/></dict></plist>"#;
+    std::fs::write(&path, plist).unwrap();
+    let new = NewAsset {
+        kind: Kind::Entitlements,
+        file: path,
+        password: Private::default(),
+        profiles: Vec::new(),
+    };
+    // The server's helper reads the file. Without one the answer is unknown; a form it can't read is refused by code.
+    match server::add_asset(&held, &new).await {
+        Ok(added) => {
+            let listed = server::assets(&held).await.unwrap();
+            assert!(listed.len() == 1 && listed[0].id == added.id);
+            assert!(listed[0].kind == Kind::Entitlements);
+            server::remove_asset(&held, &added.id).await.unwrap();
+        }
+        Err(error) => assert_eq!(error, Error::Unknown),
+    }
+    let wrong = NewAsset {
+        kind: Kind::Icon,
+        ..new
+    };
+    let refused = server::add_asset(&held, &wrong).await.err().unwrap();
+    assert!(refused.code().is_some(), "{refused:?}");
+    assert!(server::assets(&held).await.unwrap().is_empty());
+
+    let device = server::add_device(&held, "Test TV", api::Platform::Tv)
+        .await
+        .unwrap();
+    let listed = api::devices(&held).await.unwrap();
+    assert!(listed.iter().any(|one| one.id == device.id));
+    let state = server::setup(&held, &device.id, &AskSetup::Look)
+        .await
+        .unwrap();
+    assert!(!state.enrolled && state.step().is_none());
+    assert!(
+        server::inventory(&held, &device.id)
+            .await
+            .unwrap_err()
+            .code()
+            .is_some()
+    );
+    server::remove_device(&held, &device.id).await.unwrap();
+    let listed = api::devices(&held).await.unwrap();
+    assert!(listed.iter().all(|one| one.id != device.id));
+
+    // Another computer's link is seen and ended from here, and only that one.
+    std::fs::create_dir(folder.join("other")).unwrap();
+    let other = Vault::fake(&folder.join("other"), false);
+    let other = link(origin.clone(), "Other desk", by_owner(), &other)
+        .await
+        .unwrap();
+    let listed = server::links(&held).await.unwrap();
+    let theirs = listed.iter().find(|one| one.name == "Other desk").unwrap();
+    server::remove_link(&held, &theirs.id).await.unwrap();
+    let ended = api::devices(&other).await.unwrap_err();
+    assert_eq!(ended, Error::Ended(Access::Everyday));
+    assert_eq!(server::links(&held).await.unwrap().len(), listed.len() - 1);
+
+    // Lock ends management on the server, and leaves the link.
+    server::lock(&held).await.unwrap();
+    let locked = server::assets(&held).await.err();
+    assert_eq!(locked, Some(Error::Ended(Access::Management)));
+    api::devices(&held).await.unwrap();
+
     api::unlink(&held).await.unwrap();
     let ended = api::devices(&held).await.unwrap_err();
     assert_eq!(ended, Error::Ended(Access::Everyday));

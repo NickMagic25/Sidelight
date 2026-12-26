@@ -143,10 +143,10 @@ You can add a server at any time. The desktop app carries on as before, and neit
 ### How they help each other
 
 - **[Link the desktop app to the server](link-to-a-server.md)** to see its library, devices and apps in Sidelight, and to install, update and refresh
-  from there. Accounts, users, signing files, sources and device setup are still on the web page.
+  from there. After another approval, it can also manage accounts, users, signing files, sources and devices.
 - **[Transfer an app to the server](link-to-a-server.md#transfer-an-app-to-the-server)** that the desktop app installed. It keeps its data, and only the server refreshes it afterwards.
-- **[Pair an iPhone or iPad with the server](server-worker.md#pair-an-iphone-or-ipad)** over USB, from **Settings → Self-hosted library** in the desktop app. The server gets
-  a pairing of its own.
+- **[Pair an iPhone or iPad with the server](server-worker.md#pair-an-iphone-or-ipad)** over USB: from the device's page once linked, or from
+  **Settings → Self-hosted library** without a link. The server gets a pairing of its own.
 - **[Copy a saved Apple TV pairing to the server](server-worker.md#copy-the-pairing-from-the-desktop-app)** from the same place, with no code or terminal. The desktop
   app and the server then **share that pairing**.
 - Use the desktop app for what the server can't do, such as this Mac, SideStore's pairing file or removing old profiles.
@@ -180,7 +180,8 @@ between them by themselves:**
 
 - **Server:** automated tests with stand-ins for devices, Apple and Tailscale. [What they cover, and what to check yourself](server-worker.md#what-has-been-tested).
 - **Desktop app:** automated tests, and real devices including an iPad and an Apple TV. Each feature's page says how it was tested.
-- **Linking the desktop app:** automated tests with a stand-in server, and one check of the owner-token link against the server program on the same computer.
+- **Linking the desktop app:** automated tests with a stand-in server, and a check of the owner-token link and management against the server program
+  on the same computer. That check had no worker beside the server, so Apple sign-ins, signing files and device setup were tried only with stand-ins.
   Not tried over HTTPS, with a real device or with an identity provider.
 - **Transferring an app to the server:** automated tests of the desktop app with a stand-in server. Not tried against the server program or with a real device.
 - **Copying an Apple TV pairing:** not tried with a real Apple TV. It isn't known how a TV behaves if both use the shared pairing at the same moment.

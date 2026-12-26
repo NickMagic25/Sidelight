@@ -1,0 +1,666 @@
+//! The management screens: the parts of the server's web page that need more than the link. Each area has its own file.
+//! They behave as the web page does, and say what it says (sidelight-web's account.js, people.js, assets.js, sources.js,
+//! devices.js, setup.js, tv.js, inventory.js and linked.js).
+//!
+//! What's read or typed lasts until its area is left, and secrets go sooner: once sent, and when management locks. A
+//! change goes on when its area is left, and what came of it shows at the top of the Server page.
+mod accounts;
+mod devices;
+mod files;
+mod library;
+mod links;
+mod people;
+mod preview;
+mod setup;
+mod sources;
+mod tv;
+mod usb;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use chrono::Utc;
+use futures::channel::oneshot;
+use iced::Alignment::Center;
+use iced::Length::Fill;
+use iced::widget::{Column, column, container, row};
+use iced::{Color, Element, Task};
+use rust_i18n::t;
+
+use self::devices::Held;
+use super::asking::{Dialog, Question, Then};
+use super::view::{banner, boxed, dim};
+use super::{Access, Busy, Error, Linked, Mode, Role, Server, Tab, words as say};
+use crate::appearance::{self, INTER_SEMIBOLD, Look, Symbol};
+use crate::background::{self, Threads};
+use crate::screen::parts::{self, setting, small, words};
+use crate::server::manage as ask;
+
+/// One screen. A device's is by its ID, and an app's by its bundle ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Area {
+    Accounts,
+    People,
+    Files,
+    Sources,
+    Links,
+    AddDevice,
+    Device(String),
+    App(String),
+}
+
+/// What needs a yes first. Nothing here is sent any other way, and each yes sends it once.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sure {
+    SignOut(String),
+    /// An account, and the ID of one of its certificates.
+    Revoke(String, String),
+    EndSessions(String),
+    RemovePerson(String),
+    DeleteFile(String),
+    /// A source goes on to update a device by itself.
+    UpdateDevice(String, String),
+    StopFollowing(String),
+    /// A device, and the person who gets it.
+    Give(String, String),
+    RemoveDevice(String),
+    PairUsb(String),
+    /// A device, and the UDID of the Apple TV here whose pairing it gets.
+    CopyTv(String, String),
+    DeleteApp(String),
+    RemoveLink(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Open(Area),
+    Back,
+    Ask(Sure),
+    /// The hour is over, if this is still the one that began.
+    TimeUp(u64),
+    /// Whether the server ended management too.
+    Locked(u64, Result<(), Error>),
+    Accounts(accounts::Act),
+    People(people::Act),
+    Files(files::Act),
+    Sources(sources::Act),
+    Devices(devices::Act),
+    Library(library::Act),
+    Links(links::Act),
+}
+
+macro_rules! into_message {
+    ($($area:ident: $act:ty),+) => {$(
+        impl From<$act> for super::Message {
+            fn from(act: $act) -> Self {
+                Self::Manage(Message::$area(act))
+            }
+        }
+    )+};
+}
+into_message!(Accounts: accounts::Act, People: people::Act, Files: files::Act, Sources: sources::Act);
+into_message!(Devices: devices::Act, Library: library::Act, Links: links::Act);
+
+impl From<Message> for super::Message {
+    fn from(message: Message) -> Self {
+        Self::Manage(message)
+    }
+}
+
+/// Something asked of the server. Only its own answer counts, and letting go of it stops it.
+pub struct Wait {
+    id: u64,
+    _stop: oneshot::Sender<()>,
+}
+
+fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Takes the wait that this answer belongs to, if it's still waited for.
+fn answers(wait: &mut Option<Wait>, id: u64) -> bool {
+    wait.take_if(|wait| wait.id == id).is_some()
+}
+
+#[derive(Default)]
+pub struct Manage {
+    at: Option<Area>,
+    /// The hour that management lasts.
+    hour: Option<Wait>,
+    /// An answer said that the link itself has ended.
+    ended: bool,
+    accounts: accounts::State,
+    people: people::State,
+    files: files::State,
+    sources: sources::State,
+    devices: devices::State,
+    library: library::State,
+    links: links::State,
+}
+
+type Tasks = Task<super::Message>;
+
+impl Server {
+    pub(super) fn on_manage(&mut self, message: Message) -> Tasks {
+        let task = match message {
+            Message::Open(area) => {
+                self.leave_area();
+                self.note = None;
+                self.manage.at = Some(area);
+                Task::batch([self.read_area(), to_top()])
+            }
+            Message::Back => {
+                self.leave_area();
+                to_top()
+            }
+            Message::Ask(sure) => {
+                if let Some((title, body, yes)) = self.question(&sure) {
+                    self.dialog = Some(Dialog::Question(Question {
+                        title,
+                        body,
+                        yes,
+                        then: Then::Manage(sure),
+                    }));
+                }
+                Task::none()
+            }
+            Message::TimeUp(id) => {
+                if answers(&mut self.manage.hour, id) {
+                    self.lock_here();
+                }
+                Task::none()
+            }
+            Message::Locked(turn, told) if turn == self.turn => {
+                if let Err(error) = self.heard(told) {
+                    let said = match error {
+                        Error::Ended(_) => String::new(),
+                        _ => t!("manage_lock_untold").into(),
+                    };
+                    return self.tell(said, true);
+                }
+                Task::none()
+            }
+            Message::Locked(..) => Task::none(),
+            Message::Accounts(act) => self.on_accounts(act),
+            Message::People(act) => self.on_people(act),
+            Message::Files(act) => self.on_files(act),
+            Message::Sources(act) => self.on_sources(act),
+            Message::Devices(act) => self.on_devices(act),
+            Message::Library(act) => self.on_library(act),
+            Message::Links(act) => self.on_links(act),
+        };
+        match std::mem::take(&mut self.manage.ended) {
+            true => self.ended(),
+            false => task,
+        }
+    }
+
+    /// What the open area shows, asked for again.
+    fn read_area(&mut self) -> Tasks {
+        if self.fake {
+            let said = std::env::var("SIDELIGHT_PREVIEW_SAID").unwrap_or_default();
+            self.pretend(&said);
+            return Task::none();
+        }
+        match self.manage.at.clone() {
+            Some(Area::Accounts) => self.read_accounts(),
+            Some(Area::People) => self.read_people(),
+            Some(Area::Files) => self.read_files(),
+            Some(Area::Sources) => self.read_sources(),
+            Some(Area::Links) => self.read_links(),
+            Some(Area::Device(id)) => self.read_device(&id),
+            Some(Area::AddDevice | Area::App(_)) | None => Task::none(),
+        }
+    }
+
+    /// The area is left: what it was reading stops, and what was typed goes.
+    pub(super) fn leave_area(&mut self) {
+        if self.manage.at.take().is_none() {
+            return;
+        }
+        self.leave_accounts();
+        self.leave_devices();
+        self.manage.people.leave();
+        self.manage.files.leave();
+        self.manage.sources.leave();
+        self.manage.links.leave();
+    }
+
+    fn question(&self, sure: &Sure) -> Option<(String, String, String)> {
+        match sure {
+            Sure::SignOut(account) => self.ask_sign_out(account),
+            Sure::Revoke(account, certificate) => self.ask_revoke(account, certificate),
+            Sure::EndSessions(person) => self.ask_end_sessions(person),
+            Sure::RemovePerson(person) => self.ask_remove_person(person),
+            Sure::DeleteFile(file) => self.ask_delete_file(file),
+            Sure::UpdateDevice(source, device) => self.ask_update_device(source, device),
+            Sure::StopFollowing(source) => self.ask_stop_following(source),
+            Sure::Give(device, person) => self.ask_give(device, person),
+            Sure::RemoveDevice(device) => self.ask_remove_device(device),
+            Sure::PairUsb(device) => self.ask_pair_usb(device),
+            Sure::CopyTv(device, tv) => self.ask_copy_tv(device, tv),
+            Sure::DeleteApp(app) => self.ask_delete_app(app),
+            Sure::RemoveLink(link) => self.ask_remove_link(link),
+        }
+    }
+
+    /// The yes to `question`, once.
+    pub(super) fn sure(&mut self, sure: Sure) -> Tasks {
+        self.note = None;
+        match sure {
+            Sure::SignOut(account) => self.change_account(account, ask::AccountChange::SignOut),
+            Sure::Revoke(account, certificate) => self.revoke(account, certificate),
+            Sure::EndSessions(person) => self.change_person(person, false),
+            Sure::RemovePerson(person) => self.change_person(person, true),
+            Sure::DeleteFile(file) => self.delete_file(file),
+            Sure::UpdateDevice(source, device) => self.change_source(source, Some((device, true))),
+            Sure::StopFollowing(source) => self.stop_following(source),
+            Sure::Give(device, person) => self.give(device, person),
+            Sure::RemoveDevice(device) => self.remove_device(device),
+            Sure::PairUsb(device) => self.pair_usb(device),
+            Sure::CopyTv(device, tv) => self.copy_tv(device, tv),
+            Sure::DeleteApp(app) => self.delete_app(app),
+            Sure::RemoveLink(link) => self.remove_link(link),
+        }
+    }
+
+    pub(super) fn unlocked(&self) -> bool {
+        self.linked
+            .as_ref()
+            .is_some_and(|linked| linked.management().is_some())
+    }
+
+    /// Asks the server for something. None while that needs management and it's locked: the screens say so by themselves.
+    fn job<T, F, M>(
+        &self,
+        access: Access,
+        work: impl FnOnce(Linked) -> F + Send + 'static,
+        done: impl Fn(u64, T) -> M + Send + 'static,
+    ) -> Option<(Wait, Tasks)>
+    where
+        F: Future<Output = T> + 'static,
+        T: Send + 'static,
+        M: Into<super::Message>,
+    {
+        let linked = self.linked.clone()?;
+        if access == Access::Management && linked.management().is_none() {
+            return None;
+        }
+        let id = next_id();
+        let (stop, stopped) = oneshot::channel();
+        let wait = Wait { id, _stop: stop };
+        if self.fake {
+            return Some((wait, Task::none()));
+        }
+        let answered = background::run(Threads::One, move || async move {
+            super::or_cancelled(work(linked), stopped).await
+        });
+        // Stopped: nobody waits for its answer.
+        let task = Task::future(async move { answered.await.ok().flatten() })
+            .and_then(move |answer| Task::done(done(id, answer).into()));
+        Some((wait, task))
+    }
+
+    /// Something to be done that nobody waits for, such as letting the server drop a sign-in.
+    fn aside<F: Future + 'static>(&self, work: impl FnOnce(Linked) -> F + Send + 'static)
+    where
+        F::Output: Send + 'static,
+    {
+        if let Some(linked) = self
+            .linked
+            .clone()
+            .filter(|_| !self.fake && self.unlocked())
+        {
+            drop(background::run(Threads::One, move || work(linked)));
+        }
+    }
+
+    /// Every answer comes through here: management that has run out locks, and a link that has ended is forgotten.
+    fn heard<T>(&mut self, answer: Result<T, Error>) -> Result<T, Error> {
+        match &answer {
+            Err(Error::Ended(Access::Everyday)) => self.manage.ended = true,
+            Err(Error::Ended(Access::Management) | Error::ManageRequired) => self.lock_here(),
+            _ => {}
+        }
+        answer
+    }
+
+    /// Why something wasn't done, with the words an area has of its own for a code.
+    fn why(&self, error: &Error, own: impl Fn(&str) -> Option<String>) -> String {
+        match error {
+            Error::Ended(Access::Management) | Error::ManageRequired => t!("manage_ran_out").into(),
+            Error::Unknown => t!("manage_unknown").into(),
+            error => error
+                .code()
+                .and_then(own)
+                .unwrap_or_else(|| say::trouble(error, self.is_admin())),
+        }
+    }
+
+    /// Says at the top what came of something, and goes there.
+    fn tell(&mut self, words: impl Into<String>, warns: bool) -> Tasks {
+        let words = words.into();
+        if words.is_empty() {
+            return Task::none();
+        }
+        self.say(words, warns);
+        to_top()
+    }
+
+    /// Management just unlocked: it locks by itself when its hour is over, and the open area is read.
+    pub(super) fn management_began(&mut self) -> Tasks {
+        let held = self.linked.as_ref().and_then(|linked| linked.management());
+        let Some(left) = held.and_then(|held| (held.expires - Utc::now()).to_std().ok()) else {
+            return Task::none();
+        };
+        let hour = self.job(
+            Access::Management,
+            move |_| tokio::time::sleep(left),
+            |id, ()| Message::TimeUp(id),
+        );
+        let mut tasks = vec![self.read_area()];
+        if let Some((wait, task)) = hour {
+            self.manage.hour = Some(wait);
+            tasks.push(task);
+        }
+        Task::batch(tasks)
+    }
+
+    /// The token is gone from here. What was typed stays, but for what's secret.
+    fn lock_here(&mut self) {
+        if let Some(linked) = &mut self.linked {
+            linked.lock();
+        }
+        self.manage.hour = None;
+        self.manage.accounts.wipe();
+        self.manage.files.wipe();
+        self.manage.devices.wipe();
+    }
+
+    /// Locks here at once, then tells the server, which ends the token everywhere.
+    pub(super) fn lock(&mut self) -> Tasks {
+        let Some(linked) = self.linked.clone().filter(|_| self.unlocked()) else {
+            self.lock_here();
+            return Task::none();
+        };
+        // What the server holds for a sign-in or a setup step is let go of first, with the token that began it.
+        let challenge = self.manage.accounts.challenge();
+        let steps = self.manage.devices.let_go();
+        self.manage.accounts.wipe();
+        self.leave_area();
+        self.lock_here();
+        if self.fake {
+            return Task::none();
+        }
+        let turn = self.turn;
+        super::ask(
+            move || async move {
+                if let Some(challenge) = challenge {
+                    ask::cancel_sign_in(&linked, &challenge).await;
+                }
+                for (device, held) in steps {
+                    let _ = match held {
+                        Held::Step(id) => ask::setup(&linked, &device, &ask::AskSetup::Cancel(id))
+                            .await
+                            .map(drop),
+                        Held::Tv(id) => ask::cancel_tv(&linked, &device, &id).await,
+                    };
+                }
+                ask::lock(&linked).await
+            },
+            move |told| Message::Locked(turn, told).into(),
+        )
+    }
+
+    // ---- What the areas share on screen
+
+    /// The area open on this tab, if one is.
+    pub(super) fn area(&self, look: Look) -> Option<Element<'_, super::Message>> {
+        let area = self.manage.at.as_ref()?;
+        let library = matches!(area, Area::App(_));
+        if library != (self.tab == Tab::Library) {
+            return None;
+        }
+        let (title, body) = match area {
+            Area::Accounts => (t!("manage_accounts").into(), self.view_accounts(look)),
+            Area::People => (t!("manage_people").into(), self.view_people(look)),
+            Area::Files => (t!("manage_files").into(), self.view_files(look)),
+            Area::Sources => (t!("manage_sources").into(), self.view_sources(look)),
+            Area::Links => (t!("manage_links").into(), self.view_links(look)),
+            Area::AddDevice => (t!("manage_add_device").into(), self.view_add_device(look)),
+            Area::Device(id) => (self.device_name(id), self.view_device(look, id)),
+            Area::App(bundle) => {
+                let app = self.apps().iter().find(|app| app.bundle_id == *bundle);
+                let name = app.map_or(bundle, |app| &app.name);
+                (say::plain_name(name), self.view_app(look, bundle))
+            }
+        };
+        let head = row![
+            small(
+                look,
+                String::new(),
+                Some(Symbol::Back),
+                Some(Message::Back.into())
+            ),
+            words(title, appearance::TEXT + 1.0, look.text)
+                .font(INTER_SEMIBOLD)
+                .width(Fill),
+        ]
+        .spacing(10)
+        .align_y(Center);
+        // Linked computers are the link's own to read, and so is what's on a device.
+        let locked = (!self.unlocked()).then(|| self.locked_banner(look));
+        Some(column![head].push(locked).push(body).spacing(14).into())
+    }
+
+    fn locked_banner(&self, look: Look) -> Element<'_, super::Message> {
+        let unlocking = self.busy == Some(Busy::Unlocking) && self.dialog.is_none();
+        let (said, label, press) = match unlocking {
+            true => (
+                t!("server_wait_unlock"),
+                t!("cancel"),
+                Some(super::Message::Cancel),
+            ),
+            false => (
+                t!("manage_locked"),
+                t!("server_unlock"),
+                self.busy.is_none().then_some(super::Message::Unlock),
+            ),
+        };
+        let button = small(look, label.into(), None, press);
+        banner(look, said.into(), look.amber_text, Some(button))
+    }
+
+    /// The ways into the areas, under management's lock.
+    pub(super) fn management_rows(
+        &self,
+        look: Look,
+        unlocked: bool,
+    ) -> Vec<Element<'_, super::Message>> {
+        let mut rows = Vec::new();
+        let Some(record) = self.record.as_ref().filter(|_| self.fleet.is_some()) else {
+            return rows;
+        };
+        let mut way = |area: Area, name: String, help: String| {
+            let open = small(
+                look,
+                t!("manage_open").into(),
+                None,
+                Some(Message::Open(area).into()),
+            );
+            rows.push(setting(look, name, Some(help), open));
+        };
+        if unlocked && self.is_admin() {
+            way(
+                Area::Accounts,
+                t!("manage_accounts").into(),
+                t!("manage_accounts_way").into(),
+            );
+            if record.mode == Mode::Oidc {
+                way(
+                    Area::People,
+                    t!("manage_people").into(),
+                    t!("manage_people_way").into(),
+                );
+            }
+            way(
+                Area::Files,
+                t!("manage_files").into(),
+                t!("manage_files_way").into(),
+            );
+            way(
+                Area::Sources,
+                t!("manage_sources").into(),
+                t!("manage_sources_way").into(),
+            );
+        }
+        way(
+            Area::Links,
+            t!("manage_links").into(),
+            t!("manage_links_way").into(),
+        );
+        rows
+    }
+
+    /// The first read of an area's list isn't back yet, or didn't work.
+    fn unread_list(
+        &self,
+        look: Look,
+        reading: bool,
+        problem: Option<&String>,
+        again: impl Into<super::Message>,
+    ) -> Element<'_, super::Message> {
+        match problem {
+            Some(problem) if !reading => {
+                let again = small(
+                    look,
+                    t!("server_try_again").into(),
+                    None,
+                    Some(again.into()),
+                );
+                banner(look, problem.clone(), look.red, Some(again))
+            }
+            _ if reading => dim(look, t!("server_loading").into()),
+            _ => Column::new().into(),
+        }
+    }
+
+    /// `message`, while management is unlocked and `free` says nothing else is in the way.
+    fn may(&self, free: bool, message: impl Into<super::Message>) -> Option<super::Message> {
+        (free && self.unlocked()).then(|| message.into())
+    }
+
+    fn sure_button(
+        &self,
+        look: Look,
+        label: impl Into<String>,
+        free: bool,
+        sure: Sure,
+    ) -> Element<'static, super::Message> {
+        small(look, label.into(), None, self.may(free, Message::Ask(sure)))
+    }
+
+    fn mode(&self) -> Mode {
+        self.record
+            .as_ref()
+            .map_or(Mode::Token, |record| record.mode)
+    }
+
+    /// The person linked here, where people sign in.
+    fn my_id(&self) -> Option<&str> {
+        let user = self.fleet.as_ref()?.me.user.as_ref()?;
+        Some(user.id.as_str()).filter(|id| !id.is_empty())
+    }
+}
+
+fn to_top() -> Tasks {
+    iced::widget::operation::snap_to(
+        super::SCROLL,
+        iced::widget::scrollable::RelativeOffset::START,
+    )
+}
+
+/// Words of an area's own for a code: `prefix` and the code, in the locale files.
+fn coded(prefix: &str, codes: &[&str], code: &str) -> Option<String> {
+    codes
+        .contains(&code)
+        .then(|| t!(format!("{prefix}{code}")).into())
+}
+
+/// A line of a list: its name with a mark, what's known of it, and its buttons.
+fn entry<'a>(
+    look: Look,
+    name: String,
+    mark: Option<String>,
+    about: Vec<(String, Color)>,
+    buttons: Vec<Element<'a, super::Message>>,
+) -> Element<'a, super::Message> {
+    let name = row![words(name, appearance::TEXT, look.text)]
+        .push(mark.map(|mark| words(mark, appearance::TEXT_HELP, look.accent).font(INTER_SEMIBOLD)))
+        .spacing(8)
+        .align_y(Center)
+        .wrap();
+    let mut lines = column![name].spacing(2).width(Fill);
+    for (said, ink) in about.into_iter().filter(|(said, _)| !said.is_empty()) {
+        lines = lines.push(words(said, appearance::TEXT_HELP, ink));
+    }
+    if !buttons.is_empty() {
+        let buttons = iced::widget::Row::from_iter(buttons).spacing(8).wrap();
+        lines = lines.push(container(buttons).padding(iced::padding::top(6)));
+    }
+    container(lines).padding([9, 12]).width(Fill).into()
+}
+
+/// What's asked for in a group: fields and buttons with room between.
+fn form<'a>(
+    look: Look,
+    title: String,
+    parts: Vec<Element<'a, super::Message>>,
+) -> Element<'a, super::Message> {
+    let parts = Column::from_iter(parts).spacing(10);
+    parts::group(
+        look,
+        title,
+        container(parts).padding(parts::in_group(12.0, 12.0)),
+    )
+}
+
+fn body<'a>(said: impl Into<String>, ink: Color) -> Element<'a, super::Message> {
+    words(said, appearance::TEXT, ink).width(Fill).into()
+}
+
+fn fine<'a>(said: impl Into<String>, ink: Color) -> Element<'a, super::Message> {
+    words(said, appearance::TEXT_HELP, ink).width(Fill).into()
+}
+
+/// A typed field under its name. `None` for `typed` while it can't be changed.
+fn field<'a>(
+    look: Look,
+    name: impl Into<String>,
+    hint: &str,
+    value: &str,
+    secret: bool,
+    typed: Option<fn(String) -> super::Message>,
+    enter: Option<super::Message>,
+) -> Element<'a, super::Message> {
+    let input = parts::text_field(look, hint, value)
+        .secure(secret)
+        .on_input_maybe(typed)
+        .on_submit_maybe(enter);
+    let input = appearance::left_to_right(appearance::field_ring(look, input));
+    parts::labelled(look, name, input).into()
+}
+
+/// One of a few to choose from, ticked when it's chosen.
+fn pick<'a>(
+    look: Look,
+    name: String,
+    help: Option<String>,
+    on: bool,
+    message: impl Into<super::Message>,
+) -> Element<'a, super::Message> {
+    parts::menu_row(look, name, help, on, message.into())
+}
