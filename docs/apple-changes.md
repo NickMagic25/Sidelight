@@ -24,8 +24,9 @@ The sign-in breakages of 2026, and what fixed each:
 | November | Apple refused anisette header values written in lower case (403) | header letters kept as sent | headers |
 | December | 403 on the code endpoints to the server's old Mac; 503 to any system written `macOS` | a current Mac, written `Mac OS X` | identity |
 | 22 December | -29004 to about half of all newly set-up computers | a refused machine identity is thrown away and another made | machine identity |
+| 25 December | -20970 to every sign-in that doesn't name the app it comes from | the password step names Sidelight | headers |
 
-All but two were fixed by changing only the anisette server used or the identity presented. A route is that pair, and
+All but three were fixed by changing only the anisette server used or the identity presented. A route is that pair, and
 a sign-in that is refused through one route can move on to the next, as long as a working one is already in the list.
 
 ## Routes
@@ -72,6 +73,34 @@ So when the anisette server fails during a developer-service call (a 502, or an 
 asked up to three times within about ten seconds (`server_json` in `remote_anisette_v3.rs`); then the call fails, with
 nothing sent to Apple and the machine identity kept, and the next call asks again. Auto Refresh tries the app again
 later.
+
+### A sign-in that names no app (-20970)
+
+-20970 is "Your account information was entered incorrectly", Apple's answer to an address it doesn't know. Since
+25 December 2026 it is also the answer to a password step whose first request doesn't name the app it comes from, even
+for the right Apple ID. The password isn't sent yet at that point, so the answer says nothing about it.
+[SideInstaller](https://github.com/FrizzleM/SideInstaller/commit/02dea1619ef7af29f21cc408481f1380960c6fc5) found the cause:
+any name will do, in any of several places.
+
+So `name_app` (`login.rs`) adds two headers to both requests of the password step:
+
+```
+X-Apple-I-Client-Bundle-Id: io.github.second-light.Sidelight
+X-Apple-Client-App-Name:    Sidelight
+```
+
+The name is Sidelight's own, not that of an Apple app. The other requests are sent as before: SideInstaller found that
+they don't need it. Measured on 26 December with one machine identity and only the first request:
+
+| Address | App named | Answer |
+|---|---|---|
+| a real Apple ID | no | -20970 |
+| the same Apple ID | yes | accepted, the password asked for |
+| a made-up address | no | -20970 |
+| a made-up address | yes | -20970 |
+
+A mistyped address still gets -20970. A made-up address gets it either way, so `sidelight-cli check sign-in` can't show
+this kind of breakage: it reads `accepted` in both cases.
 
 ### A refused machine identity (-29004)
 
@@ -311,7 +340,7 @@ and `tv_sync.rs`). Devices are reached through `idevice`.
 
 | Who | When | What it gets |
 |---|---|---|
-| Apple's sign-in service, `gsa.apple.com` | signing in, codes, app tokens, setting up the anisette identity | the Apple ID's email and an SRP proof of the password (the password itself is never sent), the codes, the anisette data and the Mac identity |
+| Apple's sign-in service, `gsa.apple.com` | signing in, codes, app tokens, setting up the anisette identity | the Apple ID's email and an SRP proof of the password (the password itself is never sent), the codes, the anisette data, the Mac identity and, with the password step, Sidelight's name |
 | Apple's developer service, `developerservices2.apple.com` | adding an account, installing, refreshing | requests about the user's own certificates, App IDs, registered devices (each device's ID) and profiles |
 | The anisette server: `mac-ani.jkcoxson.com`, or the next in the route list if it fails | signing in, and before developer-service calls when the data is over a minute old | a random identifier made on this computer, the anisette state Apple issued for it, Apple's provisioning messages during set-up, and, like any server, the computer's IP address; never the Apple ID, password, codes or tokens |
 | The user's own iPhone or iPad | installing and refreshing | the app and its profile, by cable or Wi-Fi through Apple's device service, or through Tailscale when refreshing from anywhere |

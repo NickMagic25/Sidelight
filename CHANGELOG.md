@@ -2,6 +2,14 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
+## [Unreleased]
+
+### Fixed
+- **Signing in works again when Apple answers -20970** ("Your account information was entered incorrectly") to the right
+  email and password. Since 25 December Apple gives that answer to any sign-in that doesn't say which app it comes from,
+  before it checks the password. Sidelight now gives its name.
+  ([apple-changes.md](docs/apple-changes.md#a-sign-in-that-names-no-app--20970))
+
 ## [1.4.2] - 2026-12-23
 
 ### Added

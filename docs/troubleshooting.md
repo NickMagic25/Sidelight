@@ -164,6 +164,13 @@ The line under it says why:
   ([apple-changes.md](apple-changes.md), "A refused machine identity").
 - What to do: try again later; "Reset Anisette Data" in Settings is the last resort.
 
+### "Authentication SRP error -20970: Your account information was entered incorrectly."
+- Cause: in 1.4.2 and earlier, usually not the email or password: since 25 December 2026 Apple gives this answer to
+  every sign-in that doesn't name the app it comes from, before it checks the password. Later versions name Sidelight
+  ([apple-changes.md](apple-changes.md#a-sign-in-that-names-no-app--20970)). There, it means Apple doesn't know the email.
+- What to do: update Sidelight, and check the email for a typo. Don't keep trying, as many attempts can lock an Apple ID,
+  and don't change the password for this.
+
 ### "The sign-in has expired. Sign in again for a new code."
 - Cause: the sign-in waited too long on the code screen, and Apple's session for it ran out (Apple answered the code
   check with 401 or 403).
