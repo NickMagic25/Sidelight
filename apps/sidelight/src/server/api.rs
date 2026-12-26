@@ -12,7 +12,7 @@ use super::request::{Call, Outgoing};
 use super::{Access, Linked, Result, safe_id};
 
 /// A server's own limit on one upload is 15 minutes; its answer comes just after.
-const UPLOAD: Duration = Duration::from_secs(930);
+pub(super) const UPLOAD: Duration = Duration::from_secs(930);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -31,6 +31,8 @@ pub struct Me {
 
 #[derive(Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct User {
+    #[serde(default)]
+    pub id: String,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -55,6 +57,8 @@ pub struct Capabilities {
     pub reason: Option<String>,
     /// It can take over an app this computer installed.
     pub take_over: bool,
+    /// Devices can be set up from here.
+    pub web_setup: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -69,6 +73,9 @@ pub struct App {
     #[serde(default)]
     pub size_bytes: u64,
     pub uploaded_at: DateTime<Utc>,
+    /// The version other clients get.
+    #[serde(default)]
+    pub is_default: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -92,6 +99,9 @@ pub struct Device {
     /// Whose it is hasn't been settled: only admins see it.
     #[serde(default)]
     pub unowned: bool,
+    /// The Apple team that signs for it, once the server has one.
+    #[serde(default)]
+    pub signing_team: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -2,7 +2,7 @@
 use iced::Task;
 use rust_i18n::t;
 
-use super::{Message, Server, words};
+use super::{Message, Server, manage, words};
 use crate::enrollment::Private;
 use crate::server::Access;
 use crate::server::api::{Action, App, Options, Order, Status};
@@ -40,6 +40,7 @@ pub enum Then {
     Send(Order),
     Stop(String, String),
     Unlink,
+    Manage(manage::Sure),
 }
 
 impl Server {
@@ -159,6 +160,7 @@ impl Server {
                     Then::Send(order) => self.send_unlocked(order),
                     Then::Stop(app, device) => self.change(&app, &device, None),
                     Then::Unlink => self.unlink(),
+                    Then::Manage(sure) => self.sure(sure),
                 };
             }
             _ => {}
