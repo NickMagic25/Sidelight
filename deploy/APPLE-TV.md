@@ -42,25 +42,13 @@ for **tailscale**, **api** and **web**. The storage network remains the default 
 
 ## Kubernetes
 
-Follow the [Operator setup](kubernetes/README.md) for `tailscale` or `tailscale-s3`. The cluster needs
+Use the [Helm chart](../charts/sidelight/README.md) with `tailscale.egress`. The cluster needs
 [Multus](https://github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md) or a compatible plugin and a
 `NetworkAttachmentDefinition` in Sidelight’s namespace. It must connect the Pod to the TV’s subnet, provide an address
 and leave the primary interface’s default route in place. Make sure every node eligible to run the Pod has this network.
 
-1. In [the Apple TV component](kubernetes/apple-tv/kustomization.yaml), replace `sidelight-tv-lan` with the attachment’s
-   name. If you already use the networks annotation, preserve the other entries in its list.
-2. In the chosen overlay’s `kustomization.yaml`, append `- ../apple-tv` under the existing `components:` key. Keep
-   the Tailscale access component. For [tailscale](kubernetes/tailscale/kustomization.yaml) the result is
-
-   ```yaml
-   components:
-     - access
-     - ../apple-tv
-   ```
-
-   For [tailscale-s3](kubernetes/tailscale-s3/kustomization.yaml) keep `- ../tailscale/access` as the first item.
-3. Render and deploy that overlay as in the Kubernetes guide. Check that the Pod template has the network annotation
-   and the web container still binds to `status.podIP`. Allow web setup while pairing.
+Name the attachment in `podAnnotations`, under `k8s.v1.cni.cncf.io/networks`. The web container then listens only on the
+primary Pod IP. Allow web setup while pairing.
 
 ## Pair and check
 
@@ -71,7 +59,7 @@ pairing was saved.
 
 [Check the connection](../docs/server-worker.md#check-the-connection) using the TV’s Tailscale address. On Kubernetes
 that address must have a matching egress Service. After pairing all TVs, turn off web setup. You can remove the extra
-LAN by dropping the Compose file or Kustomize component and redeploying with the same storage. Check the connection
+LAN by dropping the Compose file or the Pod annotation and redeploying with the same storage. Check the connection
 again after removing it.
 
 If the list is empty, check whether the container can see `_remotepairing-manual-pairing._tcp.local.` while the TV is

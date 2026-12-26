@@ -9,7 +9,7 @@ import tempfile
 import yaml
 
 CHART = Path(__file__).resolve().parents[1]
-MOCK = CHART / "examples/gateway-s3.values.yaml"
+MOCK = CHART / "tests/gateway-s3.values.yaml"
 
 
 def helm(values=None, files=(), release="sidelight", namespace="apps"):

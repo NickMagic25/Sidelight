@@ -17,8 +17,8 @@ the private `/jobs` volume, including a socket, and their versions must match.
 **Three images, deployed as one unit.** They are built from the same revision and upgraded together.
 
 - **Docker:** [`compose.yaml`](../../compose.yaml) with `compose.worker.yaml` (removed since).
-- **Kubernetes:** one Deployment with one Pod holding all three containers, in
-  [`deploy/kubernetes`](../../deploy/kubernetes/README.md).
+- **Kubernetes:** one Deployment with one Pod holding all three containers. The
+  [Helm chart](../../charts/sidelight/README.md) keeps that shape.
 
 **One copy runs at a time.** The library has one writer, and there is one worker for each device. An upgrade stops the old copy
 before starting the new one.

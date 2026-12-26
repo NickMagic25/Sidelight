@@ -35,7 +35,7 @@ off**. It reaches each device over Tailscale, and you control it from a web page
 
 ## Set up once
 
-**On Kubernetes,** follow the [Kubernetes guide](../deploy/kubernetes/README.md) for the server commands and settings, including Tailscale's
+**On Kubernetes,** use the [Helm chart](../charts/sidelight/README.md) for the server commands and settings, including Tailscale's
 operator. The access rules and the steps on the web page, computer and devices are the same as here.
 
 Run the server commands from the repository root on the server, in a private terminal that isn't being recorded.
@@ -776,7 +776,7 @@ of them, with their own temporary storage. Those without a note need the images 
 | `python3 tools/test-worker.py` | Setup steps, sign-in replies, and installs, updates and refreshes with a stand-in for signing and devices. Add `--browser` to include the web page. That needs Chrome, Node.js and `playwright` |
 | `node --test tools/test-library.mjs` | Which versions the library page shows as one app, and which is the latest. It needs no images |
 | `python3 tools/test-store-migration.py` | An upgrade from the three old images, which must still be on the computer |
-| `python3 deploy/kubernetes/test.py --docker` | The containers arranged as in the Kubernetes Pod. It uses Docker, not a cluster |
+| `python3 tools/test-compose.py --docker` | The Compose files, and switching between the two ways to connect, with a stand-in for Tailscale |
 | `python3 tools/test-tv-discovery.py` | Finding, choosing and cancelling a stand-in Apple TV on a Docker network, and a refused pairing |
 | `tools/test-enrollment.sh` | The [offline rehearsal](server-enrollment.md#rehearse-without-a-device) of USB pairing. It needs no images |
 

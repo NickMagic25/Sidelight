@@ -16,7 +16,7 @@ Follow the [setup guide](server-worker.md) to install it.
 ### Running it
 
 - **Two Sidelight images,** one for the web page and one for everything else. You build them yourself. None are published.
-- Runs with [Docker Compose](server-worker.md#set-up-once) or on [Kubernetes](../deploy/kubernetes/README.md), on a Linux machine that stays on.
+- Runs with [Docker Compose](server-worker.md#set-up-once) or on [Kubernetes](../charts/sidelight/README.md), on a Linux machine that stays on.
 - **A web page** in English, light or dark, that also works from a phone.
 - **An [HTTP API](server-store.md)** that does everything the page does, for other apps to use.
 - One owner token gives full access. **For several people,** [connect an identity provider](users.md). Its groups decide who is an admin, and

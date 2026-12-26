@@ -1,8 +1,19 @@
 # Sidelight Helm chart
 
 Runs the private Sidelight server: one Pod with the web and API containers, a Service and a persistent volume claim.
-The [Kubernetes guide](../../deploy/kubernetes/README.md) covers storage requirements, gateway requirements and device
-setup, which are the same for both. Every setting is described in [values.yaml](values.yaml).
+Every setting is described in [values.yaml](values.yaml). To set up devices afterwards, follow the
+[server guide](../../docs/server-worker.md).
+
+## What the cluster needs
+
+- **Storage** with working file locks, hard links, atomic renames, directory sync, Unix sockets, POSIX modes and `fsGroup`.
+  Prefer `ReadWriteOncePod`.
+- **A private HTTPS gateway** that keeps the `Host`, `Origin`, `Sec-Fetch-Site`, `Authorization` and `X-Sidelight-Client`
+  headers. With an identity provider it must also keep `X-Sidelight-User`, `Cookie`, `Set-Cookie`, `Accept` and
+  `Sec-Fetch-Mode`. It has to pass the `sidelight-enrollment-v1` upgrade, uploads up to 1 GiB and transfers up to 30 minutes,
+  without buffering, caching or retries.
+- **Logs without secrets.** Never log bodies, authorization headers, cookies, or the query of `/api/v1/auth/callback`.
+- **Outbound DNS and HTTPS** from the Pod, and a route to your devices.
 
 ## Install
 
@@ -13,9 +24,6 @@ every node.
 ```sh
 helm upgrade --install sidelight charts/sidelight --namespace sidelight --create-namespace -f my-values.yaml
 ```
-
-[gateway-s3.values.yaml](examples/gateway-s3.values.yaml) is a complete example with Envoy Gateway, the Tailscale
-operator, S3 and External Secrets. All its names and addresses are placeholders.
 
 ## Choose access
 
@@ -101,14 +109,6 @@ it for a backup.
 
 `helm uninstall` keeps the claim unless `persistence.retain` is `false`. Installing again with the same release name and
 namespace picks it up.
-
-## Move from the Kustomize manifests
-
-1. Wait for active operations to finish and [back up](../../docs/server-worker.md#back-up).
-2. Copy your settings into a values file, with `persistence.existingClaim: sidelight`. The S3 endpoint, region and bucket
-   move from the Secret to `s3`. If you set `SIDELIGHT_TEAM_ID`, keep it in `api.env`.
-3. Delete the old Deployment, Service, Ingress and egress Services. **Keep the claim.**
-4. Install the chart in the same namespace, then check that the old token still works and check each device's connection.
 
 ## Test
 

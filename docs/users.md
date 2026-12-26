@@ -140,9 +140,8 @@ After you replace the client secret or CA file, run `docker compose restart api`
 
 ### Kubernetes
 
-With the [Helm chart](../charts/sidelight/README.md#let-people-sign-in), set `auth.oidc`. With Kustomize, edit the
-[oidc component](../deploy/kubernetes/oidc/kustomization.yaml) and add it to your overlay. The chart can also
-[take a private CA](../charts/sidelight/README.md#trust-a-private-ca) from a ConfigMap, a Secret or trust-manager. Both read the client secret from a Secret:
+With the [Helm chart](../charts/sidelight/README.md#let-people-sign-in), set `auth.oidc`. It can also
+[take a private CA](../charts/sidelight/README.md#trust-a-private-ca) from a ConfigMap, a Secret or trust-manager. The client secret comes from a Secret:
 
 ```sh
 kubectl create secret generic sidelight-oidc --from-file=client-secret=/etc/sidelight/oidc-client-secret

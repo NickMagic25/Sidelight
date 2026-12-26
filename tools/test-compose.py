@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Render local/S3 and embedded/external variants offline. --docker uses local Sidelight images only."""
+"""Check the Compose files. --docker also runs them, with local Sidelight images only."""
 
 import argparse
 import base64
-from contextlib import ExitStack
 from http.client import HTTPConnection
-from ipaddress import ip_address, ip_network
+from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
@@ -19,157 +18,13 @@ import uuid
 import yaml
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
+ROOT = HERE.parent
 SERVER = "/usr/local/bin/sidelight-server"
-PRIVATE = ["--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-           "--user=65532:65532", "--pull=never"]
-
-
-def named(items):
-    return {item["name"]: item for item in items}
-
-
-def environment(container):
-    return {e["name"]: e.get("value", e.get("valueFrom")) for e in container["env"]}
-
-
-def check_routes(resources, env, svc):
-    ingress, = [r for r in resources if r["kind"] == "Ingress"]
-    assert ingress["metadata"]["annotations"] == {"tailscale.com/tags": "tag:sidelight-web"}
-    host, = ingress["spec"]["tls"][0]["hosts"]
-    assert re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", host)
-    assert ingress["spec"] == {
-        "ingressClassName": "tailscale",
-        "tls": [{"hosts": [host]}],
-        "defaultBackend": {"service": {"name": "sidelight", "port": {"number": svc["ports"][0]["port"]}}},
-    }
-    assert env["SIDELIGHT_NETWORK"] == "external" and "SIDELIGHT_TAILSCALE_SOCKS5" not in env
-    pairs = json.loads(env["SIDELIGHT_TAILSCALE_SERVICES"], object_pairs_hook=list)
-    devices = [r for r in resources if r["kind"] == "Service" and r["metadata"]["name"] != "sidelight"]
-    assert devices and len(devices) == len(pairs) == len(resources) - 4
-    targets = {}
-    for service in devices:
-        name = service["metadata"]["name"]
-        assert re.fullmatch(r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?", name)
-        assert service["spec"] == {"type": "ExternalName", "externalName": "pending.invalid"}
-        annotations = service["metadata"]["annotations"]
-        # Standalone DNAT preserves the device's chosen port. No ProxyGroup or port list.
-        assert set(annotations) == {"tailscale.com/tailnet-ip", "tailscale.com/tags"}
-        assert annotations["tailscale.com/tags"] == "tag:sidelight-egress"
-        address = ip_address(annotations["tailscale.com/tailnet-ip"])
-        assert address in ip_network("100.64.0.0/10") or address in ip_network("fd7a:115c:a1e0::/48")
-        assert str(address) not in {"100.100.100.100", "fd7a:115c:a1e0::53"}
-        assert address not in targets and name not in targets.values()
-        targets[address] = name
-    assert {ip_address(a): n for a, n in pairs} == targets
 
 
 def check_embedded(env):
     assert env.get("SIDELIGHT_NETWORK", "embedded") == "embedded"
     assert not any(k.startswith("SIDELIGHT_TAILSCALE_") for k in env)
-
-
-def render(s3, external=False):
-    variant = ("tailscale-s3" if s3 else "tailscale") if external else ("s3" if s3 else "")
-    path = HERE / variant
-    resources = list(yaml.safe_load_all(subprocess.check_output(["kustomize", "build", path])))
-    with tempfile.TemporaryDirectory() as tmp:
-        scratch = Path(tmp).resolve()
-        overlay = {"apiVersion": "kustomize.config.k8s.io/v1beta1", "kind": "Kustomization",
-                   "resources": [os.path.relpath(path, scratch)],
-                   "components": [os.path.relpath(HERE / "staging", scratch)]}
-        (scratch / "kustomization.yaml").write_text(yaml.safe_dump(overlay))
-        staged = list(yaml.safe_load_all(subprocess.check_output(["kustomize", "build", scratch])))
-    deployment, = (r for r in staged if r["kind"] == "Deployment")
-    pod = deployment["spec"]["template"]["spec"]
-    claim = named(pod["volumes"])["signing"]["ephemeral"]["volumeClaimTemplate"]["spec"]
-    assert claim == {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "10Gi"}}}
-    for c in pod["containers"]:
-        expected = c["name"] == "api"
-        assert (environment(c).get("SIDELIGHT_STAGING_DIR") == "/staging") == expected
-        assert ({"name": "signing", "mountPath": "/staging"} in c["volumeMounts"]) == expected
-    if external:
-        # Applying the optional TV attachment must change only the Pod annotation.
-        with tempfile.TemporaryDirectory() as tmp:
-            scratch = Path(tmp).resolve()
-            overlay = {"apiVersion": "kustomize.config.k8s.io/v1beta1", "kind": "Kustomization",
-                       "resources": [os.path.relpath(path, scratch)],
-                       "components": [os.path.relpath(HERE / "apple-tv", scratch)]}
-            (scratch / "kustomization.yaml").write_text(yaml.safe_dump(overlay))
-            lan = list(yaml.safe_load_all(subprocess.check_output(["kustomize", "build", scratch])))
-        deployment, = (r for r in lan if r["kind"] == "Deployment")
-        meta = deployment["spec"]["template"]["metadata"]
-        assert meta.pop("annotations") == {"k8s.v1.cni.cncf.io/networks": "sidelight-tv-lan"}
-        assert lan == resources
-    assert len({r["metadata"].get("namespace") for r in resources}) == 1
-    specs = {r["kind"]: r["spec"] for r in resources if r["metadata"]["name"] == "sidelight"}
-    deploy = specs["Deployment"]
-    svc = specs["Service"]
-    assert specs["PersistentVolumeClaim"]["accessModes"] == ["ReadWriteOnce"]
-    assert deploy["replicas"] == 1 and deploy["strategy"]["type"] == "Recreate"
-    assert svc["selector"] == deploy["selector"]["matchLabels"] == deploy["template"]["metadata"]["labels"]
-    assert svc["type"] == "ClusterIP" and svc["ports"] == [{"name": "http", "port": 80, "targetPort": "web"}]
-    pod = deploy["template"]["spec"]
-    assert not pod.get("hostNetwork") and pod["automountServiceAccountToken"] is False
-    security = pod["securityContext"]
-    assert security["runAsNonRoot"] and security["runAsUser"] == security["runAsGroup"] == security["fsGroup"] == 65532
-    assert security["fsGroupChangePolicy"] == "OnRootMismatch"
-    assert security["seccompProfile"]["type"] == "RuntimeDefault"
-    volumes = named(pod["volumes"])
-    assert set(volumes) == ({"storage", "web-tmp", "s3"} if s3 else {"storage", "web-tmp"})
-    assert volumes["storage"]["persistentVolumeClaim"]["claimName"] == "sidelight"
-    assert "emptyDir" in volumes["web-tmp"]
-    init, = pod["initContainers"]
-    services = named(pod["containers"])
-    assert set(services) == {"web", "api"} and len(pod["containers"]) == 2
-    web, api = services["web"], services["api"]
-    assert init["image"] == api["image"] == "sidelight-server:local"
-    assert web["image"] == "sidelight-web:local"
-    for c in [init, web, api]:
-        assert c["securityContext"] == {"allowPrivilegeEscalation": False,
-                                        "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}
-        assert c["imagePullPolicy"] == "Never"
-        if c is not web:
-            assert "ports" not in c
-    assert web["ports"] == [{"name": "web", "containerPort": 8081}]
-    assert web["readinessProbe"]["httpGet"] == {"path": "/healthz", "port": "web"}
-    web_env = {"SIDELIGHT_WEB_PORT": "8081", "SIDELIGHT_API_UPSTREAM": "127.0.0.1:8080"}
-    env = environment(api)
-    if external:
-        check_routes(resources, env, svc)
-        web_env["SIDELIGHT_WEB_BIND"] = {"fieldRef": {"fieldPath": "status.podIP"}}
-    else:
-        assert len(resources) == 3
-        check_embedded(env)
-    assert environment(web) == web_env
-    assert env["SIDELIGHT_LISTEN"] == "127.0.0.1:8080"
-    assert not env["SIDELIGHT_DEVICE_ADDRESS"] and not env["SIDELIGHT_TEAM_ID"]
-    assert "SIDELIGHT_JOBS_DIR" not in env
-    for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
-        assert api[probe]["exec"]["command"] == [SERVER, "healthcheck"]
-    for flag in ("SIDELIGHT_ALLOW_WEB_SETUP", "SIDELIGHT_ALLOW_DEVICE_WRITES", "SIDELIGHT_ALLOW_NEW_CERTIFICATE"):
-        assert env[flag] == "0"
-    assert web["volumeMounts"] == [{"name": "web-tmp", "mountPath": "/tmp"}]
-    assert init["volumeMounts"] == [{"name": "storage", "mountPath": "/volume"}]
-    mounts = [m for m in api["volumeMounts"] if m["name"] == "storage"]
-    assert {m["subPath"] for m in mounts} == {"data", "state"}
-    assert all(m["mountPath"] == "/" + m["subPath"] for m in mounts)
-    assert len(api["volumeMounts"]) == 2 + int(s3)
-    if s3:
-        assert env["SIDELIGHT_STORAGE"] == "s3" and "SIDELIGHT_S3_ALLOW_HTTP" not in env
-        for field in ("endpoint", "region", "bucket"):
-            ref = env["SIDELIGHT_S3_" + field.upper()]["secretKeyRef"]
-            assert ref == {"name": "sidelight-s3", "key": field}
-        secret = volumes["s3"]["secret"]
-        assert secret["secretName"] == "sidelight-s3" and secret["defaultMode"] == 0o440
-        assert {"name": "s3", "mountPath": "/run/secrets/s3", "readOnly": True} in api["volumeMounts"]
-        for key in ("access-key", "secret-key"):
-            assert {"key": key, "path": key} in secret["items"]
-            assert env["SIDELIGHT_S3_" + key.upper().replace("-", "_") + "_FILE"] == "/run/secrets/s3/" + key
-    else:
-        assert "SIDELIGHT_STORAGE" not in env
-    print("PASS Kubernetes", variant or "base", "private Pod, routing, probes, storage and credentials")
-    return init, services
 
 
 def docker(*args, timeout=25, **kwargs):
@@ -401,62 +256,6 @@ def exercise(web, api, web_ip="127.0.0.1", network="embedded"):
     print("PASS authenticated enrollment Upgrade and no test secrets in container logs")
 
 
-def smoke(init, services, tag):
-    def image(c):
-        return c["image"].replace(":local", ":" + tag)
-
-    prefix = "sidelight-pod-" + uuid.uuid4().hex[:12]
-    with ExitStack() as cleanup:
-        volume = docker("volume", "create", prefix).decode()
-        cleanup.callback(docker, "volume", "rm", volume)
-        run = ["run", "--rm", *PRIVATE, "--network=none", "--entrypoint=/bin/sh"]
-        # Seed a disposable, group-writable root from the server image's owned directory.
-        docker(*run, "-v", volume + ":/state", image(init), "-ec", "chmod 2770 /state")
-        prepare = [*run, "-v", volume + ":/volume", image(init), *init["command"][1:]]
-        docker(*prepare, "ln -s /tmp /volume/data")
-        invalid = subprocess.run(["docker", *prepare, *init["args"]], capture_output=True, timeout=10)
-        assert invalid.returncode != 0 and b"Unsafe storage path data" in invalid.stderr
-        docker(*prepare, "unlink /volume/data")
-        docker(*prepare, *init["args"])
-        docker(*prepare, "touch /volume/state/tmp/keep && chmod 775 /volume/state/devices /volume/state/assets /volume/state/exports")
-        docker(*prepare, *init["args"])
-        docker(*prepare, "test -f /volume/state/tmp/keep")
-        paths = ("data state state/config state/config/Sidelight state/devices state/enrollment "
-                 "state/enrollment/apps state/assets state/exports state/tmp")
-        modes = docker(*prepare, "cd /volume && stat -c '%u:%g:%a' " + paths)
-        assert modes.splitlines() == [b"65532:65532:700"] * len(paths.split())
-        print("PASS unsafe path rejected, repeated non-root initialization preserved data and restored private modes")
-
-        external = environment(services["api"]).get("SIDELIGHT_NETWORK") == "external"
-        web_ip = "127.0.0.2" if external else "127.0.0.1"
-        containers = {}
-        for name in ("api", "web"):
-            c = services[name]
-            net = "none" if name == "api" else "container:" + containers["api"]
-            args = ["run", "-d", *PRIVATE, "--network", net]
-            for key, value in environment(c).items():
-                if key == "SIDELIGHT_WEB_BIND":
-                    value = web_ip  # Stand-in for the Pod's primary IP with networking disabled.
-                args.extend(["--env", key + "=" + value])
-            for mount in c["volumeMounts"]:
-                target = mount["mountPath"]
-                if mount["name"] == "web-tmp":
-                    args.extend(["--tmpfs", target + ":size=4m,noexec,nosuid,nodev"])
-                else:
-                    args.extend(["--mount", f"type=volume,src={volume},dst={target},volume-nocopy,"
-                                 f"volume-subpath={mount['subPath']}"])
-            cid = docker(*args, image(c)).decode()
-            containers[name] = cid
-            cleanup.callback(docker, "rm", "-f", cid)
-        wait_for(containers["api"], *services["api"]["livenessProbe"]["exec"]["command"])
-        wait_for(containers["web"], "wget", "-q", "-O", "/dev/null", f"http://{web_ip}:8081/healthz")
-        check_listener(containers["web"], 8080, "127.0.0.1")
-        if external:
-            check_listener(containers["web"], 8081, web_ip)
-        exercise(**containers, web_ip=web_ip, network="external" if external else "embedded")
-        print("PASS simulated Pod", "operator" if external else "embedded", "listeners and setup status")
-
-
 def smoke_compose(tag):
     """Switch a private project in both directions. Never start tailscaled or use a real key."""
     project = "sidelight-net-" + uuid.uuid4().hex[:12]
@@ -539,19 +338,11 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Assertions required. Disable Python optimization.")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compose", action="store_true", help="Also render Compose models with and without the TV LAN")
     parser.add_argument("--docker", action="store_true")
     parser.add_argument("--tag", default="local", help="Use this local Docker image tag for both services")
     args = parser.parse_args()
-    pods = []
     for external in (False, True):
         for s3 in (False, True):
-            pod = render(s3, external)
-            if not s3:
-                pods.append(pod)
-            if args.compose or args.docker:
-                check_compose(s3, external)
+            check_compose(s3, external)
     if args.docker:
         smoke_compose(args.tag)
-        for pod in pods:
-            smoke(*pod, args.tag)

@@ -1,6 +1,6 @@
 # Run the Sidelight library in Docker
 
-Keep several builds of an app, give other clients one authenticated download link and switch that link back to an older IPA when needed. The web page and the server run in separate containers. The web proxy serves both the page and the API at one address, including for native clients. See also the [Kubernetes deployment](../deploy/kubernetes/README.md).
+Keep several builds of an app, give other clients one authenticated download link and switch that link back to an older IPA when needed. The web page and the server run in separate containers. The web proxy serves both the page and the API at one address, including for native clients. See also the [Helm chart for Kubernetes](../charts/sidelight/README.md).
 
 **The same server can also install, update and refresh apps on your iPhones, iPads and Apple TVs, with every desktop computer switched off.** You [set up each device once](server-worker.md). This page covers the library, which works without any device. See the [architecture decisions](adr/README.md) for why.
 
@@ -73,9 +73,8 @@ links inside the payload. The helper skips links that point outside a tweak when
 - **In Compose**, set `SIDELIGHT_STAGING_DIR` to the absolute path of an existing, private directory owned by
   `65532:65532` with mode `0700`. Set a disk quota on the host first, then append
   [compose.staging.yaml](../compose.staging.yaml) to your Compose files. The bind mount alone does not set a quota.
-- **In Kubernetes**, add the [staging component](../deploy/kubernetes/staging/kustomization.yaml) to your Kustomize
-  overlay. It requests a separate 10 GiB ephemeral claim. Use a StorageClass that enforces capacity and supports
-  the Pod's group permissions. Adjust the request for your workload.
+- **In Kubernetes**, set `staging.enabled` in the [Helm chart](../charts/sidelight/README.md). Use a StorageClass that enforces
+  capacity and supports the Pod's group permissions, and adjust the size for your workload.
 
 Both options mount the working disk at `/staging` for the API container only. At startup, the server locks
 `/staging/.sidelight-jobs` and clears interrupted signing jobs. Without a separate mount, the helper works
@@ -112,14 +111,9 @@ The bucket holds the original IPAs, records and default choices. The local volum
 
 ### Kubernetes
 
-The [Kubernetes guide](../deploy/kubernetes/README.md) deploys the web page and server together in one Pod:
+The [Helm chart](../charts/sidelight/README.md) deploys the web page and server together in one Pod, with the library on a volume or in S3.
 
-```sh
-kubectl apply -k deploy/kubernetes      # library on a local volume
-kubectl apply -k deploy/kubernetes/s3   # library in S3 instead
-```
-
-Read the guide first, because the images, storage and secrets have to be ready. Your private gateway must preserve the `Host`,
+Read its page first, because the images, storage and secrets have to be ready. Your private gateway must preserve the `Host`,
 `Origin`, `Upgrade` and `Authorization` headers. If your cluster restricts outbound traffic, allow the Pod to use DNS and make
 outbound HTTPS connections. Its Tailscale connections may need more.
 
