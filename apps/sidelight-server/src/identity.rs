@@ -1,5 +1,6 @@
 //! Who has signed in through the identity provider, and their sessions. Only
 //! hashes of cookies and desktop tokens are kept, never the values.
+mod links;
 mod oidc;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -19,6 +20,7 @@ use axum::{
     routing::{delete, get, post},
 };
 use chrono::{DateTime, TimeDelta, Utc};
+pub use links::Links;
 pub use oidc::Settings;
 use oidc::{Failure, Oidc};
 use serde::{Deserialize, Serialize};
@@ -320,6 +322,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/v1/users", get(users))
         .route("/api/v1/users/{id}", delete(remove))
         .route("/api/v1/users/{id}/sessions", delete(sign_out))
+        .merge(links::routes())
 }
 
 async fn me(State(s): State<Shared>, who: Caller) -> Json<Value> {
@@ -527,6 +530,7 @@ async fn users(State(s): State<Shared>) -> Response {
         return storage_error();
     };
     let now = Utc::now();
+    let linked = s.links.people();
     let book = identity.lock().clone();
     let mut users = book.users;
     users.sort_by_cached_key(|u| (u.person.name.to_lowercase(), u.person.id.clone()));
@@ -536,11 +540,9 @@ async fn users(State(s): State<Shared>) -> Response {
             let id = &user.person.id;
             let mut row = json!(user);
             row["deviceCount"] = json!(counts.get(id).copied().unwrap_or_default());
-            row["signedIn"] = json!(
-                book.sessions
-                    .iter()
-                    .any(|s| s.user_id == *id && s.expires_at > now)
-            );
+            let mut sessions = book.sessions.iter();
+            let signed_in = sessions.any(|s| s.user_id == *id && s.expires_at > now);
+            row["signedIn"] = json!(signed_in || linked.contains(id));
             row
         })
         .collect();
@@ -567,7 +569,7 @@ async fn remove(State(s): State<Shared>, who: Caller, Param(id): Param<String>) 
             "Another admin has to remove your account.",
         );
     }
-    if identity.revoke(|s| s.user_id == id).is_err() {
+    if end(&s, identity, &id).is_err() {
         return storage_error();
     }
     // They may have signed in again since, if the provider still lets them.
@@ -578,7 +580,7 @@ async fn remove(State(s): State<Shared>, who: Caller, Param(id): Param<String>) 
                 book.sessions.retain(|s| s.user_id != id);
                 Some(())
             })
-            .map(drop)
+            .and_then(|_| s.links.revoke_person(&id))
     };
     Removal::answer(devices::remove_all_of(&s, &who, &id, forget).await)
 }
@@ -587,8 +589,14 @@ async fn sign_out(State(s): State<Shared>, Param(id): Param<String>) -> Response
     let Some(identity) = known(&s, &id) else {
         return unknown();
     };
-    match identity.revoke(|s| s.user_id == id) {
+    match end(&s, identity, &id) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(_) => storage_error(),
     }
+}
+/// Every session and linked computer of theirs. The second goes even if the
+/// first can't be stored.
+fn end(s: &Shared, identity: &Identity, id: &str) -> Result<()> {
+    let sessions = identity.revoke(|s| s.user_id == id);
+    sessions.and(s.links.revoke_person(id))
 }

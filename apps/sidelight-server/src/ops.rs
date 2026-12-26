@@ -1,5 +1,5 @@
 //! Durable, single-writer scheduler. Consent to share a signing key or replace
-//! an app is consumed by one attempt and never copied into an installation.
+//! an app, or to take one over, is consumed by one attempt and never copied into an installation.
 mod dispatch;
 mod schedule;
 #[cfg(test)]
@@ -56,6 +56,27 @@ struct Installation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pending_update: Option<Pending>,
 }
+/// The app a desktop hands over, as that desktop knows it. The worker holds
+/// all of it against the device before it changes anything.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TakeOver {
+    installed_bundle_id: String,
+    team_id: String,
+    /// Private: it stays out of logs, errors and what anyone can read.
+    udid: String,
+}
+impl TakeOver {
+    fn valid(&self) -> bool {
+        dispatch::bundle(&self.installed_bundle_id)
+            && devices::valid_team(&self.team_id)
+            && (8..=64).contains(&self.udid.len())
+            && self
+                .udid
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Job {
@@ -80,6 +101,8 @@ struct Job {
     confirm_replace: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     confirm_share_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    take_over: Option<TakeOver>,
     #[serde(skip_serializing_if = "Option::is_none")]
     export_until: Option<DateTime<Utc>>,
 }
@@ -149,9 +172,13 @@ impl Ledger {
         } else {
             bundle.to_owned()
         };
+        self.has_id(device, &chosen)
+    }
+    /// Whether a managed app on the device goes by this identifier.
+    fn has_id(&self, device: &str, id: &str) -> bool {
         self.installations
             .iter()
-            .any(|i| i.device_id == device && i.installed_bundle_id.eq_ignore_ascii_case(&chosen))
+            .any(|i| i.device_id == device && i.installed_bundle_id.eq_ignore_ascii_case(id))
     }
     fn queue(&mut self, job: Job) {
         self.operations.insert(0, job);
@@ -372,6 +399,7 @@ fn public_record(record: &impl Serialize) -> Value {
             "pendingUpdate",
             "confirmShareKey",
             "confirmReplace",
+            "takeOver",
         ] {
             row.remove(key);
         }
@@ -415,6 +443,7 @@ struct Submit {
     confirm_replace: bool,
     #[serde(default)]
     confirm_share_key: bool,
+    take_over: Option<TakeOver>,
 }
 impl Submit {
     // Signing files, the shared key and signed copies belong to the admins.
@@ -432,6 +461,13 @@ impl Submit {
             .any(|key| self.options.get(key).is_some())
     }
 }
+fn already_managed() -> Response {
+    problem(
+        409,
+        "already_managed",
+        "This server already manages that app on this device.",
+    )
+}
 async fn submit(State(s): State<Shared>, who: Caller, Json(req): Json<Submit>) -> Response {
     let export = req.action == "export";
     let first = export || req.action == "install";
@@ -442,11 +478,15 @@ async fn submit(State(s): State<Shared>, who: Caller, Json(req): Json<Submit>) -
             "install" | "refresh" | "update" | "export"
         )
         || !first && (req.confirm_replace || !req.options.is_null())
+        || req.action != "install" && req.take_over.is_some()
+        || req.take_over.as_ref().is_some_and(|app| !app.valid())
     {
         return invalid();
     }
-    if !who.admin() && req.for_admins() {
-        return auth::forbidden();
+    if req.for_admins()
+        && let Some(refused) = who.sensitive()
+    {
+        return refused;
     }
     let _gate = s.gate.lock().await;
     let Ok(mut ledger) = load(&s) else {
@@ -480,6 +520,11 @@ async fn submit(State(s): State<Shared>, who: Caller, Json(req): Json<Submit>) -
         .index(&d.id, &app.bundle_id)
         .map(|n| &ledger.installations[n]);
     let (options, team, automatic) = if first {
+        if let Some(app) = &req.take_over
+            && (previous.is_some() || ledger.has_id(&d.id, &app.installed_bundle_id))
+        {
+            return already_managed();
+        }
         if !export && previous.is_some() {
             return problem(
                 409,
@@ -542,6 +587,9 @@ async fn submit(State(s): State<Shared>, who: Caller, Json(req): Json<Submit>) -
         );
     }
     if req.action == "install" && ledger.collides(&d.id, &app.bundle_id, &options, &team) {
+        if req.take_over.is_some() {
+            return already_managed();
+        }
         return problem(
             409,
             "app_conflict",
@@ -564,6 +612,7 @@ async fn submit(State(s): State<Shared>, who: Caller, Json(req): Json<Submit>) -
         identity: d.identity().unwrap_or_default(),
         confirm_replace: req.confirm_replace,
         confirm_share_key: req.confirm_share_key,
+        take_over: req.take_over,
         export_until: None,
     };
     let location = format!("/api/v1/operations/{}", op.id);

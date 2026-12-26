@@ -19,6 +19,7 @@ fn job(device: &str, action: &str) -> Job {
         identity: format!("private-{device}"),
         confirm_replace: false,
         confirm_share_key: false,
+        take_over: None,
         export_until: None,
     }
 }
@@ -193,13 +194,16 @@ async fn only_read_probes_and_the_schema_bypass_authentication() {
                 .await
                 .unwrap();
             let public = matches!(method, "GET" | "HEAD")
-                && matches!(path.as_str(), "/healthz" | "/api/v1/openapi.json");
-            // Reachable without the token, but there is no provider to go to.
-            let sign_in = method == "GET"
                 && matches!(
                     path.as_str(),
-                    "/api/v1/auth/login" | "/api/v1/auth/callback"
+                    "/healthz" | "/api/v1/openapi.json" | "/api/v1/auth/link"
                 );
+            // Reachable without the token, but there is no provider to go to.
+            let sign_in = match path.as_str() {
+                "/api/v1/auth/login" | "/api/v1/auth/callback" => method == "GET",
+                "/api/v1/auth/link/token" => method == "POST",
+                _ => false,
+            };
             let expected = match (public, sign_in) {
                 (true, _) => 200,
                 (_, true) => 404,
@@ -427,4 +431,77 @@ async fn schedules_run_for_an_owned_device_with_nobody_signed_in() {
     if l.active() {
         assert_eq!(l.operations[0].action, "refresh");
     }
+}
+
+#[tokio::test]
+async fn a_take_over_reaches_the_worker_once_and_nobody_else() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = test_state(tmp.path()).await;
+    let udid = "00008101-001A2B3C4D5E6F70";
+    let app = TakeOver {
+        installed_bundle_id: "org.example.test.ABCDE12345".into(),
+        team_id: "ABCDE12345".into(),
+        udid: udid.into(),
+    };
+    assert!(app.valid());
+    for wrong in ["", "short", "00008101/001A2B3C4D5E6F70"] {
+        let udid = wrong.into();
+        assert!(
+            !TakeOver {
+                udid,
+                ..app.clone()
+            }
+            .valid(),
+            "{wrong}"
+        );
+    }
+    let mut asked = job("default", "install");
+    asked.take_over = Some(app);
+    assert!(!public_record(&asked).to_string().contains(udid));
+
+    let dir = tmp.path().join("job");
+    private_dir(&dir).unwrap();
+    let archive: catalog::App = serde_json::from_value(json!({"id":asked.app_id,"name":"Test",
+        "bundleId":asked.bundle_id,"version":"1.0","build":"1","sizeBytes":1,
+        "uploadedAt":"2026-01-01T00:00:00Z","isDefault":false}))
+    .unwrap();
+    dispatch::stage(&dir, &asked, &archive, None, &[]).unwrap();
+    let sent: Value = serde_json::from_slice(&fs::read(dir.join("request.json")).unwrap()).unwrap();
+    assert_eq!(
+        sent["takeOver"],
+        json!({"installedBundleId":"org.example.test.ABCDE12345","teamId":"ABCDE12345",
+            "udid":udid})
+    );
+
+    // Kept for the run alone, whatever comes of it.
+    let now = Utc::now();
+    for end in [
+        success("installed", now),
+        Receipt::failure("needs_attention", "takeover_missing"),
+        Receipt::uncertain("worker_interrupted"),
+    ] {
+        let mut l = Ledger::default();
+        l.queue(asked.clone());
+        l.save(&s).unwrap();
+        let mut l = load(&s).unwrap();
+        assert_eq!(l.operations[0].take_over.as_ref().unwrap().udid, udid);
+        l.finish(end, now);
+        assert!(!json!(l).to_string().contains(udid));
+    }
+    // The refusals are answers of the worker, and another app is no success.
+    for code in ["device", "team", "identifier", "missing"] {
+        let code = format!("takeover_{code}");
+        let checked = Receipt::failure("needs_attention", &code).checked(&asked);
+        assert_eq!(checked.code, code);
+    }
+    assert_eq!(success("installed", now).checked(&asked).code, "installed");
+    let mut other = success("installed", now);
+    other.installed_bundle_id = "org.example.other".into();
+    assert_eq!(other.checked(&asked).code, "receipt_invalid");
+
+    let mut l = Ledger::default();
+    l.queue(job("default", "install"));
+    l.finish(success("installed", now), now);
+    assert!(l.has_id("default", "org.example.TEST.ABCDE12345"));
+    assert!(!l.has_id("other", "org.example.test.ABCDE12345"));
 }

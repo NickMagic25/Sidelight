@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Sidelight Server",
-    "version": "1.7.0",
-    "description": "A private IPA library and device manager shared by web and native clients. It has either one owner with a token or, with OpenID Connect set up, people with the role admin or user. A user can call only the operations that say so. Admins and users alike see and manage only the devices they registered: anyone else's is answered like one that doesn't exist. Admins, and the owner token, also see devices that nobody owns. An app ID identifies one immutable archive. A server can manage several iPhones, iPads and Apple TVs. Every device action names its device. Use trusted HTTPS only."
+    "version": "1.8.0",
+    "description": "A private IPA library and device manager shared by web and native clients. It has either one owner with a token or, with OpenID Connect set up, people with the role admin or user. A user can call only the operations that say so. Admins and users alike see and manage only the devices they registered: anyone else's is answered like one that doesn't exist. Admins, and the owner token, also see devices that nobody owns. An app ID identifies one immutable archive. A server can manage several iPhones, iPads and Apple TVs. Every device action names its device. Use trusted HTTPS only. A linked desktop app acts for the person who approved it, within narrower limits."
   },
   "servers": [
     {
@@ -1491,7 +1491,7 @@
             }
           },
           "409": {
-            "description": "Refused for the current state: busy, device_unavailable, app_conflict, app_missing, asset_missing or team_unavailable",
+            "description": "Refused for the current state: busy, device_unavailable, app_conflict, already_managed (with takeOver), app_missing, asset_missing or team_unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -2137,8 +2137,8 @@
     "/auth/logout": {
       "post": {
         "operationId": "signOut",
-        "summary": "End this session and its desktop token",
-        "description": "Open to users.",
+        "summary": "End this session, its desktop token and the management it approved",
+        "description": "Open to users. Linked computers stay linked.",
         "security": [
           {
             "sessionAuth": []
@@ -2388,7 +2388,7 @@
       ],
       "delete": {
         "operationId": "signOutEverywhere",
-        "summary": "End all of a person's sessions and desktop tokens",
+        "summary": "End all of a person's sessions, desktop tokens and linked computers",
         "description": "They can sign in again unless the identity provider stops them.",
         "responses": {
           "204": {
@@ -2528,6 +2528,591 @@
         },
         "description": "Only one's own device or one that nobody owns. After assigning it to someone else, it is gone for the caller. If the person already uses its name, it gets a number, as in TV (2). Giving it to someone else also ends its automatic updates from followed sources. Its automatic refreshes go on."
       }
+    },
+    "/auth/link": {
+      "get": {
+        "operationId": "aboutLinking",
+        "summary": "How a desktop app links to this server",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "oidc: a person approves it in the browser. token: the owner token does.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "version",
+                    "mode"
+                  ],
+                  "properties": {
+                    "version": {
+                      "type": "integer",
+                      "enum": [
+                        1
+                      ]
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "token",
+                        "oidc"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/link/approve": {
+      "post": {
+        "operationId": "approveLink",
+        "summary": "Approve a computer, or its management, for a one-time code",
+        "description": "Open to users. For the web page alone, after the person has agreed. The code works once, for two minutes, and only while this session lasts.",
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "purpose",
+                      "name",
+                      "challenge"
+                    ],
+                    "properties": {
+                      "purpose": {
+                        "type": "string",
+                        "enum": [
+                          "link"
+                        ]
+                      },
+                      "name": {
+                        "$ref": "#/components/schemas/LinkName"
+                      },
+                      "challenge": {
+                        "$ref": "#/components/schemas/Challenge"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "purpose",
+                      "linkId",
+                      "challenge"
+                    ],
+                    "properties": {
+                      "purpose": {
+                        "type": "string",
+                        "enum": [
+                          "manage"
+                        ]
+                      },
+                      "linkId": {
+                        "$ref": "#/components/schemas/LinkId"
+                      },
+                      "challenge": {
+                        "$ref": "#/components/schemas/Challenge"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "expiresAt"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "description": "Untrusted origin, or not a browser session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "OpenID Connect is not set up, or the computer isn't linked to this person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "too_many_links: the person has 10 linked computers. Or person_changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/PageUser"
+        }
+      ]
+    },
+    "/auth/link/token": {
+      "post": {
+        "operationId": "redeemLink",
+        "summary": "Exchange a code for a link token",
+        "description": "The code and its verifier are the proof. The token lasts 30 days, however it is used.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeExchange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewLink"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "code_invalid: the code is wrong, used or too old, or the verifier doesn't match. Naming a code uses it up. Or invalid_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "OpenID Connect is not set up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "too_many_links",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/StateUnavailable"
+          }
+        }
+      }
+    },
+    "/auth/manage/token": {
+      "post": {
+        "operationId": "redeemManagement",
+        "summary": "Exchange a code for a management token",
+        "description": "Open to users. With the link token of the computer the code is for. Lasts at most an hour, and never longer than the session that approved it. A new one replaces the last.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeExchange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Management"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "code_invalid: the code is wrong, used or too old, or the verifier doesn't match. Naming a code uses it up. Or invalid_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "description": "Not a link token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "OpenID Connect is not set up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/PersonChanged"
+          }
+        }
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/PageUser"
+        }
+      ]
+    },
+    "/auth/link/owner": {
+      "post": {
+        "operationId": "linkByOwner",
+        "summary": "Link a computer with the owner token",
+        "description": "With the owner token as a bearer token, on a server without OpenID Connect.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "$ref": "#/components/schemas/LinkName"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewLink"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "description": "use_browser: people sign in to this server. Or not the owner token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "too_many_links, or person_changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/StateUnavailable"
+          }
+        }
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/PageUser"
+        }
+      ]
+    },
+    "/auth/manage/owner": {
+      "post": {
+        "operationId": "manageByOwner",
+        "summary": "Unlock management for a linked computer with the owner token",
+        "description": "With the owner token as a bearer token, on a server without OpenID Connect. Lasts an hour. A new one replaces the last.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "linkId"
+                ],
+                "properties": {
+                  "linkId": {
+                    "$ref": "#/components/schemas/LinkId"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Management"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "description": "use_browser: people sign in to this server. Or not the owner token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such linked computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/PersonChanged"
+          }
+        }
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/PageUser"
+        }
+      ]
+    },
+    "/links": {
+      "get": {
+        "operationId": "listLinks",
+        "summary": "The caller's own linked computers",
+        "description": "Open to users.",
+        "responses": {
+          "200": {
+            "description": "Linked computers, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "links"
+                  ],
+                  "properties": {
+                    "links": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Link"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "409": {
+            "$ref": "#/components/responses/PersonChanged"
+          }
+        }
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/PageUser"
+        }
+      ]
+    },
+    "/links/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/LinkId"
+          }
+        },
+        {
+          "$ref": "#/components/parameters/PageUser"
+        }
+      ],
+      "delete": {
+        "operationId": "removeLink",
+        "summary": "End a link and its management at once",
+        "description": "Open to users. A link token can end only its own.",
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "description": "Not one of the caller's linked computers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/PersonChanged"
+          },
+          "503": {
+            "description": "It ended, but storage failed, so it could work again after a restart. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2540,7 +3125,7 @@
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Private server access token, always with admin rights. With OpenID Connect set up, also a desktop token, which works for one hour and only for listing devices, capabilities, /me, setup, enrollment and an Apple TV pairing file."
+        "description": "Private server access token, always with admin rights. Or the link token of a linked computer, for everyday work: what is shared and sensitive answers 403 manage_required. Or its management token, for up to an hour, with everything its person's role allows except making credentials. With OpenID Connect set up, also a desktop token, which works for one hour and only for listing devices, capabilities, /me, setup, enrollment and an Apple TV pairing file."
       },
       "sessionAuth": {
         "type": "apiKey",
@@ -2648,7 +3233,7 @@
         }
       },
       "Error403": {
-        "description": "Untrusted origin, or an operation for admins only. Use the same-origin web client over HTTPS or loopback, or a bearer token.",
+        "description": "Untrusted origin, or an operation for admins only (forbidden). Or a linked computer has to be unlocked for it first (manage_required). Use the same-origin web client over HTTPS or loopback, or a bearer token.",
         "content": {
           "application/json": {
             "schema": {
@@ -4013,7 +4598,8 @@
           "update",
           "reason",
           "export",
-          "webSetup"
+          "webSetup",
+          "takeOver"
         ],
         "properties": {
           "version": {
@@ -4041,6 +4627,10 @@
           "webSetup": {
             "type": "boolean",
             "description": "Whether devices can be paired and connected through this server. Otherwise only an admin with access to the server can do it."
+          },
+          "takeOver": {
+            "type": "boolean",
+            "description": "Whether POST /operations knows takeOver. Missing from older servers."
           }
         }
       },
@@ -4250,6 +4840,9 @@
           "confirmShareKey": {
             "type": "boolean",
             "description": "Agree to put the signing key into the app. Needed for each install, export or update with shareKey, and for a refresh that has to install the app again. Applies to this request only."
+          },
+          "takeOver": {
+            "$ref": "#/components/schemas/TakeOver"
           }
         },
         "additionalProperties": false
@@ -4597,9 +5190,146 @@
             "minimum": 0
           },
           "signedIn": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "In a browser or on a linked computer"
           }
         }
+      },
+      "LinkId": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "LinkName": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60,
+        "description": "Without control or bidirectional formatting characters, or spaces around it."
+      },
+      "Challenge": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{43}$",
+        "description": "The SHA-256 of the verifier's ASCII text, as base64url without padding."
+      },
+      "CodeExchange": {
+        "type": "object",
+        "required": [
+          "code",
+          "verifier"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "verifier": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewLink": {
+        "type": "object",
+        "required": [
+          "id",
+          "token",
+          "expiresAt"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/LinkId"
+          },
+          "token": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "Management": {
+        "type": "object",
+        "required": [
+          "token",
+          "expiresAt"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "Link": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "createdAt",
+          "expiresAt"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/LinkId"
+          },
+          "name": {
+            "$ref": "#/components/schemas/LinkName"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastUsedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Updated once a day at most. Missing until it is first used."
+          },
+          "current": {
+            "type": "boolean",
+            "enum": [
+              true
+            ],
+            "description": "Only on the computer that is asking."
+          }
+        }
+      },
+      "TakeOver": {
+        "type": "object",
+        "required": [
+          "installedBundleId",
+          "teamId",
+          "udid"
+        ],
+        "properties": {
+          "installedBundleId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "teamId": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{10}$"
+          },
+          "udid": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9-]+$",
+            "description": "The device's own ID. Never logged or returned."
+          }
+        },
+        "additionalProperties": false,
+        "description": "Only with install. Take over this very app from the desktop that installed it. Stands for confirmReplace, for this request only. Before anything changes, the server checks the device, the signing team, the identifier and that the app is there. Otherwise the operation ends with takeover_device, takeover_team, takeover_identifier or takeover_missing."
       }
     },
     "parameters": {
