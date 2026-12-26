@@ -26,7 +26,10 @@ use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use subtle::ConstantTimeEq;
 use tokio::sync::watch;
@@ -108,6 +111,8 @@ pub struct Links {
     held: Mutex<Held>,
     /// Told of every change that may have ended a link or its management.
     changed: watch::Sender<()>,
+    /// A save failed, so the file may still hold a link that has ended.
+    unsaved: AtomicBool,
 }
 
 enum Refused {
@@ -214,6 +219,7 @@ impl Links {
             path,
             held: Mutex::default(),
             changed: watch::Sender::new(()),
+            unsaved: AtomicBool::new(false),
         };
         links.save(&mut book)?;
         links.lock().book = book;
@@ -225,7 +231,20 @@ impl Links {
     fn save(&self, book: &mut Book) -> Result<()> {
         let now = Utc::now();
         book.links.retain(|l| l.expires_at > now);
-        write_json(&self.path, book)
+        let saved = write_json(&self.path, book);
+        self.unsaved.store(saved.is_err(), Ordering::Relaxed);
+        saved
+    }
+    /// Tries a save that failed once more, if there was one. Until it works, a
+    /// link that has ended would be back after a restart.
+    pub fn settle(&self) -> Result<()> {
+        self.settled(&mut self.lock())
+    }
+    fn settled(&self, held: &mut Held) -> Result<()> {
+        if self.unsaved.load(Ordering::Relaxed) {
+            self.save(&mut held.book)?;
+        }
+        Ok(())
     }
     /// Ending one counts at once, even if storage fails and the caller has to
     /// hear that it may come back after a restart.
@@ -454,7 +473,7 @@ impl Links {
         let Purpose::Link { name } = code.purpose else {
             return Err(Refused::Code);
         };
-        if !proves(&ask.verifier, &code.challenge) {
+        if !ask.proves(&code.challenge) {
             return Err(Refused::Code);
         }
         // Checked under this lock. A sign-out that comes later finds the link.
@@ -471,7 +490,7 @@ impl Links {
         let code = held.burn(&ask.code).ok_or(Refused::Code)?;
         let own = who.link.as_deref().ok_or(Refused::Code)?;
         if !matches!(&code.purpose, Purpose::Manage { link_id } if link_id == own)
-            || !proves(&ask.verifier, &code.challenge)
+            || !ask.proves(&code.challenge)
         {
             return Err(Refused::Code);
         }
@@ -509,6 +528,8 @@ impl Links {
     }
     fn remove(&self, who: &Caller, id: &str) -> Answer<()> {
         let held = &mut *self.lock();
+        // A link that is gone may be one whose end wasn't stored.
+        self.settled(held)?;
         let link = held.link(id).ok_or(Refused::Unknown)?;
         if link.user_id.as_deref() != who.id() {
             return Err(Refused::Unknown);
@@ -546,13 +567,20 @@ enum Approve {
     Link { name: String, challenge: String },
     Manage { link_id: String, challenge: String },
 }
+// Naming a code uses it up, whatever else is wrong with the request.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Redeem {
     code: String,
-    // Naming a code uses it up, even with nothing to prove it by.
     #[serde(default)]
-    verifier: String,
+    verifier: Value,
+    #[serde(flatten)]
+    unknown: serde_json::Map<String, Value>,
+}
+impl Redeem {
+    fn proves(&self, challenge: &str) -> bool {
+        let verifier = self.verifier.as_str().filter(|_| self.unknown.is_empty());
+        verifier.is_some_and(|verifier| proves(verifier, challenge))
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

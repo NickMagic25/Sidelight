@@ -71,7 +71,8 @@ chose this app on this device, so it stands for `confirmReplace`, for that one r
 - Approving is only as safe as the person's attention. The page warns them to approve only what they have just started.
 - Another program on the computer could take the port after the app stops listening. It would get a code it can't use.
 - `lastUsedAt` is only right to the day, so that reading a list doesn't write to storage each time.
-- If storage fails while a link is being removed, it ends at once but can come back after a restart. The server says so with a 503.
+- If storage fails while a link is being removed, it ends at once, but would come back if the server restarted
+  before the end is stored. The server says so with a 503, and keeps trying to store it.
 
 ## Revisit when
 

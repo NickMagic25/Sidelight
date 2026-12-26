@@ -390,10 +390,10 @@ async function linking(browser) {
   const types = { js: 'text/javascript', css: 'text/css', html: 'text/html', png: 'image/png' };
   const code = 'c'.repeat(64), state = 'a'.repeat(64), id = 'd'.repeat(64), challenge = 'B'.repeat(43);
   const person = { id: 'e'.repeat(64), name: 'Ada', email: 'ada@example.invalid' };
-  const stub = { mode: 'oidc', links: [], approved: [], removed: [], refuse: null };
+  const stub = { mode: 'oidc', role: 'admin', links: [], approved: [], removed: [], refuse: null };
   const read = async request => { let body = ''; for await (const part of request) body += part; return body && JSON.parse(body); };
   const answers = {
-    'GET /me': () => ({ mode: stub.mode, role: 'admin', user: stub.mode === 'oidc' ? person : null }),
+    'GET /me': () => ({ mode: stub.mode, role: stub.role, user: stub.mode === 'oidc' ? person : null }),
     'GET /capabilities': () => ({ uploadLimitBytes: 1000, install: false, refresh: false, update: false, export: false, webSetup: false }),
     'GET /apps': () => ({ apps: [] }), 'GET /devices': () => ({ devices: [] }),
     'GET /operations': () => ({ operations: [], installations: [] }), 'GET /assets': () => ({ assets: [] }),
@@ -489,6 +489,26 @@ async function linking(browser) {
     await page.locator('#toast').getByText(/Nothing was approved/).waitFor();
     assert.equal(await kept(page), null);
 
+    // A newer request in the same tab, while the first one's answer is on its way.
+    page = await visit(link());
+    let release;
+    const held = new Promise(done => { release = done; });
+    await page.route('**/api/v1/auth/link/approve', async route => { await held; await route.continue(); }, { times: 1 });
+    const slow = page.waitForRequest('**/api/v1/auth/link/approve');
+    await button(page, 'Approve').click();
+    await slow;
+    await page.evaluate(next => { location.hash = next; }, link().slice(1).replace(state, 'f'.repeat(64)));
+    await button(page, 'Approve').waitFor();
+    const late = page.waitForResponse('**/api/v1/auth/link/approve');
+    release();
+    await (await late).finished();
+    await page.waitForTimeout(100);
+    assert.deepEqual(heard, [], 'the older answer goes nowhere');
+    await button(page, 'Approve').click();
+    await page.waitForURL(/callback/);
+    assert.deepEqual(heard.splice(0), ['/callback?code=' + code + '&state=' + 'f'.repeat(64)]);
+    stub.approved.length = 0;
+
     // Management: the server's name for the computer, and only for one's own.
     page = await visit(manage);
     await dialog(page).getByText(/isn’t linked to your account/).waitFor();
@@ -509,6 +529,16 @@ async function linking(browser) {
     await button(page, 'Approve').click();
     await dialog(page).getByRole('alert').filter({ hasText: /already have 10/ }).waitFor();
     stub.refuse = null;
+    // Another tab may have signed them in with another role. What was shown no longer holds.
+    page = await visit(link());
+    await button(page, 'Approve').waitFor();
+    stub.role = 'user';
+    await button(page, 'Approve').click();
+    await dialog(page).getByRole('alert').filter({ hasText: /has changed/ }).waitFor();
+    assert.deepEqual(stub.approved, []);
+    stub.role = 'admin';
+    page = await visit(link());
+    await button(page, 'Approve').waitFor();
     await page.evaluate(() => {
       const now = Date.now();
       Date.now = () => now + 11 * 60000;

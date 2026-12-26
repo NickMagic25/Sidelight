@@ -724,6 +724,7 @@ pub async fn run(s: Shared) {
             _=stop.changed()=>break,
             _=sweep.tick()=>{
                 if load(&s).and_then(|l|dispatch::clean(&s.state,&l,false)).is_err(){eprintln!("Unable to remove expired exports.")}
+                if s.links.settle().is_err(){eprintln!("Unable to store that a linked computer was removed. Check storage.")}
             }
             _=ticks.tick()=>{
                 if dispatch::step(&s).await.is_err(){eprintln!("Unable to persist server job state. Check storage.")}

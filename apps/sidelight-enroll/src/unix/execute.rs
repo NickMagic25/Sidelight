@@ -236,16 +236,21 @@ impl TakeOver {
         !asked.is_empty() && asked == plain(udid)
     }
 
-    /// Whether what is about to be installed under `id` by `team` is this app, and it is `there` now. Asked before
-    /// anything changes on the device or at Apple.
-    fn allows(&self, id: &str, team: &str, there: bool) -> Run<()> {
+    /// Whether what is about to be installed under `id` by `team` is this app, and the one `there` now is that team's.
+    /// Asked before anything changes on the device or at Apple.
+    fn allows(&self, id: &str, team: &str, there: Option<&Installed>) -> Run<()> {
         if self.team_id != team {
             return Err(Code::TakeOverTeam);
         }
         if self.installed_bundle_id != id {
             return Err(Code::TakeOverIdentifier);
         }
-        there.then_some(()).ok_or(Code::TakeOverMissing)
+        let there = there.ok_or(Code::TakeOverMissing)?;
+        // An identifier without the team in it can be another team's by now.
+        match there.team.as_deref() {
+            Some(signed_by) if signed_by != team => Err(Code::TakeOverTeam),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -813,7 +818,7 @@ impl Job<'_> {
         let mut proofs = Proofs::load(self.dir, id);
         let (found, proof) = look(device, &proofs, id, udid, team).await?;
         if let Some(app) = &request.take_over {
-            app.allows(id, team, found.is_some())?;
+            app.allows(id, team, found.as_ref())?;
         }
         let replaces = request.action == Action::Install && found.is_some();
         if replaces && let Some(done) = put_there_already(request, id, proof.as_ref())? {
@@ -1989,11 +1994,25 @@ mod tests {
         ] {
             assert_eq!(app.is_device(udid), same, "{udid}");
         }
-        assert_eq!(app.allows(signed, TEAM, true), Ok(()));
+        let by = |team: Option<&str>| Installed {
+            team: team.map(Into::into),
+            signed_as: format!("{}.{signed}", team.unwrap_or(TEAM)),
+            version: whole.version(),
+            copy: None,
+        };
+        let (ours, theirs) = (by(Some(TEAM)), by(Some("OTHER12345")));
+        assert_eq!(app.allows(signed, TEAM, Some(&ours)), Ok(()));
+        assert_eq!(app.allows(signed, TEAM, Some(&by(None))), Ok(()));
         for (id, team, there, refusal) in [
-            (signed, "OTHER12345", true, Code::TakeOverTeam),
-            ("org.example.app", TEAM, true, Code::TakeOverIdentifier),
-            (signed, TEAM, false, Code::TakeOverMissing),
+            (signed, "OTHER12345", Some(&ours), Code::TakeOverTeam),
+            (signed, TEAM, Some(&theirs), Code::TakeOverTeam),
+            (
+                "org.example.app",
+                TEAM,
+                Some(&ours),
+                Code::TakeOverIdentifier,
+            ),
+            (signed, TEAM, None, Code::TakeOverMissing),
         ] {
             assert_eq!(app.allows(id, team, there), Err(refusal));
             assert_eq!(refusal.status(), Status::NeedsAttention);

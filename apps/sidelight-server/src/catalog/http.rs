@@ -4,7 +4,7 @@ use crate::{
     auth::{Caller, signed_out},
     problem,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use axum::{
     Json, Router,
     body::Body,
@@ -139,7 +139,7 @@ async fn upload(State(s): State<Shared>, who: Caller, headers: HeaderMap, body: 
             "Two uploads are in progress. Try again shortly.",
         );
     };
-    let received = receive(&s.catalog, body, length, permit, who.still(&s));
+    let received = receive(&s, &who, body, length, permit);
     let Ok(result) = timeout(TRANSFER_TIMEOUT, received).await else {
         return problem(
             408,
@@ -159,17 +159,27 @@ async fn upload(State(s): State<Shared>, who: Caller, headers: HeaderMap, body: 
 }
 
 async fn receive(
-    store: &Catalog,
+    s: &Shared,
+    who: &Caller,
     body: Body,
     length: Option<u64>,
     permit: tokio::sync::OwnedSemaphorePermit,
-    still: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<App> {
+    let store = &s.catalog;
     let stage = store.stage()?;
     let mut file = disk::create(&stage.path().join("app.ipa")).await?;
     let mut stream = body.into_data_stream();
     let mut count = 0;
-    while let Some(chunk) = stream.next().await {
+    // One that stalls would otherwise keep its place after the sign-in ended.
+    let mut ended = std::pin::pin!(who.ended(s));
+    loop {
+        let chunk = tokio::select! {
+            () = &mut ended => bail!(Rejected::SignedOut),
+            chunk = stream.next() => chunk,
+        };
+        let Some(chunk) = chunk else {
+            break;
+        };
         let bytes = chunk.map_err(|_| Rejected::Interrupted)?;
         count += bytes.len() as u64;
         ensure!(count <= MAX_IPA, Rejected::TooLarge);
@@ -179,7 +189,7 @@ async fn receive(
     file.flush().await?;
     file.sync_all().await?;
     drop(file);
-    store.publish(stage, false, permit, still).await
+    store.publish(stage, false, permit, who.still(s)).await
 }
 
 async fn change(
