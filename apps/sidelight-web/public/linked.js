@@ -9,7 +9,7 @@ export function linkedComputers({ el, icon, plain, when, confirmThen, toast, ses
   document.body.append(dialog);
   let turn = 0; // so an answer for a window that has moved on is dropped
   let asking = false; // while the window is the question, not the list
-  let sending = false;
+  let sending = null; // the state of the request being approved
   const close = () => dialog.close();
   const trouble = (text) => (text ? el('p', { class: 'error', role: 'alert' }, text) : null);
   const waiting = () => [el('p', { class: 'fine', role: 'status' }, 'Asking the server…'), el('progress', { 'aria-label': 'Asking the server' })];
@@ -88,9 +88,10 @@ export function linkedComputers({ el, icon, plain, when, confirmThen, toast, ses
   /** Asks about what the app wants, if it wants anything. */
   async function ask() {
     const asked = pending();
-    if (!asked || !session() || !me() || sending) return;
+    if (!asked || !session() || !me() || sending === asked.state) return;
     if (!signsIn()) { forget(); return; } // the app asks for the owner token itself
     asking = true;
+    sending = null; // an older request that this one replaces
     const mine = ++turn;
     const manage = asked.purpose === 'manage';
     const title = manage ? 'Allow changes to settings?' : 'Link this computer?';
@@ -120,9 +121,9 @@ export function linkedComputers({ el, icon, plain, when, confirmThen, toast, ses
     }
     const admin = role === 'admin';
     const may = manage
-      ? (admin ? ['Manage Apple Accounts, certificates and signing files', 'Manage users, sources and the library', 'Add, pair and remove devices']
+      ? (admin ? ['Manage Apple Accounts, certificates and signing files', 'Save signed copies of apps', 'Manage users, sources and the library', 'Add, pair and remove devices']
         : ['Add, pair and remove your devices'])
-      : ['See the library and your devices', 'Install, update and refresh apps on your devices', ...(admin ? ['Add apps to the library'] : [])];
+      : ['See the library and your devices', 'Install, update, refresh and stop managing apps on your devices', ...(admin ? ['Add apps to the library'] : [])];
     const lasts = manage ? 'This lasts for up to 1 hour, or until you sign out here.'
       : 'This lasts for 30 days. You can end it any time under Linked computers. Anything more sensitive needs another approval here.';
     const problem = el('p', { class: 'error', role: 'alert', hidden: true });
@@ -131,22 +132,27 @@ export function linkedComputers({ el, icon, plain, when, confirmThen, toast, ses
       if (sending) return;
       const say = (text) => { problem.textContent = text; problem.hidden = false; };
       problem.hidden = true;
-      const still = pending();
-      if (still?.state !== asked.state) { say('This took too long, or was replaced. Start again in the Sidelight app.'); return; }
+      const stands = () => pending()?.state === asked.state || say('This took too long, or was replaced. Start again in the Sidelight app.');
+      if (!stands()) return;
       const current = session();
-      sending = true;
+      sending = asked.state;
       yes.setAttribute('aria-disabled', 'true');
       yes.textContent = 'Approving…';
       try {
+        // Another tab may have signed them in again with another role, and what the app may do follows from it.
+        if ((await current.me()).role !== role) {
+          if (current === session() && mine === turn) say('What you may do on this server has changed. Reload this page, then look again.');
+          return;
+        }
         const code = await current.approveLink(manage ? { purpose: 'manage', linkId: asked.link, challenge: asked.challenge }
           : { purpose: 'link', name: asked.name, challenge: asked.challenge });
-        if (current === session() && mine === turn) leaveFor(asked, { code });
+        if (current === session() && mine === turn && stands()) leaveFor(asked, { code });
       } catch (error) {
         if (current !== session() || mine !== turn) return;
         // A code nobody received is worth nothing, so asking again is always safe.
         say(error.code === 'too_many_links' ? 'You already have 10 linked computers. Choose Don’t allow, remove one under Linked computers, then start again in the app.' : error.message);
       } finally {
-        sending = false;
+        if (mine === turn) sending = null;
         yes.removeAttribute('aria-disabled');
         yes.textContent = 'Approve';
       }

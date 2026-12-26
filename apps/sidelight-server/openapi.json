@@ -2936,7 +2936,7 @@
       "post": {
         "operationId": "manageByOwner",
         "summary": "Unlock management for a linked computer with the owner token",
-        "description": "With the owner token as a bearer token, on a server without OpenID Connect. Lasts an hour. A new one replaces the last.",
+        "description": "With the owner token as a bearer token, on a server without OpenID Connect. Lasts an hour, or until the link ends if that is sooner. A new one replaces the last.",
         "security": [
           {
             "bearerAuth": []
@@ -5313,8 +5313,7 @@
         "properties": {
           "installedBundleId": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 255
+            "pattern": "^[A-Za-z0-9.-]{1,255}$"
           },
           "teamId": {
             "type": "string",

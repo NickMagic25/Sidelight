@@ -358,6 +358,18 @@ async fn a_code_works_once_for_the_app_that_asked_and_only_for_its_purpose() {
         .await;
     assert_eq!(res.status, 200);
 
+    for wrong in [
+        json!({"verifier":7}),
+        json!({"verifier":good.verifier,"more":1}),
+    ] {
+        let code = r.code_for(&ada, link.clone(), &good).await;
+        let mut body = wrong.clone();
+        body["code"] = json!(code);
+        let res = r.send(&As::Nobody, "POST", to_link, body).await;
+        assert!(refused(&res), "{wrong}");
+        let res = r.redeem(&As::Nobody, to_link, &code, &good.verifier).await;
+        assert!(refused(&res), "{wrong}");
+    }
     let huge = json!({"code":"a".repeat(4096),"verifier":""});
     assert_eq!(r.send(&As::Nobody, "POST", to_link, huge).await.status, 400);
     for path in ["/auth/link/owner", "/auth/manage/owner"] {
@@ -527,6 +539,22 @@ async fn links_and_management_end_when_they_should() {
     assert_eq!(res.status, 503);
     assert!(r.s.links.lock().book.links.is_empty());
     fs::remove_dir(&path).unwrap();
+
+    // A removal that wasn't stored isn't called done until it is.
+    let link = r.link(&boss).await;
+    let mine = format!("/links/{}", link.id);
+    let kept = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    for _ in 0..2 {
+        let res = r.send(&boss, "DELETE", &mine, Value::Null).await;
+        assert_eq!(res.status, 503);
+    }
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, &kept).unwrap();
+    let res = r.send(&boss, "DELETE", &mine, Value::Null).await;
+    assert_eq!(res.status, 404);
+    assert!(!fs::read_to_string(&path).unwrap().contains(&link.id));
 
     // Removing them.
     let link = r.link(&boss).await;
@@ -740,19 +768,14 @@ async fn work_under_way_stops_with_its_link_or_management() {
         assert_eq!(everyday.current(&r.s), survives, "{how}");
     }
 
-    // An upload over a link that is removed before its last part.
+    // An upload over a link that is removed while it waits for more.
     let boss = r.person("Boss", "admin").await;
     let link = r.link(&boss).await;
-    let (send, rest) = tokio::sync::oneshot::channel::<()>();
     let mut start = late::ipa("1.0");
-    let end = start.split_off(100);
+    start.truncate(100);
     use futures::StreamExt;
-    let parts = futures::stream::iter([Ok::<_, std::io::Error>(start)]).chain(
-        futures::stream::once(async move {
-            rest.await.unwrap();
-            Ok(end)
-        }),
-    );
+    let parts =
+        futures::stream::iter([Ok::<_, std::io::Error>(start)]).chain(futures::stream::pending());
     let req = Request::post("/api/v1/apps")
         .header("host", HOST)
         .header("authorization", format!("Bearer {}", bearer(&link.bearer)))
@@ -763,9 +786,10 @@ async fn work_under_way_stops_with_its_link_or_management() {
         tokio::time::sleep(Duration::from_millis(80)).await;
         let path = format!("/links/{}", link.id);
         r.send(&boss, "DELETE", &path, Value::Null).await;
-        send.send(()).unwrap();
     };
-    let (res, ()) = tokio::join!(r.raw(req), end);
+    let sent = tokio::time::timeout(Duration::from_secs(3), r.raw(req));
+    let (res, ()) = tokio::join!(sent, end);
+    let res = res.expect("a stalled upload ends with its link");
     assert_eq!(res.status, 401);
     assert!(r.s.catalog.list().await.unwrap().is_empty());
 }
