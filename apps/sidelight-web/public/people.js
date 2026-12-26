@@ -8,7 +8,7 @@ const nameOf = (user) => user.name || user.email || 'Unnamed person';
 
 /** `me` answers with who is signed in, `leave` clears the page after signing out. `claimed` looks at the devices again,
  *  and `gave` takes one off the page. */
-export function people({ el, icon, plain, when, confirmThen, toast, session, me, importing, leave, claimed, gave }) {
+export function people({ el, icon, plain, when, confirmThen, toast, session, me, importing, leave, claimed, gave, linked }) {
   const dialog = el('dialog', { class: 'sheet extra people', 'aria-labelledby': 'people-title' });
   document.body.append(dialog);
   let turn = 0; // so an answer for a window that has moved on is dropped
@@ -52,8 +52,9 @@ export function people({ el, icon, plain, when, confirmThen, toast, session, me,
         : 'You can add your own devices and install apps from this library on them. Nobody else sees your devices here, not even an admin. Whoever runs the server itself could still read what it stores.'),
       trouble(problem),
       role === 'admin' ? el('button', { class: 'btn wide', type: 'button', on: { click: () => users() } }, 'Users') : null,
+      el('button', { class: 'btn wide', type: 'button', on: { click: () => { close(); linked(); } } }, 'Linked computers'),
       el('button', { class: 'btn wide', type: 'button', on: { click: signOut } }, 'Sign out'),
-      el('p', { class: 'fine' }, 'This signs you out of Sidelight in this browser. You may still be signed in at your sign-in service, so on a shared computer sign out there too.'));
+      el('p', { class: 'fine' }, 'This signs you out of Sidelight in this browser. You may still be signed in at your sign-in service, so on a shared computer sign out there too. Linked computers stay linked.'));
   }
 
   async function signOut(event) {
@@ -102,7 +103,7 @@ export function people({ el, icon, plain, when, confirmThen, toast, session, me,
 
   function signOutEverywhere(user, self) {
     confirmThen({ title: `Sign out ${plain(nameOf(user))} everywhere?`,
-      body: `${self ? 'That’s you, so this page signs out too. ' : ''}This ends every sign-in and desktop token they have on this server. They can sign in again unless you also remove them at your identity provider.`
+      body: `${self ? 'That’s you, so this page signs out too. ' : ''}This ends every sign-in, desktop token and linked computer they have on this server. They can sign in again unless you also remove them at your identity provider.`
         + (user.deviceCount ? '\n\nTheir devices stay, and automatic refreshes go on until they remove the devices or you remove them from this list.' : ''),
       yes: 'Sign out', waiting: 'Signing out…', deletes: true,
       run: async () => {

@@ -297,6 +297,24 @@ export class Session {
     return { token: value.token, expiresAt: value.expiresAt };
   }
 
+  /** The computers whose desktop app this person linked. */
+  async links() {
+    const value = await this.#ask('/links');
+    return list(value?.links, (item) => ({ id: identified(item.id), name: words(item.name) || 'Unnamed computer',
+      createdAt: words(item.createdAt), expiresAt: words(item.expiresAt), lastUsedAt: words(item.lastUsedAt) }));
+  }
+
+  async removeLink(id) {
+    await this.#ask(`/links/${encodeURIComponent(id)}`, 'DELETE');
+  }
+
+  /** The one-time code that the desktop app exchanges, with a proof only it has. */
+  async approveLink(request) {
+    const value = await this.#ask('/auth/link/approve', 'POST', request);
+    if (!APP_ID.test(value?.code)) throw unexpected();
+    return value.code;
+  }
+
   async users() {
     const value = await this.#ask('/users');
     return list(value?.users, (item) => ({ ...readUser(item), role: readRole(item.role), lastSignInAt: words(item.lastSignInAt),

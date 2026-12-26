@@ -22,11 +22,11 @@
 		reverse_proxy {$SIDELIGHT_API_UPSTREAM:api:8080}
 	}
 
-	# The sign-in page and the three files it loads. They are the same for everyone and hold nothing about this server.
+	# The sign-in page and the four files it loads. They are the same for everyone and hold nothing about this server.
 	# Name each one here: anything not listed needs a sign-in.
 	@signin {
 		method GET HEAD
-		path /signin /signin.js /app.css /icon.png
+		path /signin /signin.js /handoff.js /app.css /icon.png
 	}
 	handle @signin {
 		root * /srv
