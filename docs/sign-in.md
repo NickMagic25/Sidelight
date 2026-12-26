@@ -55,7 +55,7 @@ in their boxes, greyed out, until Apple answers; the window's copy of the passwo
 
 The default server, `mac-ani.jkcoxson.com`, still reports `<MacBookPro13,3> <Mac OS X;10.12.6;16G29>` (December
 2026), an old MacBook Pro on macOS 10.12.6. From October 2026 Apple answers HTTP 403 to that Mac on the code
-endpoints (`gsa.apple.com/auth*`). The password step still passes, which is why the failure showed only at the code.
+endpoints (`gsa.apple.com/auth*`). The password step can still pass, which is why the failure showed only at the code.
 
 `AnisetteClient::new` checks the reported line with `is_refused_mac`: a system written `macOS` (any version) or
 `Mac OS X` older than 11 is replaced by a current Mac, defined in `3rdparty/omnisette/src/lib.rs`:
@@ -79,16 +79,17 @@ account, the `mac-ani.jkcoxson.com` server and the user agent above:
 | `<MacBookPro13,2> <macOS;13.1;22C65>` | 503 |
 | `<MacBookPro18,3> <macOS;26.6;25F84>` | 503 |
 | `<MacBookPro17,1> <macOS;27.2.1;26B131>` | 503 |
-| `<MacBookPro17,1> <Mac OS X;26.6;25F84>` | 200, -20970, for a time to a real account too |
+| `<MacBookPro17,1> <Mac OS X;26.6;25F84>` | 200, -20970 to every address: turned away |
 | `<MacBookPro17,1> <Mac OS X;27.2.1;26B131>` | 200, -20970 |
-| `<MacBookPro13,3> <Mac OS X;10.12.6;16G29>` | 200, -20970 |
+| `<MacBookPro13,3> <Mac OS X;10.12.6;16G29>` | 200, -20970; on 26 December often 503 |
 
 -20970 is "Your account information was entered incorrectly": Apple accepted the request and rejected the fake
-account's details. The old Mac gets through this step too and only fails later, at the code endpoints.
+account's details. The old Mac can get through this step too, and then fails at the code endpoints.
 
-Version 26.6 was an exception for part of 23 December 2026: Apple gave it that same answer for a real account's address, which
-it knew at once from a Mac on 27.2.1. By 21:29 GMT it treated the two versions alike again; why is unknown. A made-up address
-can't show this, but a machine identity Apple refuses can: it gets -29004 from an accepted Mac, and got -20970 from one on 26.6.
+Version 26.6 is turned away with that same answer, whoever asks. On 23 December 2026 Apple gave it for a real account's
+address, which it knew at once from a Mac on 27.2.1; by 21:29 GMT that day it treated the two versions alike again, and on
+26 December 26.6 was turned away once more, as was 26.2.2 (measured then without a real account). Why is unknown. A made-up
+address can't show this. Sending no address can: a Mac Apple accepts gets -80002, one it turns away still gets -20970.
 
 The user agent travels with the anisette data. `AnisetteData::with_route`
 (`crates/sidelight_core/src/auth/anisette_data.rs`) takes it out of the provider's headers into
