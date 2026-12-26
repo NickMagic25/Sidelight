@@ -286,11 +286,17 @@ A person can link 10 computers. After that, linking gets 409 `too_many_links`.
 An install can name the copy that a desktop put on the device:
 
 ```json
-{"action":"install","deviceId":"…","appId":"…","takeOver":{"installedBundleId":"org.example.app.ABCDE12345","teamId":"ABCDE12345","udid":"…"}}
+{"action":"install","deviceId":"…","appId":"…","takeOver":{"installedBundleId":"org.example.app.ABCDE12345","teamId":"ABCDE12345","udid":"…","transferId":"…"}}
 ```
 
 It counts as `confirmReplace`, for this one run. The server checks all of it before it changes anything, and otherwise ends the operation with
 [one of four codes](server-worker.md#if-something-needs-you). If it already manages the app on that device, it answers 409 `already_managed`. **Never log the request,** because it holds the device's ID.
+
+**Send a `transferId`,** which is optional: 64 random lowercase hex characters that you save before you send the request. It isn't secret.
+
+- The operation returns it, and so does the installation it creates, also after later refreshes and updates. The operations for those don't have it.
+- **If the reply is lost,** look for it in `GET /operations`. The history keeps 100 operations, so look in `installations` too.
+- The same request with an ID the server still has in its history gets that operation back, and nothing is installed twice. The same ID for another device or app gets 400.
 
 ### Options and confirmations
 

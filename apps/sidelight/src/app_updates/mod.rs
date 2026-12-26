@@ -409,11 +409,16 @@ pub(crate) fn stop_saved(list: &Path, root: &Path, id: &str) -> Result<(), sidel
             released = l.apps.remove(at).waiting.map(|w| w.file);
         }
     })?;
+    clear_stopped(list, root, id, released);
+    Ok(())
+}
+
+/// The files of an app that has been taken off `list`: its folder, and the update that waited (`released`).
+pub(crate) fn clear_stopped(list: &Path, root: &Path, id: &str, released: Option<PathBuf>) {
     let _ = std::fs::remove_dir_all(root.join(id));
     if let Some(file) = released {
         let_go_in(list, &file);
     }
-    Ok(())
 }
 
 /// The linked server is taking the app over: nothing is installed for it from here until that's settled.

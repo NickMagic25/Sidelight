@@ -148,6 +148,9 @@ pub struct Job {
     pub automatic: bool,
     #[serde(default)]
     pub auto_refresh: bool,
+    /// The transfer it was asked for with (`TakeOver::transfer_id`).
+    #[serde(default)]
+    pub transfer_id: Option<String>,
 }
 
 impl Job {
@@ -162,6 +165,9 @@ pub struct Installation {
     pub app_id: String,
     pub device_id: String,
     pub bundle_id: String,
+    /// The identifier it has on the device.
+    #[serde(default)]
+    pub installed_bundle_id: String,
     #[serde(default)]
     pub options: Options,
     #[serde(default)]
@@ -172,6 +178,9 @@ pub struct Installation {
     pub next_refresh_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub attention: Option<String>,
+    /// The transfer that put it there.
+    #[serde(default)]
+    pub transfer_id: Option<String>,
 }
 
 /// How an app was signed, exactly as the server says it: a retry must send the same back.
@@ -231,6 +240,8 @@ pub struct TakeOver {
     pub installed_bundle_id: String,
     pub team_id: String,
     pub udid: String,
+    /// Made here, 64 hexadecimal characters. The server gives it back with what became of this order.
+    pub transfer_id: String,
 }
 
 impl std::fmt::Debug for TakeOver {

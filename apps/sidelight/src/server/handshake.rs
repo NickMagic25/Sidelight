@@ -9,6 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use futures::StreamExt;
+use futures::channel::oneshot;
 use futures::stream::FuturesUnordered;
 use rand::RngCore;
 use reqwest::Method;
@@ -286,11 +287,15 @@ fn owner(error: Error) -> Error {
 
 /// Links this computer, called `name` in the server's list, and saves the link. One the computer can't save is ended
 /// again on the server.
+///
+/// `cancelled` (sent or dropped) ends the wait for the browser at once. A token that's being fetched still comes, as the
+/// server may have the link by then: it's ended there again, and not saved.
 pub async fn link(
     origin: Origin,
     name: &str,
     proof: Proof<impl FnOnce(&str) -> bool>,
     vault: &Vault,
+    mut cancelled: oneshot::Receiver<()>,
 ) -> Result<Linked> {
     let name = match plain(name, 60) {
         name if name.is_empty() => "Sidelight".to_owned(),
@@ -298,7 +303,11 @@ pub async fn link(
     };
     let (mode, granted): (Mode, Granted) = match proof {
         Proof::Browser(open) => {
-            let body = ask(&origin, Purpose::Link { name: &name }, open, PATIENCE).await?;
+            let body = tokio::select! {
+                biased;
+                body = ask(&origin, Purpose::Link { name: &name }, open, PATIENCE) => body?,
+                _ = &mut cancelled => return Err(Error::Denied),
+            };
             let call = Call::change(Method::POST, &["auth", "link", "token"]).json(&body);
             (Mode::Oidc, send(&origin, None, call).await?)
         }
@@ -325,6 +334,12 @@ pub async fn link(
         expires: granted.expires_at,
     };
     let linked = Linked::new(record, token.clone());
+    if !matches!(cancelled.try_recv(), Ok(None)) {
+        if let Err(error) = super::api::unlink(&linked).await {
+            log::warn!("A cancelled link stays on the server: {error:?}");
+        }
+        return Err(Error::Denied);
+    }
     if vault.save(&linked.record, &token).is_err() {
         // Nobody could use it, so don't leave it in the server's list.
         let _ = super::api::unlink(&linked).await;

@@ -20,6 +20,7 @@ fn job(device: &str, action: &str) -> Job {
         confirm_replace: false,
         confirm_share_key: false,
         take_over: None,
+        transfer_id: None,
         export_until: None,
     }
 }
@@ -442,8 +443,21 @@ async fn a_take_over_reaches_the_worker_once_and_nobody_else() {
         installed_bundle_id: "org.example.test.ABCDE12345".into(),
         team_id: "ABCDE12345".into(),
         udid: udid.into(),
+        transfer_id: None,
     };
     assert!(app.valid());
+    for (id, fits) in [
+        ("ab".repeat(32), true),
+        ("AB".repeat(32), false),
+        ("ab".into(), false),
+    ] {
+        let transfer_id = Some(id);
+        let app = TakeOver {
+            transfer_id,
+            ..app.clone()
+        };
+        assert_eq!(app.valid(), fits);
+    }
     for wrong in ["", "short", "00008101/001A2B3C4D5E6F70"] {
         let udid = wrong.into();
         assert!(
@@ -504,4 +518,42 @@ async fn a_take_over_reaches_the_worker_once_and_nobody_else() {
     l.finish(success("installed", now), now);
     assert!(l.has_id("default", "org.example.TEST.ABCDE12345"));
     assert!(!l.has_id("other", "org.example.test.ABCDE12345"));
+}
+
+/// The desktop tells its own handover by its ID, in the history and, once that has moved on, on the app.
+#[tokio::test]
+async fn a_handover_keeps_its_id_and_later_work_has_none() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = test_state(tmp.path()).await;
+    let (id, now) = ("ab".repeat(32), Utc::now());
+    let mut l = Ledger::default();
+    let mut asked = job("default", "install");
+    asked.transfer_id = Some(id.clone());
+    l.queue(asked);
+    l.finish(success("installed", now), now);
+    l.queue(job("default", "refresh"));
+    let later = now + TimeDelta::days(1);
+    l.finish(success("refreshed", later), later);
+    l.save(&s).unwrap();
+    let l = load(&s).unwrap();
+    assert_eq!(public_record(&l.installations[0])["transferId"], json!(id));
+    assert_eq!(public_record(&l.operations[1])["transferId"], json!(id));
+    assert!(public_record(&l.operations[0]).get("transferId").is_none());
+    let mut d = devices::resolve(&s, &crate::auth::SYSTEM, "").unwrap();
+    d.id = "default".into();
+    assert!(
+        l.installations[0]
+            .automatic_job(&d, None, now)
+            .transfer_id
+            .is_none()
+    );
+
+    // One that didn't work puts it on nothing.
+    let mut l = Ledger::default();
+    let mut asked = job("default", "install");
+    asked.transfer_id = Some(id.clone());
+    l.queue(asked);
+    l.finish(Receipt::uncertain("worker_interrupted"), now);
+    assert!(l.installations.is_empty());
+    assert_eq!(l.operations[0].transfer_id, Some(id));
 }

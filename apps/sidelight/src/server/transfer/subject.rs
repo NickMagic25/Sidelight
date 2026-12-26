@@ -4,6 +4,7 @@
 //! the signed copy kept for it. That copy is only looked at: it's never what the server gets.
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Utc};
 use plist::{Dictionary, Value};
 use serde_json::{Map, json};
 use sidelight_core::MobileProvision;
@@ -30,6 +31,8 @@ pub enum Stop {
     Key,
     /// An icon was chosen, and only the signed copy still has it.
     Icon,
+    /// LiveContainer with its one profile turned off: the server always gives it one.
+    Profiles,
     /// The server takes no such name.
     Name,
     /// The server takes no such version.
@@ -93,7 +96,10 @@ pub struct Subject {
     pub version: AppVersion,
     /// That file's checksum, when it's known.
     pub sha256: Option<String>,
-    pub refreshed: bool,
+    /// The signed copy Auto Refresh keeps.
+    pub kept: Option<PathBuf>,
+    /// When that copy's profile ends.
+    pub expires: Option<DateTime<Utc>>,
     pub followed: Option<Box<FollowedApp>>,
     /// Its signing options come from App Updates' record, not from the signed copy.
     pub recorded: bool,
@@ -206,7 +212,8 @@ impl Subject {
             team,
             version,
             sha256: followed.as_ref().and_then(checksum),
-            refreshed: kept.is_some(),
+            kept: kept.map(|kept| kept.path.clone()),
+            expires: profile.as_ref().map(|profile| profile.expires().into()),
             recorded: record.is_some(),
             tweaked: false,
             options: Map::new(),
@@ -249,6 +256,9 @@ impl Subject {
             SignerApp::SideStore | SignerApp::AltStore | SignerApp::LiveContainerAndSideStore
         ) {
             return Err(Stop::Key);
+        }
+        if options.app == SignerApp::LiveContainer && !options.embedding.single_profile {
+            return Err(Stop::Profiles);
         }
         // `remove_url_schemes` has never changed anything, so there's nothing of it to carry over.
         let features = &options.features;
@@ -328,6 +338,10 @@ impl Subject {
         let main = uuid(folder);
         let single = main.is_some()
             && (has.iter()).any(|addon| uuid(&folder.join("PlugIns").join(addon)) == main);
+        let container = SignerApp::from_bundle_identifier(Some(&self.original_id));
+        if container == SignerApp::LiveContainer && !has.is_empty() && !single {
+            return Err(Stop::Profiles);
+        }
         self.turn_on(&[
             (oldest, "olderVersions"),
             (
@@ -354,11 +368,12 @@ impl Subject {
         Ok(())
     }
 
-    /// Still the same app, signed the same way. What App Updates notes at each look doesn't count.
+    /// Still the same app, signed the same way. What App Updates notes at each look doesn't count, nor does a refresh.
     pub fn same(&self, other: &Self) -> bool {
         let plain = |subject: &Self| Self {
             followed: None,
             sha256: None,
+            expires: None,
             ..subject.clone()
         };
         plain(self) == plain(other)
@@ -367,7 +382,10 @@ impl Subject {
     /// Its signing options for `app` in the server's library, but for the files, which come with IDs of their own.
     pub fn options(&self, app: &App) -> Result<Map<String, serde_json::Value>, Stop> {
         let mut options = self.options.clone();
-        if let Some(name) = self.name_given.as_ref().filter(|name| **name != app.name) {
+        // A recorded name is always sent, as it changes more than the name shown. One read from the copy may be the app's
+        // own, which the library knows.
+        let own = |name: &&String| !self.recorded && **name == app.name;
+        if let Some(name) = self.name_given.as_ref().filter(|name| !own(name)) {
             options.insert("name".into(), json!(name));
         }
         let known = app.addons.as_deref();
@@ -482,7 +500,11 @@ impl Subject {
         }
         let mut original = std::fs::File::open(file).map_err(|_| Unfit::NotAnApp)?;
         let sum = sidelight_utils::self_update::checksum(&mut original);
-        sum.map(hex::encode).map_err(|_| Unfit::NotAnApp)
+        let sum = sum.map(hex::encode).map_err(|_| Unfit::NotAnApp)?;
+        match &self.sha256 {
+            Some(known) if *known != sum => Err(Unfit::OtherFile),
+            _ => Ok(sum),
+        }
     }
 }
 
@@ -493,6 +515,8 @@ pub enum Unfit {
     OtherApp,
     /// The same app in this version.
     OtherVersion(String),
+    /// The same version, but not the file that was installed.
+    OtherFile,
     /// The copy on the device has tweaks that this file hasn't.
     Tweaks,
 }

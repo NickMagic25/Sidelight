@@ -1512,7 +1512,7 @@
         "description": "Install unmanaged bundles. Refresh requires the managed archive, update requires another version of the same bundle. Export signs a copy for download and changes nothing on the device. An adhoc or keep export needs no Apple team and no paired device, but still names a device. Only one operation can run at a time across all devices. Automatic work never replaces an unknown app or shares the signing key. After an interrupted request, check recent operations before retrying. Open to users. Not with the action export, a signing file or the shared key.",
         "responses": {
           "202": {
-            "description": "Queued. Poll the Location URL for the verified result.",
+            "description": "Queued. Poll the Location URL for the verified result. With a takeOver.transferId the server already knows, the operation it has, whatever became of it.",
             "headers": {
               "Location": {
                 "schema": {
@@ -4824,6 +4824,11 @@
           "signingTeam": {
             "type": "string",
             "description": "Empty when no Apple account signs"
+          },
+          "transferId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "From the takeOver that installed it, if it had one"
           }
         },
         "description": "Identified by appId and deviceId together"
@@ -4900,6 +4905,11 @@
             "type": "string",
             "format": "date-time",
             "description": "Successful exports only. The signed copy can be downloaded until then."
+          },
+          "transferId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "From takeOver, if it had one. Refreshes and updates have none."
           }
         }
       },
@@ -5431,6 +5441,11 @@
             "maxLength": 64,
             "pattern": "^[A-Za-z0-9-]+$",
             "description": "The device's own ID. Never logged or returned."
+          },
+          "transferId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "Your own random ID for this handover, saved before you send it. The operation and the installation it creates return it. Send the same request again and you get the operation that is already there. Not a secret."
           }
         },
         "additionalProperties": false,

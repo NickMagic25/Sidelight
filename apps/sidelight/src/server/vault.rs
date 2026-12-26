@@ -2,6 +2,7 @@
 //! Elsewhere the token has a file of its own, only its owner's to read, as the Apple sign-ins have.
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,9 @@ use zeroize::Zeroizing;
 
 use super::{Mode, Origin, Record, safe_id};
 use crate::enrollment::{Private, valid_token};
+
+/// Saving a link and forgetting one never cross.
+static CHANGING: Mutex<()> = Mutex::new(());
 
 /// One link at a time.
 const RECORD: &str = "server-link.json";
@@ -100,6 +104,7 @@ impl Vault {
 
     /// Saves the token first, so a record never names a link without one.
     pub fn save(&self, record: &Record, token: &Private) -> io::Result<()> {
+        let _held = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
         let before = self.record();
         self.secrets.save(&self.folder, &record.origin, token)?;
         let saved = Saved {
@@ -121,9 +126,14 @@ impl Vault {
         Ok(())
     }
 
-    /// Forgets the link at `origin` here. The token goes first: if it can't, the record still says there is one.
-    pub fn forget(&self, origin: &Origin) -> io::Result<()> {
-        self.secrets.forget(&self.folder, origin)?;
+    /// Forgets this link here, and leaves one made since alone. The token goes first: if it can't, the record still says
+    /// there is one.
+    pub fn forget(&self, link: &Record) -> io::Result<()> {
+        let _held = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.record().is_some_and(|saved| !saved.is(link)) {
+            return Ok(());
+        }
+        self.secrets.forget(&self.folder, &link.origin)?;
         gone(std::fs::remove_file(self.folder.join(RECORD)))
     }
 }
@@ -304,9 +314,16 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
 
-        vault.forget(&first.origin).unwrap();
+        // An earlier link to the same server ended: this one stays.
+        let mut earlier = first.clone();
+        earlier.id = "cd".repeat(32);
+        vault.forget(&earlier).unwrap();
+        assert_eq!(vault.record(), Some(first.clone()));
+        assert!(vault.token(&first.origin).unwrap().is_some());
+
+        vault.forget(&first).unwrap();
         assert!(vault.record().is_none() && vault.token(&first.origin).unwrap().is_none());
-        vault.forget(&first.origin).unwrap(); // already gone is fine
+        vault.forget(&first).unwrap(); // already gone is fine
         std::fs::remove_dir_all(folder).unwrap();
     }
 
