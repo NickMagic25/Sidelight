@@ -38,6 +38,8 @@ Apps on [Auto Refresh](auto-refresh.md) come next, in their own group. Each has 
   the days left are up to date.
 - **Stop Auto Refresh** stops renewing the app and deletes the copy Sidelight kept for it. The app stays on the device
   until its profile runs out.
+- **Transfer to Server…** hands the app over to your server, with its data. It's there only while Sidelight is
+  [linked to one](link-to-a-server.md#transfer-an-app-to-the-server), and also for an app that only App Updates follows.
 
 The other apps are under Other apps. In each group, apps that have run out come first, then the soonest to run out. A
 device with no Auto Refresh apps shows one group, Sideloaded apps.

@@ -487,7 +487,7 @@ If the server already manages that identifier on this device, it refuses the rep
 Choose another identifier or use **Update** on the managed app. You can use the same identifier on a different device.
 
 A [linked desktop app](users.md#linked-computers) can hand over an app it installed. That replaces the desktop's copy too, but the server first checks that it's the same app, signed
-by the same Apple team, on the same device.
+by the same Apple team, on the same device. [How to transfer an app](link-to-a-server.md#transfer-an-app-to-the-server).
 
 ### Give an app your signing key
 
@@ -591,8 +591,9 @@ alongside existing copies, including up to two 1 GiB temporary files on `/data`.
 ## Using the desktop app as well
 
 Setting up a server doesn't change anything in the desktop app, even if you [copy an Apple TV pairing](#copy-the-pairing-from-the-desktop-app) from it. Its devices, Apple sign-ins, Auto Refresh list and buttons
-stay as they are, and it never waits for the server. The server doesn't know about apps installed from the desktop. The
-desktop can [show the server's apps](link-to-a-server.md) once you link it, but its own Auto Refresh doesn't take them into account.
+stay as they are, and it never waits for the server. The server doesn't know about apps installed from the desktop. Once you
+[link the desktop app](link-to-a-server.md), it can show the server's apps and transfer its own to the server. Its Auto Refresh takes only those transfers into
+account.
 
 **Let only one of them refresh each app.** If both do, each can replace the other's signature, and neither knows what the
 other did. The same goes for the desktop's automatic [App Updates](app-updates.md).
@@ -601,9 +602,11 @@ The server has only a partial safeguard. If a desktop with the same Apple team p
 copy, the server leaves it alone. If it puts the **same version** there, automatic refreshes stop, but choosing **Refresh** or
 **Update** yourself replaces that copy.
 
-- **An app installed from the desktop is best left there.** With the same Apple team, the server replaces the desktop's
-  copy only if you [confirm it](#replace-an-app-the-server-didnt-install). With a different team, it installs a second, separate copy that starts empty. For that one, turn on refreshing on the
-  server only.
+- **To move an app to the server,** [transfer it](link-to-a-server.md#transfer-an-app-to-the-server) from the linked desktop app. It keeps its data, and the desktop stops
+  refreshing it once the server has it. Both need the same Apple team.
+- **Don't install it from the server's page instead.** With the same Apple team, the server replaces the desktop's
+  copy only if you [confirm it](#replace-an-app-the-server-didnt-install), and the desktop goes on refreshing it too. With a different team, it installs a second, separate copy that starts
+  empty. For that one, turn on refreshing on the server only.
 - **To move an app to the desktop,** choose **Stop managing** on the server, then install it from the desktop with Auto
   Refresh on. With a different team, this also makes a second copy.
 

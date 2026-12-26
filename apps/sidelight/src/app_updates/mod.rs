@@ -395,20 +395,31 @@ pub(crate) fn stop_updating(id: &str) {
 }
 
 fn stop_in(list: &Path, root: &Path, id: &str) {
+    // Not saved: the app still updates, so it keeps its files.
+    if let Err(e) = stop_saved(list, root, id) {
+        crate::screen::not_saved(&e);
+    }
+}
+
+/// `stop_updating`, with the followed list at `list` and the apps' folders in `root`, or why it couldn't be saved.
+pub(crate) fn stop_saved(list: &Path, root: &Path, id: &str) -> Result<(), sidelight_core::Error> {
     let mut released = None;
-    let changed = AppUpdates::change(list, |l| {
+    AppUpdates::change(list, |l| {
         if let Some(at) = l.apps.iter().position(|a| a.id == id) {
             released = l.apps.remove(at).waiting.map(|w| w.file);
         }
-    });
-    // Not saved: the app still updates, so it keeps its files.
-    if let Err(e) = changed {
-        return crate::screen::not_saved(&e);
-    }
+    })?;
     let _ = std::fs::remove_dir_all(root.join(id));
     if let Some(file) = released {
         let_go_in(list, &file);
     }
+    Ok(())
+}
+
+/// The linked server is taking the app over: nothing is installed for it from here until that's settled.
+fn left_to_server(list: &Path, app: &FollowedApp) -> bool {
+    let data = list.parent().unwrap_or(list);
+    crate::server::transfer::holds_followed(data, app)
 }
 
 /// The device is an iPad: its apps' entries say so.
