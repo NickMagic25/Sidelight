@@ -84,7 +84,8 @@ account, the `mac-ani.jkcoxson.com` server and the user agent above:
 | `<MacBookPro13,3> <Mac OS X;10.12.6;16G29>` | 200, -20970 |
 
 -20970 is "Your account information was entered incorrectly": Apple accepted the request and rejected the fake
-account's details. The old Mac gets through this step too and only fails later, at the code endpoints.
+account's details. (Since 25 December 2026 it is also the answer to a request that names no app:
+[apple-changes.md](apple-changes.md#a-sign-in-that-names-no-app--20970).) The old Mac gets through this step too and only fails later, at the code endpoints.
 
 The user agent travels with the anisette data. `AnisetteData::with_route`
 (`crates/sidelight_core/src/auth/anisette_data.rs`) takes it out of the provider's headers into
@@ -270,7 +271,7 @@ Apple's round count only between 1 and 1,000,000.
   `first_answering`.
 - `crates/sidelight_core/src/auth/account/login.rs`: `login`, `login_with_anisette` (the code loop), `STALE_ANISETTE` and
   `fresh_anisette` (the automatic reset), `let_in` and `another_identity` (Apple turning this computer away), `text_code`,
-  `login_email_pass` and `password_step` (the password step, `s2k_fo`).
+  `login_email_pass` and `password_step` (the password step, `s2k_fo`), `name_app` (the app it names).
 - `crates/sidelight_core/src/auth/account/two_factor_auth.rs`: `SmsSent`, `sms_answer`, `digits`, `expired`,
   `verify_2fa`, `verify_sms_2fa`, `code_headers`, tests.
 - `crates/sidelight_core/src/auth/account/token.rs`: the app token, with the identity's user agent.

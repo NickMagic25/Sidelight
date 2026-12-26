@@ -7,7 +7,7 @@ use aes::cipher::BlockModeDecrypt;
 use cbc::cipher::{KeyIvInit, block_padding::Pkcs7};
 use hmac::{Hmac, KeyInit, Mac};
 use plist::{Dictionary, Value};
-use reqwest::header::{CONNECTION, HeaderValue};
+use reqwest::header::{CONNECTION, HeaderMap, HeaderValue};
 use sha2::{Digest, Sha256};
 use srp::groups::G2048;
 
@@ -28,6 +28,19 @@ const REFUSED_IDENTITY: i64 = -29004;
 /// The most identities one sign-in tries, and the most on one server before the next.
 const IDENTITIES: u32 = 10;
 const ON_ONE_SERVER: u32 = 5;
+
+/// The app the password step comes from. Since 25 December 2026 Apple answers a first request that names none with
+/// -20970, "Your account information was entered incorrectly", without looking at the account (docs/apple-changes.md).
+fn name_app(headers: &mut HeaderMap) {
+    headers.insert(
+        "X-Apple-I-Client-Bundle-Id",
+        HeaderValue::from_static("io.github.second-light.Sidelight"),
+    );
+    headers.insert(
+        "X-Apple-Client-App-Name",
+        HeaderValue::from_static("Sidelight"),
+    );
+}
 
 #[derive(Default)]
 struct Tries {
@@ -400,7 +413,8 @@ impl Account {
         let a: [u8; 32] = rand::random();
         let anisette = self.get_anisette().await?;
 
-        let headers = Self::gsa_headers(&anisette)?;
+        let mut headers = Self::gsa_headers(&anisette)?;
+        name_app(&mut headers);
         let init = Dictionary::from_iter([
             (
                 "A2k".to_string(),
