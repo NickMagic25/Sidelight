@@ -20,6 +20,7 @@ const LINK_OPEN: &[&str] = &[
     "GET /links",
     "DELETE /links/{id}",
     "POST /auth/manage/token",
+    "DELETE /auth/manage",
 ];
 /// Closed to a linked computer even while it manages.
 const NEVER: &[&str] = &[
@@ -109,7 +110,7 @@ async fn every_route_needs_management_unless_a_link_is_listed_for_it() {
     let boss = r.person("Boss", "admin").await;
     let (user, admin) = (r.link(&ada).await, r.link(&boss).await);
     let user_manages = r.manage(&ada, &user).await;
-    let admin_manages = r.manage(&boss, &admin).await;
+    let mut admin_manages = r.manage(&boss, &admin).await;
     for (method, pattern) in access::contract() {
         let name = format!("{method} {pattern}");
         let mut path = pattern.clone();
@@ -138,6 +139,19 @@ async fn every_route_needs_management_unless_a_link_is_listed_for_it() {
             () if link && !listed => "manage_required",
             () => "",
         };
+        if pattern == "/auth/manage" {
+            // Only by the link itself, and only its own.
+            assert_eq!(ask(&admin_manages).await, "forbidden");
+            assert_eq!(ask(&boss).await, "forbidden");
+            let held = r.who(&admin_manages);
+            assert_eq!(ask(&user.bearer).await, "");
+            assert!(r.works(&admin_manages).await && !r.works(&user_manages).await);
+            assert_eq!(ask(&admin.bearer).await, "");
+            assert!(!r.works(&admin_manages).await && !held.current(&r.s));
+            assert!(r.works(&admin.bearer).await);
+            admin_manages = r.manage(&boss, &admin).await;
+            continue;
+        }
         if pattern == "/auth/logout" {
             // Ada's own has just ended, and with it what she had approved.
             ada = r.person("Ada", "user").await;

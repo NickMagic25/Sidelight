@@ -650,7 +650,7 @@ pub fn hostname() -> String {
     node_name(&computer_name())
 }
 
-fn computer_name() -> String {
+pub fn computer_name() -> String {
     if cfg!(windows) {
         return std::env::var("COMPUTERNAME").unwrap_or_default();
     }

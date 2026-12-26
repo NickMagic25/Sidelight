@@ -25,8 +25,8 @@ const X_URL: &str = "https://x.com/SecondLight98";
 
 /// Opens `page` in the browser. On Linux its opener is started apart (`start_apart`): xdg-open, on a desktop it
 /// doesn't know (sway, i3), runs the browser itself and waits for it to close, which held the window still till then.
-/// A notice says so if it can't; the log never has the error's words, which hold the link (Tailscale's signs in).
-pub(crate) fn open_page(page: impl AsRef<std::ffi::OsStr>) {
+/// A notice says so if it can't (and this is false); the log never has the error's words, which hold the link (Tailscale's signs in).
+pub(crate) fn open_page(page: impl AsRef<std::ffi::OsStr>) -> bool {
     let say = || crate::remote::notice(&t!("notice_browser_failed"));
     #[cfg(target_os = "linux")]
     let opened = sidelight_utils::start_apart(open::commands(page), say);
@@ -35,7 +35,9 @@ pub(crate) fn open_page(page: impl AsRef<std::ffi::OsStr>) {
     if let Err(e) = opened {
         log::warn!("No browser opened a page: {:?}", e.kind());
         say();
+        return false;
     }
+    true
 }
 
 /// The app files Sidelight opens.
@@ -128,7 +130,7 @@ fn unopened(e: Error, named: &str) -> String {
     }
 }
 
-async fn pick_file() -> Option<PathBuf> {
+pub(super) async fn pick_file() -> Option<PathBuf> {
     let (title, kind) = (t!("select_ipa"), t!("ipa"));
     let only = Some((kind.as_ref(), &KINDS[..]));
     if let Some(mut picked) = picker::without_desktop(Choose::File, &title, only, None).await {

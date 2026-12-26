@@ -240,6 +240,7 @@ const USER: &[(&str, &str)] = &[
     ("POST", "/api/v1/auth/desktop-token"),
     ("POST", "/api/v1/auth/link/approve"),
     ("POST", "/api/v1/auth/manage/token"),
+    ("DELETE", "/api/v1/auth/manage"),
     ("GET", "/api/v1/links"),
     ("DELETE", "/api/v1/links/{id}"),
     ("GET", "/api/v1/capabilities"),
@@ -292,8 +293,12 @@ const LINK: &[(&str, &str)] = &[
     // The handler allows only its own.
     ("DELETE", "/api/v1/links/{id}"),
 ];
-/// Where a link turns an approval into management. Management itself can't.
-const UNLOCK: &[(&str, &str)] = &[("POST", "/api/v1/auth/manage/token")];
+/// Where a link turns an approval into management, and ends it. Management
+/// itself can't.
+const UNLOCK: &[(&str, &str)] = &[
+    ("POST", "/api/v1/auth/manage/token"),
+    ("DELETE", "/api/v1/auth/manage"),
+];
 /// What makes or approves a credential, or ends the browser's. No linked
 /// computer may, however it was unlocked.
 const CREDENTIALS: &[(&str, &str)] = &[

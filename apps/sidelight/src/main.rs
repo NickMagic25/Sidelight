@@ -30,6 +30,7 @@ mod reminders;
 mod remote;
 mod screen;
 mod self_update;
+mod server;
 mod sign_with;
 mod startup;
 mod subscriptions;

@@ -131,6 +131,7 @@ const OPEN: &[&str] = &[
     "POST /auth/desktop-token",
     "POST /auth/link/approve",
     "POST /auth/manage/token",
+    "DELETE /auth/manage",
     "GET /links",
     "DELETE /links/{id}",
     "GET /capabilities",

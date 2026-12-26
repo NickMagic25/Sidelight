@@ -41,6 +41,7 @@ pub(crate) mod plain_error;
 pub(crate) mod preview;
 pub(crate) mod progress;
 pub(crate) mod remote;
+mod server;
 pub(crate) mod settings;
 mod settings_actions;
 pub(crate) mod sidestore;
@@ -293,6 +294,9 @@ pub enum Message {
     Settings(settings::Message),
     /// Apps and Profiles (device_view.rs).
     DeviceView(device_view::Message),
+    /// The self-hosted server's page opened, from Settings or the main page, and its own messages.
+    OpenServer,
+    Server(server::Message),
     Certificates(certificates::Message),
     GitHubLink(github_link::Message),
     /// The Install SideStore box's steps.
@@ -403,6 +407,10 @@ pub struct Sidelight {
     before_settings: Option<Box<Screen>>,
     /// Settings, while Apps and Profiles is open over it.
     before_device: Option<Box<Screen>>,
+    /// The page the Server page was opened from, for its Back.
+    before_server: Option<Box<Screen>>,
+    /// The self-hosted server this app is linked to, if any: it outlives its page.
+    server: Box<server::Server>,
     /// The install page, kept while its progress shows, for Back after a failure.
     install_page: Option<package::PackageScreen>,
     devices: Vec<Device>,
@@ -472,6 +480,7 @@ enum Screen {
     Main(general::GeneralScreen),
     Settings(settings::SettingsScreen),
     Device(device_view::DeviceScreen),
+    Server,
     Install(package::PackageScreen),
     Progress(progress::ProgressScreen),
 }
@@ -520,6 +529,11 @@ impl Sidelight {
             screen: Screen::Main(Default::default()),
             before_settings: None,
             before_device: None,
+            before_server: None,
+            server: Box::new(match preview::board() {
+                Some(_) => server::Server::preview(),
+                None => server::Server::new(crate::server::vault::Vault::of_app()),
+            }),
             install_page: None,
             devices: Vec::new(),
             selected_device: None,
@@ -959,6 +973,14 @@ impl Sidelight {
             Message::Main(message) => self.on_main(message),
             Message::Settings(message) => self.on_settings(message),
             Message::DeviceView(message) => self.on_device_view(message),
+            Message::OpenServer => self.open_server(),
+            Message::Server(message) => {
+                // Left some other way than by Back (an app opened over it): it stops looking.
+                if !matches!(self.screen, Screen::Server) || self.main_window.is_none() {
+                    self.server.close();
+                }
+                self.server.update(message).map(Message::Server)
+            }
             Message::Certificates(message) => self.on_certificates(message),
             Message::GitHubLink(message) => self.on_github_link(message),
             Message::SideStore(message) => self.on_sidestore(message),
@@ -1130,6 +1152,7 @@ impl Sidelight {
                 self.install_page = None;
                 self.before_settings = None;
                 self.before_device = None;
+                self.before_server = None;
                 self.screen = Screen::Main(Default::default());
                 sidelight_utils::stop_copies();
                 let _swap = crate::self_update::quitting();
@@ -1162,6 +1185,7 @@ impl Sidelight {
             }
             Message::TestScrollEnd => iced::widget::operation::snap_to_end(match self.screen {
                 Screen::Device(_) => device_view::SCROLL,
+                Screen::Server => server::SCROLL,
                 _ => settings::SCROLL,
             }),
             Message::TestSignIn(step) => match (step, self.login_windows.keys().next().copied()) {
@@ -1296,6 +1320,15 @@ impl Sidelight {
         reading
     }
 
+    /// The self-hosted server's page, over the main page or Settings.
+    fn open_server(&mut self) -> Task<Message> {
+        if !matches!(self.screen, Screen::Server) {
+            let left = std::mem::replace(&mut self.screen, Screen::Server);
+            self.before_server = Some(Box::new(left));
+        }
+        self.server.open().map(Message::Server)
+    }
+
     /// Reads Apps and Profiles' details from `device`, reaching an Apple TV first.
     fn read_device(&self, device: Device) -> Task<Message> {
         use crate::background::{Threads, task};
@@ -1376,6 +1409,10 @@ impl Sidelight {
             }),
             Screen::Settings(_) => self.before_settings.take().map(|page| *page),
             Screen::Device(_) => self.before_device.take().map(|page| *page),
+            Screen::Server => {
+                self.server.close();
+                self.before_server.take().map(|page| *page)
+            }
         };
         match before {
             Some(page) => self.screen = page,
@@ -1385,7 +1422,11 @@ impl Sidelight {
 
     /// The main page, shown or behind Settings or a device's page, where it may still be opening a file.
     fn main_page(&mut self) -> Option<&mut Screen> {
-        let behind = [&mut self.before_settings, &mut self.before_device];
+        let behind = [
+            &mut self.before_settings,
+            &mut self.before_device,
+            &mut self.before_server,
+        ];
         std::iter::once(&mut self.screen)
             .chain(behind.into_iter().filter_map(|page| page.as_deref_mut()))
             .find(|page| matches!(page, Screen::Main(_)))
@@ -1772,7 +1813,9 @@ impl Sidelight {
         }
         let top = match self.screen {
             // Settings' header keeps to its page's width.
-            Screen::Settings(_) | Screen::Device(_) => parts::middle(self.view_top_bar()),
+            Screen::Settings(_) | Screen::Device(_) | Screen::Server => {
+                parts::middle(self.view_top_bar())
+            }
             _ => self.view_top_bar(),
         };
         let mut page = vec![parts::gutter(top)];
@@ -1793,7 +1836,7 @@ impl Sidelight {
         let margins = iced::Padding::new(appearance::MARGIN)
             .top(match self.screen {
                 // Their top rows have a title and no Settings button.
-                Screen::Settings(_) | Screen::Device(_) => appearance::PAGE_TOP,
+                Screen::Settings(_) | Screen::Device(_) | Screen::Server => appearance::PAGE_TOP,
                 _ => appearance::PAGE_TOP_GEAR,
             })
             .right(appearance::MARGIN - appearance::GUTTER);
@@ -1810,7 +1853,8 @@ impl Sidelight {
             || self.sidestore.is_some()
             || self.tv_pairing.is_some()
             || (self.update.is_some() && !installing)
-            || settings_box;
+            || settings_box
+            || matches!(&self.screen, Screen::Server if self.server.has_dialog());
         if self.questions.is_empty()
             && !installing
             && !other_box
@@ -1855,6 +1899,14 @@ impl Sidelight {
                     stack![
                         appearance::standby(false, base),
                         dialog.map(Message::Settings)
+                    ]
+                    .into()
+                }
+                Screen::Server if let Some(dialog) = self.server.view_dialog(self.look()) => {
+                    // Keep Tab and pastes out of the fields behind the owner token's.
+                    stack![
+                        appearance::standby(false, base),
+                        dialog.map(Message::Server)
                     ]
                     .into()
                 }
@@ -1910,6 +1962,7 @@ impl Sidelight {
                     .map(Message::Settings);
             }
             Screen::Device(page) => return page.view(look).map(Message::DeviceView),
+            Screen::Server => return self.server.view(look).map(Message::Server),
             Screen::Progress(page) => page.view(look).map(Message::Progress),
         };
         parts::gutter(page)
@@ -2187,8 +2240,10 @@ impl Sidelight {
             self.install_page.take(),
             self.before_settings.take(),
             self.before_device.take(),
+            self.before_server.take(),
             std::mem::replace(&mut self.screen, start),
         );
+        self.server.close();
         std::thread::spawn(move || drop(old));
     }
 }

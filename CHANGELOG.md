@@ -5,6 +5,8 @@ Newest first. Most entries link to the document that explains how the change wor
 ## [Unreleased]
 
 ### Added
+- **Link Sidelight to your own server.** See its library, devices and apps in the desktop app, and install, update and refresh
+  from there. ([link-to-a-server.md](docs/link-to-a-server.md))
 - **The server can link the desktop app to your account.** You approve each computer in the browser, or with the owner token, for 30 days. Apple Accounts,
   signing files, users and device setup need another approval, for an hour at most. **Linked computers** on the web page shows them and removes them.
   ([users.md](docs/users.md#linked-computers))

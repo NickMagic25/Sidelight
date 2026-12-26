@@ -220,6 +220,7 @@ a Bearer token, with admin rights, but sees only devices without an owner. A use
 | `GET /auth/link` | Public. `version` and `mode`, which says [how an app links](#link-an-app). |
 | `POST /auth/link/approve` | Browser sessions only. The page's answer after a person approved a computer. Returns a one-time `code`. |
 | `POST /auth/link/token`, `POST /auth/manage/token` | Exchange a `code` and its `verifier` for a token. The first is public. The second needs the link token. **Never log the request or reply.** |
+| `DELETE /auth/manage` | With the link token. Ends that computer's management at once. |
 | `POST /auth/link/owner`, `POST /auth/manage/owner` | The same with the owner token, on a server without an identity provider. **Never log the reply.** |
 | `GET /links` | Your own linked computers, with `id`, `name`, `createdAt`, `expiresAt` and `lastUsedAt`, which is right to the day. `current` marks the one that asks. |
 | `DELETE /links/{id}` | End a link and its management at once. Returns 204, or 404 if it isn't yours. A link token can end only its own. |

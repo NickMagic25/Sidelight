@@ -125,6 +125,7 @@ impl Sidelight {
         let title = match &self.screen {
             Screen::Settings(_) => Some(t!("settings")),
             Screen::Device(_) => Some(t!("device_view_title")),
+            Screen::Server => Some(t!("server_title")),
             _ => None,
         };
         let align = if title.is_some() {
@@ -132,7 +133,9 @@ impl Sidelight {
         } else {
             Align::Left
         };
-        let devices = self.device_menu_button(look, align);
+        // The Server page's devices are the server's, not those this computer sees.
+        let devices =
+            (!matches!(self.screen, Screen::Server)).then(|| self.device_menu_button(look, align));
         let (tall, beside) = match title {
             Some(_) => (appearance::SQUARE, Vertical::Center),
             // The device's chip keeps its place under a taller Settings button.
@@ -145,19 +148,28 @@ impl Sidelight {
                     .size(appearance::TEXT_TITLE)
                     .font(INTER_SEMIBOLD),
                 Space::new().width(Fill),
-                devices,
-            ],
-            None => row![
-                devices,
-                Space::new().width(Fill),
-                sized(
+            ]
+            .push(devices),
+            None => Row::new()
+                .push(devices)
+                .push(Space::new().width(Fill))
+                // Once linked, the server is a press away.
+                .push(self.server.has_link().then(|| {
+                    sized(
+                        look,
+                        Symbol::Link,
+                        appearance::GEAR,
+                        20.0,
+                        Message::OpenServer,
+                    )
+                }))
+                .push(sized(
                     look,
                     Symbol::Cog,
                     appearance::GEAR,
                     23.0,
-                    Message::OpenSettings
-                ),
-            ],
+                    Message::OpenSettings,
+                )),
         };
         top.spacing(10).height(tall).align_y(beside).into()
     }
