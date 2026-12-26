@@ -3,6 +3,7 @@
 //! installation-specific authorization for each participating device.
 mod feed;
 mod network;
+mod retention;
 #[cfg(test)]
 mod tests;
 
@@ -32,7 +33,7 @@ use tokio::{
 
 use crate::{
     AppState, Shared,
-    catalog::{self, App},
+    catalog::{self, App, Full, Limits, MAX_IPA},
     ops, problem, valid_id as id,
 };
 use feed::Choice;
@@ -48,6 +49,11 @@ pub struct Sources {
     mutations: Mutex<()>,
     checking: StdMutex<BTreeSet<String>>,
     transfers: Semaphore,
+    // Reserve the remaining automatic allowance for one download at a time.
+    // Owner uploads and source metadata checks don't wait on this guard.
+    automatic: Mutex<()>,
+    // None if the owner's settings can't be read. Automatic imports then stop.
+    limits: Option<Limits>,
 }
 impl Default for Sources {
     fn default() -> Self {
@@ -55,6 +61,8 @@ impl Default for Sources {
             mutations: Mutex::new(()),
             checking: StdMutex::default(),
             transfers: Semaphore::new(2),
+            automatic: Mutex::new(()),
+            limits: retention::from_env(),
         }
     }
 }
@@ -77,8 +85,19 @@ enum Error {
     NotFound,
     NotManaged,
     Limit,
+    AppFull,
+    LibraryFull,
+    RetentionInvalid,
     Busy,
     Storage,
+}
+impl From<Full> for Error {
+    fn from(full: Full) -> Self {
+        match full {
+            Full::App => Self::AppFull,
+            Full::Total => Self::LibraryFull,
+        }
+    }
 }
 type Result<T> = std::result::Result<T, Error>;
 
@@ -150,6 +169,21 @@ impl Error {
                 "Choose a device and install this exact version on it before enabling updates.",
             ),
             Limit => (409, "limit", "Stop following an app before adding another."),
+            AppFull => (
+                409,
+                "app_import_limit",
+                "This app reached its limit for automatic imports. Delete an older automatic import or raise the limit.",
+            ),
+            LibraryFull => (
+                409,
+                "total_import_limit",
+                "Followed apps reached their shared limit for automatic imports. Delete older automatic imports or raise the limit.",
+            ),
+            RetentionInvalid => (
+                500,
+                "import_limit_invalid",
+                "The server's limits for followed apps are not valid numbers. Correct them and restart.",
+            ),
             Busy => (
                 429,
                 "busy",
@@ -202,6 +236,18 @@ struct Subscription {
     generation: String,
     #[serde(default)]
     bindings: BTreeMap<String, String>,
+    // A release already found not to fit. Checks don't download it again until
+    // there is room for it. Older records have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held: Option<Held>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Held {
+    key: String,
+    // At least this large. Exact once the whole file has been read.
+    bytes: u64,
 }
 
 fn device(value: &str) -> bool {
@@ -292,6 +338,7 @@ fn parse(bytes: &[u8]) -> Result<Vec<Subscription>> {
             || info.prerelease && !info.include_prereleases
             || !ids.insert(&info.id)
             || !bundles.insert(&info.bundle_id)
+            || row.held.as_ref().is_some_and(|h| !id(&h.key))
             || row.auto_update != (!row.bindings.is_empty() || !row.generation.is_empty())
             || !row.bindings.is_empty() && !row.generation.is_empty()
             || row
@@ -449,10 +496,19 @@ pub fn routes() -> Router<Shared> {
 
 async fn list(State(s): State<Shared>) -> Result<Json<Value>> {
     let _lock = s.sources.mutations.lock().await;
-    let rows = load(&s).await?;
-    Ok(Json(
-        json!({"sources":rows.iter().map(Subscription::public).collect::<Vec<_>>()}),
-    ))
+    let mut sources = Vec::new();
+    for row in load(&s).await? {
+        sources.push(view(&s, &row).await);
+    }
+    Ok(Json(json!({"sources":sources})))
+}
+
+/// The subscription as every response shows it, with its use of the limits.
+async fn view(s: &AppState, row: &Subscription) -> Value {
+    let mut out = row.public();
+    let used = s.catalog.usage(&row.info.bundle_id).await;
+    out["retention"] = retention::view(s.sources.limits, used);
+    out
 }
 
 async fn submit(State(s): State<Shared>, req: Request) -> Result<Response> {
@@ -505,7 +561,7 @@ async fn submit(State(s): State<Shared>, req: Request) -> Result<Response> {
             if follow && kind == "ipa" {
                 return Err(Error::InvalidSource);
             }
-            let candidate = download(&s.catalog.incoming(), &choice, None).await?;
+            let candidate = download(&s.catalog.incoming(), &choice, None, MAX_IPA).await?;
             let (app, duplicate) = publish(&s, &candidate, follow, auto_update).await?;
             let mut data = json!({"app":app,"duplicate":duplicate});
             if follow {
@@ -528,6 +584,7 @@ async fn submit(State(s): State<Shared>, req: Request) -> Result<Response> {
                     generation: String::new(),
                     auto_update: false,
                     bindings: BTreeMap::new(),
+                    held: None,
                 };
                 let _lock = s.sources.mutations.lock().await;
                 let mut rows = load(&s).await?;
@@ -535,7 +592,7 @@ async fn submit(State(s): State<Shared>, req: Request) -> Result<Response> {
                 if auto_update {
                     row.set_device(&s, device_id.as_deref(), true).await?
                 }
-                data["source"] = row.public();
+                data["source"] = view(&s, &row).await;
                 rows.push(row);
                 save(&s, &rows)?;
             }
@@ -577,7 +634,7 @@ async fn change(s: &AppState, key: &str, setting: Option<(Option<&str>, bool)>) 
         .ok_or(Error::NotFound)?;
     let result = if let Some((target, enabled)) = setting {
         rows[index].set_device(s, target, enabled).await?;
-        rows[index].public()
+        view(s, &rows[index]).await
     } else {
         rows.remove(index);
         Value::Null
@@ -619,11 +676,11 @@ fn validate(c: &Choice, app: &App, prior: Option<&Info>) -> Result<()> {
     Ok(())
 }
 
-async fn download(dir: &Path, c: &Choice, prior: Option<&Info>) -> Result<Candidate> {
+async fn download(dir: &Path, c: &Choice, prior: Option<&Info>, max: u64) -> Result<Candidate> {
     if !c.digest.is_empty() && !id(&c.digest) {
         return Err(Error::DigestMismatch);
     }
-    let file = timeout(DOWNLOAD, network::archive(&c.link, dir))
+    let file = timeout(DOWNLOAD, network::archive(&c.link, dir, max))
         .await
         .map_err(|_| Error::Unavailable)??;
     let candidate = tokio::task::spawn_blocking(move || {
@@ -677,6 +734,65 @@ impl Drop for Claim<'_> {
 enum Latest {
     Current(Choice),
     Imported(Choice, App),
+    /// Nothing was added. The library has no room for this release.
+    Full(Error, Held),
+}
+
+/// What may happen with a new release before any of it is downloaded.
+#[derive(Debug, PartialEq)]
+enum Plan {
+    /// The library already holds the file with the published checksum.
+    Stored(App),
+    /// Download at most this many bytes.
+    Download(u64),
+    Full(Error, u64),
+}
+
+async fn plan(s: &AppState, old: &Subscription, choice: &Choice) -> Result<Plan> {
+    if !s.catalog.ready().await {
+        return Err(Error::Storage);
+    }
+    if id(&choice.digest)
+        && let Ok(app) = s.catalog.get(&choice.digest).await
+    {
+        validate(choice, &app, Some(&old.info))?;
+        return Ok(Plan::Stored(app));
+    }
+    let limits = s.sources.limits.ok_or(Error::RetentionInvalid)?;
+    let known = old.held.as_ref().filter(|h| h.key == choice.key);
+    let need = known.map_or(1, |h| h.bytes);
+    let (app, total) = s.catalog.usage(&old.info.bundle_id).await;
+    Ok(match limits.admit(app, total, need) {
+        Ok(room) => Plan::Download(room.min(MAX_IPA)),
+        Err(full) => Plan::Full(full.into(), need),
+    })
+}
+
+/// Usage may have changed since `plan`, so ask again which limit refuses `size`.
+async fn refused(s: &AppState, old: &Subscription, size: u64) -> Option<Error> {
+    let (app, total) = s.catalog.usage(&old.info.bundle_id).await;
+    s.sources
+        .limits?
+        .admit(app, total, size)
+        .err()
+        .map(Error::from)
+}
+
+/// The final check happens inside the catalog, together with the write.
+async fn retain(s: &AppState, candidate: &Candidate) -> Result<App> {
+    let limits = s.sources.limits.ok_or(Error::RetentionInvalid)?;
+    let app = s
+        .catalog
+        .add_automatic(&candidate.file, limits)
+        .await
+        .map_err(|e| {
+            e.downcast_ref::<Full>()
+                .map_or(Error::Storage, |full| (*full).into())
+        })?;
+    if app.id != candidate.app.id {
+        return Err(Error::DigestMismatch);
+    }
+    Ok(app)
 }
 
 async fn latest(s: &AppState, old: &Subscription) -> Result<Latest> {
@@ -693,8 +809,35 @@ async fn latest(s: &AppState, old: &Subscription) -> Result<Latest> {
     if choice.key == prior.key {
         return Ok(Latest::Current(choice));
     }
-    let candidate = download(&s.catalog.incoming(), &choice, Some(prior)).await?;
-    let (app, _) = publish(s, &candidate, false, false).await?;
+    let hold = |error, bytes| {
+        let key = choice.key.clone();
+        Ok(Latest::Full(error, Held { key, bytes }))
+    };
+    let _reservation = s.sources.automatic.lock().await;
+    let app = match plan(s, old, &choice).await? {
+        Plan::Stored(app) => app,
+        Plan::Full(error, bytes) => return hold(error, bytes),
+        Plan::Download(max) => {
+            let dir = s.catalog.incoming();
+            let candidate = match download(&dir, &choice, Some(prior), max).await {
+                // Larger than the room left, not than the server accepts.
+                Err(Error::TooLarge) if max < MAX_IPA => {
+                    return match refused(s, old, max + 1).await {
+                        Some(error) => hold(error, max + 1),
+                        // Room was made during the download. Try again later.
+                        None => Err(Error::Busy),
+                    };
+                }
+                other => other?,
+            };
+            match retain(s, &candidate).await {
+                Err(error @ (Error::AppFull | Error::LibraryFull)) => {
+                    return hold(error, candidate.app.size_bytes);
+                }
+                other => other?,
+            }
+        }
+    };
     if app.id == prior.app_id {
         Ok(Latest::Current(choice))
     } else {
@@ -773,11 +916,21 @@ async fn finish(s: &AppState, prior: &Subscription, outcome: Result<Latest>) -> 
     match outcome {
         Err(err) => {
             row.info.code = err.details().1.into();
-            if !matches!(err, Error::Unavailable | Error::Storage | Error::Busy) {
+            if !matches!(
+                err,
+                Error::Unavailable | Error::Storage | Error::Busy | Error::RetentionInvalid
+            ) {
                 row.disable()
             }
         }
+        // A pause, not a doubt about the source. Keep the offer unseen, so it
+        // is imported once there is room, and keep the owner's consents.
+        Ok(Latest::Full(reason, held)) => {
+            row.info.code = reason.details().1.into();
+            row.held = Some(held);
+        }
         Ok(Latest::Current(offer)) => {
+            row.held = None;
             row.info.prerelease = offer.prerelease;
             row.info.code = "current".into();
             if row.auto_update && row.info.key != offer.key && offer.digest.is_empty() {
@@ -787,6 +940,7 @@ async fn finish(s: &AppState, prior: &Subscription, outcome: Result<Latest>) -> 
             row.info.key = offer.key;
         }
         Ok(Latest::Imported(choice, app)) => {
+            row.held = None;
             row.info.key = choice.key.clone();
             row.info.prerelease = choice.prerelease;
             row.info.name = app.name.clone();
@@ -827,7 +981,7 @@ async fn finish(s: &AppState, prior: &Subscription, outcome: Result<Latest>) -> 
         }
     }
     save(s, &rows)?;
-    Ok(rows[index].public())
+    Ok(view(s, &rows[index]).await)
 }
 
 pub async fn run(s: Shared) {

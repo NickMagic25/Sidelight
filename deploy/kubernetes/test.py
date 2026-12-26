@@ -73,6 +73,21 @@ def render(s3, external=False):
     variant = ("tailscale-s3" if s3 else "tailscale") if external else ("s3" if s3 else "")
     path = HERE / variant
     resources = list(yaml.safe_load_all(subprocess.check_output(["kustomize", "build", path])))
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch = Path(tmp).resolve()
+        overlay = {"apiVersion": "kustomize.config.k8s.io/v1beta1", "kind": "Kustomization",
+                   "resources": [os.path.relpath(path, scratch)],
+                   "components": [os.path.relpath(HERE / "staging", scratch)]}
+        (scratch / "kustomization.yaml").write_text(yaml.safe_dump(overlay))
+        staged = list(yaml.safe_load_all(subprocess.check_output(["kustomize", "build", scratch])))
+    deployment, = (r for r in staged if r["kind"] == "Deployment")
+    pod = deployment["spec"]["template"]["spec"]
+    claim = named(pod["volumes"])["signing"]["ephemeral"]["volumeClaimTemplate"]["spec"]
+    assert claim == {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "10Gi"}}}
+    for c in pod["containers"]:
+        expected = c["name"] == "api"
+        assert (environment(c).get("SIDELIGHT_STAGING_DIR") == "/staging") == expected
+        assert ({"name": "signing", "mountPath": "/staging"} in c["volumeMounts"]) == expected
     if external:
         # Applying the optional TV attachment must change only the Pod annotation.
         with tempfile.TemporaryDirectory() as tmp:
@@ -231,6 +246,16 @@ def check_compose(s3, external=False):
                    SIDELIGHT_S3_ACCESS_KEY_FILE="/unused/access-key", SIDELIGHT_S3_SECRET_KEY_FILE="/unused/secret-key")
     env["COMPOSE_FILE"] = os.pathsep.join(files)
     model = json.loads(docker(*config, cwd=ROOT, env=env))
+    staging_env = dict(env, COMPOSE_FILE=os.pathsep.join([*files, "compose.staging.yaml"]),
+                       SIDELIGHT_STAGING_DIR="/unused/staging")
+    staged = json.loads(docker(*config, cwd=ROOT, env=staging_env))
+    staged_api = staged["services"]["api"]
+    assert staged_api["environment"].pop("SIDELIGHT_STAGING_DIR") == "/staging"
+    mount, = (v for v in staged_api["volumes"] if v["target"] == "/staging")
+    assert mount["type"] == "bind" and mount["source"] == "/unused/staging"
+    assert not mount.get("bind", {}).get("create_host_path")
+    staged_api["volumes"].remove(mount)
+    assert staged == model
     assert set(model["services"]) == ({"api", "web", "tailscale", "network"} if external else {"api", "web"})
     api, web = model["services"]["api"], model["services"]["web"]
     assert "ports" not in api and api["image"] == "sidelight-server:local"

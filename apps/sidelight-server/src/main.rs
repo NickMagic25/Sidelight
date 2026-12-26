@@ -206,6 +206,56 @@ fn prepare_accounts(state: &Path) -> Result<()> {
     private_dir(&parent.join("Sidelight"))
 }
 
+fn staging_root() -> Option<PathBuf> {
+    env::var_os("SIDELIGHT_STAGING_DIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+// The optional working disk may outlive a server crash. Only sweep our own
+// private subdirectory, while holding an exclusive lease on it.
+fn prepare_staging(root: &Path) -> Result<File> {
+    ensure!(
+        root.is_absolute() && fs::symlink_metadata(root)?.is_dir(),
+        "invalid staging directory"
+    );
+    let jobs = root.join(".sidelight-jobs");
+    private_dir(&jobs)?;
+    let lease = lock_volume(&jobs, "server.lock")?;
+    for entry in fs::read_dir(jobs)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir()
+            && entry.file_name().to_string_lossy().starts_with(".signing-")
+        {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(lease)
+}
+
+#[test]
+fn staging_recovery_requires_the_lease_and_preserves_other_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let lease = prepare_staging(root).unwrap();
+    let jobs = root.join(".sidelight-jobs");
+    let stale = jobs.join(".signing-test");
+    fs::create_dir(&stale).unwrap();
+    fs::create_dir(root.join(".signing-other")).unwrap();
+    fs::write(jobs.join("keep"), b"").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root, jobs.join(".signing-link")).unwrap();
+    assert!(prepare_staging(root).is_err());
+    assert!(stale.exists());
+    drop(lease);
+    let _lease = prepare_staging(root).unwrap();
+    assert!(!stale.exists());
+    assert!(jobs.join("keep").is_file());
+    assert!(root.join(".signing-other").is_dir());
+    #[cfg(unix)]
+    assert!(jobs.join(".signing-link").is_symlink());
+}
+
 fn lock_volume(root: &Path, name: &str) -> Result<File> {
     // Existing PVC mount points may be owned by root with a shared fsGroup.
     if !root.exists() {
@@ -362,6 +412,11 @@ async fn main() -> Result<()> {
     let state = location("SIDELIGHT_STATE_DIR", "/state");
     let _data_lock = lock_volume(&data, "library.lock")?;
     let _state_lock = lock_volume(&state, "server.lock")?;
+    let _staging_lock = staging_root()
+        .as_deref()
+        .map(prepare_staging)
+        .transpose()
+        .context("check SIDELIGHT_STAGING_DIR and its permissions")?;
     let token = auth::token(&data, true)?;
     prepare_accounts(&state)?;
     for child in ["enrollment", "devices", "tmp", "assets", "exports"] {

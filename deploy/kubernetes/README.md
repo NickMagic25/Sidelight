@@ -34,6 +34,9 @@ The Pod runs as UID and GID 65532 without Linux capabilities or a service accoun
 
 The image sets `HOME=/state`, `XDG_CONFIG_HOME=/state/config`, `TMPDIR=/state/tmp` and `SIDELIGHT_ENROLL_SOCKET_PATH=/state/enroll.sock`. The first pairing uses `/state/enrollment`. New devices use `/state/devices/<id>`. Web mounts only temporary memory at `/tmp`. All application roots are read-only.
 
+For automatic updates, use the optional [staging component](staging/kustomization.yaml) to
+[limit temporary signing space](../../docs/server-store.md#limit-temporary-signing-space). It works with each storage and network variant.
+
 ## Choose the deployment
 
 Choose **one** directory. All four use the same claim and Deployment. Keep the selection for subsequent changes.

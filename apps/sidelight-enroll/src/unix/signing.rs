@@ -8,7 +8,7 @@ use sidelight_core::{MachO, MobileProvision};
 use sidelight_utils::own_certificate::{
     self, Checked, Choice, DeviceKind, OwnCertificate, Refusal, Target,
 };
-use sidelight_utils::{Bundle, Device, Package, PlistInfoTrait, SignerApp, SignerOptions};
+use sidelight_utils::{Bundle, Device, Package, SignerApp, SignerOptions};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -157,8 +157,9 @@ pub(super) fn as_it_came(bundle: &Bundle, request: &Request, udid: &str) -> Run<
     if !profile.lists(udid) {
         return Err(Code::DeviceNotInProfile);
     }
-    let program = bundle.get_executable().ok_or(Code::IpaInvalid)?;
-    let program = MachO::new(folder.join(program)).map_err(|_| Code::IpaInvalid)?;
+    bundle.check_programs().map_err(|_| Code::IpaInvalid)?;
+    let program = bundle.program().map_err(|_| Code::IpaInvalid)?;
+    let program = MachO::new(program.ok_or(Code::IpaInvalid)?).map_err(|_| Code::IpaInvalid)?;
     let entitled = |key| {
         let entitlements = program.entitlements().as_ref()?;
         Some(entitlements.get(key)?.as_string()?.to_owned())
@@ -201,7 +202,7 @@ mod tests {
     use super::*;
     use plist::{Dictionary, Value};
     use serde_json::json;
-    use sidelight_utils::Error;
+    use sidelight_utils::{Error, PlistInfoTrait};
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 

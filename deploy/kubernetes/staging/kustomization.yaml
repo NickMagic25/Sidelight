@@ -1,0 +1,29 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+# Requires a StorageClass that provisions and enforces a per-volume capacity.
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: sidelight
+      spec:
+        template:
+          spec:
+            containers:
+              - name: api
+                env:
+                  - name: SIDELIGHT_STAGING_DIR
+                    value: /staging
+                volumeMounts:
+                  - name: signing
+                    mountPath: /staging
+            volumes:
+              - name: signing
+                ephemeral:
+                  volumeClaimTemplate:
+                    spec:
+                      accessModes: [ReadWriteOnce]
+                      resources:
+                        requests:
+                          storage: 10Gi

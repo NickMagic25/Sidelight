@@ -239,7 +239,7 @@ impl Bucket {
             .keys()
             .filter_map(|key| {
                 let (id, file) = key.strip_prefix("apps/")?.split_once('/')?;
-                (is_id(id) && matches!(file, "app.ipa" | "app.json")).then_some(id)
+                (is_id(id) && matches!(file, "app.ipa" | "app.json")).then(|| id.to_owned())
             })
             .collect();
         let sizes = &sizes;
@@ -252,7 +252,8 @@ impl Bucket {
                     .read(&format!("apps/{id}/app.json"))
                     .await?
                     .ok_or_else(|| anyhow!("stored metadata is missing"))?;
-                Ok::<_, anyhow::Error>((id.to_owned(), record(&bytes, id, *size)?))
+                let app = record(&bytes, &id, *size)?;
+                Ok::<_, anyhow::Error>((id, app))
             })
             .buffer_unordered(8)
             .try_collect()
@@ -327,10 +328,6 @@ impl Bucket {
 
     pub(super) async fn remove(&self, id: &str) -> Result<()> {
         self.put(&format!("incoming/{id}"), Vec::new()).await?;
-        self.delete(&format!("apps/{id}/app.json")).await?;
-        if self.erase(id).await.is_err() {
-            eprintln!("S3 archive removed. Startup will retry cleanup.");
-        }
-        Ok(())
+        self.erase(id).await
     }
 }

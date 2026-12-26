@@ -487,7 +487,7 @@ const ADVICE = {
   share_key_unsupported: 'Only SideStore, AltStore and LiveContainer with SideStore can take the signing key. Turn that off in the options.',
   platform_mismatch: 'This app is for another kind of device. Apple TV apps only run on an Apple TV, and iPhone and iPad apps don’t.',
   // The app
-  ipa_invalid: 'This IPA can’t be installed on this device. It may be damaged, or made for another kind of device, such as an iPad-only app on an iPhone. Import a copy made for this one.',
+  ipa_invalid: 'This IPA may be damaged, exceed server limits, or be made for another device. Check the archive and import a compatible copy.',
   ipa_mismatch: 'The file doesn’t match its details in your library. Import it again.',
   addons_unconfirmed: 'The server couldn’t check this version’s add-ons against your saved choices. The installed copy was left alone. Choose a version that lists its add-ons.',
   archive_unavailable: 'The server couldn’t read this IPA from its library. Check the library’s storage, then try again.',

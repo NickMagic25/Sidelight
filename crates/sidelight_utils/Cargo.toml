@@ -35,6 +35,7 @@ pem = "3.0" # keeping your own certificate and key as files
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2" # the free space on the temp folder's disk
+rustix = { version = "1.1", features = ["fs"] } # pack files relative to an open directory
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation-sys = "0.8" # the free space macOS would make room for

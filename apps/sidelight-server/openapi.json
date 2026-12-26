@@ -160,7 +160,7 @@
       "post": {
         "operationId": "manageSources",
         "summary": "Preview, import or follow an app, check a source, stop following or change automatic device updates",
-        "description": "Preview a public HTTPS GitHub repository, AltStore-compatible feed or direct IPA URL. Import with the chosen key. Follow only feed or GitHub releases for 6-hour library checks. Device updates require explicit opt-in on each device for an exact managed release and a publisher checksum for future releases. A check returns the new source code, including any errors, in source.code. Removing a source keeps existing releases and does not cancel queued operations.",
+        "description": "Preview a public HTTPS GitHub repository, AltStore-compatible feed or direct IPA URL. Import with the chosen key. Follow only feed or GitHub releases for 6-hour library checks. Device updates require explicit opt-in on each device for an exact managed release and a publisher checksum for future releases. A check returns the new source code, including any errors, in source.code. Removing a source keeps existing releases and does not cancel queued operations. Checks stop importing at the server's retention limits and report that in source.code. An import the owner asks for is not limited.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2992,7 +2992,7 @@
           },
           "code": {
             "type": "string",
-            "description": "current, imported, update_queued, update_waiting, update_paused, or an error code. A queued device operation must be checked separately."
+            "description": "current, imported, update_queued, update_waiting, update_paused, or an error code. A queued device operation must be checked separately. app_import_limit, total_import_limit and import_limit_invalid mean imports are paused. Device consents stay, and a later check continues once there is room."
           },
           "prerelease": {
             "type": "boolean",
@@ -3009,6 +3009,62 @@
               "type": "string"
             },
             "description": "IDs of the devices that update automatically"
+          },
+          "retention": {
+            "$ref": "#/components/schemas/SourceRetention"
+          }
+        }
+      },
+      "SourceRetention": {
+        "type": "object",
+        "description": "Releases that checks of followed sources added and the library still holds, against the limits set on the server. Copies the owner added don't count, nor do imports from before the server had limits. Nothing is deleted automatically.",
+        "required": [
+          "app",
+          "total"
+        ],
+        "properties": {
+          "app": {
+            "$ref": "#/components/schemas/SourceUsage"
+          },
+          "total": {
+            "$ref": "#/components/schemas/SourceUsage"
+          }
+        }
+      },
+      "SourceUsage": {
+        "type": "object",
+        "required": [
+          "releases",
+          "bytes",
+          "maxReleases",
+          "maxBytes"
+        ],
+        "properties": {
+          "releases": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Automatic imports in the library"
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Their combined IPA size"
+          },
+          "maxReleases": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true,
+            "minimum": 0,
+            "description": "Null if the server's settings are invalid"
+          },
+          "maxBytes": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true,
+            "minimum": 0,
+            "description": "Null if the server's settings are invalid"
           }
         }
       },

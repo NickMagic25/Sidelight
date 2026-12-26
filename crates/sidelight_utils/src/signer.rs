@@ -110,6 +110,7 @@ impl Signer {
         if removed > 0 {
             log::info!("Left out {removed} add-on(s) of the app");
         }
+        bundle.check_programs()?;
         if let Some(name) = &options.custom_name {
             bundle.set_name(name)?;
         }
@@ -184,12 +185,7 @@ impl Signer {
         // Liquid Glass: iOS 26 draws it only for programs built with its own SDK.
         if options.features.support_liquid_glass {
             bundle.set_info_plist_key("UIDesignRequiresCompatibility", false)?;
-            let program = bundle
-                .get_executable()
-                .map(|name| bundle.bundle_dir().join(name));
-            let program = program
-                .filter(|p| p.exists())
-                .ok_or(Error::BundleInfoPlistMissing)?;
+            let program = bundle.program()?.ok_or(Error::BundleInfoPlistMissing)?;
             MachO::new(&program)?.replace_sdk_version("26.0.0")?;
         }
         Ok(())
@@ -242,6 +238,7 @@ impl Signer {
         if self.options.mode != SignerMode::Pem {
             return Ok(());
         }
+        bundle.check_programs()?; // again, with what the tweaks brought
         let options = &self.options;
         let parts = entitled_parts(bundle)?.into_iter().filter(|part| {
             !options.embedding.single_profile || part.bundle_dir() == bundle.bundle_dir()
@@ -277,6 +274,7 @@ impl Signer {
         if self.options.mode == SignerMode::None {
             return Ok(());
         }
+        bundle.check_programs()?;
         let parts = bundle.collect_bundles_sorted()?;
         let mut settings = SigningSettings::default();
         if let Some(cert) = &self.certificate {
@@ -327,10 +325,8 @@ impl Signer {
         let profile = profile.filter(|_| part.bundle_type().should_have_entitlements());
         if let Some(profile) = profile {
             let mut profile = profile.clone();
-            if let (Some(program), Some(id)) = (part.get_executable(), &id) {
-                profile
-                    .merge_entitlements(part.bundle_dir().join(program), id)
-                    .ok();
+            if let (Some(program), Some(id)) = (part.program()?, &id) {
+                profile.merge_entitlements(program, id).ok();
                 if let Some((_, groups)) =
                     self.keep_keychain.as_ref().filter(|(kept, _)| kept == id)
                 {
@@ -383,9 +379,9 @@ async fn register_part<S: DeveloperServices>(
 ) -> Result<MobileProvision, Error> {
     let missing = |what: &str| Error::Other(format!("Failed to get {what}."));
     let program = part
-        .get_executable()
+        .program()?
         .ok_or_else(|| missing("bundle executable name"))?;
-    let program = MachO::new(&part.bundle_dir().join(program))?;
+    let program = MachO::new(&program)?;
     let id = part
         .get_bundle_identifier()
         .ok_or_else(|| missing("bundle identifier"))?;

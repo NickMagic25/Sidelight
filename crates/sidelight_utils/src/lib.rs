@@ -19,9 +19,11 @@ pub mod log_mask;
 mod options;
 pub mod own_certificate;
 mod package;
+mod program_name;
 pub mod remote;
 mod saving;
 pub mod self_update;
+pub mod server_archive;
 mod signer;
 mod stage;
 #[cfg(test)]
@@ -195,12 +197,21 @@ pub async fn copy_dir_recursively(src: &Path, dst: &Path) -> Result<(), Error> {
 }
 
 async fn copy_dir_with(copies: &'static Copies, src: &Path, dst: &Path) -> Result<(), Error> {
+    copy_tree(copies, src, dst, None).await
+}
+
+async fn copy_tree(
+    copies: &'static Copies,
+    src: &Path,
+    dst: &Path,
+    tweak_root: Option<&Path>,
+) -> Result<(), Error> {
     let _copying = copies.begin();
     let new = !dst.exists();
     tokio::fs::create_dir_all(dst).await?;
     let size = folder_bytes(src);
     let copied = match ensure_room(&[(dst, room_to_copy(src, dst, size))]) {
-        Ok(()) => copy_what_is_in(copies, src, dst).await,
+        Ok(()) => copy_what_is_in(copies, src, dst, tweak_root).await,
         no_room => no_room,
     };
     if new && copied.is_err() {
@@ -209,7 +220,12 @@ async fn copy_dir_with(copies: &'static Copies, src: &Path, dst: &Path) -> Resul
     copied.map_err(|e| e.or_no_room(size))
 }
 
-async fn copy_what_is_in(copies: &'static Copies, src: &Path, dst: &Path) -> Result<(), Error> {
+async fn copy_what_is_in(
+    copies: &'static Copies,
+    src: &Path,
+    dst: &Path,
+    tweak_root: Option<&Path>,
+) -> Result<(), Error> {
     tokio::fs::create_dir_all(dst).await?;
     let mut listing = tokio::fs::read_dir(src).await?;
     while let Some(entry) = listing.next_entry().await? {
@@ -217,9 +233,20 @@ async fn copy_what_is_in(copies: &'static Copies, src: &Path, dst: &Path) -> Res
         let kind = entry.file_type().await?;
         if kind.is_symlink() {
             #[cfg(unix)]
-            std::os::unix::fs::symlink(tokio::fs::read_link(&from).await?, &to)?;
+            {
+                let target = tokio::fs::read_link(&from).await?;
+                // Jailbreak-only references outside the tweak have no
+                // destination in an exported app. Leave those links out.
+                if let Some(root) = tweak_root
+                    && (package::link_end(root, &to, &target).is_err()
+                        || target.to_str().is_none_or(|name| name.contains('\\')))
+                {
+                    continue;
+                }
+                std::os::unix::fs::symlink(target, &to)?;
+            }
         } else if kind.is_dir() {
-            Box::pin(copy_what_is_in(copies, &from, &to)).await?;
+            Box::pin(copy_what_is_in(copies, &from, &to, tweak_root)).await?;
         } else if kind.is_file() {
             let copied = tokio::task::spawn_blocking(move || {
                 copies.copy(&from, &to, |_| true)?;

@@ -454,3 +454,187 @@ async fn a_legacy_consent_ends_with_its_own_device_and_never_moves() {
         assert_eq!(ended.info.app_id, old.info.app_id);
     }
 }
+
+fn demo(dir: &std::path::Path, version: &str) -> Candidate {
+    let (file, path) = tempfile::NamedTempFile::new_in(dir).unwrap().into_parts();
+    let mut zip = zip::ZipWriter::new(file);
+    zip.start_file(
+        "Payload/Demo.app/Info.plist",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    plist::to_writer_xml(
+        &mut zip,
+        &json!({
+            "CFBundleDisplayName":"Demo","CFBundleIdentifier":"org.example.demo",
+            "CFBundleShortVersionString":version,"CFBundleVersion":"1"
+        }),
+    )
+    .unwrap();
+    zip.finish().unwrap();
+    let app = catalog::inspect(&path).unwrap();
+    Candidate { file: path, app }
+}
+
+fn offer(app: &App, digest: bool) -> Choice {
+    Choice {
+        key: app.id.clone(),
+        digest: if digest {
+            app.id.clone()
+        } else {
+            String::new()
+        },
+        bundle_id: app.bundle_id.clone(),
+        version: app.version.clone(),
+        ..Choice::default()
+    }
+}
+
+fn followed() -> Subscription {
+    let mut row = prior();
+    row.generation.clear();
+    row.bindings.insert("phone".into(), "slot".into());
+    row
+}
+
+async fn limited(dir: &std::path::Path, releases: u64, bytes: u64) -> Shared {
+    let mut s = crate::test_state(dir).await;
+    let app = catalog::Usage { releases, bytes };
+    let total = catalog::Usage {
+        releases: 9,
+        bytes: 1 << 40,
+    };
+    std::sync::Arc::get_mut(&mut s).unwrap().sources.limits = Some(Limits { app, total });
+    s
+}
+
+async fn delete_from_library(s: &Shared, app: &str) {
+    use tower::ServiceExt;
+    let request = Request::builder()
+        .method("DELETE")
+        .uri(format!("/api/v1/apps/{app}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let router = catalog::routes().with_state(s.clone());
+    assert_eq!(router.oneshot(request).await.unwrap().status(), 204);
+}
+
+#[tokio::test]
+async fn limits_are_checked_before_any_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = limited(dir.path(), 1, 5_000).await;
+    let mut row = followed();
+    let two = demo(dir.path(), "2.0");
+    let three = demo(dir.path(), "3.0");
+    // The room left also bounds the download itself.
+    assert_eq!(
+        plan(&s, &row, &offer(&two.app, true)).await,
+        Ok(Plan::Download(5_000))
+    );
+    assert_eq!(refused(&s, &row, 5_000).await, None);
+    assert_eq!(refused(&s, &row, 5_001).await, Some(Error::AppFull));
+
+    // A release known not to fit waits for that much room. Another doesn't.
+    row.held = Some(Held {
+        key: two.app.id.clone(),
+        bytes: 5_001,
+    });
+    assert_eq!(
+        plan(&s, &row, &offer(&two.app, true)).await,
+        Ok(Plan::Full(Error::AppFull, 5_001))
+    );
+    assert_eq!(
+        plan(&s, &row, &offer(&three.app, true)).await,
+        Ok(Plan::Download(5_000))
+    );
+    row.held = None;
+
+    let kept = retain(&s, &two).await.unwrap();
+    assert_eq!(
+        plan(&s, &row, &offer(&three.app, true)).await,
+        Ok(Plan::Full(Error::AppFull, 1))
+    );
+    // A stored release needs no room and no download, but still has to match.
+    let mut stored = offer(&two.app, true);
+    assert_eq!(plan(&s, &row, &stored).await, Ok(Plan::Stored(kept)));
+    stored.version = "2.1".into();
+    assert_eq!(plan(&s, &row, &stored).await, Err(Error::VersionMismatch));
+    // Without a checksum, the source can't show that it is the same file.
+    assert_eq!(
+        plan(&s, &row, &offer(&two.app, false)).await,
+        Ok(Plan::Full(Error::AppFull, 1))
+    );
+}
+
+#[tokio::test]
+async fn unreadable_limits_pause_imports_and_keep_consents() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::test_state(dir.path()).await;
+    std::sync::Arc::get_mut(&mut s).unwrap().sources.limits = None;
+    let row = followed();
+    save(&s, std::slice::from_ref(&row)).unwrap();
+    let new = demo(dir.path(), "2.0");
+    let error = plan(&s, &row, &offer(&new.app, true)).await.unwrap_err();
+    assert_eq!(error, Error::RetentionInvalid);
+    assert_eq!(retain(&s, &new).await, Err(Error::RetentionInvalid));
+    let shown = finish(&s, &row, Err(error)).await.unwrap();
+    assert_eq!(shown["code"], "import_limit_invalid");
+    assert_eq!(shown["autoUpdateDevices"], json!(["phone"]));
+    assert_eq!(shown["retention"]["app"]["maxBytes"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_full_source_pauses_across_restarts_until_the_owner_makes_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = limited(dir.path(), 1, 1 << 40).await;
+    let old = followed();
+    save(&s, std::slice::from_ref(&old)).unwrap();
+    let two = demo(dir.path(), "2.0");
+    let three = demo(dir.path(), "3.0");
+    let kept = retain(&s, &two).await.unwrap();
+
+    // The room went while this release was downloading.
+    let reason = retain(&s, &three).await.unwrap_err();
+    assert_eq!(reason, Error::AppFull);
+    let held = Held {
+        key: three.app.id.clone(),
+        bytes: three.app.size_bytes,
+    };
+    let paused = finish(&s, &old, Ok(Latest::Full(reason, held.clone())))
+        .await
+        .unwrap();
+    assert_eq!(paused["code"], "app_import_limit");
+    // The offer stays unseen and the device's consent stays as it was.
+    assert_eq!(paused["key"], json!(old.info.key));
+    assert_eq!(paused["appId"], json!(old.info.app_id));
+    assert_eq!(paused["autoUpdateDevices"], json!(["phone"]));
+    assert!(paused.get("held").is_none());
+    assert_eq!(
+        paused["retention"]["app"],
+        json!({"releases":1,"bytes":kept.size_bytes,"maxReleases":1,"maxBytes":1_u64 << 40})
+    );
+    assert_eq!(paused["retention"]["total"]["maxReleases"], 9);
+    let listed = call(&s, None, true, 200).await;
+    assert_eq!(listed, json!({"sources":[paused]}));
+
+    s.catalog.close().await.unwrap();
+    drop(s);
+    let s = limited(dir.path(), 1, 1 << 40).await;
+    assert_eq!(call(&s, None, true, 200).await, listed);
+    let row = load(&s).await.unwrap().pop().unwrap();
+    assert_eq!(row.held, Some(held));
+    let choice = offer(&three.app, true);
+    assert_eq!(
+        plan(&s, &row, &choice).await,
+        Ok(Plan::Full(Error::AppFull, three.app.size_bytes))
+    );
+
+    delete_from_library(&s, &kept.id).await;
+    assert_eq!(plan(&s, &row, &choice).await, Ok(Plan::Download(MAX_IPA)));
+    let app = retain(&s, &three).await.unwrap();
+    finish(&s, &row, Ok(Latest::Imported(choice, app.clone())))
+        .await
+        .unwrap();
+    let row = load(&s).await.unwrap().pop().unwrap();
+    assert_eq!((row.info.app_id, row.held), (app.id, None));
+}

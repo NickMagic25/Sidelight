@@ -1,4 +1,5 @@
-//! Project Info.plist onto the five public strings used by the library.
+//! Project Info.plist onto the five public strings used by the library,
+//! and the name of the app's program.
 //! Unknown arrays and dictionaries are discarded as they are read. A plain
 //! derived struct would recursively deserialize ignored data without a depth
 //! limit, even if none of it ever appears in the response.
@@ -15,6 +16,7 @@ pub(super) struct Fields {
     pub name: Option<String>,
     pub build: Option<String>,
     pub version: Option<String>,
+    pub program: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Fields {
@@ -36,6 +38,7 @@ impl<'de> Visitor<'de> for Fields {
                 "CFBundleName" => &mut self.name,
                 "CFBundleVersion" => &mut self.build,
                 "CFBundleShortVersionString" => &mut self.version,
+                "CFBundleExecutable" => &mut self.program,
                 _ => {
                     map.next_value_seed(Discard(32))?;
                     continue;

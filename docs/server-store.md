@@ -54,6 +54,33 @@ docker compose up -d --no-build --pull never --wait
 
 Both choices mount at `/data`. Keep that folder private. It contains `catalog/library/`, the generated `api-token`, `operations.json`, the list of apps the server manages, and `sources.json`, the list of apps it follows. Use storage supporting file locks, hard links, atomic renames and directory sync. Stop the API before backing up the entire volume. For local recovery restore to a new directory, preserve ownership and modes, and verify both version downloads and the chosen default before switching clients.
 
+### Limit temporary signing space
+
+For automatic updates, put the signing helper's working files on a separate, quota-limited disk. The helper needs space
+for a copy of the archive, the unpacked app, and any repacked file. A job gets a private directory that the server
+removes when the helper exits. The original download, job request and finished export still need space on the normal
+library and state volumes.
+
+The server accepts up to 100,000 IPA entries and 150,000 files and directories after unpacking. Unpacked data
+must fit within both 4 GiB and the larger of 64 MiB or 50 times the archive size. The helper budgets 1 GiB
+of free space beyond its estimated needs and caps the exported IPA at 2 GiB. Separately uploaded tweaks are
+outside the IPA extraction limits. Use a disk quota to bound temporary space for the whole job, including tweaks.
+
+When a signed bundle names an executable, it must name a regular file directly inside that bundle. Check the
+spelling, including case, if a previously accepted IPA or framework stops working. Export preserves safe relative
+links inside the payload. The helper skips links that point outside a tweak when copying it into the app.
+
+- **In Compose**, set `SIDELIGHT_STAGING_DIR` to the absolute path of an existing, private directory owned by
+  `65532:65532` with mode `0700`. Set a disk quota on the host first, then append
+  [compose.staging.yaml](../compose.staging.yaml) to your Compose files. The bind mount alone does not set a quota.
+- **In Kubernetes**, add the [staging component](../deploy/kubernetes/staging/kustomization.yaml) to your Kustomize
+  overlay. It requests a separate 10 GiB ephemeral claim. Use a StorageClass that enforces capacity and supports
+  the Pod's group permissions. Adjust the request for your workload.
+
+Both options mount the working disk at `/staging` for the API container only. At startup, the server locks
+`/staging/.sidelight-jobs` and clears interrupted signing jobs. Without a separate mount, the helper works
+under the job's private directory in `/state/tmp` and shares that disk's free space. Keep either location private.
+
 ### S3-compatible storage
 
 Use an existing private bucket and a dedicated prefix with consistent listing. Grant the API credentials list access for the prefix and read, write and delete access to its objects. Put the access key ID and secret access key in separate files outside the checkout, one value per file. On Linux, [Compose file secrets](https://docs.docker.com/compose/how-tos/use-secrets/) must be readable by the container user. For example, keep the files owned by UID 65532 with mode 0400 inside a private directory. Do not put credential values in environment variables.

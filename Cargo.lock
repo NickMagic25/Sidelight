@@ -7473,6 +7473,7 @@ dependencies = [
  "rcgen",
  "regex",
  "reqwest 0.13.3",
+ "rustix 1.1.4",
  "rustls",
  "serde",
  "serde_json",

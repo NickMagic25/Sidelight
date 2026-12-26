@@ -93,6 +93,12 @@ if [ "$1" = control ]; then
     exit 0
 fi
 [ "$1" = execute ] && [ -s "$4" ]
+# The legacy worker used by test-store-migration has no staging mount.
+if [ -d /staging ]; then
+    case "$TMPDIR" in /staging/.sidelight-jobs/.signing-*) ;; *) exit 1 ;; esac
+    [ "$(stat -c %a "$TMPDIR")" = 700 ]
+    touch "$TMPDIR/test-leftover"
+fi
 case "$2" in
   /state/enrollment) [ "$SIDELIGHT_DEVICE_ADDRESS" = 100.64.0.1 ] ;;
   /state/devices/*) [ "$SIDELIGHT_DEVICE_ADDRESS" = 100.64.0.2 ] ;;
@@ -241,6 +247,9 @@ def check_subscriptions(request, save_fixture, first, tablet, tv):
         body = {"action": "autoUpdate", "id": source["id"], "deviceId": target, "autoUpdate": enabled}
         response = request("POST", "sources", 200, body, "browser")["source"]
         check(sorted(response["autoUpdateDevices"]) == sorted(expected), "wrong subscription targets")
+        usage = response["retention"]
+        check(usage["app"]["releases"] == 0 and usage["total"]["maxReleases"] == 100,
+              "unexpected followed-source usage for a manual import")
         check("bindings" not in response and "generation" not in response, "internal subscription details")
         check(request("GET", "sources")["sources"] == [response], "subscription was not saved")
 
@@ -643,7 +652,9 @@ def smoke(tmp, browser=None, setup_browser=None):
         fixture.write_text(STAND_IN)
         fixture.chmod(0o755)
         config["services"]["api"]["environment"] = {
+            "SIDELIGHT_STAGING_DIR": "/staging",
             "SIDELIGHT_NETWORK": "external", "SIDELIGHT_TAILSCALE_SOCKS5": "127.0.0.1:1055"}
+        config["services"]["api"]["tmpfs"] = ["/staging:size=4m,uid=65532,gid=65532,mode=0700"]
         config["services"]["api"]["volumes"] = [
             {"type": "bind", "source": str(fixture),
              "target": "/usr/local/bin/sidelight-enroll", "read_only": True}]
@@ -701,6 +712,8 @@ def smoke(tmp, browser=None, setup_browser=None):
         check(not installations(), "still managed")
         sharing = {"shareKey": True}
         run("export", first, "share_key_confirmation_required", "needs_attention", options=sharing)
+        check(compose("exec", "-T", "api", "ls", "-A", "/staging/.sidelight-jobs") == "server.lock",
+              "signing workspace left behind")
         confirmed = run("export", first, "exported", options=sharing, confirmShareKey=True)
         check(not confirmed.get("confirmShareKey"), "one-time consent persisted")
         run("export", first, "share_key_confirmation_required", "needs_attention", options=sharing)

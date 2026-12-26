@@ -209,9 +209,10 @@ pub(super) async fn metadata(address: &str) -> Result<Vec<u8>> {
     .map_err(|_| Unavailable)?
 }
 
-pub(super) async fn archive(address: &str, dir: &Path) -> Result<TempPath> {
+/// `max` can only lower the server's own limit.
+pub(super) async fn archive(address: &str, dir: &Path, max: u64) -> Result<TempPath> {
     let res = fetch(address).await?;
-    store_body(res, dir, MAX_IPA).await
+    store_body(res, dir, max.min(MAX_IPA)).await
 }
 
 async fn store_body(mut res: Response, dir: &Path, limit: u64) -> Result<TempPath> {

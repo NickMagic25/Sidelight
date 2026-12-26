@@ -13,7 +13,8 @@ use sidelight_core::{AtTheLimit, CertificateIdentity};
 use sidelight_store::AccountStore;
 use sidelight_utils::own_certificate::{Choice, OwnCertificate};
 use sidelight_utils::{
-    Bundle, Device, Error, Package, PlistInfoTrait, Signer, SignerOptions, addons, folder_bytes,
+    Bundle, Device, Error, Package, PlistInfoTrait, Signer, SignerOptions, addons, ensure_room,
+    folder_bytes, server_archive, work_dir,
 };
 use std::io::Read;
 use std::net::IpAddr;
@@ -32,6 +33,8 @@ type Run<T> = std::result::Result<T, Code>;
 const TIME_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// Room for the two longest lists of add-ons, where JSON may take six bytes for one.
 const REQUEST_LIMIT: u64 = 128 * 1024;
+// Twice the input limit to accommodate signing and tweaks.
+const EXPORT_LIMIT: u64 = 2 << 30;
 const DIRECT_LIMIT: u64 = 1_000_000_000;
 const RELAYED_LIMIT: u64 = 100_000_000;
 /// The name on the server's certificate. Not the desktop app's: at Apple's limit that app makes room by revoking the
@@ -443,6 +446,15 @@ fn sha256(file: &Path) -> std::io::Result<String> {
 
 /// The library's file, opened as a private copy and checked to be the one asked for.
 fn open(ipa: &Path, request: &Request, device: Platform) -> Run<(Package, Bundle)> {
+    // Every time, as the library may hold files from before these limits.
+    let mut file = std::fs::File::open(ipa).map_err(|_| Code::InternalError)?;
+    let room = server_archive::check(&mut file).map_err(|_| Code::IpaInvalid)?;
+    let output = if request.action == Action::Export {
+        EXPORT_LIMIT
+    } else {
+        0
+    };
+    ensure_room(&[(&work_dir(), room.saturating_add(output))]).map_err(|e| package(&e))?;
     let opened = Package::new(ipa.into()).map_err(|e| package(&e))?;
     let hash = sha256(opened.package_file()).map_err(|_| Code::InternalError)?;
     let text = |key| opened.info_string(key).unwrap_or_default();
@@ -457,6 +469,7 @@ fn open(ipa: &Path, request: &Request, device: Platform) -> Run<(Package, Bundle
         return Err(Code::PlatformMismatch);
     }
     let bundle = opened.get_package_bundle().map_err(|e| package(&e))?;
+    bundle.check_programs().map_err(|_| Code::IpaInvalid)?;
     options::check_addons(&bundle, request.expected_addons.as_deref())?;
     Ok((opened, bundle))
 }
@@ -989,8 +1002,21 @@ impl Job<'_> {
             With::Keep => (),
         }
         let id = bundle.get_bundle_identifier().ok_or(Code::IpaInvalid)?;
-        let packed = self.opened.get_archive_based_on_path(bundle.bundle_dir());
-        signing::save(&packed.map_err(|e| package(&e))?, out)?;
+        // The scratch file and the copy awaiting publication can share a disk.
+        let destination = out.parent().ok_or(Code::InternalError)?;
+        ensure_room(&[
+            (&work_dir(), EXPORT_LIMIT + server_archive::HEADROOM),
+            (destination, EXPORT_LIMIT),
+        ])
+        .map_err(|e| package(&e))?;
+        let packed = self
+            .opened
+            .get_archive_at_most(bundle.bundle_dir(), EXPORT_LIMIT);
+        let packed = packed.map_err(|e| match &e {
+            Error::Io(e) if e.kind() == std::io::ErrorKind::FileTooLarge => Code::IpaInvalid,
+            e => package(e),
+        })?;
+        signing::save(&packed, out)?;
         Ok(Done {
             code: Code::Exported,
             expires,
@@ -1279,6 +1305,9 @@ mod tests {
             zip.start_file(format!("Payload/App.app/{addon}/Info.plist"), options)
                 .unwrap();
             zip.write_all(&xml).unwrap();
+            zip.start_file(format!("Payload/App.app/{addon}/App"), options)
+                .unwrap();
+            zip.write_all(b"not a program").unwrap();
         }
         zip.finish().unwrap();
         sha256(file).unwrap()

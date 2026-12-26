@@ -513,7 +513,8 @@ If a second beta or a final release uses the same version number, import that bu
 updates also require a numeric release tag matching that version, optionally starting with `v`.
 
 **Follow this app** checks a GitHub repository or source every 6 hours and imports newer versions into the library. It doesn't
-change your devices. You can follow up to 64 apps. Old versions are never deleted by themselves, so check your storage now and then.
+change your devices. You can follow up to 64 apps. Old versions are never deleted by themselves. Instead, imports
+[pause at a limit](#limit-what-followed-apps-keep).
 
 **To update a device automatically too,** install the followed version on it first, then choose **Set up device updates**. This is separate for
 each device. Apps that contain your signing key can't have it.
@@ -531,6 +532,37 @@ each device. Apps that contain your signing key can't have it.
   Check it, then turn them on again.
 
 [ADR 0008](adr/0008-apps-from-links.md) explains these limits.
+
+### Limit what followed apps keep
+
+Each version a check imports stays in the library until you delete it. So that a publisher can't fill your storage, checks stop
+importing at these limits, with local storage and S3 alike:
+
+| Setting | Default | Limits |
+| --- | --- | --- |
+| `SIDELIGHT_FOLLOWED_APP_MAX_RELEASES` | `10` | Automatic imports kept for one app |
+| `SIDELIGHT_FOLLOWED_APP_MAX_MB` | `4000` | Their combined size, in MB (1,000,000 bytes) |
+| `SIDELIGHT_FOLLOWED_TOTAL_MAX_RELEASES` | `100` | Automatic imports kept for all apps together |
+| `SIDELIGHT_FOLLOWED_TOTAL_MAX_MB` | `10000` | Their combined size, in MB |
+
+**Sources** shows how much each app uses. At a limit, the app's row says that imports are paused. Its device updates stay turned on, but
+they get nothing new until there is room.
+
+**To make room,** delete older automatic imports of that app from the library, then choose **Check now** or wait for the next check. If
+the shared limit was reached, automatic imports of any app will do. A version that is the default or in use on a device can't be
+deleted until you change that. Or raise the limit.
+
+- **The server never deletes a version to make room.** Which versions to keep is your choice.
+- **Only versions imported by a check count,** including **Check now**. What you upload or import from a link yourself is never limited,
+  and deleting it doesn't make room. Neither do versions imported before the server had these limits, so look through those once.
+- If you stop following an app, its automatic imports still count until you delete them.
+- A version that is already in the library isn't counted twice.
+- The limits cover IPA files kept in the library. Automatic downloads run one at a time. An import also briefly needs temporary space
+  on `/data` for two copies of the file, each up to 1 GiB. Leave room for that and for your own uploads.
+
+**To change a limit,** set it in the `environment` of the `api` service in your Compose file, or of the `api` container on Kubernetes,
+then recreate the container. Use whole numbers. `0` pauses automatic imports. If a value isn't a whole number, they pause for every app and the
+page says so. Lowering a limit below what is already kept only pauses imports.
 
 ## Using the desktop app as well
 

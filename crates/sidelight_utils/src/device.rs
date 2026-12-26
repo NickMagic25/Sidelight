@@ -783,7 +783,8 @@ impl InstalledCopy {
 /// `info`, the Info.plist of the app in the folder `app`, with the entitlements its program was signed with.
 fn signed(app: &Path, mut info: Dictionary) -> Dictionary {
     let program = info.get("CFBundleExecutable").and_then(Value::as_string);
-    let program = program.and_then(|name| sidelight_core::MachO::new(app.join(name)).ok());
+    let program = program.and_then(|name| crate::bundle::program_in(app, name).ok()?);
+    let program = program.and_then(|path| sidelight_core::MachO::new(path).ok());
     if let Some(entitlements) = program.and_then(|p| p.entitlements().clone()) {
         info.insert("Entitlements".into(), entitlements.into());
     }

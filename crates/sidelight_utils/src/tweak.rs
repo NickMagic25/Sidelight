@@ -2,7 +2,7 @@
 //! and frameworks also added to the list the app's program loads at start. A .deb package is unpacked and
 //! everything of those kinds in its usual install folders goes in.
 
-use crate::{Bundle, Error, PlistInfoTrait, copy_dir_recursively, copy_file, stage::Stage};
+use crate::{Bundle, Error, copy_file, stage::Stage};
 use decompress::ExtractOpts;
 use sidelight_core::MachO;
 use std::{
@@ -179,6 +179,7 @@ impl Tweak {
             tokio::fs::create_dir_all(&folder).await?;
         }
         let copy = folder.join(name);
+        let copy_tweak = || crate::copy_tree(crate::saving::copies(), source, &copy, Some(&copy));
 
         match kind {
             Kind::Library => {
@@ -186,15 +187,23 @@ impl Tweak {
                 self.load_at_start(&copy, 1).await
             }
             Kind::Framework => {
-                copy_dir_recursively(source, &copy).await?;
-                let program = Bundle::new(&copy).ok().and_then(|b| b.get_executable());
-                let program = program.map(|name| copy.join(name));
+                copy_tweak().await?;
+                let Ok(framework) = Bundle::new(&copy) else {
+                    return Ok(());
+                };
+                // The tweak is at fault here, not the app.
+                let program = framework.program().map_err(|e| match e {
+                    Error::PackageNotAsDescribed | Error::BundleInfoPlistMissing => {
+                        Error::TweakInvalidPath
+                    }
+                    other => other,
+                })?;
                 match program {
-                    Some(program) if program.exists() => self.load_at_start(&program, 2).await,
-                    _ => Ok(()),
+                    Some(program) => self.load_at_start(&program, 2).await,
+                    None => Ok(()),
                 }
             }
-            _ => copy_dir_recursively(source, &copy).await,
+            _ => copy_tweak().await,
         }
     }
 
@@ -210,12 +219,8 @@ impl Tweak {
         }
 
         let program = Bundle::new(&self.app)?
-            .get_executable()
+            .program()?
             .ok_or(Error::BundleInfoPlistMissing)?;
-        let program = self.app.join(program);
-        if !program.exists() {
-            return Err(Error::BundleInfoPlistMissing);
-        }
 
         let mut tail = Vec::new();
         for part in library.components().rev().take(parts) {
@@ -328,6 +333,26 @@ mod tests {
         let unpacked = unpack(data.unwrap(), files.clone()).await;
         assert!(matches!(unpacked, Err(Error::NoRoom(_))), "{unpacked:?}");
         assert!(crate::folder_bytes(&files) <= 1_000);
+    }
+
+    #[tokio::test]
+    async fn a_framework_whose_program_isnt_its_own_is_refused() {
+        let (stage, app) = app();
+        let framework = stage.path().join("T.framework");
+        std::fs::create_dir(&framework).unwrap();
+        std::fs::write(stage.path().join("Beside"), b"").unwrap();
+        for name in ["../Beside", "Gone"] {
+            let info = format!(
+                "<plist><dict><key>CFBundleExecutable</key><string>{name}</string></dict></plist>"
+            );
+            std::fs::write(framework.join("Info.plist"), info).unwrap();
+            let put = Tweak::new(&framework, &app).await.unwrap().apply().await;
+            assert!(matches!(put, Err(Error::TweakInvalidPath)), "{put:?}");
+        }
+        // One with resources only is copied, and nothing loads it.
+        std::fs::write(framework.join("Info.plist"), "<plist><dict/></plist>").unwrap();
+        let tweak = Tweak::new(&framework, &app).await.unwrap();
+        tweak.apply().await.unwrap();
     }
 
     #[tokio::test]

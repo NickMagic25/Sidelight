@@ -52,6 +52,56 @@ pub struct App {
 struct Record {
     app: App,
     added_at: DateTime<Utc>,
+    /// Added by a followed source, not by the owner. Written with the archive
+    /// in one commit, so usage is always derived from what is really stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    automatic: bool,
+}
+
+/// What followed sources have added and the library still holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub releases: u64,
+    pub bytes: u64,
+}
+impl Usage {
+    /// Bytes left after making room for one more release, if any.
+    fn room(self, limit: Usage) -> Option<u64> {
+        (self.releases < limit.releases)
+            .then(|| limit.bytes.checked_sub(self.bytes))
+            .flatten()
+            .filter(|left| *left > 0)
+    }
+}
+
+/// Bounds on automatic additions. A bundle has at most one followed source,
+/// so counting by bundle ID also survives unfollowing and following again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub app: Usage,
+    pub total: Usage,
+}
+
+/// The limit that refuses another automatic release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Full {
+    App,
+    Total,
+}
+impl std::fmt::Display for Full {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "automatic import limit: {self:?}")
+    }
+}
+impl std::error::Error for Full {}
+
+impl Limits {
+    /// Returns the largest release that fits, if `size` bytes do.
+    pub fn admit(&self, app: Usage, total: Usage, size: u64) -> Result<u64, Full> {
+        let fits =
+            |used: Usage, limit, full| used.room(limit).filter(|left| size <= *left).ok_or(full);
+        Ok(fits(app, self.app, Full::App)?.min(fits(total, self.total, Full::Total)?))
+    }
 }
 
 fn is_id(id: &str) -> bool {
@@ -97,12 +147,32 @@ impl std::error::Error for Rejected {}
 
 struct Index {
     records: Records,
+    // A failed write can still have committed on the storage backend.
+    uncertain: bool,
     // Unknown after an unconfirmed save. Never present a version as safe
     // to delete when the bucket may have published it as a default.
     defaults: Option<Defaults>,
     closed: bool,
 }
 impl Index {
+    /// Automatic additions of one bundle, and of all of them.
+    fn usage(&self, bundle: &str) -> (Usage, Usage) {
+        let (mut app, mut total) = (Usage::default(), Usage::default());
+        for rec in self.records.values().filter(|rec| rec.automatic) {
+            for sum in [
+                Some(&mut total),
+                (rec.app.bundle_id == bundle).then_some(&mut app),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                sum.releases += 1;
+                sum.bytes = sum.bytes.saturating_add(rec.app.size_bytes);
+            }
+        }
+        (app, total)
+    }
+
     fn app(&self, id: &str) -> Result<App> {
         ensure!(!self.closed, "catalog closed");
         let defaults = self.defaults.as_ref().ok_or(Rejected::Unavailable)?;
@@ -155,6 +225,7 @@ impl Catalog {
             bucket,
             index: RwLock::new(Index {
                 records: Records::new(),
+                uncertain: false,
                 defaults: None,
                 closed: false,
             }),
@@ -171,18 +242,26 @@ impl Catalog {
     }
 
     async fn initialize(&self) -> Result<()> {
+        if let Some(bucket) = &self.0.bucket {
+            bucket.acquire().await?;
+        }
+        self.reload_records().await?;
+        self.reload_defaults().await
+    }
+
+    // At startup or under the change lock. Reuse the existing writer lease.
+    async fn reload_records(&self) -> Result<()> {
         let records = match &self.0.bucket {
-            Some(bucket) => {
-                bucket.acquire().await?;
-                bucket.load().await?
-            }
+            Some(bucket) => bucket.load().await?,
             None => {
                 let dir = self.0.dir.clone();
                 tokio::task::spawn_blocking(move || disk::load(&dir)).await??
             }
         };
-        self.0.index.write().await.records = records;
-        self.reload_defaults().await
+        let mut idx = self.0.index.write().await;
+        idx.records = records;
+        idx.uncertain = false;
+        Ok(())
     }
 
     pub async fn close(&self) -> Result<()> {
@@ -222,15 +301,14 @@ impl Catalog {
             if idx.closed {
                 return false;
             }
-            if idx.defaults.is_some() {
+            if !idx.uncertain && idx.defaults.is_some() {
                 return true;
             }
         }
         let Ok(_guard) = self.0.changes.try_lock() else {
             return false;
         };
-        let closed = self.0.index.read().await.closed;
-        !closed && self.reload_defaults().await.is_ok()
+        self.ensure_known().await.is_ok()
     }
 
     pub async fn get(&self, id: &str) -> Result<App> {
@@ -266,9 +344,24 @@ impl Catalog {
             .tempdir_in(self.incoming())?)
     }
 
+    /// Reads memory only, so it is safe under the subscription lock.
+    pub async fn usage(&self, bundle: &str) -> (Usage, Usage) {
+        self.0.index.read().await.usage(bundle)
+    }
+
     /// Source downloads use private scratch files. Never rename or remove the
     /// caller's file. Importing an identical release again is idempotent here.
     pub async fn add(&self, path: &Path) -> Result<App> {
+        self.import(path, None).await
+    }
+
+    /// Like `add`, for a release that no person chose. Fails with `Full`
+    /// instead of passing a limit. A release already stored is never charged.
+    pub async fn add_automatic(&self, path: &Path, limits: Limits) -> Result<App> {
+        self.import(path, Some(limits)).await
+    }
+
+    async fn import(&self, path: &Path, limits: Option<Limits>) -> Result<App> {
         let permit = self.0.uploads.clone().acquire_owned().await?;
         let stage = self.stage()?;
         let mut src = File::open(path).await?.take(MAX_IPA + 1);
@@ -278,7 +371,7 @@ impl Catalog {
         file.flush().await?;
         file.sync_all().await?;
         drop(file);
-        self.publish(stage, true, permit).await
+        self.commit(stage, true, permit, limits).await
     }
 
     async fn publish(
@@ -286,6 +379,16 @@ impl Catalog {
         stage: TempDir,
         allow_existing: bool,
         permit: OwnedSemaphorePermit,
+    ) -> Result<App> {
+        self.commit(stage, allow_existing, permit, None).await
+    }
+
+    async fn commit(
+        &self,
+        stage: TempDir,
+        allow_existing: bool,
+        permit: OwnedSemaphorePermit,
+        limits: Option<Limits>,
     ) -> Result<App> {
         let (stage, mut app, permit) = tokio::task::spawn_blocking(move || {
             let app = inspect(&stage.path().join("app.ipa"))?;
@@ -306,17 +409,31 @@ impl Catalog {
                     ensure!(allow_existing, Rejected::Duplicate);
                     return idx.app(&app.id);
                 }
+                // Changes are serialized here, so concurrent imports cannot
+                // both take the last place.
+                if let Some(limits) = limits {
+                    let (used, total) = idx.usage(&app.bundle_id);
+                    limits.admit(used, total, app.size_bytes)?;
+                }
             }
             let added_at = Utc::now();
             app.uploaded_at = added_at.to_rfc3339_opts(SecondsFormat::Secs, true);
             let rec = Record {
                 app: app.clone(),
                 added_at,
+                automatic: limits.is_some(),
             };
             let bytes = serde_json::to_vec(&rec)?;
-            match &store.0.bucket {
-                Some(b) => b.publish(stage.path(), &app, bytes).await?,
-                None => disk::publish(&store.0.dir, stage, &app.id, &bytes)?,
+            let saved = match &store.0.bucket {
+                Some(b) => b.publish(stage.path(), &app, bytes).await,
+                None => disk::publish(&store.0.dir, stage, &app.id, &bytes),
+            };
+            if let Err(error) = saved {
+                store.0.index.write().await.uncertain = true;
+                // Don't spend this release's quota twice. If recovery fails,
+                // later changes must reconcile before admitting anything.
+                let _ = store.reload_records().await;
+                return Err(error);
             }
             store
                 .0
@@ -332,12 +449,18 @@ impl Catalog {
 
     // Called with changes held.
     async fn ensure_known(&self) -> Result<()> {
-        {
+        let uncertain = {
             let idx = self.0.index.read().await;
             ensure!(!idx.closed, "catalog closed");
-            if idx.defaults.is_some() {
+            if !idx.uncertain && idx.defaults.is_some() {
                 return Ok(());
             }
+            idx.uncertain
+        };
+        if uncertain {
+            self.reload_records()
+                .await
+                .map_err(|_| anyhow!(Rejected::Unavailable))?;
         }
         self.reload_defaults()
             .await
@@ -384,7 +507,13 @@ impl Catalog {
         ensure!(!app.is_default, Rejected::InUse);
         ensure!(!pinned, Rejected::Pinned);
         match &self.0.bucket {
-            Some(b) => b.remove(id).await?,
+            Some(b) => {
+                if let Err(error) = b.remove(id).await {
+                    self.0.index.write().await.uncertain = true;
+                    let _ = self.reload_records().await;
+                    return Err(error);
+                }
+            }
             None => disk::remove(&self.0.dir, id)?,
         }
         self.0.index.write().await.records.remove(id);
@@ -452,5 +581,202 @@ impl Change {
 impl Drop for Change {
     fn drop(&mut self) {
         self.0.pending.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[cfg(test)]
+mod automatic_limits {
+    use super::*;
+    use object_store::{ObjectStore, memory::InMemory};
+    use std::io::Write;
+
+    fn ipa(dir: &Path, bundle: &str, version: &str) -> PathBuf {
+        let path = dir.join(format!("{bundle}-{version}.ipa"));
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        zip.start_file(
+            "Payload/Demo.app/Info.plist",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        let info = serde_json::json!({
+            "CFBundleDisplayName":"Demo","CFBundleIdentifier":bundle,
+            "CFBundleShortVersionString":version,"CFBundleVersion":"1"
+        });
+        plist::to_writer_xml(&mut zip, &info).unwrap();
+        zip.finish().unwrap().flush().unwrap();
+        path
+    }
+
+    const fn usage(releases: u64, bytes: u64) -> Usage {
+        Usage { releases, bytes }
+    }
+
+    fn limits(app: u64, total: u64) -> Limits {
+        Limits {
+            app: usage(app, u64::MAX),
+            total: usage(total, u64::MAX),
+        }
+    }
+
+    fn full(result: Result<App>) -> Full {
+        *result.unwrap_err().downcast_ref::<Full>().unwrap()
+    }
+
+    async fn open(root: &Path, objects: Option<&Arc<InMemory>>) -> Catalog {
+        let Some(objects) = objects else {
+            return Catalog::open_local(root).await.unwrap();
+        };
+        let dir = disk::prepare(root, true).unwrap();
+        let store: Arc<dyn ObjectStore> = objects.clone();
+        let bucket = Bucket::new(&dir, store, "owner/store".into()).unwrap();
+        Catalog::load(dir, Some(bucket)).await.unwrap()
+    }
+
+    #[test]
+    fn both_limits_are_inclusive_and_never_overflow() {
+        let limits = Limits {
+            app: usage(2, 100),
+            total: usage(3, 150),
+        };
+        let none = Usage::default();
+        assert_eq!(limits.admit(none, none, 100), Ok(100));
+        assert_eq!(limits.admit(none, none, 101), Err(Full::App));
+        assert_eq!(limits.admit(usage(1, 60), usage(1, 60), 40), Ok(40));
+        assert_eq!(limits.admit(usage(1, 60), usage(1, 60), 41), Err(Full::App));
+        assert_eq!(limits.admit(usage(2, 2), usage(2, 2), 1), Err(Full::App));
+        assert_eq!(limits.admit(none, usage(2, 120), 30), Ok(30));
+        assert_eq!(limits.admit(none, usage(2, 120), 31), Err(Full::Total));
+        assert_eq!(limits.admit(none, usage(3, 3), 1), Err(Full::Total));
+        // Nothing left, a limit lowered below current use, and a zero limit.
+        for (used, app) in [
+            (usage(1, 100), usage(2, 100)),
+            (usage(1, 101), usage(2, 100)),
+            (usage(9, 1), usage(2, 100)),
+            (none, usage(0, 100)),
+            (none, usage(2, 0)),
+        ] {
+            let limits = Limits { app, ..limits };
+            assert_eq!(limits.admit(used, none, 0), Err(Full::App));
+        }
+        assert_eq!(
+            limits.admit(usage(1, u64::MAX), none, u64::MAX),
+            Err(Full::App)
+        );
+    }
+
+    async fn counts_what_is_stored(objects: Option<Arc<InMemory>>) {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let store = open(dir, objects.as_ref()).await;
+        let [one, two, three] = ["1", "2", "3"].map(|v| ipa(dir, "org.example.a", v));
+        let other = ipa(dir, "org.example.b", "1");
+
+        // The owner's copy is free, and so is finding it again from a source.
+        let manual = store.add(&one).await.unwrap();
+        assert_eq!(
+            store.add_automatic(&one, limits(0, 0)).await.unwrap(),
+            manual
+        );
+        assert_eq!(store.usage("org.example.a").await, Default::default());
+
+        let kept = store.add_automatic(&two, limits(1, 2)).await.unwrap();
+        let held = usage(1, kept.size_bytes);
+        assert_eq!(store.usage("org.example.a").await, (held, held));
+        assert_eq!(store.usage("org.example.b").await, (Usage::default(), held));
+        assert_eq!(
+            full(store.add_automatic(&three, limits(1, 2)).await),
+            Full::App
+        );
+        assert_eq!(
+            full(store.add_automatic(&other, limits(1, 1)).await),
+            Full::Total
+        );
+        // An identical release is not a second one, even with nothing left.
+        assert_eq!(store.add_automatic(&two, limits(1, 1)).await.unwrap(), kept);
+        assert_eq!(store.list().await.unwrap().len(), 2);
+
+        store.close().await.unwrap();
+        drop(store);
+        let store = open(dir, objects.as_ref()).await;
+        assert_eq!(store.usage("org.example.a").await, (held, held));
+        assert_eq!(
+            full(store.add_automatic(&three, limits(1, 2)).await),
+            Full::App
+        );
+        // The owner can always add a copy. Only deleting an automatic one
+        // makes room, and that also survives a restart.
+        let by_hand = store.add(&three).await.unwrap();
+        store.remove(&by_hand.id, false).await.unwrap();
+        assert_eq!(
+            full(store.add_automatic(&three, limits(1, 2)).await),
+            Full::App
+        );
+        store.remove(&kept.id, false).await.unwrap();
+        store.close().await.unwrap();
+        drop(store);
+        let store = open(dir, objects.as_ref()).await;
+        assert_eq!(store.usage("org.example.a").await, Default::default());
+        store.add_automatic(&three, limits(1, 1)).await.unwrap();
+        assert!(store.get(&manual.id).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn uncertain_publication_is_counted_before_another_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let objects = Arc::new(InMemory::new());
+        let store = open(dir.path(), Some(&objects)).await;
+        let first = ipa(dir.path(), "example.app", "1");
+        let second = ipa(dir.path(), "example.app", "2");
+        let added = store.add_automatic(&first, limits(1, 1)).await.unwrap();
+        // Simulate a committed record whose acknowledgement never arrived.
+        {
+            let mut index = store.0.index.write().await;
+            index.records.clear();
+            index.uncertain = true;
+        }
+        assert_eq!(
+            full(store.add_automatic(&second, limits(1, 1)).await),
+            Full::App
+        );
+        assert!(store.get(&added.id).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn local_usage_survives_restart_and_resets_on_deletion() {
+        counts_what_is_stored(None).await;
+    }
+
+    #[tokio::test]
+    async fn s3_usage_survives_restart_and_resets_on_deletion() {
+        counts_what_is_stored(Some(Arc::new(InMemory::new()))).await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_imports_cannot_share_the_last_place() {
+        let root = tempfile::tempdir().unwrap();
+        let store = open(root.path(), None).await;
+        let [a, b] = ["org.example.a", "org.example.b"].map(|id| ipa(root.path(), id, "1"));
+        let (a, b) = tokio::join!(
+            store.add_automatic(&a, limits(1, 1)),
+            store.add_automatic(&b, limits(1, 1))
+        );
+        assert_ne!(a.is_ok(), b.is_ok());
+        assert_eq!(full(if a.is_ok() { b } else { a }), Full::Total);
+        assert_eq!(store.usage("").await.1.releases, 1);
+    }
+
+    #[test]
+    fn records_without_an_origin_belong_to_the_owner() {
+        let mut value = serde_json::json!({
+            "app":{"id":"a".repeat(64),"name":"Demo","bundleId":"org.example.a","version":"1",
+                "build":"1","sizeBytes":9,"uploadedAt":"2026-01-01T00:00:00Z"},
+            "addedAt":"2026-01-01T00:00:00Z"
+        });
+        let rec: Record = serde_json::from_value(value.clone()).unwrap();
+        assert!(!rec.automatic);
+        assert!(!serde_json::to_string(&rec).unwrap().contains("automatic"));
+        value["automatic"] = true.into();
+        let rec: Record = serde_json::from_value(value).unwrap();
+        assert!(rec.automatic);
     }
 }

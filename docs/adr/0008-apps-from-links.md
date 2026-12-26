@@ -52,7 +52,8 @@ for the same reason.
 - **A checksum doesn't make an app safe.** It shows that the file is the one the source listed. The publisher still controls what
   the app does, so device updates are for publishers the owner trusts.
 - Versions such as `1.2-beta` can't be compared, so they are never installed automatically. GitHub pre-releases require explicit opt-in for each subscription. Drafts are always excluded.
-- Imported versions are never deleted automatically, so storage grows.
+- Imported versions are never deleted automatically. New automatic imports pause at the
+  [configured storage limits](../server-worker.md#limit-what-followed-apps-keep).
 - GitHub limits how often one address can ask without signing in. Following many GitHub apps can reach that limit.
 - An automatic update waits while the app is in use, or if the device doesn't say. There is no time limit, so an app that is always in
   use stays on its old version. The check reads the device's activity log and can miss an app that is open but idle.

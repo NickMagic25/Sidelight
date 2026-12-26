@@ -349,12 +349,31 @@ async fn execute(
         return Receipt::retry("interrupted");
     }
     let result = dir.join("result.json");
+    // Keep the receipt and finished export on /state for atomic publication.
+    // Unpacking and repacking can use a separate quota-backed disk. The parent
+    // owns the scratch directory so a killed helper doesn't strand its files.
+    let staging = crate::staging_root().map(|root| root.join(".sidelight-jobs"));
+    let staging = staging.as_deref().unwrap_or(dir);
+    if !fs::symlink_metadata(staging).is_ok_and(|m| m.is_dir()) {
+        return Receipt::retry("no_space");
+    }
+    let mut scratch = tempfile::Builder::new();
+    scratch.prefix(".signing-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        scratch.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let Ok(scratch) = scratch.tempdir_in(staging) else {
+        return Receipt::retry("no_space");
+    };
     let Ok(mut child) = crate::helper()
         .arg("execute")
         .arg(&d.dir)
         .arg(dir.join("request.json"))
         .arg(&ipa)
         .arg(&result)
+        .env("TMPDIR", scratch.path())
         .env("SIDELIGHT_TEAM_ID", &job.signing_team)
         .env("SIDELIGHT_DEVICE_PLATFORM", &d.platform)
         .env("SIDELIGHT_DEVICE_ADDRESS", &d.address)

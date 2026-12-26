@@ -8,7 +8,7 @@ use crate::{
 use plist::{Dictionary, Value};
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
@@ -144,7 +144,7 @@ impl Package {
     /// A saved app's new file, less the one it replaces: about the size of the one opened, and never more than
     /// everything in it.
     fn bytes_to_pack(&self) -> u64 {
-        let size = |path: &Path| fs::metadata(path).map_or(0, |m| m.len());
+        let size = |path: &Path| fs::symlink_metadata(path).map_or(0, |m| m.len());
         let whole = size(&self.package_file).min(self.unpacked_bytes());
         whole.saturating_sub(size(&self.resigned()))
     }
@@ -163,31 +163,68 @@ impl Package {
     pub fn get_archive_showing(
         &self,
         path: &PathBuf,
+        shown: impl FnMut(f32),
+    ) -> Result<PathBuf, Error> {
+        self.archive(path, u64::MAX, shown)
+    }
+
+    /// As [Self::get_archive_based_on_path], for a file of at most `limit` bytes, the zip's own records included. A
+    /// bigger one is an I/O error of the kind `FileTooLarge`, and no part of it stays.
+    pub fn get_archive_at_most(&self, path: &PathBuf, limit: u64) -> Result<PathBuf, Error> {
+        self.archive(path, limit, |_| {})
+    }
+
+    fn archive(
+        &self,
+        path: &PathBuf,
+        limit: u64,
         mut shown: impl FnMut(f32),
     ) -> Result<PathBuf, Error> {
         if !path.is_dir() {
+            if fs::metadata(&self.package_file)?.len() > limit {
+                return Err(io::Error::from(io::ErrorKind::FileTooLarge).into());
+            }
             return Ok(self.package_file.clone());
+        }
+        if !fs::symlink_metadata(self.payload())?.is_dir() {
+            return Err(Error::PackageNotAsDescribed);
         }
         let (out, needed) = (self.resigned(), self.bytes_to_pack());
         ensure_room(&[(self.stage.path(), needed)])?;
-        let mut zip = ZipWriter::new(fs::File::create(&out)?);
+        // An earlier try's file, or something the app's own zip put there: never written through.
+        if fs::symlink_metadata(&out).is_ok() {
+            fs::remove_file(&out)?;
+        }
+        let file = Limited::new(fs::File::create_new(&out)?, limit);
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         let (mut done, total) = (0, folder_bytes(&self.payload()).max(1));
         let mut packed = |bytes: u64| {
             done += bytes;
             shown(done as f32 / total as f32);
         };
-        let written = add_folder(
-            &mut zip,
-            &self.payload(),
-            self.stage.path(),
-            options,
-            &mut packed,
-        )
-        .and_then(|()| Ok(zip.finish().map(drop)?));
-        written.map_err(|e| {
+        // The writer is gone when this returns: dropped after an error, it still writes to the file.
+        let write = || -> Result<(), Error> {
+            let mut zip = ZipWriter::new(file);
+            let payload = packing::Folder::open(&self.payload())?;
+            add_folder(
+                &mut zip,
+                payload,
+                Path::new("Payload"),
+                options,
+                &mut packed,
+            )?;
+            Ok(zip.finish().map(drop)?)
+        };
+        write().map_err(|e| {
             let _ = fs::remove_file(&out); // no part of it stays
-            e.or_no_room(needed)
+            match e.or_no_room(needed) {
+                Error::Zip(zip::result::ZipError::Io(e))
+                    if e.kind() == io::ErrorKind::FileTooLarge =>
+                {
+                    Error::Io(e)
+                }
+                other => other,
+            }
         })?;
         Ok(out)
     }
@@ -356,39 +393,95 @@ fn png_width(png: &[u8]) -> u32 {
     }
 }
 
-/// Adds everything under `folder` to the zip, named from `root` with forward slashes, in the order the
-/// folder lists it: files compressed, folders as their own entries.
-fn add_folder(
-    zip: &mut ZipWriter<fs::File>,
-    folder: &Path,
-    root: &Path,
+mod packing;
+
+/// Archive names are relative to the stage. Link targets must stay inside Payload.
+fn add_folder<W: Write + Seek>(
+    zip: &mut ZipWriter<W>,
+    folder: packing::Folder,
+    relative: &Path,
     options: SimpleFileOptions,
     packed: &mut dyn FnMut(u64),
 ) -> Result<(), Error> {
-    for entry in fs::read_dir(folder)? {
-        let path = entry?.path();
-        let relative = path
-            .strip_prefix(root)
-            .map_err(|_| Error::PackageInfoPlistMissing)?;
-        let name = relative.to_string_lossy().replace('\\', "/");
-        if path.is_file() {
-            let large = fs::metadata(&path)?.len() >= LARGE_FILE;
-            zip.start_file(name, options.large_file(large))?;
-            let (mut file, mut buffer) = (fs::File::open(&path)?, vec![0u8; 1 << 20]);
-            loop {
-                let read = file.read(&mut buffer)?;
-                if read == 0 {
-                    break;
+    for entry in folder.entries()? {
+        let (leaf, kind) = entry.map_err(|e| match e.kind() {
+            io::ErrorKind::InvalidData => Error::PackageNotAsDescribed,
+            _ => Error::Io(e),
+        })?;
+        let path = relative.join(leaf);
+        let name = path.to_string_lossy().replace('\\', "/");
+        match kind {
+            packing::Entry::Link(target) => {
+                link_end(Path::new("Payload"), &path, &target)?;
+                let target = target.to_str().ok_or(Error::PackageNotAsDescribed)?;
+                #[cfg(windows)]
+                let target = &target.replace('\\', "/");
+                if target.contains('\\') {
+                    return Err(Error::PackageNotAsDescribed);
                 }
-                zip.write_all(&buffer[..read])?;
-                packed(read as u64);
+                zip.add_symlink(name, target, options)?;
             }
-        } else if path.is_dir() {
-            zip.add_directory(name, options)?;
-            add_folder(zip, &path, root, options, packed)?;
+            packing::Entry::File(mut file) => {
+                let large = file.metadata()?.len() >= LARGE_FILE;
+                zip.start_file(name, options.large_file(large))?;
+                let mut buffer = vec![0u8; 1 << 20];
+                loop {
+                    let read = file.read(&mut buffer)?;
+                    if read == 0 {
+                        break;
+                    }
+                    zip.write_all(&buffer[..read])?;
+                    packed(read as u64);
+                }
+            }
+            packing::Entry::Folder(child) => {
+                zip.add_directory(name, options)?;
+                add_folder(zip, child, &path, options, packed)?;
+            }
         }
     }
     Ok(())
+}
+
+/// A file that can't grow past `limit` bytes. The zip writer goes back to fill in sizes, so what counts is where a
+/// write ends, not how much was written in all.
+struct Limited<W> {
+    inner: W,
+    at: u64,
+    limit: u64,
+}
+
+impl<W> Limited<W> {
+    /// `inner` is at its start.
+    fn new(inner: W, limit: u64) -> Self {
+        Self {
+            inner,
+            at: 0,
+            limit,
+        }
+    }
+}
+
+impl<W: Write> Write for Limited<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.at.saturating_add(bytes.len() as u64) > self.limit {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        let written = self.inner.write(bytes)?;
+        self.at += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<W: Seek> Seek for Limited<W> {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        self.at = self.inner.seek(to)?;
+        Ok(self.at)
+    }
 }
 
 /// The bytes of every file in `folder`, its folders' included.
@@ -508,15 +601,15 @@ fn unpack(
     }
 }
 
-/// Makes a link from the zip. Its target must be relative, climb only at its start and end inside `into`.
-/// Every folder was made by the first pass, so no link can stand in for one.
-fn link(into: &Path, path: &Path, target: &str) -> Result<(), Error> {
+/// Where the link at `path` ends, told from its words alone. Its target must be relative, climb only at its start and
+/// end inside `into`.
+pub(crate) fn link_end(into: &Path, path: &Path, target: &Path) -> Result<PathBuf, Error> {
     let mut at = path
         .parent()
         .ok_or(Error::PackageNotAsDescribed)?
         .to_path_buf();
     let mut climbing = true;
-    for part in Path::new(target).components() {
+    for part in target.components() {
         match part {
             Component::ParentDir if climbing => _ = at.pop(),
             Component::Normal(name) => {
@@ -530,15 +623,22 @@ fn link(into: &Path, path: &Path, target: &str) -> Result<(), Error> {
             return Err(Error::PackageNotAsDescribed);
         }
     }
+    Ok(at)
+}
+
+/// Makes a link from the zip, one [link_end] allows.
+/// Every folder was made by the first pass, so no link can stand in for one.
+fn link(into: &Path, path: &Path, target: &str) -> Result<(), Error> {
+    let _at = link_end(into, path, Path::new(target))?;
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, path)?;
     // Windows makes links only with Developer Mode on; hard links need no rights and no extra space.
     #[cfg(windows)]
     {
-        if path.starts_with(&at) {
+        if path.starts_with(&_at) {
             return Err(Error::PackageNotAsDescribed);
         }
-        mirror(&at, path)?;
+        mirror(&_at, path)?;
     }
     Ok(())
 }
@@ -802,6 +902,168 @@ mod tests {
         let saved = package.get_archive_showing(&app, |_| {}).unwrap();
         let mut zip = ZipArchive::new(fs::File::open(saved).unwrap()).unwrap();
         assert_eq!(zip.by_name("Payload/A.app/Big").unwrap().size(), size);
+    }
+
+    /// An unpacked app to pack again, with `links` in it.
+    #[cfg(unix)]
+    fn app_with(links: &[(&str, &str)]) -> (Stage, Package, PathBuf) {
+        let files: [(&str, &[u8], u32); 2] = [
+            ("Payload/A.app/Info.plist", PLIST, 0o644),
+            ("Payload/A.app/F.framework/Versions/A/F", b"F", 0o755),
+        ];
+        let (stage, path) = zip_of(&files, &[]);
+        let package = Package::new(path).unwrap();
+        let app = package.get_package_bundle().unwrap().bundle_dir().clone();
+        for (name, target) in links {
+            std::os::unix::fs::symlink(target, app.join(name)).unwrap();
+        }
+        (stage, package, app)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn exporting_a_tweak_keeps_local_links_and_skips_external_ones() {
+        let (stage, package, app) = app_with(&[]);
+        let bundle = package.get_package_bundle().unwrap();
+        let tweak = stage.path().join("Extra.bundle");
+        fs::create_dir(&tweak).unwrap();
+        fs::write(tweak.join("Resource"), b"test").unwrap();
+        std::os::unix::fs::symlink("Resource", tweak.join("Local")).unwrap();
+        std::os::unix::fs::symlink("/var/jb/Other", tweak.join("External")).unwrap();
+        crate::Tweak::new(&tweak, &bundle)
+            .await
+            .unwrap()
+            .apply()
+            .await
+            .unwrap();
+        let packed = package.get_archive_showing(&app, |_| {}).unwrap();
+        let mut zip = ZipArchive::new(fs::File::open(&packed).unwrap()).unwrap();
+        assert!(
+            zip.by_name("Payload/A.app/Extra.bundle/Local")
+                .unwrap()
+                .is_symlink()
+        );
+        assert!(zip.by_name("Payload/A.app/Extra.bundle/External").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_packed_as_links_and_never_followed() {
+        let links = [
+            ("F.framework/Versions/Current", "A"),
+            ("F.framework/F", "Versions/Current/F"),
+            ("Up", "../A.app/Info.plist"),
+            ("Loop", "."),
+            ("Gone", "Nothing"),
+        ];
+        let (_stage, package, app) = app_with(&links);
+        let packed = package.get_archive_showing(&app, |_| {}).unwrap();
+        let mut zip = ZipArchive::new(fs::File::open(&packed).unwrap()).unwrap();
+        for (name, target) in links {
+            let mut entry = zip.by_name(&format!("Payload/A.app/{name}")).unwrap();
+            assert!(entry.is_symlink(), "{name}");
+            let mut held = String::new();
+            entry.read_to_string(&mut held).unwrap();
+            assert_eq!(held, target);
+        }
+        // Nothing is packed a second time through a link.
+        let files = (0..zip.len())
+            .filter(|i| zip.by_index(*i).unwrap().is_file())
+            .count();
+        assert_eq!(files, 2);
+        let (into, result) = unpacked(&packed);
+        result.unwrap();
+        let f = into.path().join("Payload/A.app/F.framework/F");
+        assert_eq!(fs::read(f).unwrap(), b"F");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_app_isnt_packed() {
+        for target in [
+            "/etc/hosts",
+            "../../stage.ipa",
+            "../..",
+            "F.framework/../Info.plist",
+            r"..\..\stage.ipa",
+        ] {
+            let (_stage, package, app) = app_with(&[("L", target)]);
+            let packed = package.get_archive_showing(&app, |_| {});
+            assert!(
+                matches!(packed, Err(Error::PackageNotAsDescribed)),
+                "{target}: {packed:?}"
+            );
+            assert!(!package.resigned().exists(), "{target}");
+        }
+    }
+
+    /// A pipe would hold up whoever opens it.
+    #[cfg(unix)]
+    #[test]
+    fn only_files_folders_and_links_are_packed() {
+        use std::os::unix::ffi::OsStrExt;
+        let (_stage, package, app) = app_with(&[]);
+        let pipe = std::ffi::CString::new(app.join("Pipe").as_os_str().as_bytes()).unwrap();
+        // SAFETY: a NUL-ended path.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let packed = package.get_archive_showing(&app, |_| {});
+        assert!(
+            matches!(packed, Err(Error::PackageNotAsDescribed)),
+            "{packed:?}"
+        );
+        assert!(!package.resigned().exists());
+    }
+
+    /// The new file is never written through a link left where it goes.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_new_files_place_is_replaced() {
+        let (_stage, package, app) = app_with(&[]);
+        std::os::unix::fs::symlink(app.join("Info.plist"), package.resigned()).unwrap();
+        let packed = package.get_archive_showing(&app, |_| {}).unwrap();
+        assert!(fs::symlink_metadata(packed).unwrap().is_file());
+        assert_eq!(fs::read(app.join("Info.plist")).unwrap(), PLIST);
+    }
+
+    #[test]
+    fn a_packed_file_stops_at_its_limit() {
+        // Bytes that don't pack smaller.
+        let mut seed = 1u32;
+        let noise: Vec<u8> = std::iter::repeat_with(|| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        })
+        .take(MB)
+        .collect();
+        let (_stage, path) = zip_of(
+            &[
+                ("Payload/A.app/A", &noise, 0o755),
+                ("Payload/A.app/Info.plist", PLIST, 0o644),
+            ],
+            &[],
+        );
+        let package = Package::new(path).unwrap();
+        let app = package.get_package_bundle().unwrap().bundle_dir().clone();
+        let whole = package.get_archive_based_on_path(&app).unwrap();
+        let size = fs::metadata(whole).unwrap().len();
+        let whole = package.get_archive_at_most(&app, size).unwrap();
+        assert_eq!(fs::metadata(whole).unwrap().len(), size);
+        // Part way through a file, and at the last byte of the zip's own records.
+        for limit in [0, MB as u64 / 2, size - 1] {
+            let packed = package.get_archive_at_most(&app, limit);
+            assert!(
+                matches!(&packed, Err(Error::Io(e)) if e.kind() == io::ErrorKind::FileTooLarge),
+                "{limit}: {packed:?}"
+            );
+            assert!(!package.resigned().exists(), "{limit}");
+        }
+        // The file as it came, when nothing was unpacked to pack.
+        let came = package.package_file().clone();
+        let size = fs::metadata(&came).unwrap().len();
+        assert_eq!(package.get_archive_at_most(&came, size).unwrap(), came);
+        assert!(package.get_archive_at_most(&came, size - 1).is_err());
     }
 
     /// Room is asked for what's still to write: the unpacking once, and a saved file when saving.
