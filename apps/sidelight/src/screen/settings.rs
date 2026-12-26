@@ -101,10 +101,18 @@ pub enum Message {
     OpenGuide(Guide),
     Enrollment(enrollment::Message),
     TvSync(tv_sync::Message),
+    /// The self-hosted server's page.
+    OpenServer,
 }
 
 /// A self-hosted library is optional. Opening Settings never contacts it.
 fn library(look: Look) -> Element<'static, Message> {
+    let server = small(
+        look,
+        t!("server_open").into(),
+        Some(Symbol::Laptop),
+        Some(Message::OpenServer),
+    );
     let show = small(
         look,
         t!("guide_show_me_how").into(),
@@ -125,7 +133,7 @@ fn library(look: Look) -> Element<'static, Message> {
     );
     let body = column![
         words(t!("library_help"), appearance::TEXT, look.text),
-        row![setup, sync, show].spacing(10).wrap(),
+        row![server, setup, sync, show].spacing(10).wrap(),
     ]
     .spacing(8);
     group(
