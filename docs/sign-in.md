@@ -84,7 +84,9 @@ account, the `mac-ani.jkcoxson.com` server and the user agent above:
 | `<MacBookPro13,3> <Mac OS X;10.12.6;16G29>` | 200, -20970 |
 
 -20970 is "Your account information was entered incorrectly": Apple accepted the request and rejected the fake
-account's details. The old Mac gets through this step too and only fails later, at the code endpoints.
+account's details. The old Mac gets through this step too and only fails later, at the code endpoints. Since 26 December
+2026 Apple also gives this answer to everyone when the request names no app
+([apple-changes.md](apple-changes.md), "A request that names no app").
 
 The user agent travels with the anisette data. `AnisetteData::with_route`
 (`crates/sidelight_core/src/auth/anisette_data.rs`) takes it out of the provider's headers into
@@ -150,7 +152,7 @@ most once in a sign-in, when (-29004 has its own rule, below):
   tools report that resetting anisette data fixes it), or -45061 (the identity hasn't been set up with Apple);
 - Apple accepts a second code and still asks for a new one.
 
-Apple also refuses about half of all new machine identities outright, with -29004: then Sidelight makes another, up to
+Apple also refuses some machine identities outright, with -29004: then Sidelight makes another, up to
 ten in a sign-in ([apple-changes.md](apple-changes.md), "A refused machine identity").
 
 Only the route in use loses its identity (`routes::forget`): its `state.plist`, in the data folder for the original

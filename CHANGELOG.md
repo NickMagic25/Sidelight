@@ -2,6 +2,15 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
+## [1.4.3] - 2026-12-27
+
+### Fixed
+- **Signing in works again.** Since the evening of 26 December Apple calls every Apple ID and password wrong ("Your
+  account information was entered incorrectly") when a sign-in doesn't name an app. Sidelight now names one.
+  ([apple-changes.md](docs/apple-changes.md#a-request-that-names-no-app--20970-for-everyone))
+- **A first sign-in gets past -29004** ("possible environment mismatch") at the first try. Apple had come to refuse nearly
+  every newly set-up computer. ([apple-changes.md](docs/apple-changes.md#a-refused-machine-identity--29004))
+
 ## [1.4.2] - 2026-12-23
 
 ### Added

@@ -41,6 +41,8 @@
   | 			<string>00000000-0000-4000-A000-0000000000AA</string>
   | 			<key>bootstrap</key>
   | 			<string>true</string>
+  | 			<key>capp</key>
+  | 			<string>Xcode</string>
   | 			<key>icscrec</key>
   | 			<string>true</string>
   | 			<key>loc</key>
@@ -109,6 +111,8 @@
   | 			<string>00000000-0000-4000-A000-0000000000AA</string>
   | 			<key>bootstrap</key>
   | 			<string>true</string>
+  | 			<key>capp</key>
+  | 			<string>Xcode</string>
   | 			<key>icscrec</key>
   | 			<string>true</string>
   | 			<key>loc</key>

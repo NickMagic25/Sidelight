@@ -13,7 +13,7 @@ use srp::groups::G2048;
 
 use super::check_error;
 use super::two_factor_auth::SmsSent;
-use crate::auth::anisette_data::AnisetteData;
+use crate::auth::anisette_data::{AnisetteData, REFUSED_WITH_SERIAL};
 use crate::auth::{
     Account, LoginState, Said, TrustedPhoneNumber, TwoFactorAction, TwoFactorMethod,
     TwoFactorRequest, VerifyBody,
@@ -284,6 +284,10 @@ impl Account {
             routes::forget(&tried.config, &tried.route);
         }
         tries.refused += 1;
+        if tries.refused == REFUSED_WITH_SERIAL {
+            let config = &mut self.anisette.lock().await.config;
+            *config = config.clone().without_set_up_serial();
+        }
         if tries.refused == IDENTITIES {
             return Err(Error::StillRefused(REFUSED_IDENTITY, words));
         }

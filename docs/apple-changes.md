@@ -24,8 +24,9 @@ The sign-in breakages of 2026, and what fixed each:
 | November | Apple refused anisette header values written in lower case (403) | header letters kept as sent | headers |
 | December | 403 on the code endpoints to the server's old Mac; 503 to any system written `macOS` | a current Mac, written `Mac OS X` | identity |
 | 22 December | -29004 to about half of all newly set-up computers | a refused machine identity is thrown away and another made | machine identity |
+| 26 December | every Apple ID called wrong, -20970 | the request names the app it signs in for | request |
 
-All but two were fixed by changing only the anisette server used or the identity presented. A route is that pair, and
+Most were fixed by changing only the anisette server used or the identity presented. A route is that pair, and
 a sign-in that is refused through one route can move on to the next, as long as a working one is already in the list.
 
 ## Routes
@@ -73,6 +74,18 @@ asked up to three times within about ten seconds (`server_json` in `remote_anise
 nothing sent to Apple and the machine identity kept, and the next call asks again. Auto Refresh tries the app again
 later.
 
+### A request that names no app (-20970 for everyone)
+
+Since the evening of 26 December 2026 Apple answers the password step's first request with -20970, "Your account
+information was entered incorrectly", whoever signs in, unless the request names an app. So 1.4.2 and earlier call every
+Apple ID wrong. `"capp": "Xcode"` in the request's client data (`CPD` in `anisette_data.rs`) puts it right, as does the
+header `X-Apple-Client-App-Name`; iloader sends both. Sidelight sends the first in both password requests and the app
+token's, and the second in the two-factor requests, which carry no client data. Xcode is named because its token is what
+the sign-in ends with. A computer already set up keeps working: only the request had to change.
+
+So -20970 alone doesn't show that a request gets through. Asked with an empty address, Apple answers one it takes with
+-80002, and one it turns away with -20970 again.
+
 ### A refused machine identity (-29004)
 
 Since 22 December 2026 Apple answers the password step's first request with -29004, "This action could not be completed
@@ -85,13 +98,22 @@ was measured on 23 December with made-up addresses, over about 180 new identitie
 - The anisette server, the Mac presented, the headers sent at sign-in and the letters' case make no difference. The answer
   belongs to the machine record Apple issues when the computer is set up (`X-Apple-I-MD-M`); setting the same device ID
   up again gets a new one, with a new, even chance.
-- The one thing found to change the odds is a serial number in Apple's own form in the set-up's requests. Sidelight doesn't
-  send one: an invented serial could be a real person's Mac.
+- The one thing found to change the odds is a serial number in Apple's own form in the set-up's requests.
 
-So `another_identity` (`login.rs`) throws the refused identity away and makes a new one, up to ten in a sign-in: five
-on one server (all five refused about 1 time in 30), then on the next (all ten, about 1 in 800). After the tenth the
-sign-in ends with Apple's words and a note that the anisette data was already reset. The new identity made after a
-second accepted code ([sign-in.md](sign-in.md)) goes the same way.
+By 25 December Apple refused about 19 of 20. On 26 December new identities were set up in turn with the serial number
+`C02000000000`, as iloader began to send, and without: 43 of 43 accepted with it, 0 of 26 without. So a new identity's
+set-up sends that one value (`SET_UP_SERIAL` in `remote_anisette_v3.rs`). An invented serial could be a real person's Mac,
+but not this one: the fourth character of a 12-character serial is always a letter. The sign-in itself sends `0`, as
+before.
+
+Apple can stop taking the value at any time, as everyone sends the same one. Then a set-up Apple refuses is tried again
+without it, and after two refused identities in a sign-in (`REFUSED_WITH_SERIAL`; the first may be an old one) the rest are
+set up without it.
+
+`another_identity` (`login.rs`) throws the refused identity away and makes a new one, up to ten in a sign-in: five
+on one server, then the rest on the next. After the tenth the sign-in ends with Apple's words and a note that the
+anisette data was already reset. The new identity made after a second accepted code ([sign-in.md](sign-in.md)) goes the
+same way.
 
 Only one refused identity is kept. When an account is saved and its sign-in hasn't ended, the active route's identity is
 the one it signs in with, and the developer service may still take it: it is left alone, and the sign-in goes to the next
@@ -241,7 +263,7 @@ lists when it has none. Each line reads `<server> <Mac> <verdict> <detail>`:
 
 | Verdict | Meaning |
 |---|---|
-| `accepted` | Apple answered about the fake account (-20970, "Your account information was entered incorrectly", or -20209, locked): this route gets through |
+| `accepted` | Apple answered about the fake account (-20970, "Your account information was entered incorrectly", or -20209, locked): this route gets through. If `--email ""` gets `accepted` too, Apple is turning everyone away (above) |
 | `refused` | Apple turned the route away (an HTTP status or a web page): a sign-in would move on from it |
 | `server failed` | the anisette server didn't give data |
 | `apple <code>` | some other answer from Apple, worth reading; -29004 means ten new identities in a row were refused |
