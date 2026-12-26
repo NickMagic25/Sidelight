@@ -481,6 +481,25 @@ impl Sidelight {
                         },
                     ))
             }
+            // The Server page with a made-up server: 24 Installed, 25 Library, 26 Activity, 27 Server, 28 not linked, 29 its
+            // box (`SIDELIGHT_PREVIEW_SAID=question|token|menu|wait`).
+            24..=29 => {
+                self.server.preview_board(board);
+                let y = std::env::var("SIDELIGHT_PREVIEW_SCROLL")
+                    .ok()
+                    .and_then(|y| y.parse().ok())
+                    .unwrap_or(0.0);
+                Task::done(Message::OpenServer)
+                    .chain(self.server.preview_said(board).map(Message::Server))
+                    .chain(wait(300))
+                    .chain(iced::widget::operation::scroll_to(
+                        super::server::SCROLL,
+                        iced::widget::scrollable::AbsoluteOffset {
+                            x: None,
+                            y: Some(y),
+                        },
+                    ))
+            }
             // The sign-in window, photographed in place of the main one: 18 typing the password, 19 the code half in.
             18 | 19 => {
                 use super::windows::login_window::{Message as Login, PASSWORD};
