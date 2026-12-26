@@ -868,4 +868,26 @@ async fn a_linked_computer_hands_over_an_app_the_server_does_not_manage_yet() {
     for reply in [res, list] {
         assert!(!String::from_utf8_lossy(&reply.body).contains(udid));
     }
+
+    // The same handover again, as after a lost answer: the operation there is, and never a second one.
+    managed("org.example.other", "org.example.other");
+    let transfer = "ab".repeat(32);
+    let again = async |id: &Value, app: &str, transfer: &str| {
+        let body = json!({"deviceId":id,"appId":app,"action":"install","takeOver":{"transferId":transfer,
+            "installedBundleId":"org.example.demo.ABCDE12345","teamId":"ABCDE12345","udid":udid}});
+        r.send(&link.bearer, "POST", "/operations", body).await
+    };
+    let first = again(&id, &app, &transfer).await;
+    assert_eq!(first.status, 202, "{}", first.json());
+    assert_eq!(first.json()["transferId"], json!(transfer));
+    let second = again(&id, &app, &transfer).await;
+    assert_eq!(second.status, 202, "not busy with itself");
+    assert_eq!(first.json()["id"], second.json()["id"]);
+    let list = r.get(&link.bearer, "/operations").await.json();
+    assert_eq!(list["operations"].as_array().unwrap().len(), 1);
+    // Under the same ID, but for something else; and a new one, while that runs.
+    assert_eq!(again(&id, &random_id(), &transfer).await.status, 400);
+    let other = again(&id, &app, &"cd".repeat(32)).await;
+    assert_eq!(code(&other), "busy");
+    assert_eq!(again(&id, &app, "short").await.status, 400);
 }
