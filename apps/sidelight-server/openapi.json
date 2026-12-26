@@ -2773,6 +2773,44 @@
         }
       }
     },
+    "/auth/manage": {
+      "delete": {
+        "operationId": "endManagement",
+        "summary": "Lock management again",
+        "description": "Open to users. With a link token. Ends the management token of that computer at once, if it has one. The link goes on.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Locked"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "description": "Not a link token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/PersonChanged"
+          }
+        }
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/PageUser"
+        }
+      ]
+    },
     "/auth/manage/token": {
       "post": {
         "operationId": "redeemManagement",

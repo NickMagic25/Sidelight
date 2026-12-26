@@ -549,6 +549,7 @@ pub(super) fn routes() -> Router<Shared> {
         .route("/api/v1/auth/link/owner", post(link_by_owner))
         .route("/api/v1/auth/manage/token", post(redeem_management))
         .route("/api/v1/auth/manage/owner", post(manage_by_owner))
+        .route("/api/v1/auth/manage", delete(lock))
         .route("/api/v1/links", get(list))
         .route("/api/v1/links/{id}", delete(remove))
         .layer(DefaultBodyLimit::max(MAX_BODY))
@@ -659,6 +660,17 @@ async fn redeem_management(State(s): State<Shared>, who: Caller, body: Body<Rede
         return invalid();
     };
     unlocked(s.links.redeem_management(identity, &who, &ask))
+}
+/// Ends this computer's management, if any. Its link goes on.
+async fn lock(State(s): State<Shared>, who: Caller) -> Response {
+    if who.via != Via::Link {
+        return link_only();
+    }
+    let held = &mut *s.links.lock();
+    held.managing
+        .retain(|m| Some(&m.link_id) != who.link.as_ref());
+    s.links.changed.send_replace(());
+    StatusCode::NO_CONTENT.into_response()
 }
 fn link_only() -> Response {
     problem(403, "forbidden", "Only a linked computer can do this.")
