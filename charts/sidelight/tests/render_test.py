@@ -107,6 +107,7 @@ def options():
     found = render({"replicaCount": 0, "persistence": {"existingClaim": "old"},
                     "api": {"image": {"digest": "sha256:" + "a" * 64},
                             "env": [{"name": "SIDELIGHT_TEAM_ID", "value": "ABCDE12345"}]},
+                    "followedSources": {"maxApps": -1, "perApp": {"maxReleases": 5, "maxMB": 0}},
                     "podAnnotations": {"k8s.v1.cni.cncf.io/networks": "tv-lan"}})
     assert found["Deployment", "sidelight"]["spec"]["replicas"] == 0
     assert not any(kind == "PersistentVolumeClaim" for kind, _ in found)
@@ -114,6 +115,7 @@ def options():
     api, env = container(found, "api")
     assert api["image"] == "sidelight-server@sha256:" + "a" * 64 == pod(found)["initContainers"][0]["image"]
     assert env["SIDELIGHT_TEAM_ID"] == "ABCDE12345"
+    assert env["SIDELIGHT_FOLLOWED_MAX_APPS"] == "-1" and env["SIDELIGHT_FOLLOWED_APP_MAX_MB"] == "0"
     assert "SIDELIGHT_WEB_BIND" in container(found, "web")[1]
 
     found = render({"ingress": {"enabled": True, "hosts": ["store.example.com"]},
@@ -149,6 +151,7 @@ def refusals():
             {"name": n, "address": a} for n, a in devices]}}, **extra}
 
     refuse("replicaCount", {"replicaCount": 2})
+    refuse("maxApps", {"followedSources": {"maxApps": -2}})
     refuse("teamId", {"devices": {"teamId": "ABCDE12345"}})
     refuse("devices", egress())
     refuse("address", egress(("tv", "192.168.1.5")))

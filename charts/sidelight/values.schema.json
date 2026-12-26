@@ -318,17 +318,21 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "maxApps": {
+          "type": "integer",
+          "minimum": -1
+        },
         "perApp": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
             "maxReleases": {
               "type": "integer",
-              "minimum": 0
+              "minimum": -1
             },
             "maxMB": {
               "type": "integer",
-              "minimum": 0
+              "minimum": -1
             }
           }
         },
@@ -338,11 +342,11 @@
           "properties": {
             "maxReleases": {
               "type": "integer",
-              "minimum": 0
+              "minimum": -1
             },
             "maxMB": {
               "type": "integer",
-              "minimum": 0
+              "minimum": -1
             }
           }
         }

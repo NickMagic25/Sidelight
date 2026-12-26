@@ -90,6 +90,8 @@ HTTP off a second interface, but kubectl port-forward can't reach it. */}}
 - name: SIDELIGHT_DEVICE_ADDRESS
   value: {{ . | quote }}
 {{- end }}
+- name: SIDELIGHT_FOLLOWED_MAX_APPS
+  value: {{ int64 .Values.followedSources.maxApps | quote }}
 - name: SIDELIGHT_FOLLOWED_APP_MAX_RELEASES
   value: {{ int64 .Values.followedSources.perApp.maxReleases | quote }}
 - name: SIDELIGHT_FOLLOWED_APP_MAX_MB
