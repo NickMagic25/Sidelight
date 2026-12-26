@@ -293,7 +293,7 @@ async fn capabilities() -> Json<Value> {
     };
     Json(
         json!({"version":"v1","uploadLimitBytes":catalog::MAX_IPA,"install":on,"update":on,"refresh":on,"export":on,"reason":reason,
-            "webSetup":enabled("SIDELIGHT_ALLOW_WEB_SETUP")}),
+            "webSetup":enabled("SIDELIGHT_ALLOW_WEB_SETUP"),"takeOver":true}),
     )
 }
 async fn list(State(s): State<Shared>, who: Caller) -> Response {

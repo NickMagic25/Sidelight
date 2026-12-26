@@ -43,6 +43,7 @@ impl Installation {
             automatic: true,
             confirm_replace: false,
             confirm_share_key: false,
+            take_over: None,
             export_until: None,
         }
     }
@@ -57,6 +58,7 @@ impl Ledger {
         let job = &mut self.operations[0];
         job.confirm_share_key = false;
         job.confirm_replace = false;
+        job.take_over = None;
         if r.status == "succeeded" && job.action != "export" {
             if let Some(i) = idx {
                 let prior = &self.installations[i];

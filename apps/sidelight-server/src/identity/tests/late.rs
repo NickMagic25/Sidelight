@@ -93,7 +93,7 @@ async fn token_mode_ignores_whom_a_page_was_loaded_for() {
     }
 }
 
-fn ipa(version: &str) -> Vec<u8> {
+pub(super) fn ipa(version: &str) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default();
     zip.start_file("Payload/Demo.app/Info.plist", options)

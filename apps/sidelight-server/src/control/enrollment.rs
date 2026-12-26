@@ -123,15 +123,9 @@ pub(super) async fn handle(State(s): State<Shared>, who: Caller, req: Request) -
                 }
             });
             // Nothing else looks at the credential once the upgrade is through.
-            let signed_out = async {
-                match &state.identity {
-                    Some(people) => people.ended(&who).await,
-                    None => std::future::pending().await,
-                }
-            };
             tokio::select! {
                 _ = relayed => {}
-                _ = signed_out => {}
+                () = who.ended(&state) => {}
             }
         });
         (
