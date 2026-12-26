@@ -1,4 +1,7 @@
-// The page works without this: it only puts the reason for a failed sign-in into words.
+// Signing in works without this. It puts the reason for a failed one into words, and keeps what the desktop app asked for
+// until the person is back.
+import { isHandoff, keep } from './handoff.js';
+
 const WORDS = {
   denied: 'The sign-in was cancelled, or the sign-in service refused it.',
   not_allowed: 'You signed in, but your account isn’t in a group that can use this server. Ask an admin to add you, then sign in again, or use a different account.',
@@ -6,6 +9,10 @@ const WORDS = {
   unavailable: 'The server couldn’t reach the sign-in service. Try again in a moment. If it keeps happening, tell an admin.',
   failed: 'The sign-in didn’t work. Try again. If it keeps happening, ask an admin to check the server’s log.',
 };
+if (isHandoff(location.hash)) {
+  keep(location.hash);
+  history.replaceState(null, '', location.pathname + location.search);
+}
 const code = new URLSearchParams(location.search).get('error');
 if (code !== null) {
   const problem = document.getElementById('problem');
