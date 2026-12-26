@@ -5,6 +5,17 @@ use super::*;
 
 type NoBrowser = fn(&str) -> bool;
 
+/// A link nobody cancels.
+async fn link(
+    origin: Origin,
+    name: &str,
+    proof: Proof<impl FnOnce(&str) -> bool>,
+    vault: &Vault,
+) -> Result<Linked> {
+    let (_cancel, cancelled) = oneshot::channel();
+    super::link(origin, name, proof, vault, cancelled).await
+}
+
 fn granted(id: &str) -> Reply {
     let expires = Utc::now() + chrono::Duration::days(30);
     Reply::Json(
@@ -141,6 +152,34 @@ async fn a_no_in_the_browser_or_no_browser_asks_the_server_nothing() {
     let shut = link(origin, "Desk", Proof::Browser(|_: &str| false), &vault).await;
     assert_eq!(shut.unwrap_err(), Error::Browser);
     assert!(vault.record().is_none() && serving.await.unwrap().is_empty());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Cancelled while the code is exchanged: the server may have made the link, so it's fetched and ended there.
+#[tokio::test]
+async fn a_link_cancelled_at_the_last_moment_is_ended_on_the_server() {
+    let (origin, serving) = serve(vec![granted(&"22".repeat(32)), Reply::Nothing]).await;
+    let folder = stand_in::folder("cancelled");
+    let vault = Vault::fake(&folder, false);
+    let (cancel, cancelled) = oneshot::channel();
+    // The owner token goes straight to the exchange.
+    let proof = Proof::<NoBrowser>::OwnerToken(token('e'));
+    drop(cancel);
+    let made = super::link(origin.clone(), "Desk", proof, &vault, cancelled).await;
+    assert_eq!(made.unwrap_err(), Error::Denied);
+    let asked = serving.await.unwrap();
+    assert_eq!(
+        asked[1].line,
+        format!("DELETE /api/v1/links/{}", "22".repeat(32))
+    );
+    assert_eq!(asked[1].bearer.as_deref(), Some(token('c').0.as_str()));
+    assert!(vault.record().is_none());
+
+    // While the browser waits, nothing has been asked of the server yet.
+    let (cancel, cancelled) = oneshot::channel();
+    let open = Proof::Browser(move |_: &str| cancel.send(()).is_ok());
+    let made = super::link(origin, "Desk", open, &vault, cancelled).await;
+    assert_eq!(made.unwrap_err(), Error::Denied);
     std::fs::remove_dir_all(folder).unwrap();
 }
 

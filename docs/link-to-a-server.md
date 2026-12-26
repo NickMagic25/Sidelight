@@ -47,7 +47,7 @@ from then on the server refreshes it instead of this computer.
 
 1. the server's library
 2. the GitHub page or source the app came from, if it still gives that version with a checksum
-3. a file you choose. It has to be the same app and version
+3. a file you choose. It has to be the same app and version, and the very same file if Sidelight knows its checksum
 
 Only an admin can add a file to the library. Anyone else sees a message to ask one.
 
@@ -57,6 +57,7 @@ transferred:
 
 - apps signed with your own certificate, or not signed with an Apple Account
 - SideStore, AltStore and LiveContainer with SideStore, which contain this computer's signing key
+- LiveContainer with **Only Register Main Bundle** turned off, because the server always turns it on
 - apps on this Mac
 - apps with an icon that isn't a `.png`, entitlements in an `.xml` file, or tweaks that are folders (`.framework` or `.bundle`)
 
@@ -65,12 +66,19 @@ used your own entitlements file, and says so before you start.
 
 ### While it runs
 
-- Sidelight doesn't refresh or update that app. Other apps carry on.
+- Sidelight doesn't refresh, update or install that app on that device, for as long as the server says it's working on it. Other apps carry on.
+- **An app that's about to stop working isn't left waiting.** If it has less than 3 hours left and the server has had more than an hour, Sidelight refreshes
+  it here. The server can still install over it.
 - You can cancel until the server is asked to take over. After that you can close the box, or Sidelight. It finds out how it went the next time it
   starts.
 - **Auto Refresh and App Updates stop for that app on that device only once the server says it's done** and lists the app with automatic refresh on.
   If the transfer fails, nothing changes here.
-- If the server doesn't say how it went within 2 hours, Sidelight refreshes the app here again, and keeps asking for 7 days.
+- If the server can't be reached for 2 hours, Sidelight looks after the app here again and keeps asking. After 7 days it tries a few more times, then tells
+  you that it doesn't know.
+- If the server has the app but this computer can't save that, Sidelight tells you, leaves the app alone and keeps trying.
+- If the link ends or you unlink before the answer comes, the app may or may not have been transferred. Sidelight says so. **Link to the same server again** and
+  it finds out. Without a link it can't, and both may refresh the app: look at the server's web page.
+- If you installed the app here again before the answer came, nothing is turned off here. Sidelight tells you that both have it, so choose which one looks after it.
 - If the answer to the request is lost, Sidelight looks for it in the server's list and never sends it twice. If it can't find it, it says so. Look at
   the device before you try again.
 
@@ -130,7 +138,7 @@ know what happened. Look at the list before you try again.
 ## Unlink
 
 Choose **Server → Unlink**. This ends the link on the server and removes it from this computer. Apps on your devices stay, and the server goes on
-refreshing them.
+refreshing them. If an app is being transferred, Sidelight warns you first: without the link it [can't find out how that went](#while-it-runs).
 
 **If the server can't be reached,** Sidelight still forgets the link and tells you it's left on the server. Remove this computer under **Linked
 computers** on the web page.
@@ -144,7 +152,7 @@ computers** on the web page.
 - Apple passwords, sign-in codes and certificate passwords go to your server once. Sidelight never saves them, and clears them when they're sent, or
   when you leave the screen or lock management.
 - A transfer that isn't finished is noted in `server-transfers.json` in the data folder: the app, the device, the server's address and how far it got. The
-  note goes when the transfer ends.
+  note goes once that's saved here, or once you've been told that it isn't known.
 - Sidelight contacts the server when you link, while the Server page is open, and for a transfer: when you choose it and until it ends, also after a
   restart. An import you started continues if you leave the page.
 

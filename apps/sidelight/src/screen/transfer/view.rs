@@ -8,7 +8,7 @@ use rust_i18n::t;
 use super::super::parts::{
     self, box_title, box_words, choices, indent, menu_item, over_window, progress, small, words,
 };
-use super::{Choice, Message, Run, Shown, Transfer, files};
+use super::{Choice, Message, Run, Shown, Transfer, files, unsaved};
 use crate::appearance::{self, Look, Symbol, style, symbol};
 use crate::server::api::Platform;
 use crate::server::plain;
@@ -168,6 +168,7 @@ impl Run {
             Step::Queued => (t!("transfer_step_queued"), None),
             Step::Working => (t!("transfer_step_working", device = device), None),
             Step::Silent => (t!("transfer_step_silent"), None),
+            Step::Unsaved(why) => (unsaved(&self.name, why).into(), None),
             Step::Lapsed => (t!("transfer_step_lapsed", app = self.name), None),
         };
         let mut inside = column![box_words(look, said.into())].spacing(10);

@@ -55,6 +55,9 @@ struct Installation {
     attention: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pending_update: Option<Pending>,
+    /// The handover that put it there, for the desktop that asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer_id: Option<String>,
 }
 /// The app a desktop hands over, as that desktop knows it. The worker holds
 /// all of it against the device before it changes anything.
@@ -65,6 +68,10 @@ struct TakeOver {
     team_id: String,
     /// Private: it stays out of logs, errors and what anyone can read.
     udid: String,
+    /// The desktop's own ID for this handover. Submitting moves it to the job,
+    /// which outlives this and is public.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer_id: Option<String>,
 }
 impl TakeOver {
     fn valid(&self) -> bool {
@@ -75,6 +82,7 @@ impl TakeOver {
                 .udid
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && self.transfer_id.as_deref().is_none_or(valid_id)
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -103,6 +111,8 @@ struct Job {
     confirm_share_key: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     take_over: Option<TakeOver>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     export_until: Option<DateTime<Utc>>,
 }
@@ -468,7 +478,16 @@ fn already_managed() -> Response {
         "This server already manages that app on this device.",
     )
 }
-async fn submit(State(s): State<Shared>, who: Caller, Json(req): Json<Submit>) -> Response {
+fn accepted(op: &Job) -> Response {
+    let location = format!("/api/v1/operations/{}", op.id);
+    (
+        StatusCode::ACCEPTED,
+        [(header::LOCATION, location)],
+        Json(public_record(op)),
+    )
+        .into_response()
+}
+async fn submit(State(s): State<Shared>, who: Caller, Json(mut req): Json<Submit>) -> Response {
     let export = req.action == "export";
     let first = export || req.action == "install";
     if !valid_id(&req.app_id)
@@ -499,6 +518,19 @@ async fn submit(State(s): State<Shared>, who: Caller, Json(req): Json<Submit>) -
     let Ok(d) = devices::resolve(&s, &who, &req.device_id) else {
         return problem(404, "device_not_found", "Choose an enrolled device.");
     };
+    // The same handover again, after an answer that got lost: it's never done twice.
+    let transfer_id = req.take_over.as_mut().and_then(|t| t.transfer_id.take());
+    if transfer_id.is_some()
+        && let Some(op) = ledger
+            .operations
+            .iter()
+            .find(|op| op.transfer_id == transfer_id)
+    {
+        if op.device_id != d.id || op.app_id != req.app_id {
+            return invalid();
+        }
+        return accepted(op);
+    }
     if ledger.active() || s.worker.available_permits() == 0 {
         return busy();
     }
@@ -613,15 +645,10 @@ async fn submit(State(s): State<Shared>, who: Caller, Json(req): Json<Submit>) -
         confirm_replace: req.confirm_replace,
         confirm_share_key: req.confirm_share_key,
         take_over: req.take_over,
+        transfer_id,
         export_until: None,
     };
-    let location = format!("/api/v1/operations/{}", op.id);
-    let response = (
-        StatusCode::ACCEPTED,
-        [(header::LOCATION, location)],
-        Json(public_record(&op)),
-    )
-        .into_response();
+    let response = accepted(&op);
     ledger.queue(op);
     if ledger.save(&s).is_err() {
         return storage_error();

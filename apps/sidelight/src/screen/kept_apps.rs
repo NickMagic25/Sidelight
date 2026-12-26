@@ -47,19 +47,22 @@ fn remove_folder(folder: &Path) {
 
 /// The kept copies and reminders of apps taken off the list of the device called `phone`, removed.
 pub(super) fn clear(phone: &str, gone: Vec<RefreshApp>) {
-    for kept in gone {
-        let folder = kept.path.clone();
-        #[cfg(target_os = "macos")]
-        {
-            let name = phone.to_owned();
-            let _ = crate::background::run(Threads::One, move || async move {
-                crate::reminders::remove_reminders(&name, &[kept]).await
-            });
+    clear_then(phone, gone, || {});
+}
+
+/// The same, and `then` once they're gone.
+pub(super) fn clear_then(phone: &str, gone: Vec<RefreshApp>, then: impl FnOnce() + Send + 'static) {
+    let phone = phone.to_owned();
+    let _ = crate::background::run(Threads::One, move || async move {
+        for kept in &gone {
+            remove_folder(&kept.path);
         }
-        std::thread::spawn(move || remove_folder(&folder));
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = phone;
+        #[cfg(target_os = "macos")]
+        crate::reminders::remove_reminders(&phone, &gone).await;
+        #[cfg(not(target_os = "macos"))]
+        let _ = phone;
+        then();
+    });
 }
 
 impl Sidelight {
