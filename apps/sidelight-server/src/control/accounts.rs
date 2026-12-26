@@ -144,6 +144,7 @@ fn safe_code(code: &str) -> bool {
             | "anisette_unavailable"
             | "credentials_refused"
             | "account_locked"
+            | "account_unknown"
             | "extra_step_required"
             | "sign_in_expired"
             | "sign_in_required"

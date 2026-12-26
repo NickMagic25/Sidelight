@@ -48,6 +48,7 @@ pub enum Why {
     SignInExpired,
     SignInRequired,
     ComputerRefused,
+    AccountUnknown,
     AppleRefused,
     DeveloperRefused,
     AccountNotFound,
@@ -236,6 +237,7 @@ fn fault(error: &Error) -> Why {
     }
     match error {
         Error::AuthSrpWithMessage(-22406 | -20101, _) => Why::CredentialsRefused,
+        Error::AuthSrpWithMessage(-20970, _) => Why::AccountUnknown,
         Error::AuthSrpWithMessage(..) => Why::AppleRefused,
         Error::ExtraStep(_) => Why::ExtraStepRequired,
         Error::SignInExpired => Why::SignInExpired,
@@ -1016,6 +1018,7 @@ mod tests {
         for (error, code) in [
             (srp(-22406), Why::CredentialsRefused),
             (srp(-20101), Why::CredentialsRefused),
+            (srp(-20970), Why::AccountUnknown),
             (srp(-20209), Why::AccountLocked),
             (srp(-1), Why::AppleRefused),
             (Error::ExtraStep("repair".into()), Why::ExtraStepRequired),
