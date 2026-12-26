@@ -826,7 +826,7 @@ impl Server {
         };
         let go = why
             .is_none()
-            .then(|| Message::Go(action, app.id.clone(), device.to_owned()));
+            .then(|| Message::Install(chosen.no, action, app.id.clone(), device.to_owned()));
         if let Some(why) = why {
             inside = inside.push(print(why, look.amber_text));
         }

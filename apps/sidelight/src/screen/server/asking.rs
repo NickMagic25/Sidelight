@@ -18,6 +18,7 @@ pub enum Dialog {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct InstallBox {
+    pub no: u64,
     /// The version chosen, by its ID in the library.
     pub app: String,
     /// The versions' menu is open.
@@ -49,10 +50,13 @@ impl Server {
             Message::Choose(app) => {
                 let devices = self.devices();
                 let ready = devices.iter().find(|device| device.ready);
+                let device = ready.or(devices.first()).map(|device| device.id.clone());
+                self.boxes += 1;
                 self.dialog = Some(Dialog::Install(InstallBox {
+                    no: self.boxes,
                     app,
                     versions: false,
-                    device: ready.or(devices.first()).map(|device| device.id.clone()),
+                    device,
                     auto: true,
                 }));
             }
@@ -77,10 +81,20 @@ impl Server {
                 }
             }
             Message::Go(action, app, device) => {
-                self.menu = None;
-                let auto = !matches!(&self.dialog, Some(Dialog::Install(chosen)) if !chosen.auto);
-                self.dialog = None;
-                return self.request(action, &app, &device, auto);
+                (self.menu, self.dialog) = (None, None);
+                // An install has a choice to make, so it comes from its box.
+                if action != Action::Install {
+                    return self.request(action, &app, &device, true);
+                }
+            }
+            Message::Install(no, action, app, device) => {
+                let pressed = |dialog: &mut Dialog| {
+                    matches!(dialog, Dialog::Install(chosen) if chosen.no == no
+                        && chosen.app == app && chosen.device.as_ref() == Some(&device))
+                };
+                if let Some(Dialog::Install(chosen)) = self.dialog.take_if(pressed) {
+                    return self.request(action, &app, &device, chosen.auto);
+                }
             }
             Message::Replace(job) => {
                 let Some(job) = self.operations().iter().find(|listed| listed.id == job) else {
@@ -135,9 +149,13 @@ impl Server {
                 }));
             }
             Message::Unlink => {
+                let mut body = t!("server_unlink_body").into_owned();
+                if let Some(app) = &self.transferring {
+                    body = format!("{}\n\n{body}", t!("transfer_unlink", app = app));
+                }
                 self.dialog = Some(Dialog::Question(Question {
                     title: t!("server_unlink_title", server = self.host()).into(),
-                    body: t!("server_unlink_body").into(),
+                    body,
                     yes: t!("server_unlink").into(),
                     then: Then::Unlink,
                 }));

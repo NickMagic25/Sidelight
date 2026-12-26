@@ -28,6 +28,18 @@ fn order_of(page: &Server) -> &Order {
     &page.starting.as_ref().expect("something was sent").order
 }
 
+/// Opens the install box for `app` with that device chosen, and gives what its button sends.
+fn chosen(page: &mut Server, app: &str, device: &str) -> Message {
+    press(page, Message::Choose(app.into()));
+    press(page, Message::On(device.into()));
+    match &page.dialog {
+        Some(Dialog::Install(chosen)) => {
+            Message::Install(chosen.no, Action::Install, app.into(), device.into())
+        }
+        other => panic!("no box: {other:?}"),
+    }
+}
+
 fn job(id: &str, order: &Order, bundle: &str, status: &str) -> Job {
     serde_json::from_value(serde_json::json!({"id": id, "action": order.action, "deviceId": order.device_id,
         "appId": order.app_id, "bundleId": bundle, "createdAt": chrono::Utc::now(), "status": status}))
@@ -115,10 +127,8 @@ fn a_refused_order_is_over_and_says_why() {
 #[test]
 fn replacing_needs_the_servers_stop_and_a_yes() {
     let mut page = page();
-    press(
-        &mut page,
-        Message::Go(Action::Install, "c1".into(), "phone".into()),
-    );
+    let install = chosen(&mut page, "c1", "phone");
+    press(&mut page, install);
     assert!(!order_of(&page).confirm_replace);
 
     let mut page = self::page();
@@ -207,10 +217,8 @@ fn sharing_the_key_asks_and_needs_management() {
 #[test]
 fn a_device_that_isnt_ready_is_asked_nothing() {
     let mut page = page();
-    press(
-        &mut page,
-        Message::Go(Action::Install, "c1".into(), "tv".into()),
-    );
+    let install = chosen(&mut page, "c1", "tv");
+    press(&mut page, install);
     assert!(page.starting.is_none() && page.dialog.is_none());
     assert!(page.why_not(Action::Install, "tv").is_some());
 }
@@ -369,4 +377,62 @@ fn the_boxes_fit_the_smallest_window() {
             assert!(tall > 100.0 && tall < least.height, "{messages:?}: {tall}");
         }
     }
+}
+
+/// A click on Install counts only for the box it was in, as that box was.
+#[test]
+fn a_late_click_of_a_closed_install_box_sends_nothing() {
+    let mut page = page();
+    let click = chosen(&mut page, "c1", "phone");
+    press(&mut page, Message::Auto(false));
+    press(&mut page, Message::CloseDialog);
+    press(&mut page, click.clone());
+    assert!(page.starting.is_none());
+    // Nor for a box opened since, or once another device is chosen there.
+    let again = chosen(&mut page, "c1", "phone");
+    press(&mut page, click);
+    assert!(page.starting.is_none() && page.dialog.is_some());
+    press(&mut page, Message::On("tv".into()));
+    press(&mut page, again.clone());
+    assert!(page.starting.is_none());
+    press(
+        &mut page,
+        Message::Go(Action::Install, "c1".into(), "phone".into()),
+    );
+    assert!(page.starting.is_none());
+    let click = chosen(&mut page, "c1", "phone");
+    press(&mut page, Message::Auto(false));
+    press(&mut page, click);
+    assert_eq!(order_of(&page).auto_refresh, Some(false));
+}
+
+/// A transfer begun with an earlier link hears that it ended: the link made since stays.
+#[test]
+fn the_end_of_an_earlier_link_leaves_this_one() {
+    let mut page = page();
+    let now = page.record.clone().unwrap();
+    let mut earlier = now.clone();
+    earlier.id = "ee".repeat(32);
+    assert!(page.link_ended(&earlier).is_none());
+    let mut elsewhere = now.clone();
+    elsewhere.origin = Origin::parse("https://elsewhere.example.net").unwrap();
+    assert!(page.link_ended(&elsewhere).is_none());
+    assert!(page.has_link() && page.linked.is_some());
+    assert!(page.link_ended(&now).is_some());
+    assert!(!page.has_link() && page.linked.is_none());
+}
+
+#[test]
+fn unlinking_mentions_a_transfer_under_way() {
+    rust_i18n::set_locale("en");
+    let mut page = page();
+    press(&mut page, Message::Unlink);
+    assert_eq!(question(&page).body, t!("server_unlink_body"));
+    page.transferring = Some("Tiny".into());
+    press(&mut page, Message::Unlink);
+    assert!(
+        question(&page)
+            .body
+            .starts_with("Tiny is being transferred")
+    );
 }

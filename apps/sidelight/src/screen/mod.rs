@@ -990,6 +990,7 @@ impl Sidelight {
                     self.server.close();
                 }
                 let linked = self.server.has_link();
+                self.server.transferring = self.transfer.under_way();
                 let task = self.server.update(message).map(Message::Server);
                 // A new link may be to the server an earlier transfer was left with.
                 match self.server.has_link() && !linked {
@@ -1369,9 +1370,13 @@ impl Sidelight {
         let task = task.map(Message::Transfer);
         let then = match after {
             transfer::After::Nothing => return task,
-            transfer::After::LinkEnded => self.server.link_ended().map(Message::Server),
-            transfer::After::Settled(settled) => {
-                kept_apps::clear(&settled.phone, settled.kept);
+            // Of a link that isn't there any more: the one there is now may be to the same server.
+            transfer::After::LinkEnded(link) => match self.server.link_ended(&link) {
+                Some(ended) => ended.map(Message::Server),
+                None => self.resume_transfers(),
+            },
+            transfer::After::Settled(settled, ended) => {
+                kept_apps::clear_then(&settled.phone, settled.kept, ended);
                 let page = match &self.screen {
                     Screen::Device(page) => self.read_device(page.device.clone()),
                     Screen::Server => Task::done(Message::Server(server::Message::Reload)),
