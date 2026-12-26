@@ -26,6 +26,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/v1/apps/{id}", get(details).delete(change))
         .route("/api/v1/apps/{id}/default", put(change).delete(change))
         .route("/api/v1/apps/{id}/ipa", get(download))
+        .route("/api/v1/apps/{id}/icon", get(icon))
         .route("/api/v1/bundles/{bundleId}/ipa", get(distribution))
 }
 
@@ -109,6 +110,14 @@ async fn list(State(s): State<Shared>, uri: Uri) -> Response {
 async fn details(State(s): State<Shared>, Path(id): Path<String>) -> Response {
     match s.catalog.get(&id).await {
         Ok(app) => Json(app).into_response(),
+        Err(e) => failure(e),
+    }
+}
+
+async fn icon(State(s): State<Shared>, Path(id): Path<String>) -> Response {
+    match s.catalog.icon(&id).await {
+        Ok(Some(png)) => ([(CONTENT_TYPE, "image/png")], png).into_response(),
+        Ok(None) => problem(404, "no_icon", "This app has no icon that can be shown."),
         Err(e) => failure(e),
     }
 }

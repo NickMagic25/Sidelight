@@ -8,6 +8,7 @@ import { addDevice } from './devices.js';
 import { appleAccounts } from './account.js';
 import { deviceInventory } from './inventory.js';
 import { people } from './people.js';
+import { PLATFORMS, groupApps } from './library.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -59,6 +60,8 @@ function versionOf(app) {
   return app.version || (app.build ? `Build ${app.build}` : 'No version');
 }
 
+const onPlatform = (app) => [PLATFORMS[app.platform], versionOf(app)].filter(Boolean).join(' ');
+
 /** Enough of the SHA-256 to tell apart two copies that share a name, version and size. */
 const shortId = (app) => app.id.slice(0, 12);
 
@@ -67,11 +70,40 @@ function initialOf(name) {
   return letter ? letter[0].toLocaleUpperCase() : '•';
 }
 
-/** Stable per bundle ID, so every version of an app wears the same tile. */
-function tile(app) {
+const icons = new Map(); // app ID → its picture's address in this page, or '' while there is none to show
+
+/** The copy's own icon, or that of the app's newest copy with one: Apple TV copies seldom have one the server can read.
+    Until it's there, a letter, in a colour that every copy of the app shares. */
+function tile(app, group) {
   let hash = 0;
-  for (const char of app.bundleId) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
-  return el('span', { class: `tile t${hash % 5}`, 'aria-hidden': 'true' }, initialOf(app.name));
+  for (const char of group.base) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+  const box = el('span', { class: `tile t${hash % 5}`, 'aria-hidden': 'true' }, initialOf(app.name));
+  const from = app.hasIcon ? app : group.apps.find((other) => other.hasIcon);
+  if (!from) return box;
+  box.dataset.icon = from.id;
+  if (icons.has(from.id)) showIcon(box);
+  else loadIcon(from.id);
+  return box;
+}
+
+function showIcon(box) {
+  const src = icons.get(box.dataset.icon);
+  if (!src) return;
+  const letter = box.textContent;
+  const undo = () => { icons.set(box.dataset.icon, ''); box.classList.remove('pic'); box.replaceChildren(letter); };
+  box.classList.add('pic');
+  box.replaceChildren(el('img', { src, alt: '', decoding: 'sync', on: { error: undo } }));
+}
+
+async function loadIcon(id) {
+  const current = session;
+  icons.set(id, '');
+  try {
+    const picture = await current.icon(id);
+    if (current !== session) return;
+    icons.set(id, URL.createObjectURL(picture));
+    for (const box of document.querySelectorAll(`[data-icon="${CSS.escape(id)}"]`)) showIcon(box);
+  } catch { if (current === session) icons.delete(id); } // asked for again when the list is next drawn
 }
 
 function fileNameOf(app) {
@@ -128,6 +160,16 @@ let asked = 0;            // catalogue requests sent, and the newest one shown: 
 let answered = 0;
 
 const appById = (id) => apps.find((app) => app.id === id);
+/** Also for a copy that was just deleted, which says the same about itself as before. */
+const withPlatform = (app) => {
+  const list = appById(app.id) ? apps : [...apps, app];
+  const group = groupApps(list).find((one) => one.apps.some((other) => other.id === app.id));
+  return new Set(group.apps.map((other) => other.platform).filter(Boolean)).size > 1 && Boolean(app.platform);
+};
+/** Its version, and its platform if the library has the app for both. */
+const versionWords = (app) => (withPlatform(app) ? onPlatform(app) : versionOf(app));
+const titleOf = (app) => `${plain(app.name)}${withPlatform(app) ? ` for ${PLATFORMS[app.platform]}` : ''}`;
+const groupOf = (app) => groupApps(apps).find((group) => group.apps.some((other) => other.id === app.id));
 const sortApps = () => apps.sort((a, b) => (Date.parse(b.uploadedAt) || 0) - (Date.parse(a.uploadedAt) || 0));
 /** Hiding what someone can't do is a courtesy. The server is what refuses it. */
 const isAdmin = () => me?.role === 'admin';
@@ -194,6 +236,8 @@ function signedOut(refused) {
   }
   session.end();
   session = null;
+  for (const src of icons.values()) if (src) URL.revokeObjectURL(src);
+  icons.clear();
   apps = [];
   capabilities = null;
   imports = [];
@@ -230,19 +274,41 @@ $('copy-cmd').addEventListener('click', () => copy($('token-cmd').textContent, '
 
 /* Library */
 
-const hasTwin = (app) => apps.some((other) => other.id !== app.id && other.name === app.name
-  && other.bundleId === app.bundleId && versionOf(other) === versionOf(app));
+/** The copy a row stands for: the newest one made for the chosen device, or the newest of all when there is none. */
+const opens = (group) => group.apps.find((app) => app.platform === device()?.platform) ?? group.apps[0];
+const platformsOf = (group) => group.newest.map((app) => PLATFORMS[app.platform]).filter(Boolean);
+
+/** What tells a copy from the newest one for its platform, or '' when that is the one. */
+function olderVersion(app, group) {
+  const newest = group.newest.find((other) => other.platform === app.platform) ?? group.apps[0];
+  return newest.id === app.id ? '' : plain(app.version && app.version !== newest.version ? app.version : versionOf(app));
+}
+
+/** Says which copy is the default, unless every platform's newest one is. */
+function defaultBadge(group) {
+  const chosen = group.apps.filter((app) => app.isDefault);
+  if (!chosen.length || !isAdmin()) return null;
+  const word = chosen.some(defaultDoubt) ? 'Default?' : 'Default';
+  if (group.newest.every((app) => app.isDefault) && chosen.length === group.newest.length) return el('span', { class: 'badge' }, word);
+  const which = chosen.map((app) => [group.newest.length > 1 && (PLATFORMS[app.platform] ?? (olderVersion(app, group) ? '' : plain(versionOf(app)))), olderVersion(app, group)].filter(Boolean).join(' ')).filter(Boolean);
+  return el('span', { class: 'badge' }, which.length ? `${word}: ${which.join(', ')}` : word);
+}
 
 const badge = (app) => el('span', { class: 'badge' }, defaultDoubt(app) ? 'Default?' : 'Default');
 
-function row(app) {
+/** One row for each app, whatever number of copies the library has. */
+function row(group) {
+  const app = opens(group);
+  const differ = new Set(group.newest.map(versionOf)).size > 1;
+  const versions = !differ ? [versionOf(group.newest[0])]
+    : group.newest.map((copy) => [PLATFORMS[copy.platform], new Set(group.newest.map((other) => other.version)).size > 1 ? copy.version || versionOf(copy) : versionOf(copy)].filter(Boolean).join(' '));
   return el('li', {},
-    el('button', { class: 'row', type: 'button', 'data-id': app.id, 'aria-current': app.id === shownId && 'true', on: { click: () => openApp(app.id) } },
-      tile(app),
+    el('button', { class: 'row', type: 'button', 'data-id': app.id, 'data-app': group.key, 'aria-current': group.apps.some((copy) => copy.id === shownId) && 'true', on: { click: () => openApp(app.id) } },
+      tile(app, group),
       el('span', { class: 'who' },
-        el('span', { class: 'titled' }, el('bdi', { class: 'name' }, app.name), app.isDefault && isAdmin() ? badge(app) : null, installedBadge(app)),
-        el('bdi', { class: 'bundle' }, hasTwin(app) ? `${shortId(app)} · ${app.bundleId}` : app.bundleId)),
-      el('span', { class: 'ver' }, el('span', { class: 'sr' }, 'Version '), el('bdi', {}, versionOf(app))),
+        el('span', { class: 'titled' }, el('bdi', { class: 'name' }, app.name), defaultBadge(group), installedBadge(group.apps, group)),
+        el('bdi', { class: 'bundle' }, [platformsOf(group).join(' and '), group.bundleIds.length > 1 ? group.base : app.bundleId].filter(Boolean).join(' · '))),
+      el('span', { class: 'ver' }, el('span', { class: 'sr' }, 'Version '), ...versions.map((text) => el('bdi', {}, text))),
       el('span', { class: 'size' }, size(app.sizeBytes)),
       el('span', { class: 'added' }, el('span', { class: 'sr' }, 'Added '), when(app.uploadedAt)),
       icon('chev')));
@@ -250,18 +316,19 @@ function row(app) {
 
 function renderList() {
   const query = $('search').value.trim().toLocaleLowerCase();
+  const groups = groupApps(apps);
   const found = query
-    ? apps.filter((app) => app.name.toLocaleLowerCase().includes(query) || app.bundleId.toLocaleLowerCase().includes(query))
-    : apps;
-  const focused = document.activeElement?.closest?.('#apps [data-id]')?.dataset.id;
+    ? groups.filter((group) => group.apps.some((app) => app.name.toLocaleLowerCase().includes(query) || app.bundleId.toLocaleLowerCase().includes(query)))
+    : groups;
+  const focused = document.activeElement?.closest?.('#apps [data-app]')?.dataset.app;
   $('apps').replaceChildren(...found.map(row));
-  if (focused) rowFor(focused)?.focus({ preventScroll: true });
+  if (focused) $('apps').querySelector(`[data-app="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 
   $('loading').hidden = true;
   $('empty-limit').textContent = isAdmin() && Number.isFinite(capabilities.uploadLimitBytes)
     ? `Up to ${size(capabilities.uploadLimitBytes)} per file.` : '';
   const none = apps.length === 0;
-  $('count').textContent = none ? '' : query ? `${found.length} of ${apps.length}` : String(apps.length);
+  $('count').textContent = none ? '' : query ? `${found.length} of ${groups.length}` : String(groups.length);
   $('apps').hidden = $('columns').hidden = found.length === 0;
   $('empty').hidden = !none;
   $('find').hidden = none;
@@ -271,7 +338,11 @@ function renderList() {
   renderFleet(); // it names copies from the list
 }
 
-const rowFor = (id) => $('apps').querySelector(`[data-id="${CSS.escape(id)}"]`);
+/** The row of the app this copy belongs to. */
+const rowFor = (id) => {
+  const app = appById(id);
+  return app ? $('apps').querySelector(`[data-app="${CSS.escape(groupOf(app).key)}"]`) : null;
+};
 
 let searchTimer;
 $('search').addEventListener('input', () => {
@@ -391,8 +462,9 @@ function renderRoute({ focus = true } = {}) {
   if (wanted && !app) toast('That app isn’t in your library any more');
   const before = shownId;
   buildDetail(app || null);
-  for (const button of $('apps').querySelectorAll('[data-id]')) {
-    if (button.dataset.id === shownId) button.setAttribute('aria-current', 'true');
+  const shown = shownId && rowFor(shownId);
+  for (const button of $('apps').querySelectorAll('[data-app]')) {
+    if (button === shown) button.setAttribute('aria-current', 'true');
     else button.removeAttribute('aria-current');
   }
   renderDoubts();
@@ -432,10 +504,10 @@ function buildDetail(app) {
       el('button', { class: 'btn quiet back', type: 'button', on: { click: closeApp } }, icon('back'), 'Library'),
       el('button', { class: 'iconbtn shut', type: 'button', 'aria-label': 'Close details', on: { click: closeApp } }, icon('close'))),
     el('div', { class: 'hero' },
-      tile(app),
+      tile(app, groupOf(app)),
       el('div', {},
         el('h2', { id: 'detail-title', tabindex: '-1' }, el('bdi', {}, app.name)),
-        el('p', {}, el('bdi', {}, versionOf(app))))),
+        el('p', {}, el('bdi', {}, onPlatform(app))))),
     !isAdmin() ? '' : el('div', { class: 'acts' },
       el('button', { id: 'download', class: 'btn primary', type: 'button', on: { click: () => toggleDownload(app) } }),
       el('button', { id: 'delete', class: 'btn danger-quiet', type: 'button', 'aria-describedby': 'delete-why', on: { click: () => askDelete(app) } }, icon('trash'), 'Delete')),
@@ -458,6 +530,7 @@ function buildDetail(app) {
   fillDefault();
   fillDevice();
   fillVersions();
+  panel.scrollTop = 0; // beside the list it scrolls by itself, and would stay where the last copy was left
   showDownload(app, downloading?.id === app.id ? 0 : null);
 }
 
@@ -482,14 +555,18 @@ const lastOp = (bundleId, id = target()) => fleet.operations.find((op) => op.bun
 const isUnsureUpdate = (op) => op?.status === 'uncertain' && op.action === 'update';
 const installationOf = (bundleId, id = target()) => fleet.installations.find((item) => item.bundleId === bundleId && isOn(item, id));
 const isInstalled = (app) => fleet.installations.some((item) => item.appId === app.id);
-const installedBadge = (app) => {
-  const all = fleet.installations.filter((other) => other.appId === app.id);
+/** Where any of these copies is. With their group, it also says which version that is, unless it's the newest. */
+const installedBadge = (copies, group = null) => {
+  const all = copies.flatMap((app) => fleet.installations.filter((item) => item.appId === app.id));
+  const version = ({ appId }) => (group ? olderVersion(appById(appId), group) : '');
   const item = all.find((other) => isOn(other, target()));
   if (!item) {
     const [other] = all.filter((one) => !isElsewhere(one));
-    return other ? el('span', { class: 'badge off' }, `On ${deviceName(other.deviceId)}`) : all.length ? el('span', { class: 'badge' }, 'Paused') : null;
+    if (!other) return all.length ? el('span', { class: 'badge' }, 'Paused') : null;
+    return el('span', { class: 'badge off' }, `${[version(other), version(other) ? 'on' : 'On', deviceName(other.deviceId)].filter(Boolean).join(' ')}`);
   }
-  return isUnsureUpdate(lastOp(item.bundleId)) ? el('span', { class: 'badge' }, 'Installed?') : el('span', { class: 'badge on' }, 'Installed');
+  const words = (word) => [word, version(item)].filter(Boolean).join(' ');
+  return isUnsureUpdate(lastOp(item.bundleId)) ? el('span', { class: 'badge' }, words('Installed?')) : el('span', { class: 'badge on' }, words('Installed'));
 };
 const isPast = (iso) => Date.parse(iso) < Date.now();
 const isDate = (iso) => !Number.isNaN(Date.parse(iso));
@@ -785,6 +862,10 @@ function pickDevice(id) {
   wantAuto = null;
   showFleet();
   readSetup();
+  // The open details follow, to the newest copy made for this kind of device.
+  const app = shownId && appById(shownId);
+  const fit = app && app.platform !== device().platform && groupOf(app).apps.find((copy) => copy.platform === device().platform);
+  if (fit) { wantedId = fit.id; renderRoute({ focus: false }); }
 }
 
 function planFleet() {
@@ -955,6 +1036,7 @@ function fillDevice() {
   const why = fleet.error ? `Couldn’t check on the device, so this may be out of date. ${fleet.error}`
     : active && !mine ? `The server is busy: ${doing(active.action).toLowerCase()} ${nameFor(active)}${several() ? ` ${active.action === 'export' ? 'for' : 'on'} ${deviceName(active.deviceId)}` : ''}.`
     : active ? ''
+    : !here && otherPlatform(app) ? otherPlatform(app)
     : starting && starting !== asked && starting.phase !== 'quiet' ? 'The server hasn’t confirmed your last request yet.'
     : !now?.ready ? notReady(now) || 'The server can’t reach the device right now.'
     : !capabilities[action] ? askAdmin(now) || capabilities.reason || 'The server can’t do this right now.'
@@ -997,6 +1079,14 @@ function fillDevice() {
     ...exporting(app, active, waits));
 }
 
+/** Why this copy can't go on the chosen device, or ''. The server would only turn it down after signing. */
+function otherPlatform(app) {
+  const now = device();
+  if (!now || isStandIn(now) || !app.platform || app.platform === now.platform) return '';
+  const fit = groupOf(app).apps.some((copy) => copy.platform === now.platform);
+  return `This copy is for ${app.platform === 'tvos' ? 'Apple TV' : 'iPhone and iPad'}, so it doesn’t fit ${deviceName()}.${fit ? ` Choose a copy for ${PLATFORMS[now.platform]} below, or another device.` : ''}`;
+}
+
 const refusedHere = (app) => refused?.id === app.id && refused.deviceId === (device()?.id ?? '');
 
 /** The server turns this down until a refresh here has worked, so the switch doesn't offer it. */
@@ -1033,7 +1123,7 @@ function exporting(app, active, waits) {
   if (!target() || !isAdmin()) return [];
   const op = fleet.operations.find((one) => one.action === 'export' && one.appId === app.id && one.deviceId === now.id);
   const asked = starting?.action === 'export' && starting.app.id === app.id && starting.deviceId === now.id ? starting : null;
-  const off = waits || Boolean(fleet.error) || !capabilities.export; // signing can register things with Apple, so the server can hold it back
+  const off = waits || Boolean(fleet.error) || !capabilities.export || Boolean(otherPlatform(app)); // signing can register things with Apple, so the server can hold it back
   const taking = op && downloading?.id === op.id;
   // The server offers the file for a short while only. The card is drawn again the moment that ends.
   clearTimeout(exportTimer);
@@ -1111,8 +1201,8 @@ function request(action, app, { doubtful, other, sent, taken }) {
     taken && { title: `Replace the app on ${deviceName()}?`,
       body: `An app with the same identifier is already there, and this server didn’t install it. ${plain(app.name)} takes its place and opens with whatever that app saved. It may not be able to read it, or may save over it. Whatever installed the other app may put it back.`,
       yes: 'Replace it', deletes: true },
-    !doubtful && action === 'update' && { title: `Change ${plain(app.name)} to ${plain(versionOf(app))}?`,
-      body: `This replaces ${other ? plain(versionOf(other)) : 'the installed version'} on ${deviceName()}. If you’re going back to an older version, it may not be able to read data the newer one saved.`,
+    !doubtful && action === 'update' && { title: `Change ${plain(app.name)} to ${plain(versionWords(app))}?`,
+      body: `This replaces ${other ? plain(versionWords(other)) : 'the installed version'} on ${deviceName()}. If you’re going back to an older version, it may not be able to read data the newer one saved.`,
       yes: 'Update' },
     shares && SHARING(app),
   ].filter(Boolean);
@@ -1179,7 +1269,7 @@ async function changeAuto(app, deviceId, on) {
 function askForget(app, item) {
   const same = (old) => old.appId === app.id && old.deviceId === item.deviceId;
   confirmThen({
-    title: `Stop managing ${plain(app.name)}?`,
+    title: `Stop managing ${titleOf(app)}?`,
     body: (isElsewhere(item) ? 'This server forgets the copy it installed on a device it no longer has. Nothing changes on any device.'
       : `The app stays on ${deviceName(item.deviceId)}, but this server won’t refresh or update it any more, and may not be able to manage it again while it’s there.`)
       + `${isDate(item.expiresAt) && !isPast(item.expiresAt) ? ` The installed copy stops opening after ${when(item.expiresAt, true)}.` : ''}`,
@@ -1208,21 +1298,31 @@ function askForget(app, item) {
         fleet = { ...fleet, installations: fleet.installations.filter((old) => !same(old)) };
         showFleet();
         checkFleet(current);
-        toast(`This server no longer manages ${plain(app.name)}`);
+        toast(`This server no longer manages ${titleOf(app)}`);
       };
     },
   });
 }
 
+/** What the top says can change while it's open: the server may only now know the platform, or have an icon. */
+function fillHero(app) {
+  const hero = $('detail').querySelector('.hero');
+  hero.querySelector('p bdi').textContent = onPlatform(app);
+  const [old, now] = [hero.querySelector('.tile'), tile(app, groupOf(app))];
+  if (old.dataset.icon !== now.dataset.icon || old.className !== now.className) old.replaceWith(now);
+}
+
 function fillVersions() {
   const app = appById(shownId);
-  const others = apps.filter((other) => other.bundleId === app.bundleId && other.id !== app.id);
+  fillHero(app);
+  const others = groupOf(app).apps.filter((other) => other.id !== app.id);
+  others.sort((a, b) => (b.platform === app.platform) - (a.platform === app.platform)); // this one's platform first
   $('versions').hidden = others.length === 0;
   $('versions').replaceChildren(
     el('h3', { id: 'versions-title' }, 'Other copies of this app'),
     el('ul', {}, ...others.map((other) => el('li', {},
-      el('button', { type: 'button', on: { click: () => openApp(other.id) } },
-        el('div', {}, el('bdi', {}, versionOf(other)), other.isDefault && isAdmin() ? badge(other) : null, installedBadge(other), el('small', {}, shortId(other))), el('span', {}, `${size(other.sizeBytes)}, added ${when(other.uploadedAt)}`), icon('chev'))))));
+      el('button', { type: 'button', 'data-id': other.id, on: { click: () => openApp(other.id) } },
+        el('div', {}, el('bdi', {}, onPlatform(other)), other.isDefault && isAdmin() ? badge(other) : null, installedBadge([other]), el('small', {}, shortId(other))), el('span', {}, `${size(other.sizeBytes)}, added ${when(other.uploadedAt)}`), icon('chev'))))));
 }
 
 /* Unconfirmed changes. A default change or a delete can outlast this page's wait for an answer, so the list may show the
@@ -1236,7 +1336,7 @@ const CHECK_FOR = 90_000;
 const defaultDoubt = (app) => doubts.find((doubt) => doubt.kind === 'default' && doubt.app.bundleId === app.bundleId && doubt.phase !== 'quiet');
 const deleteDoubt = (app) => doubts.find((doubt) => doubt.kind === 'delete' && doubt.app.id === app.id);
 const isChecking = (doubt) => doubt?.phase === 'checking';
-const named = (app) => `\u2068${app.name}\u2069 \u2068${versionOf(app)}\u2069`;
+const named = (app) => `\u2068${app.name}\u2069 \u2068${versionWords(app)}\u2069`;
 
 function doubtText({ kind, on, app, why, phase }) {
   const what = kind === 'delete' ? `Deleting ${named(app)}` : on ? `Making ${named(app)} the default` : `Clearing ${named(app)} as the default`;
@@ -1339,7 +1439,7 @@ function fillDefault(error = '') {
   const button = (label, waiting, on) => el('button', { class: 'btn', type: 'button', 'aria-disabled': busy && 'true', on: { click: () => chooseDefault(app, on) } },
     mine ? waiting : label);
   const link = el('code', { tabindex: '0' }, defaultLink(app.bundleId));
-  const isolated = (copy) => el('bdi', {}, versionOf(copy));
+  const isolated = (copy) => el('bdi', {}, versionWords(copy));
 
   panel.replaceChildren(...[
     el('h3', { id: 'default-title' }, icon('default'), 'Default version', app.isDefault ? badge(app) : null),
@@ -1445,7 +1545,7 @@ async function download(app, signed = null) {
     if (current !== session || isAbort(error)) return;
     const message = error.status === 404 ? signed ? 'The server no longer has this signed file. Export it again.' : 'This app is no longer on the server. Reload the library.' : error.message;
     if (shownId === app.id) showText($('detail-error'), message);
-    else toast(`Couldn’t download ${app.name}. ${message}`);
+    else toast(`Couldn’t download ${named(app)}. ${message}`);
   } finally {
     if (downloading === job) {
       downloading = null;
@@ -1549,10 +1649,10 @@ function afterDelete(app) {
 }
 
 function askDelete(app) {
-  const others = apps.some((other) => other.bundleId === app.bundleId && other.id !== app.id);
+  const others = groupOf(app).apps.length > 1;
   confirmThen({
     // Isolate marks keep a right-to-left name from rearranging the question.
-    title: `Delete \u2068${app.name}\u2069 \u2068${versionOf(app)}\u2069?`,
+    title: `Delete ${named(app)}?`,
     body: `This permanently removes this IPA from your server.${others ? ' Other copies of the app stay in your library.' : ''}`,
     copy: `${size(app.sizeBytes)}, added ${when(app.uploadedAt)}. SHA-256 starts with ${shortId(app)}.`,
     yes: 'Delete',
@@ -1618,7 +1718,7 @@ async function pump() {
     sortApps();
     renderList();
     if (shownId) fillVersions();
-    toastQuietly(`${app.name} ${versionOf(app)} was added to your library`);
+    toastQuietly(`${named(app)} was added to your library`);
   } catch (error) {
     if (current !== session) return;
     if (isUnanswered(error)) {

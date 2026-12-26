@@ -245,17 +245,24 @@ impl Bucket {
         let sizes = &sizes;
         stream::iter(ids)
             .map(|id| async move {
-                let size = sizes
-                    .get(&format!("apps/{id}/app.ipa"))
-                    .ok_or_else(|| anyhow!("stored IPA is missing"))?;
+                // A write of the record that timed out here can still land
+                // after its archive was deleted. Not worth refusing to start.
+                let Some(size) = sizes.get(&format!("apps/{id}/app.ipa")) else {
+                    eprintln!(
+                        "App {} has a record in S3 but no IPA. Leaving it out of the library.",
+                        &id[..12]
+                    );
+                    return Ok(None);
+                };
                 let bytes = self
                     .read(&format!("apps/{id}/app.json"))
                     .await?
                     .ok_or_else(|| anyhow!("stored metadata is missing"))?;
                 let app = record(&bytes, &id, *size)?;
-                Ok::<_, anyhow::Error>((id, app))
+                Ok::<_, anyhow::Error>(Some((id, app)))
             })
             .buffer_unordered(8)
+            .try_filter_map(async |found| Ok(found))
             .try_collect()
             .await
     }
