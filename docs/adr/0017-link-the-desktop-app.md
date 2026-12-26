@@ -51,6 +51,9 @@ that session. Work that outlasts its request, such as an upload or a USB pairing
 team it would sign with, the identifier it would install and what is on the device now. Without all four, an install could go over somebody else's app or put a second, empty copy beside the first. A person
 chose this app on this device, so it stands for `confirmReplace`, for that one run. The device's ID is never logged or returned.
 
+**The desktop names each handover with a random ID,** saved before it asks. An answer can get lost, and the desktop may stop refreshing the app only if *this* handover worked. An install that
+looks the same proves nothing, because anyone may have asked for it. The server returns the ID with the operation and the app, and answers the same ID with the operation it has. It gives access to nothing, so it isn't secret.
+
 **One more file is public.** The sign-in page now loads `/handoff.js`, which checks what the app asked for. It is the same for everyone.
 
 ## Alternatives considered
