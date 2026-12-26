@@ -209,19 +209,23 @@ impl Form {
     }
 }
 
-fn device_label(device: &Target, name: Option<&str>) -> String {
-    let id = device.id.0.as_str();
-    let suffix = &id[id.len() - 4..]; // validated ASCII device ID
+/// A device's name fit for one line of a box: nothing that breaks it or turns the words round it.
+pub(super) fn shown(name: &str) -> String {
     let name: String = name
-        .unwrap_or_default()
         .chars()
         .filter(|c| {
             !c.is_control() && !matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
         .take(60)
         .collect();
+    name.trim().to_owned()
+}
+
+fn device_label(device: &Target, name: Option<&str>) -> String {
+    let id = device.id.0.as_str();
+    let suffix = &id[id.len() - 4..]; // validated ASCII device ID
+    let name = shown(name.unwrap_or_default());
     let class = device.class;
-    let name = name.trim();
     if name.is_empty() || name == class {
         format!("{class}  ·  …{suffix}")
     } else {

@@ -20,6 +20,7 @@ and refresh apps with every desktop computer switched off. To run it, start with
 | [0012: Offer the desktop's signing features on the server](0012-full-signing-features.md) | Accepted, not yet proved on a device | The risky ones need a person to confirm each time |
 | [0013: Let the deployment own the Tailscale connection](0013-deployment-managed-tailscale.md) | Accepted, not yet proved on a network, cluster or device | One tagged connection for the page and the devices. The pairing proves the device, and access rules limit who connects |
 | [0014: Pair an Apple TV from the web page](0014-pair-apple-tv-on-the-web-page.md) | Accepted, not yet proved with an Apple TV | No command needed when the server can find the TV. The pairing file stays as the fallback |
+| [0015: Copy an Apple TV pairing from the desktop app](0015-copy-an-apple-tv-pairing-from-the-desktop.md) | Accepted, not yet proved with an Apple TV | No terminal needed, but the desktop app and the server share one pairing |
 
 **Accepted** means the code follows the decision. **Proposed** means it is a direction that still needs evidence.
 

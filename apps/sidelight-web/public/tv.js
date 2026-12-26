@@ -5,22 +5,21 @@
 import { isAbort, mayHaveHappened } from './api.js';
 
 const WORDS = {
-  no_devices: 'The server didn’t find an Apple TV. Check that the TV is on and showing Remote App and Devices, then look again. If the server can’t see your home network, use a pairing file.',
-  discovery_failed: 'The server couldn’t search its network. Try again, or use a pairing file.',
+  no_devices: 'The server didn’t find an Apple TV. Check that the TV shows Remote App and Devices, or use the desktop app or a pairing file below.',
+  discovery_failed: 'The server couldn’t search its network. Try again, or use the desktop app or a pairing file.',
   pairing_failed: 'The Apple TV didn’t accept the pairing. Check that it still shows Remote App and Devices, then find it again to get a new code.',
   expired: 'Time ran out. Find the Apple TV again to get a new code.',
   time_limit: 'The Apple TV took too long to answer. Find it again to get a new code.',
   setup_disabled: 'Setup from this page is turned off on the server.',
   device_not_found: 'The server no longer has this device. Close this window and reload the library.',
-  unsupported: 'This server can’t look for Apple TVs. Use a pairing file.',
+  unsupported: 'This server can’t look for Apple TVs. Use the desktop app or a pairing file.',
 };
-/** Looking again won't help much with these. A pairing file will. */
-const NEEDS_FILE = ['no_devices', 'discovery_failed', 'unsupported'];
+const OFFER_DESKTOP = ['no_devices', 'discovery_failed', 'unsupported'];
 const HOLD = 180_000;   // how long the server keeps one pairing going
 const ANSWER = 50_000;  // by when it has finished with a code, whether or not its reply got here
 
 /** `moved` redraws, `fail` shows what to correct, `enrolled` asks the server whether it has a pairing now, and `ended`
-    gets { paired, name, notice, problem, useFile } once it is over. `why` puts the codes this module doesn't know in words. */
+    gets { paired, name, notice, problem, useDesktop } once it is over. `why` puts the codes this module doesn't know in words. */
 export function tvPairing({ el, button, session, deviceId, why, moved, fail, enrolled, ended }) {
   let run = null;   // { stage, setupId, devices, picked, cancelling }
   let code = '';
@@ -45,7 +44,7 @@ export function tvPairing({ el, button, session, deviceId, why, moved, fail, enr
     ended(result);
   }
 
-  const failed = (key) => end({ problem: words(key), useFile: NEEDS_FILE.includes(key) });
+  const failed = (key) => end({ problem: words(key), useDesktop: OFFER_DESKTOP.includes(key) });
 
   const send = (request, options) => session().tvSetup(deviceId, request, options);
 

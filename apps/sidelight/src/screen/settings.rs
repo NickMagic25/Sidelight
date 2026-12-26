@@ -9,6 +9,7 @@ use super::parts::{
     setting, setting_with, small, words,
 };
 use super::remote::RemoteSection;
+use super::tv_sync;
 use super::utilities::{self, UtilitiesScreen};
 use super::wifi::Wifi;
 use crate::appearance::{
@@ -99,6 +100,7 @@ pub enum Message {
     Guide(Option<Guide>),
     OpenGuide(Guide),
     Enrollment(enrollment::Message),
+    TvSync(tv_sync::Message),
 }
 
 /// A self-hosted library is optional. Opening Settings never contacts it.
@@ -115,9 +117,15 @@ fn library(look: Look) -> Element<'static, Message> {
         Some(Symbol::Link),
         Some(Message::Enrollment(enrollment::Message::Open)),
     );
+    let sync = small(
+        look,
+        t!("tv_sync_title").into(),
+        Some(Symbol::Tv),
+        Some(Message::TvSync(tv_sync::Message::Open)),
+    );
     let body = column![
         words(t!("library_help"), appearance::TEXT, look.text),
-        row![setup, show].spacing(10).wrap(),
+        row![setup, sync, show].spacing(10).wrap(),
     ]
     .spacing(8);
     group(
@@ -183,6 +191,7 @@ pub struct SettingsScreen {
     pub device: UtilitiesScreen,
     pub guide: Option<Guide>,
     pub(super) enrollment: Option<Box<enrollment::Setup>>,
+    pub(super) tv_sync: Option<Box<tv_sync::Sync>>,
     /// What came of Reset Anisette Data, shown in its row until Settings is left.
     reset: Option<Result<(), String>>,
 }
@@ -203,6 +212,7 @@ impl SettingsScreen {
             device: UtilitiesScreen::new(device),
             guide: None,
             enrollment: None,
+            tv_sync: None,
             reset: None,
         }
     }
@@ -255,6 +265,9 @@ impl SettingsScreen {
         match message {
             Message::Enrollment(message) => {
                 enrollment::update(&mut self.enrollment, message).map(Message::Enrollment)
+            }
+            Message::TvSync(message) => {
+                tv_sync::update(&mut self.tv_sync, message).map(Message::TvSync)
             }
             Message::Menu(menu) => {
                 self.menu = menu;
@@ -767,6 +780,10 @@ mod tests {
         assert!(screen.enrollment.is_some());
         let _ = screen.update(Message::Enrollment(Usb::Close));
         assert!(screen.enrollment.is_none());
+        let _ = screen.update(Message::TvSync(tv_sync::Message::Open));
+        assert!(screen.tv_sync.is_some() && screen.enrollment.is_none());
+        let _ = screen.update(Message::TvSync(tv_sync::Message::Close));
+        assert!(screen.tv_sync.is_none());
         assert_eq!(
             before,
             (screen.auto_start, screen.any_updates, screen.teams.clone())

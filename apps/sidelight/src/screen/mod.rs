@@ -49,6 +49,7 @@ pub(crate) use signed_out::{marked, wake_by, window_open};
 mod top_bar;
 mod trust;
 mod tv_pairing;
+mod tv_sync;
 mod update;
 mod utilities;
 mod wifi;
@@ -1094,7 +1095,8 @@ impl Sidelight {
             }
             Message::HideWindow => {
                 if let Screen::Settings(page) = &mut self.screen
-                    && enrollment::hold_on_hide(&mut page.enrollment)
+                    && (enrollment::hold_on_hide(&mut page.enrollment)
+                        || tv_sync::hold_on_hide(&mut page.tv_sync))
                 {
                     return Task::none();
                 }
@@ -1802,7 +1804,7 @@ impl Sidelight {
         let installing = matches!(&self.screen, Screen::Progress(p) if p.installing);
         // It waits for any other box (a pairing code half typed) to close.
         let settings_box = matches!(&self.screen, Screen::Settings(page)
-            if page.guide.is_some() || page.enrollment.is_some());
+            if page.guide.is_some() || page.enrollment.is_some() || page.tv_sync.is_some());
         let other_box = self.add_certificate.is_some()
             || self.github_link.is_some()
             || self.sidestore.is_some()
@@ -1845,6 +1847,14 @@ impl Sidelight {
                         dialog
                             .map(settings::Message::Enrollment)
                             .map(Message::Settings)
+                    ]
+                    .into()
+                }
+                Screen::Settings(page) if let Some(sync) = &page.tv_sync => {
+                    let dialog = sync.view(self.look()).map(settings::Message::TvSync);
+                    stack![
+                        appearance::standby(false, base),
+                        dialog.map(Message::Settings)
                     ]
                     .into()
                 }

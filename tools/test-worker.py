@@ -254,13 +254,17 @@ def check_subscriptions(request, save_fixture, first, tablet, tv):
     print("PASS  Per-device automatic update opt-in and opt-out on an offline feed fixture")
 
 
-def check_pairing(request, tv):
+def synthetic_pairing():
     # Public Ed25519 test vector 1 from RFC 8032 as inert, offline pairing data.
     package = dict(device="00008110-000000000000000D", product="AppleTV14,1",
                    identifier="29cc8d60-e4c8-46e3-b979-6993c85a946c", alt_irk=[1] * 16,
                    public_key=list(bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")),
                    private_key=list(bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")))
-    pairing = b"SLTV\x01" + json.dumps(package).encode()
+    return b"SLTV\x01" + json.dumps(package).encode()
+
+
+def check_pairing(request, tv):
+    pairing = synthetic_pairing()
     path = f"devices/{tv}/tv-pairing"
     request("POST", "devices/default/tv-pairing", 400, pairing, "browser")
     request("POST", path, 400, b"invalid", "browser")
@@ -787,7 +791,9 @@ def smoke(tmp, browser=None, setup_browser=None):
 def web_flow(port, basic, first=None, second=None, last=None):
     # Only the generated token for this isolated Compose project reaches Chrome.
     command = ["node", str(Path(__file__).with_name("test-web.cjs"))]
-    subprocess.run(command, input=json.dumps(dict(port=port, basic=basic, first=first, second=second, last=last)),
+    pairing = base64.b64encode(synthetic_pairing()).decode() if not first and not last else None
+    subprocess.run(command, input=json.dumps(dict(port=port, basic=basic, first=first, second=second, last=last,
+                                                   pairing=pairing)),
                    text=True, check=True)
 
 

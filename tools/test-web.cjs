@@ -118,7 +118,7 @@ async function removeLast(page, id) {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
 }
 
-async function setup(page) {
+async function setup(page, upload) {
   await page.locator('#account-open').click();
   await page.locator('#account').getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.locator('#account-email').fill('fixture@example.invalid');
@@ -148,7 +148,7 @@ async function setup(page) {
   await add.locator('label').filter({ hasText: 'Apple TV' }).click();
   await add.locator('button[type=submit]').click();
   const tv = page.locator('dialog.setup[open]');
-  // Still on the real helper. Exercise only the local file fallback here.
+  // Still on the real helper. Neither fallback needs the server to discover a TV.
   await tv.locator('[data-key=tv-find]').waitFor();
   await tv.getByRole('heading', { name: 'Connect to Tailscale' }).waitFor();
   await tv.locator('[data-key=by-file]').click();
@@ -160,6 +160,23 @@ async function setup(page) {
   await tv.locator('[data-key=pair-tv]').click();
   assert.equal((await rejected).status(), 400);
   await tv.getByRole('alert').filter({ hasText: /isn’t a pairing file/ }).waitFor();
+  await tv.locator('[data-key=by-file]').click();
+  await tv.locator('[data-key=by-desktop]').click();
+  const desktop = tv.locator('.by-desktop');
+  await desktop.getByText(/Sync Apple TV pairing/).waitFor();
+  await desktop.getByText('Travel TV', { exact: true }).waitFor();
+  assert.equal(await desktop.locator('[data-key=copy-server]').count(), 0, 'never copy HTTP');
+  const check = desktop.locator('[data-key=check-pairing]');
+  await check.click();
+  await tv.getByRole('alert').filter({ hasText: /No pairing saved yet/ }).waitFor();
+  // A different client sends the same fixture that the CLI import test uses.
+  await upload(id);
+  await check.click();
+  await tv.locator('.said').filter({ hasText: /Pairing saved. Continue setup/ }).waitFor();
+  await tv.locator('[data-key=link]').waitFor();
+  assert.equal(await tv.locator('[data-key=tv-find], [data-key=check-pairing]').count(), 0);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  console.log('PASS  Mobile Chrome picked up a separate Apple TV pairing upload without rescanning');
   await page.keyboard.press('Escape');
   await pendingRemoval(page, id);
   await removeDevice(page, id, 'Travel TV');
@@ -361,7 +378,7 @@ async function manage(page, first, second) {
 }
 
 async function exercise() {
-  const { port, basic, first, second, last } = JSON.parse(fs.readFileSync(0, 'utf8'));
+  const { port, basic, first, second, last, pairing } = JSON.parse(fs.readFileSync(0, 'utf8'));
   assert(/^\d+$/.test(port));
   const origin = 'http://127.0.0.1:' + port;
   const password = Buffer.from(basic.slice(6), 'base64').toString().split(':')[1];
@@ -398,7 +415,14 @@ async function exercise() {
       await pairTv(page);
       console.log('PASS  Chrome, simulated direct Apple TV pairing, cancellation, privacy and external probe');
     } else {
-      await setup(page);
+      await setup(page, async id => {
+        const reply = await fetch(origin + '/api/v1/devices/' + encodeURIComponent(id) + '/tv-pairing', {
+          method: 'POST', headers: { Authorization: 'Bearer ' + password, 'Content-Type': 'application/octet-stream' },
+          body: Buffer.from(pairing, 'base64'), redirect: 'error',
+        });
+        assert.equal(reply.status, 200);
+        assert.deepEqual(await reply.json(), { status: 'ok' });
+      });
       console.log('PASS  Mobile Chrome, account, receiver, source preview, TV removal and cancellation, signing forms');
     }
     assert.deepEqual(errors, []);

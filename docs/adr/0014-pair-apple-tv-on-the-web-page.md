@@ -3,6 +3,7 @@
 - Status: Accepted. Not yet proved with a real Apple TV
 - Date: 2026-12-25
 - Changes [0011](0011-several-devices.md), where an Apple TV could be paired only with a command and a file
+- Extended by [0015](0015-copy-an-apple-tv-pairing-from-the-desktop.md), another way for a server that can't find the TV
 
 ## Context
 

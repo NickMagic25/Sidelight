@@ -18,8 +18,11 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::remote::{TunnelLink, open_tunnel};
 use crate::{Device, Error};
 
+mod package;
 #[cfg(unix)]
 pub mod server;
+
+pub use package::saved_package;
 
 /// What a TV on its pairing page offers on the network.
 const PAIRING_PAGE: &str = "_remotepairing-manual-pairing._tcp.local.";

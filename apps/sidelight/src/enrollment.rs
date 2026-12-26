@@ -55,41 +55,51 @@ pub struct Details {
     code: Private,
 }
 
+/// Shared by the USB relay and the optional desktop Apple TV upload.
+pub(crate) fn server_origin(origin: &str) -> Option<(Url, &str)> {
+    // Accept only a bare HTTPS origin. Compare the literal name to the parsed
+    // host so URL normalization cannot silently select another server. The
+    // receiver takes this exact argument, without a port (Unix name_ok).
+    let origin = origin.strip_suffix('/').unwrap_or(origin);
+    let authority = origin.strip_prefix("https://")?;
+    let name = match authority.split_once(':') {
+        Some((host, port))
+            if port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok_and(|port| port > 0) =>
+        {
+            host
+        }
+        Some(_) => return None,
+        None => authority,
+    };
+    if name.is_empty()
+        || name.len() > 128
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+        || name.split('.').any(str::is_empty)
+    {
+        return None;
+    }
+    let endpoint = Url::parse(origin).ok()?;
+    if !endpoint
+        .host_str()
+        .is_some_and(|host| host.eq_ignore_ascii_case(name))
+    {
+        return None;
+    }
+    Some((endpoint, name))
+}
+
+pub(crate) fn valid_token(token: &Private) -> bool {
+    token.0.len() == 64 && token.0.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 impl Details {
     pub fn new(origin: &str, token: Private, code: Private) -> Result<Self> {
-        // Accept only a bare HTTPS origin. Compare the literal name to the parsed
-        // host so URL normalization cannot silently select another server. The
-        // receiver takes this exact argument, without a port (Unix name_ok).
-        let origin = origin.strip_suffix('/').unwrap_or(origin);
-        let authority = origin.strip_prefix("https://").ok_or(Error::Address)?;
-        let name = match authority.split_once(':') {
-            Some((host, port))
-                if port.bytes().all(|b| b.is_ascii_digit())
-                    && port.parse::<u16>().is_ok_and(|port| port > 0) =>
-            {
-                host
-            }
-            Some(_) => return Err(Error::Address),
-            None => authority,
-        };
-        if name.is_empty()
-            || name.len() > 128
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
-            || name.split('.').any(str::is_empty)
-        {
-            return Err(Error::Address);
-        }
-        let mut endpoint = Url::parse(origin).map_err(|_| Error::Address)?;
-        if !endpoint
-            .host_str()
-            .is_some_and(|host| host.eq_ignore_ascii_case(name))
-        {
-            return Err(Error::Address);
-        }
+        let (mut endpoint, name) = server_origin(origin).ok_or(Error::Address)?;
         endpoint.set_path("/api/v1/enrollment");
-        if token.0.len() != 64 || !token.0.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !valid_token(&token) {
             return Err(Error::Token);
         }
         if code.0.len() != 8 || !code.0.bytes().all(|b| b.is_ascii_digit()) {
@@ -220,7 +230,7 @@ pub async fn enroll(
     .await
 }
 
-fn client() -> reqwest::ClientBuilder {
+pub(crate) fn client() -> reqwest::ClientBuilder {
     Client::builder()
         .https_only(true)
         .http1_only()

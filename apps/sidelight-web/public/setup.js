@@ -101,13 +101,15 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
   let stage = '';        // the part of a TV pairing last drawn: a new one takes the focus
   let tvFile = null;     // the chosen pairing file, until it is sent
   let byFile = false;    // the pairing file's instructions are unfolded
+  let byDesktop = false;
+  let checkingPairing = false;
   const isTv = () => device()?.platform === 'tvos';
   const label = () => `\u2068${device()?.name ?? 'your device'}\u2069`;
 
   const external = () => state?.network === 'external';
   const why = (code) => (external() && EXTERNAL[code]) || (WORDS[code] ?? wordsFor(code));
   const whyError = (error) => (external() && EXTERNAL[error.code]) || (WORDS[error.code] ?? said(error));
-  const off = () => sending || Boolean(run) || tv.active() || elsewhere();
+  const off = () => sending || checkingPairing || Boolean(run) || tv.active() || elsewhere();
   const elsewhere = () => !run && Boolean(state) && state.step !== 'idle';
 
   /* What the library page shows */
@@ -280,12 +282,12 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
       changed(false);
     },
     async enrolled() { return await load(true) && state.enrolled; },
-    async ended({ paired, name, notice: note = '', problem: trouble = '', useFile }) {
+    async ended({ paired, name, notice: note = '', problem: trouble = '', useDesktop }) {
       const say = () => {
         if (state?.enrolled) { notice = name ? `Paired with \u2068${name}\u2069.` : 'Pairing saved.'; problem = ''; } else { notice = note; problem = paired ? 'The server didn’t save the pairing. Try again.' : trouble; }
       };
       if (paired) state = { ...state, enrolled: true };
-      if (useFile) byFile = true;
+      if (useDesktop) byDesktop = true;
       say();
       draw();
       const mine = turn + 1;
@@ -306,6 +308,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
     if (dialog.open || gone || !session()) return;
     if (!run && !tv.active()) problem = notice = live.textContent = '';
     byFile = false;
+    byDesktop = false;
     drawn = '';
     dialog.showModal();
     draw();
@@ -325,7 +328,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
   function draw() {
     if (!dialog.open) return;
     const signedIn = accounts.ready();
-    const key = JSON.stringify([state, device()?.name, tvFile?.name, byFile, tv.key(), run, sending, lost, relink, problem, notice, signedIn, accounts.need()?.text]);
+    const key = JSON.stringify([state, device()?.name, tvFile?.name, byFile, byDesktop, checkingPairing, tv.key(), run, sending, lost, relink, problem, notice, signedIn, accounts.need()?.text]);
     if (key === drawn) return;
     drawn = key;
     const moved = tv.stage() !== stage;
@@ -395,24 +398,63 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
     ];
   }
 
-  /** An Apple TV has no USB port. The server pairs with it over the network. If it can't see the TV, a command on a computer
-      beside the TV does the pairing and saves it as a file. */
+  /** Only direct discovery needs the server on the TV’s own network. */
   function pairingTv(now, done) {
-    if (done) return [el('p', { class: 'fine' }, 'The server has its own pairing with the Apple TV.')];
+    if (done) return [el('p', { class: 'fine' }, 'The server has a saved pairing for this Apple TV.')];
     if (!now) return [];
     if (tv.active()) return tv.view();
     return [
-      el('p', {}, 'On the Apple TV, open Settings, then Remotes and Devices, then Remote App and Devices. Stay on that screen.'),
-      el('p', { class: 'fine' }, 'The server has to be on the same network as the TV. Pairing lets it do more than refresh apps, so only use a server you control.'),
+      el('p', {}, 'If the server is on the TV’s network, open Settings → Remotes and Devices → Remote App and Devices on the TV. Stay on that screen.'),
+      el('p', { class: 'fine' }, 'If the server can’t see the TV, use the desktop app below. Only pair with a server you control.'),
       button('tv-find', 'Find Apple TVs', tv.find, 'btn primary'),
+      desktopPairing(),
       byFileInstead(),
     ];
+  }
+
+  function desktopPairing() {
+    const origin = location.protocol === 'https:' ? location.origin : '';
+    const box = el('details', { class: 'by-desktop', on: { toggle: () => { byDesktop = box.open; } } },
+      el('summary', { 'data-key': 'by-desktop' }, 'Use the desktop app', icon('chev')),
+      el('ol', { class: 'todo' },
+        el('li', {}, 'On the computer paired with the TV, open Sidelight → Settings → Self-hosted library → Sync Apple TV pairing. If needed, choose Add an Apple TV in the device menu first.'),
+        el('li', {}, 'Choose the TV. Enter the server’s HTTPS address and owner token.',
+          origin ? el('div', { class: 'cmd' }, el('code', { class: 'mono' }, origin),
+            el('button', { class: 'iconbtn', type: 'button', 'data-key': 'copy-server', 'aria-label': 'Copy server address',
+              on: { click: (event) => copy(origin, 'Server address copied', event.currentTarget) } }, icon('copy'))) : null),
+        el('li', {}, 'Choose ', el('bdi', {}, device()?.name), ' on that server. Confirm the names and send the pairing.')),
+      el('p', { class: 'fine' }, 'Both will use the same pairing. Removing Sidelight on the TV revokes access for both.'),
+      button('check-pairing', checkingPairing ? 'Checking…' : 'Check for pairing', checkPairing));
+    box.open = byDesktop;
+    return box;
+  }
+
+  // The desktop sends the private record directly. This page only asks for status.
+  async function checkPairing() {
+    if (off()) return;
+    const current = session();
+    checkingPairing = true;
+    problem = notice = live.textContent = '';
+    draw();
+    const read = await load(true);
+    checkingPairing = false;
+    if (gone || session() !== current || !dialog.open) return;
+    if (!read) problem = 'Couldn’t check the pairing. Check the server connection and try again.';
+    else if (state?.enrolled) {
+      notice = 'Pairing saved. Continue setup below.';
+      tvFile = null;
+    } else if (state?.enabled) {
+      problem = 'No pairing saved yet. Send it from the desktop app, then check again.';
+    }
+    live.textContent = notice || problem;
+    draw();
+    changed(true);
   }
 
   function byFileInstead() {
     const command = el('code', { class: 'mono', tabindex: '0' }, 'sidelight-cli apple-tv pair --for-server TV.sltv');
     const box = el('details', { class: 'by-file', on: { toggle: () => { byFile = box.open; } } }, el('summary', { 'data-key': 'by-file' }, 'Use a pairing file instead', icon('chev')),
-      el('p', {}, 'For a server that can’t see the TV, as is common in Docker and Kubernetes. You need a Mac or Linux computer with Sidelight’s command-line tool once, on the same network as the TV.'),
+      el('p', {}, 'For a separate server pairing, use Sidelight’s command-line tool on a Mac or Linux computer on the same network as the TV.'),
       el('ol', { class: 'todo' },
         el('li', {}, 'Keep the TV on that same screen.'),
         el('li', {}, 'On the computer, run this command and follow what it says. If TV.sltv is already there, use another name.',

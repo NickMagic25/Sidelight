@@ -1,8 +1,8 @@
 # Pair an Apple TV from the web page
 
 Use this optional setup if you want **Find Apple TVs** to work from a container. You need a Linux server with an interface
-on the TV’s network. If that isn't available, [use a pairing file](../docs/server-worker.md#if-the-server-cant-find-the-apple-tv).
-Both methods let the server manage the TV over Tailscale once paired.
+on the TV’s network. If that isn't available, [copy the pairing from the desktop app](../docs/server-worker.md#copy-the-pairing-from-the-desktop-app)
+or [use a pairing file](../docs/server-worker.md#if-the-server-cant-find-the-apple-tv). All of these let the server manage the TV over Tailscale once paired.
 
 The **server** listens for Bonjour, even if you open the page on a different computer. Tailscale handles HTTPS and later
 device connections. Initial discovery and pairing use the local network. A browser on the same Wi-Fi, a route to a distant

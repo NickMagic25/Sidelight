@@ -1530,8 +1530,8 @@
       ],
       "post": {
         "operationId": "pairAppleTv",
-        "summary": "Upload a new Apple TV pairing",
-        "description": "Send the raw .sltv file made on the TV's own network by sidelight-cli apple-tv pair --for-server. The file grants access to the TV: delete the local copy once this succeeds. Requires web setup to be enabled. A saved pairing is never replaced. If the TV stops accepting it, add the TV as a new device.",
+        "summary": "Import an Apple TV pairing",
+        "description": "Send a raw SLTV package for an unpaired tvOS device over authenticated HTTPS. The desktop app can copy an existing pairing in memory. Revoking that pairing on the TV affects both clients. For an independent pairing, use the .sltv file from sidelight-cli apple-tv pair --for-server and delete that file after success. Requires web setup to be enabled. A saved pairing is never replaced. If the reply is lost, check enrolled using POST /setup with action status before retrying.",
         "requestBody": {
           "required": true,
           "description": "At most 16384 bytes",

@@ -7,7 +7,7 @@ off**. It reaches each device over Tailscale, and you control it from a web page
 | --- | --- |
 | **What runs** | Two Sidelight containers: the web page, and one server that does everything else. Tailscale runs beside them |
 | **Setting up an iPhone or iPad** | Once, over USB, with the Sidelight desktop app |
-| **Setting up an Apple TV** | Once, on the web page if the server can find the TV. Otherwise with a command on a Mac or Linux computer |
+| **Setting up an Apple TV** | Once, on the web page if the server can find the TV. Otherwise from the desktop app, or with a command on a Mac or Linux computer |
 | **After that** | Everything happens on the web page or through the API |
 | **What to protect** | The owner token. **Anyone who has it controls every device on the server** |
 
@@ -26,8 +26,8 @@ off**. It reaches each device over Tailscale, and you control it from a web page
 - For each device, the Tailscale app, signed in and connected.
 - **For an iPhone or iPad:** iOS or iPadOS 17.4 or later with Developer Mode on. For setup only, a computer with a USB cable and
   the Sidelight desktop app [built from this branch](../BUILDING.md). Released versions don't have this step.
-- **For an Apple TV:** nothing more if the server can find it. Otherwise, for setup only, a Mac or Linux computer on the TV's network, with
-  `sidelight-cli` built from this branch.
+- **For an Apple TV:** nothing more if the server can find it. Otherwise, for setup only, either the desktop app built from this branch, already paired
+  with the TV, or a Mac or Linux computer on the TV's network with `sidelight-cli` built from this branch.
 - An Apple ID to sign apps with, or [your own certificate](#use-your-own-certificate).
 
 **Already running a server?** Follow [Move an existing server to this connection](#move-an-existing-server-to-this-connection), or
@@ -142,11 +142,35 @@ The server makes its own pairing. The computer's own trust record isn't copied.
 3. Choose your TV by name, then **Show code on TV**.
 4. Type the 6-digit code and choose **Pair**. You have 3 minutes from the search.
 
-On the TV, the server is listed as **Sidelight Server**. This pairing is separate from any the desktop app has with the same TV.
+On the TV, the server is listed as **Sidelight Server**. Paired this way, it's separate from any pairing the desktop app has with the same TV.
 If the page loses the connection, open **Device setup** again. It shows whether the pairing was saved.
 
 **If no TV is found,** the server probably can't hear the TV's network. That is usual in Docker and Kubernetes.
-[Use a pairing file](#if-the-server-cant-find-the-apple-tv) instead.
+[Copy the pairing from the desktop app](#copy-the-pairing-from-the-desktop-app) or [use a pairing file](#if-the-server-cant-find-the-apple-tv) instead.
+
+#### Copy the pairing from the desktop app
+
+If the desktop app is already [paired with the TV](apple-tv.md#using-it), it can give the server a copy of that pairing. This works on macOS, Windows and
+Linux, with no code or terminal. The TV doesn't have to be on.
+
+**The desktop app and the server then share one pairing.** The TV lists both as **Sidelight**, so removing that entry on the TV cuts off both. If you want
+to be able to remove them separately, use one of the other ways.
+
+1. On the web page, choose **Add device** and add an **Apple TV** if you haven't yet. Web setup has to be on.
+2. In Sidelight, open **Settings → Self-hosted library → Sync Apple TV pairing**. Choose the TV, then **Continue**.
+3. Enter the server's HTTPS address and the owner token, then choose **Find devices**. Sidelight doesn't save the token.
+4. Choose the TV's entry on the server, then **Continue**. The entry must not be paired yet.
+5. Check the TV, the server and the entry, then choose **Send pairing**.
+6. When Sidelight says the server saved the pairing, choose this TV on the web page and continue its setup until
+   [Check connection](#check-the-connection) succeeds.
+
+**If Sidelight can't tell whether the pairing was saved,** open **Device setup** on the web page and look before you send it again.
+
+This happens once and copies only the pairing. Your apps, Apple sign-ins and Auto Refresh list stay where they are, and the server still can't change apps
+until you [allow it](#4-allow-device-changes).
+
+If the TV isn't in Sidelight's list, choose **Add an Apple TV…** in its device menu first. A TV that Sidelight reaches without ever asking for a code has no
+pairing to copy.
 
 #### Check the connection
 
@@ -166,7 +190,9 @@ A TV announces its pairing screen with Bonjour, also called mDNS. **These announ
 and neither do the networks Docker and Kubernetes normally give a container. Only pairing needs them. Afterwards, the server
 reaches the TV through Tailscale.
 
-**Use a pairing file.** On a Mac or Linux computer on the TV's network:
+**The simplest way around it** is to [copy the pairing from the desktop app](#copy-the-pairing-from-the-desktop-app).
+
+**To give the server a pairing of its own, use a pairing file.** On a Mac or Linux computer on the TV's network:
 
 1. Keep the TV on **Remote App and Devices**. In a checkout of this branch with the [build tools](../BUILDING.md) installed, run these. Choose the TV,
    then type the code it shows. The code isn't shown as you type.
@@ -186,7 +212,7 @@ your browser or the host to be there. An mDNS reflector alone isn't enough eithe
 a network it isn't directly connected to.
 
 If you already have a Docker or Kubernetes network attached to the TV's network, [connect the server to it](../deploy/APPLE-TV.md). Sidelight doesn't
-create one for you. For one or two TVs, the file is less work.
+create one for you. For one or two TVs, the other ways are less work.
 
 ### 3. Sign in to Apple
 
@@ -195,7 +221,7 @@ at `localhost`. If Apple asks for a code, type it within three minutes, or ask f
 sign in again the same way.
 
 **Your Apple password passes through Tailscale's container, or your own gateway, and both Sidelight containers.** They don't keep it. Sign in
-only on a server you control, over HTTPS. Nothing is copied from Sidelight on a desktop, and its sign-ins don't change.
+only on a server you control, over HTTPS. No sign-in is copied from Sidelight on a desktop, and its sign-ins don't change.
 
 To keep the password away from the web page and gateway, sign in from a terminal instead. It isn't shown as you type it.
 
@@ -365,7 +391,8 @@ Check the server's storage and permissions, then choose **Remove device** again.
 
 Some things outside the server you remove yourself:
 
-- **On an Apple TV,** remove **Sidelight Server** under **Settings → Remotes and Devices → Remote App and Devices**.
+- **On an Apple TV,** remove **Sidelight Server** under **Settings → Remotes and Devices → Remote App and Devices**. If you copied the pairing from the
+  desktop app, the entry is **Sidelight** instead, and **removing it cuts off the desktop app too**.
 - **In Tailscale,** take the device's address out of the server's access rules. If the server [made its own connection](#other-ways-to-connect) for
   this device, remove that from the admin console too. On Kubernetes, also remove the device's Service and its entry in the list.
 - **Old backups** still contain the pairing.
@@ -505,7 +532,7 @@ each device. Apps that contain your signing key can't have it.
 
 ## Using the desktop app as well
 
-Setting up a server doesn't change anything in the desktop app. Its devices, Apple sign-ins, Auto Refresh list and buttons
+Setting up a server doesn't change anything in the desktop app, even if you [copy an Apple TV pairing](#copy-the-pairing-from-the-desktop-app) from it. Its devices, Apple sign-ins, Auto Refresh list and buttons
 stay as they are, and it never waits for the server. The server doesn't know about apps installed from the desktop, and the
 desktop doesn't know about apps installed by the server.
 
@@ -621,7 +648,7 @@ apart. Import apps and signing files only from sources you trust, and let only p
   the token, passwords and pairings, so use only one you control.
 - Keep the Tailscale auth key out of Git, images and logs. After the first sign-in, a key that isn't reusable can't add another machine.
 - Removing a device or deleting the server's files doesn't make the device forget the server. An Apple TV lists it under Remote App and Devices, where you can
-  remove it.
+  remove it. A pairing copied from the desktop app is listed as **Sidelight**, and removing it cuts off both.
 
 ### Back up
 
@@ -664,12 +691,13 @@ changed since then is lost.
   other iPhone or iPad plugged in. It connects straight to the server, so it won't work through a system proxy or an address that
   redirects.
 - An Apple TV can be paired on the web page only if the server receives its announcements. `--for-server` works on macOS and Linux only.
+- The desktop app can copy only an Apple TV pairing that was made with a code. The copy is shared, so the TV can't remove just one of them.
 - With the Tailscale container or operator, [apps over 100 MB](#apps-over-100-mb) can't be installed.
 - Signing in and signing use the same outside [Anisette servers](apple-changes.md) as the desktop app, so the server isn't
   fully self-contained.
 - An app being in the library doesn't mean that Apple or the device will accept it.
 
-[See what the server can do, compared with the desktop app](server-and-desktop.md).
+[See everything the server and the desktop app can do](server-and-desktop.md).
 
 ## What has been tested
 
@@ -695,6 +723,7 @@ Before relying on the server, check these yourself on each kind of device, with 
 6. Pair an iPhone or iPad through the server's Tailscale address. That uses a special connection that hasn't been tried through Tailscale yet.
 7. From a device or person your access rules leave out, check that the server's page doesn't open.
 8. From a device that can open the page, check that `http://` and the server's Tailscale name with `:8081` at the end doesn't open.
+9. If you copied an Apple TV pairing from the desktop app, check that both can still refresh their own apps on that TV, and try both at about the same time.
 
 If you also use the desktop app, check that the server hasn't changed it:
 

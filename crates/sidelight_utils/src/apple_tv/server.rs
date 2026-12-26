@@ -1,15 +1,15 @@
 //! Code-approved server pairing on the Apple TV's LAN. This path never opens
 //! desktop settings, copies a saved pairing or logs a code or pairing record.
 use super::{PairAs, SEARCH, Waiting, pair_fresh, waiting};
-use crate::enrollment::{matches_product, valid_device};
+use crate::enrollment::matches_product;
 use idevice::remote_pairing::RpPairingFile;
-use serde::{Deserialize, Serialize};
-use sidelight_core::developer::Platform;
-use std::io::{IsTerminal, Read, Write};
+use std::io::{IsTerminal, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
+
+pub use super::package::Package;
 
 pub mod web;
 
@@ -27,83 +27,7 @@ pub(super) fn paired_address(
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-const MAGIC: &[u8] = b"SLTV\x01";
-const LIMIT: u64 = 16_384;
-const INVALID: &str = "invalid_request";
 const SAVE: &str = "could not save the private file. Choose a new name in a writable folder";
-
-/// Only the fields used by RemotePairing and the authenticated hardware identity.
-/// Decode fixed-size keys here so an uploaded file never reaches a plist parser.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Package {
-    device: String,
-    product: String,
-    identifier: String,
-    public_key: [u8; 32],
-    private_key: [u8; 32],
-    alt_irk: [u8; 16],
-}
-
-impl Package {
-    /// Package a new, verified TV pairing for transport to the selected server.
-    pub fn encode(device: &str, product: &str, pairing: &RpPairingFile) -> Result<Vec<u8>> {
-        let package = Self {
-            device: device.into(),
-            product: product.into(),
-            identifier: pairing.identifier().into(),
-            public_key: pairing.e_public_key.to_bytes(),
-            private_key: pairing.e_private_key.to_bytes(),
-            alt_irk: pairing
-                .alt_irk()
-                .ok_or(INVALID)?
-                .try_into()
-                .map_err(|_| INVALID)?,
-        };
-        let mut bytes = MAGIC.to_vec();
-        serde_json::to_writer(&mut bytes, &package).map_err(|_| INVALID)?;
-        // Do not hand the user a file the server cannot accept.
-        Self::decode(bytes.as_slice())?;
-        Ok(bytes)
-    }
-
-    /// Validate a bounded upload offline. The server still checks the device on every connection.
-    pub fn decode(input: impl Read) -> Result<(String, RpPairingFile)> {
-        let mut bytes = Vec::new();
-        input
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| INVALID)?;
-        if bytes.len() as u64 > LIMIT {
-            return Err(INVALID);
-        }
-        let payload = bytes.strip_prefix(MAGIC).ok_or(INVALID)?;
-        let package: Self = serde_json::from_slice(payload).map_err(|_| INVALID)?;
-        if !valid_device(&package.device)
-            || !matches_product(Platform::Tvos, &package.product)
-            || !uuid::Uuid::try_parse(&package.identifier)
-                .is_ok_and(|id| !id.is_nil() && id.to_string() == package.identifier)
-            || package.alt_irk == [0; 16]
-            || package.private_key == [0; 32]
-        {
-            return Err(INVALID);
-        }
-        let pairing = RpPairingFile {
-            e_private_key: package.private_key.into(),
-            e_public_key: package
-                .public_key
-                .as_slice()
-                .try_into()
-                .map_err(|_| INVALID)?,
-            identifier: package.identifier,
-            alt_irk: Some(package.alt_irk.to_vec()),
-        };
-        if pairing.e_private_key.verifying_key() != pairing.e_public_key {
-            return Err(INVALID);
-        }
-        Ok((package.device, pairing))
-    }
-}
 
 // Check for mistakes before the TV grants access. create_new is the actual
 // no-overwrite guarantee, even for dangling symlinks and simultaneous writers.
@@ -271,57 +195,6 @@ mod tests {
         assert!(write_file(&link, &bytes).is_err());
         assert!(!dir.join("missing").exists());
         fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn reject_wrong_family_unfinished_pairing_and_inconsistent_keys() {
-        let mut pairing = RpPairingFile::generate("unfinished");
-        let check = |pairing: &RpPairingFile| Package::encode(DEVICE, PRODUCT, pairing);
-        assert!(check(&pairing).is_err());
-        pairing.alt_irk = Some(vec![1; 15]);
-        assert!(check(&pairing).is_err());
-        pairing = fixture();
-        assert!(Package::encode("not-an-id", PRODUCT, &pairing).is_err());
-        for wrong in [
-            "iPhone18,3",
-            "iPad14,8",
-            "AppleTV",
-            "AppleTV14,1x",
-            "AppleTV,",
-        ] {
-            assert!(Package::encode(DEVICE, wrong, &pairing).is_err());
-        }
-        pairing.e_public_key = fixture().e_public_key;
-        assert!(check(&pairing).is_err());
-        pairing = fixture();
-        pairing.identifier = "untrusted".to_owned();
-        assert!(check(&pairing).is_err());
-    }
-
-    #[test]
-    fn only_a_bounded_versioned_package_is_accepted() {
-        let pairing = fixture();
-        let bytes = Package::encode(DEVICE, PRODUCT, &pairing).unwrap();
-        for invalid in [
-            &[][..],
-            pairing.to_bytes().as_slice(),
-            &bytes[1..],
-            &bytes[..bytes.len() - 1],
-        ] {
-            assert!(Package::decode(invalid).is_err());
-        }
-        let mut bad = bytes.clone();
-        bad[MAGIC.len() - 1] = 2;
-        assert!(Package::decode(bad.as_slice()).is_err());
-        let mut data: serde_json::Value = serde_json::from_slice(&bytes[MAGIC.len()..]).unwrap();
-        data["address"] = "192.0.2.1".into();
-        let mut extra = MAGIC.to_vec();
-        serde_json::to_writer(&mut extra, &data).unwrap();
-        assert!(Package::decode(extra.as_slice()).is_err());
-        let mut input = std::io::Cursor::new(vec![b' '; LIMIT as usize + 100]);
-        input.get_mut()[..bytes.len()].copy_from_slice(&bytes);
-        assert!(Package::decode(&mut input).is_err());
-        assert_eq!(input.position(), LIMIT + 1);
     }
 
     #[test]

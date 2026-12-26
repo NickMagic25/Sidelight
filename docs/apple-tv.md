@@ -39,9 +39,15 @@ the TV and the computer on the same Wi-Fi.
 
 ### From a server
 
-A self-hosted server can look after a TV with every computer off. It uses a pairing of its own, made on the server's web page,
-or with `sidelight-cli apple-tv pair --for-server TV.sltv` on macOS or Linux if the server can't find the TV. See
-[Pair an Apple TV](server-worker.md#pair-an-apple-tv). Sidelight's own pairing with the TV isn't touched.
+A self-hosted server can look after a TV with every computer off. It can get its pairing in three ways:
+
+- **On the server's web page,** if the server can [find the TV](server-worker.md#pair-an-apple-tv). The pairing is the server's own.
+- **From this app,** with **Settings → Self-hosted library → Sync Apple TV pairing**. It
+  [sends the server a copy](server-worker.md#copy-the-pairing-from-the-desktop-app) of the pairing made with the code. There's no new code, and the TV doesn't have to be on.
+- **With a file,** made by `sidelight-cli apple-tv pair --for-server TV.sltv` on macOS or Linux. The pairing is the server's own.
+
+None of these changes Sidelight's own pairing. **A copied pairing is shared,** so removing **Sidelight** on the TV cuts off both. **Forget This Apple TV**
+stops only this computer: the server keeps its copy.
 
 ## How it works
 
@@ -88,12 +94,13 @@ or with `sidelight-cli apple-tv pair --for-server TV.sltv` on macOS or Linux if 
   can't reach most TVs, and no TV app takes a pairing file, so they aren't shown for one.
 - **A refused code.** If the TV refuses the code (mistyped, or typed after the TV has moved on), Sidelight says it
   couldn't pair and offers Try again, which asks the TV for a new code.
+- **A copy on a server.** Pairing this computer again makes a new pairing for it alone. The server keeps using the one it was sent, for as long as the TV lists it.
 - **Two computers' names.** Each pairing adds an entry on the TV; pairing again (after Forget, or from a fresh
   settings folder) adds another.
 
 ## How it was tested
 
-On an Apple TV 4K (3rd generation, AppleTV14,1) running tvOS 26, from a Mac, December 2026:
+Sending a pairing to a server hasn't been tried with a real TV. The rest was tested on an Apple TV 4K (3rd generation, AppleTV14,1) running tvOS 26, from a Mac, December 2026:
 
 - pairing with the code, from the command-line tool and from the app's Add an Apple TV box (one refused code, then a
   new one that paired);

@@ -4,7 +4,7 @@
 - Date: 2026-12-24
 - Changes [0005](0005-headless-device-worker.md), which allowed one iPhone or iPad per server
 - Changed by [0013](0013-deployment-managed-tailscale.md), where one deployment-managed connection can serve every device, and
-  [0014](0014-pair-apple-tv-on-the-web-page.md), which also pairs an Apple TV from the web page
+  [0014](0014-pair-apple-tv-on-the-web-page.md), which also pairs an Apple TV from the web page. [0015](0015-copy-an-apple-tv-pairing-from-the-desktop.md) allows an alternative this record ruled out
 
 ## Context
 
@@ -56,7 +56,7 @@ signing keys.
 
 - **One server for each device.** Complete separation, but the library, sign-in and upgrades are repeated for each.
 - **Uploading the pairing the desktop already uses for a TV.** Nothing new to pair, but two computers would share one identity, and
-  forgetting one would cut off both.
+  forgetting one would cut off both. **Now allowed as a choice** by [0015](0015-copy-an-apple-tv-pairing-from-the-desktop.md).
 - **One Tailscale node shared by all devices.** One sign-in to renew, but every device would need the same Tailscale user, and one
   expired sign-in would stop them all.
 

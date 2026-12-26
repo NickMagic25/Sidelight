@@ -35,6 +35,7 @@ mod startup;
 mod subscriptions;
 mod takeover;
 mod tray;
+mod tv_sync;
 #[cfg(target_os = "linux")]
 mod wayland_drop;
 mod window_place;

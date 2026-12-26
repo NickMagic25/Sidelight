@@ -305,8 +305,9 @@ In the code, the only web clients Sidelight uses are the anisette client (`3rdpa
 developer service (`sidelight_core::client`), the Tailscale helper's local address (`127.0.0.1` only), the Set up
 download on Windows (`crates/sidelight_utils/src/device_service_setup.rs`), the update check and download
 (`crates/sidelight_utils/src/self_update.rs`), the releases of apps followed from GitHub
-(`crates/sidelight_utils/src/github_releases.rs`) and the sources of apps followed from AltStore, SideStore or Feather
-sources (`crates/sidelight_utils/src/app_sources.rs`). Devices are reached through `idevice`.
+(`crates/sidelight_utils/src/github_releases.rs`), the sources of apps followed from AltStore, SideStore or Feather
+sources (`crates/sidelight_utils/src/app_sources.rs`) and setup for your own server (`apps/sidelight/src/enrollment.rs`
+and `tv_sync.rs`). Devices are reached through `idevice`.
 
 | Who | When | What it gets |
 |---|---|---|
@@ -321,6 +322,7 @@ sources (`crates/sidelight_utils/src/app_sources.rs`). Devices are reached throu
 | GitHub's releases of followed apps, `api.github.com` | for each app installed from a GitHub page: when it's pasted, a minute after start and every 6 hours, and at Check Now | one request for the page's releases (`/repos/<owner>/<app>/releases`), named only "Sidelight"; then the chosen app file from GitHub's download servers, kept only if its SHA-256 matches GitHub's own record ([app-updates.md](app-updates.md)) |
 | The website of a source the user pastes (AltStore, SideStore or Feather) | when it's pasted, and for each app followed from it a minute after start, every 6 hours and at Check Now | one request for the source's list over https, named only "Sidelight"; then the chosen app's file from the address the source gives, kept only if its SHA-256 matches the source's (when the source gives one) and it's the app the source lists ([app-updates.md](app-updates.md)) |
 | The addresses a source gives for its apps' icons | only while that source's list is open in the box | one request per icon shown; icons are kept in memory while the list is open and never saved |
+| Your own [self-hosted server](server-worker.md), at the HTTPS address you type | only while you use Set up iOS device or Sync Apple TV pairing in Settings | the owner token, which isn't saved; for an iPhone or iPad, the one-time code and the pairing connection; for an Apple TV, its device list is read, then a copy of the one pairing you confirm is sent |
 | GitHub | only when "Star on GitHub" is pressed | the page opens in the browser |
 | Ko-fi (`ko-fi.com`) | only when "Support Sidelight" is pressed | the page opens in the browser |
 
