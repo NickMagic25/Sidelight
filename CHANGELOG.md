@@ -33,6 +33,9 @@ Newest first. Most entries link to the document that explains how the change wor
   installed with one of them keeps it through Auto Refresh, and loses it when it's next updated or installed again.
 
 ### Fixed
+- **A right Apple ID isn't called wrong when it's the computer Apple refuses.** Apple can answer "entered incorrectly"
+  to everyone from a Mac version it no longer takes. Sidelight now checks which it is, and says so.
+  ([apple-changes.md](docs/apple-changes.md#moving-on))
 - **On a Mac, Sidelight opens again after updating itself** when Launch on Startup had started it. The update to this
   version can still leave it closed, once: open it yourself.
 - **On Linux, Sidelight opens again after updating itself on older systems too**, such as Ubuntu 22.04, when Launch on

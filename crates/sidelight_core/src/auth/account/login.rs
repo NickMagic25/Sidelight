@@ -26,6 +26,8 @@ use crate::{AnisetteConfiguration, Error, asked_again, results, routes};
 const STALE_ANISETTE: [i64; 2] = [-22410, -45061];
 /// "Possible environment mismatch": nearly every new machine identity, each for good (docs/apple-changes.md).
 pub(super) const REFUSED_IDENTITY: i64 = -29004;
+/// "Entered incorrectly": an address nobody has, or any address at all from a Mac Apple turns away.
+pub(super) const ENTERED_WRONG: i64 = -20970;
 
 struct Tries<'a> {
     /// When the saved accounts were last written, if there are any
@@ -417,20 +419,30 @@ impl Account {
         let anisette = self.get_anisette().await?;
 
         let headers = Self::gsa_headers(&anisette)?;
-        let init = Dictionary::from_iter([
-            (
-                "A2k".to_string(),
-                Value::Data(srp.compute_public_ephemeral(&a)),
-            ),
-            ("cpd".into(), anisette.to_plist(true, false, false).into()),
-            ("o".into(), "init".into()),
-            (
-                "ps".into(),
-                Value::Array(vec!["s2k".into(), "s2k_fo".into()]),
-            ),
-            ("u".into(), username.as_str().into()),
-        ]);
-        let reply = self.send_gsa(headers.clone(), Self::gsa_body(init)?).await;
+        let first = async |address: &str| {
+            let init = Dictionary::from_iter([
+                (
+                    "A2k".to_string(),
+                    Value::Data(srp.compute_public_ephemeral(&a)),
+                ),
+                ("cpd".into(), anisette.to_plist(true, false, false).into()),
+                ("o".into(), "init".into()),
+                (
+                    "ps".into(),
+                    Value::Array(vec!["s2k".into(), "s2k_fo".into()]),
+                ),
+                ("u".into(), address.into()),
+            ]);
+            let reply = self
+                .send_gsa(headers.clone(), Self::gsa_body(init)?)
+                .await?;
+            check_error(&reply).map(|()| reply)
+        };
+        let mut reply = first(&username).await;
+        // To a Mac it takes, Apple gives another answer when there's no address at all
+        if entered_wrong(&reply) && entered_wrong(&first("").await) {
+            reply = Err(Error::SignInRefused(ENTERED_WRONG.to_string()));
+        }
         // Turned away here, it's this computer Apple refuses, not the account: another route may get through
         let reply = reply.map_err(|e| match e {
             Error::GeneralHttpError { status, .. } => {
@@ -439,7 +451,6 @@ impl Account {
             Error::Parse | Error::Plist(_) => Error::SignInRefused("a web page".into()),
             e => e,
         })?;
-        check_error(&reply)?;
 
         let data = |key| reply.get(key).and_then(Value::as_data).ok_or(Error::Parse);
         let (salt, b_pub) = (data("s")?, data("B")?);
@@ -522,6 +533,10 @@ impl Account {
         };
         (text("fn").into(), text("ln").into())
     }
+}
+
+fn entered_wrong(reply: &Result<Dictionary, Error>) -> bool {
+    matches!(reply, Err(Error::AuthSrpWithMessage(ENTERED_WRONG, _)))
 }
 
 /// Apple's server failed before judging the password (behind a dropped connection it may have).

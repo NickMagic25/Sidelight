@@ -132,7 +132,7 @@ impl Error {
     fn passing(&self) -> bool {
         match self {
             Error::GeneralHttpError { status, .. } => *status >= 500,
-            Error::SignInRefused(why) => why.starts_with("HTTP 5") || !why.starts_with("HTTP"),
+            Error::SignInRefused(why) => why.starts_with("HTTP 5") || why == "a web page",
             Error::Plist(_) => true,
             Error::Reqwest(e) => !e.is_timeout(),
             _ => false,

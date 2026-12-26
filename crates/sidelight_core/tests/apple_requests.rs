@@ -1093,6 +1093,53 @@ fn second_step_moves_on_once() {
     });
 }
 
+/// The first step answered with this code of Apple's.
+fn judged(ec: i64, em: &str) -> Step {
+    let status = dict([("ec", ec.into()), ("em", em.into())]);
+    Step::Answer(INIT, 200, "text/x-xml-plist", response(status))
+}
+
+/// -20970 to an address, then what Apple says to no address at all: -80002 to a Mac it takes, -20970 again to one it
+/// turns away, whoever asks.
+fn entered_incorrectly(no_address: i64) -> Vec<Step> {
+    let wrong = "Your account information was entered incorrectly.";
+    vec![judged(-20970, wrong), judged(no_address, "Apple's words.")]
+}
+
+/// A Mac Apple turns away is told every address is wrong: the person isn't, and no password is sent.
+#[test]
+fn a_mac_turned_away_isnt_a_wrong_address() {
+    let away = entered_incorrectly(-20970);
+    scenario("mac-turned-away", HELD, away, |dir| sign_in(dir, vec![]));
+}
+
+/// From a Mac Apple takes, -20970 stays what it says; so it does when Apple can't be asked about the Mac.
+#[test]
+fn a_wrong_address_is_still_called_one() {
+    let wrong = entered_incorrectly(-80002);
+    scenario("wrong-address", HELD, wrong, |dir| sign_in(dir, vec![]));
+    let mut unsure = entered_incorrectly(0);
+    unsure[1] = web_page(INIT, 503);
+    scenario("wrong-address-mac-unknown", HELD, unsure, |dir| {
+        sign_in(dir, vec![])
+    });
+}
+
+/// Another route may be another Mac. (Not on Windows: a folder there can't be named after a server with a port.)
+#[cfg(not(windows))]
+#[test]
+fn a_mac_turned_away_moves_on() {
+    let steps = steps([
+        entered_incorrectly(-20970),
+        anisette_answers("X-Apple-I-MD-M").into(),
+        password(code_status(&[])).into(),
+    ]);
+    scenario("mac-turned-away-next-route", HELD, steps, |dir| {
+        another_server(&dir);
+        sign_in(dir, vec![])
+    });
+}
+
 /// -29004: Apple refuses about half of all new machine identities, each for good. (Not on Windows: no folder there can
 /// be named after a server with a port.)
 #[cfg(not(windows))]
@@ -1100,14 +1147,8 @@ mod refused_identity {
     use super::*;
 
     fn mismatch() -> Step {
-        let status = dict([
-            ("ec", (-29004).into()),
-            (
-                "em",
-                "This action could not be completed due to possible environment mismatch.".into(),
-            ),
-        ]);
-        Step::Answer(INIT, 200, "text/x-xml-plist", response(status))
+        let words = "This action could not be completed due to possible environment mismatch.";
+        judged(-29004, words)
     }
 
     /// The mock as an anisette server under this name, and where its identity is kept.
@@ -1170,14 +1211,11 @@ mod refused_identity {
 
     /// The search's set-up `n`, identity `identity`, which Apple refuses or accepts.
     fn tried(data: &Path, n: u32, identity: u8, accepted: bool) -> Vec<Step> {
-        let answer = if accepted {
-            let unknown = dict([("ec", (-20970).into()), ("em", "Unknown.".into())]);
-            Step::Answer(INIT, 200, "text/x-xml-plist", response(unknown))
-        } else {
-            mismatch()
-        };
         let mut steps = new_identity(&trial(data, n), identity);
-        steps.push(answer);
+        match accepted {
+            true => steps.extend(entered_incorrectly(-80002)),
+            false => steps.push(mismatch()),
+        }
         steps
     }
 
@@ -1247,6 +1285,25 @@ mod refused_identity {
             |state| {
                 let more = (1..=89).flat_map(|n| tried(&state[0], n, n as u8 + 1, false));
                 [mismatch()].into_iter().chain(more).collect()
+            },
+        );
+    }
+
+    /// Apple starting to turn the Mac away mid-search: "entered incorrectly" to everyone isn't an identity accepted.
+    #[test]
+    fn a_mac_turned_away_mid_search_accepts_none() {
+        refused(
+            "refused-identities-mac-turned-away",
+            &["127.0.0.1"],
+            false,
+            vec![],
+            |state| {
+                let away = (1..=6).flat_map(|n| {
+                    let mut steps = new_identity(&trial(&state[0], n), n as u8 + 1);
+                    steps.extend(entered_incorrectly(-20970));
+                    steps
+                });
+                [mismatch()].into_iter().chain(away).collect()
             },
         );
     }
@@ -1356,10 +1413,8 @@ mod refused_identity {
             true,
             vec![],
             |state| {
-                let stale = dict([("ec", (-22410).into()), ("em", "Try again.".into())]);
-                let stale = Step::Answer(INIT, 200, "text/x-xml-plist", response(stale));
                 steps([
-                    vec![stale],
+                    vec![judged(-22410, "Try again.")],
                     new_identity(&state[0], 2),
                     vec![mismatch()],
                     tried(&state[0], 1, 3, true),

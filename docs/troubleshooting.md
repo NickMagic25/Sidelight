@@ -177,7 +177,8 @@ The line under it says why:
 
 ### "Apple refused the sign-in at its first step (...), through every Anisette server and Mac identity tried."
 - Cause: Apple turned the computer away before the password step on every route Sidelight knows. This usually means
-  Apple changed something, or every anisette server is down at once.
+  Apple changed something, or every anisette server is down at once. With -20970 in the brackets, Apple no longer takes the
+  Mac version Sidelight signs in as. It doesn't mean the email or password is wrong.
 - What to do: try again later, and check for a newer Sidelight ([apple-changes.md](apple-changes.md)).
 
 ### "Apple's sign-in service failed (...). Try again in a few minutes."

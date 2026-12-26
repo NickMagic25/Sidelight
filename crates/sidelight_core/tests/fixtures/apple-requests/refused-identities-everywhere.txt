@@ -25,6 +25,8 @@ asked for the Apple ID and password
 < 200
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
 asked for the Apple ID and password
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200 (the exchange's first half, s2k)

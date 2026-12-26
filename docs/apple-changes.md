@@ -49,7 +49,12 @@ agent that goes with it (`Route` and `Identity` in `crates/sidelight_core/src/ro
    answer, or fails to set the computer up, is passed over and noted in the result log.
 3. The password step's first request (SRP init) goes to Apple. If Apple answers with any HTTP error status, or with
    something that isn't its usual plist (in practice a web page), `password_step` returns `Error::SignInRefused`, and
-   `login_with_anisette` starts the step again through the next candidate whose server answers.
+   `login_with_anisette` starts the step again through the next candidate whose server answers. It does the same when
+   Apple turns the Mac or the request itself away, which looks like a wrong address: -20970, "Your account information
+   was entered incorrectly", to every address there is. Macs on 26.2.2 and 26.6 got it on 26 December 2026, and since that
+   evening so does every request that names no app. So after a -20970 the request is sent once more with no address. One
+   Apple takes gets another answer (-80002), and the -20970 stands: no account has that address. One turned away gets
+   -20970 again.
 4. The step's second request (SRP complete) carries the proof that the password is right. A server error (5xx) or a web
    page there means Apple's server failed before judging it, so the step is asked again through the same route after 1
    second, then 3 more, then once through the next candidate, and that is all: before any code, Apple is sent at most
@@ -57,7 +62,8 @@ agent that goes with it (`Route` and `Identity` in `crates/sidelight_core/src/ro
    them. A wrong password, a locked account or another HTTP status in answer to the second request, such as 429, ends
    the sign-in at once; Cancel ends it before the next try.
 5. When no candidate is left after a refused first request, the user sees: "Apple refused the sign-in at its first step
-   (HTTP 503), through every anisette server and Mac identity tried. Try again later, or update Sidelight."
+   (HTTP 503), through every anisette server and Mac identity tried. Try again later, or update Sidelight." For a Mac
+   turned away it says -20970 in place of HTTP 503.
 
 Apart from a failing anisette server, those two moves and one more take the sign-in to another route. A refused first request
 means Apple turned the computer away before looking at the account, the clearest sign that another route may help. A
@@ -85,7 +91,8 @@ token's, and the second in the two-factor requests, which carry no client data. 
 the sign-in ends with. A computer already set up keeps working: only the request had to change.
 
 So -20970 alone doesn't show that a request gets through. Asked with an empty address, Apple answers one it takes with
--80002, and one it turns away with -20970 again.
+-80002, and one it turns away with -20970 again. Sidelight asks that way after every -20970 ([Moving on](#moving-on),
+step 3), so if Apple changes what it wants again, a right Apple ID isn't called wrong.
 
 ### A refused machine identity (-29004)
 
@@ -242,7 +249,7 @@ Every sign-in step and developer-service call adds one JSON line to `results.log
 - `server` and `mac`: the route, on `anisette`, `anisette reset` (not the button's), `password step`, `app token` and
   `keep route` lines. `mac` is the identity presented to Apple, not the user's computer.
 - `outcome`: `ok`, `signed in`, `code needed`, `apple <code>` (Apple's error code), `apple <code> (http <status>)`
-  (developer service), `http <status>`, `refused, HTTP 503`, `code refused`, `sign-in expired`, `stopped in Sidelight`
+  (developer service), `http <status>`, `refused, HTTP 503`, `refused, -20970` (the Mac turned away), `code refused`, `sign-in expired`, `stopped in Sidelight`
   (cancelled by the user), `anisette server failed`, `no connection`, `not readable` (an answer, or the settings file, that isn't what it
   should be), `file error, <kind>`, or `error`.
 - `by`: present only when the environment variable `SIDELIGHT_RESULTS_BY` is set, so lines added by a maintainer's
@@ -279,8 +286,8 @@ lists when it has none. Each line reads `<server> <Mac> <verdict> <detail>`:
 
 | Verdict | Meaning |
 |---|---|
-| `accepted` | Apple answered about the fake account (-20970, "Your account information was entered incorrectly", or -20209, locked): this route gets through. If `--email ""` gets `accepted` too, Apple is turning everyone away (above) |
-| `refused` | Apple turned the route away (an HTTP status or a web page): a sign-in would move on from it |
+| `accepted` | Apple answered about the fake account (-20970, "Your account information was entered incorrectly", or -20209, locked): this route gets through |
+| `refused` | Apple turned the route away (an HTTP status, a web page, or -20970 to no address at all as well): a sign-in would move on from it |
 | `server failed` | the anisette server didn't give data |
 | `apple <code>` | some other answer from Apple, worth reading; -29004 means every new identity tried was refused |
 | `other` | anything else, with the error |
