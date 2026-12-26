@@ -513,8 +513,8 @@ If a second beta or a final release uses the same version number, import that bu
 updates also require a numeric release tag matching that version, optionally starting with `v`.
 
 **Follow this app** checks a GitHub repository or source every 6 hours and imports newer versions into the library. It doesn't
-change your devices. You can follow up to 64 apps. Old versions are never deleted by themselves. Instead, imports
-[pause at a limit](#limit-what-followed-apps-keep).
+change your devices. By default you can follow 64 apps. When space runs low, a new release can replace
+[older automatic imports of the same app](#limit-what-followed-apps-keep).
 
 **To update a device automatically too,** install the followed version on it first, then choose **Set up device updates**. This is separate for
 each device. Apps that contain your signing key can't have it.
@@ -535,34 +535,51 @@ each device. Apps that contain your signing key can't have it.
 
 ### Limit what followed apps keep
 
-Each version a check imports stays in the library until you delete it. So that a publisher can't fill your storage, checks stop
-importing at these limits, with local storage and S3 alike:
+Set these on the **api** service for either local storage or S3. Compose reads them from the environment
+or its `.env` file. In Kubernetes, add them to the `api` container's `env` with quoted string values.
+Recreate the API container with its existing volumes, then check the counters in **Sources**.
 
-| Setting | Default | Limits |
-| --- | --- | --- |
-| `SIDELIGHT_FOLLOWED_APP_MAX_RELEASES` | `10` | Automatic imports kept for one app |
-| `SIDELIGHT_FOLLOWED_APP_MAX_MB` | `4000` | Their combined size, in MB (1,000,000 bytes) |
-| `SIDELIGHT_FOLLOWED_TOTAL_MAX_RELEASES` | `100` | Automatic imports kept for all apps together |
-| `SIDELIGHT_FOLLOWED_TOTAL_MAX_MB` | `10000` | Their combined size, in MB |
+| Setting | Default | What it controls |
+| --- | ---: | --- |
+| `SIDELIGHT_FOLLOWED_MAX_APPS` | 64 | Number of apps you can follow |
+| `SIDELIGHT_FOLLOWED_APP_MAX_RELEASES` | 10 | Automatic imports kept per app |
+| `SIDELIGHT_FOLLOWED_APP_MAX_MB` | 4000 | Their combined size in MB |
+| `SIDELIGHT_FOLLOWED_TOTAL_MAX_RELEASES` | 100 | Automatic imports kept across all apps |
+| `SIDELIGHT_FOLLOWED_TOTAL_MAX_MB` | 10000 | Their combined size in MB |
 
-**Sources** shows how much each app uses. At a limit, the app's row says that imports are paused. Its device updates stay turned on, but
-they get nothing new until there is room.
+**Use `-1` to remove any one limit.** Empty or unset uses the default. One MB is 1,000,000 bytes.
+To keep five automatic releases per app on S3 with no other retention or subscription count limit, use
+these Compose settings. Set the second line to `-1` too if you want to keep every release.
 
-**To make room,** delete older automatic imports of that app from the library, then choose **Check now** or wait for the next check. If
-the shared limit was reached, automatic imports of any app will do. A version that is the default or in use on a device can't be
-deleted until you change that. Or raise the limit.
+```dotenv
+SIDELIGHT_FOLLOWED_MAX_APPS=-1
+SIDELIGHT_FOLLOWED_APP_MAX_RELEASES=5
+SIDELIGHT_FOLLOWED_APP_MAX_MB=-1
+SIDELIGHT_FOLLOWED_TOTAL_MAX_RELEASES=-1
+SIDELIGHT_FOLLOWED_TOTAL_MAX_MB=-1
+```
 
-- **The server never deletes a version to make room.** Which versions to keep is your choice.
-- **Only versions imported by a check count,** including **Check now**. What you upload or import from a link yourself is never limited,
-  and deleting it doesn't make room. Neither do versions imported before the server had these limits, so look through those once.
-- If you stop following an app, its automatic imports still count until you delete them.
-- A version that is already in the library isn't counted twice.
-- The limits cover IPA files kept in the library. Automatic downloads run one at a time. An import also briefly needs temporary space
-  on `/data` for two copies of the file, each up to 1 GiB. Leave room for that and for your own uploads.
+**Use `0` to pause.** A zero or invalid app count blocks new subscriptions and leaves existing subscriptions
+active. A zero or invalid release or size limit pauses new automatic imports. Use whole numbers only.
+Lowering a limit does not delete anything on startup.
 
-**To change a limit,** set it in the `environment` of the `api` service in your Compose file, or of the `api` container on Kubernetes,
-then recreate the container. Use whole numbers. `0` pauses automatic imports. If a value isn't a whole number, they pause for every app and the
-page says so. Lowering a limit below what is already kept only pauses imports.
+**What gets replaced.** A scheduled check or **Check now** counts as an automatic import. If a new release
+would exceed a limit, the server saves the validated replacement first, then removes the oldest eligible
+automatic imports of that same bundle, in import order, until both limits fit. This can take several versions.
+A download or publication failure leaves previous versions intact. Allow temporary space for the new version
+alongside existing copies, including up to two 1 GiB temporary files on `/data`.
+
+- Manual uploads, the initial import from a link and versions stored before automatic imports were tracked
+  are exempt from both counting and cleanup.
+- Defaults and versions used by installations, pending updates or active jobs count if automatically imported,
+  but are protected. Only strictly older versions are eligible. A release already in the library costs no extra space.
+- If the server cannot make enough room, it leaves the old releases alone and reports a pause in **Sources**.
+  For example, a limit of one can stall updates if the only version is installed. Raise the limit, change
+  the default or remove an unused automatic import, then choose **Check now**. Device update preferences stay set.
+- Stopping a subscription keeps its imports and their usage. Another app cannot evict them. Following
+  the same bundle again makes its older automatic imports eligible again.
+- Unlimited retention still observes the 1 GiB per-IPA limit, archive safety checks, the 4 MiB subscription
+  metadata limit and physical storage capacity. Monitor usage and costs when disabling limits.
 
 ## Using the desktop app as well
 

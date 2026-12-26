@@ -38,7 +38,7 @@ use crate::{
 };
 use feed::Choice;
 
-const MAX_FOLLOWS: usize = 64;
+pub(crate) use feed::higher;
 const AGE: chrono::Duration = chrono::Duration::hours(6);
 const DOWNLOAD: Duration = Duration::from_secs(15 * 60);
 const MAX_DOCUMENT: u64 = 4 << 20;
@@ -52,6 +52,7 @@ pub struct Sources {
     // Reserve the remaining automatic allowance for one download at a time.
     // Owner uploads and source metadata checks don't wait on this guard.
     automatic: Mutex<()>,
+    max_apps: u64,
     // None if the owner's settings can't be read. Automatic imports then stop.
     limits: Option<Limits>,
 }
@@ -62,6 +63,7 @@ impl Default for Sources {
             checking: StdMutex::default(),
             transfers: Semaphore::new(2),
             automatic: Mutex::new(()),
+            max_apps: retention::max_apps(),
             limits: retention::from_env(),
         }
     }
@@ -168,16 +170,20 @@ impl Error {
                 "not_managed",
                 "Choose a device and install this exact version on it before enabling updates.",
             ),
-            Limit => (409, "limit", "Stop following an app before adding another."),
+            Limit => (
+                409,
+                "limit",
+                "The follow limit is reached. Stop following an app or raise the server limit.",
+            ),
             AppFull => (
                 409,
                 "app_import_limit",
-                "This app reached its limit for automatic imports. Delete an older automatic import or raise the limit.",
+                "This release cannot fit after removing eligible older versions. Check protected versions or raise the app limit.",
             ),
             LibraryFull => (
                 409,
                 "total_import_limit",
-                "Followed apps reached their shared limit for automatic imports. Delete older automatic imports or raise the limit.",
+                "This release cannot fit within the shared limit. Free space in the library or raise the limit.",
             ),
             RetentionInvalid => (
                 500,
@@ -321,9 +327,6 @@ impl Subscription {
 fn parse(bytes: &[u8]) -> Result<Vec<Subscription>> {
     let rows: Vec<Subscription> = serde_json::from_slice(bytes).map_err(|_| Error::Storage)?;
     let (mut ids, mut bundles) = (BTreeSet::new(), BTreeSet::new());
-    if rows.len() > MAX_FOLLOWS {
-        return Err(Error::Storage);
-    }
     for row in &rows {
         let info = &row.info;
         if !id(&info.id)
@@ -387,6 +390,11 @@ async fn load(s: &AppState) -> Result<Vec<Subscription>> {
 }
 
 fn save(s: &AppState, rows: &[Subscription]) -> Result<()> {
+    // Never save a subscription file too large to read back after restart.
+    let bytes = serde_json::to_vec(rows).map_err(|_| Error::Storage)?;
+    if bytes.len() as u64 >= MAX_DOCUMENT {
+        return Err(Error::Limit);
+    }
     crate::write_json(&s.data.join("sources.json"), &rows).map_err(|_| Error::Storage)
 }
 
@@ -588,7 +596,7 @@ async fn submit(State(s): State<Shared>, req: Request) -> Result<Response> {
                 };
                 let _lock = s.sources.mutations.lock().await;
                 let mut rows = load(&s).await?;
-                can_follow(&rows, &row.info.bundle_id)?;
+                can_follow(s.sources.max_apps, &rows, &row.info.bundle_id)?;
                 if auto_update {
                     row.set_device(&s, device_id.as_deref(), true).await?
                 }
@@ -643,11 +651,11 @@ async fn change(s: &AppState, key: &str, setting: Option<(Option<&str>, bool)>) 
     Ok(result)
 }
 
-fn can_follow(rows: &[Subscription], bundle: &str) -> Result<()> {
+fn can_follow(max_apps: u64, rows: &[Subscription], bundle: &str) -> Result<()> {
     if rows.iter().any(|r| r.info.bundle_id == bundle) {
         return Err(Error::AlreadyFollowed);
     }
-    if rows.len() >= MAX_FOLLOWS {
+    if rows.len() as u64 >= max_apps {
         return Err(Error::Limit);
     }
     Ok(())
@@ -701,7 +709,11 @@ async fn publish(
 ) -> Result<(App, bool)> {
     if follow {
         let _lock = s.sources.mutations.lock().await;
-        can_follow(&load(s).await?, &candidate.app.bundle_id)?;
+        can_follow(
+            s.sources.max_apps,
+            &load(s).await?,
+            &candidate.app.bundle_id,
+        )?;
     }
     if let Ok(existing) = s.catalog.get(&candidate.app.id).await {
         return Ok((existing, true));
@@ -761,29 +773,40 @@ async fn plan(s: &AppState, old: &Subscription, choice: &Choice) -> Result<Plan>
     let limits = s.sources.limits.ok_or(Error::RetentionInvalid)?;
     let known = old.held.as_ref().filter(|h| h.key == choice.key);
     let need = known.map_or(1, |h| h.bytes);
-    let (app, total) = s.catalog.usage(&old.info.bundle_id).await;
-    Ok(match limits.admit(app, total, need) {
+    Ok(match allowance(s, old, limits, need).await {
         Ok(room) => Plan::Download(room.min(MAX_IPA)),
         Err(full) => Plan::Full(full.into(), need),
     })
 }
 
+// Preflight is advisory. The catalog checks the actual size and pins again
+// under the device and catalog locks before committing the replacement.
+async fn allowance(
+    s: &AppState,
+    old: &Subscription,
+    limits: Limits,
+    need: u64,
+) -> std::result::Result<u64, Full> {
+    let pins = ops::pinned_apps(s).ok();
+    s.catalog
+        .allowance(&old.info.bundle_id, limits, need, pins.as_ref())
+        .await
+}
+
 /// Usage may have changed since `plan`, so ask again which limit refuses `size`.
 async fn refused(s: &AppState, old: &Subscription, size: u64) -> Option<Error> {
-    let (app, total) = s.catalog.usage(&old.info.bundle_id).await;
-    s.sources
-        .limits?
-        .admit(app, total, size)
+    allowance(s, old, s.sources.limits?, size)
+        .await
         .err()
         .map(Error::from)
 }
 
 /// The final check happens inside the catalog, together with the write.
-async fn retain(s: &AppState, candidate: &Candidate) -> Result<App> {
+async fn retain(s: &Shared, candidate: &Candidate) -> Result<App> {
     let limits = s.sources.limits.ok_or(Error::RetentionInvalid)?;
     let app = s
         .catalog
-        .add_automatic(&candidate.file, limits)
+        .add_automatic(&candidate.file, limits, s)
         .await
         .map_err(|e| {
             e.downcast_ref::<Full>()
@@ -795,7 +818,7 @@ async fn retain(s: &AppState, candidate: &Candidate) -> Result<App> {
     Ok(app)
 }
 
-async fn latest(s: &AppState, old: &Subscription) -> Result<Latest> {
+async fn latest(s: &Shared, old: &Subscription) -> Result<Latest> {
     let prior = &old.info;
     let (kind, choices) = feed::preview(&prior.url, prior.include_prereleases).await?;
     let mut matched = choices
@@ -864,7 +887,7 @@ fn automatic_block(choice: &Choice, app: &App, apps: &[App]) -> Option<&'static 
     None
 }
 
-async fn check(s: &AppState, key: &str, scheduled: bool) -> Result<Value> {
+async fn check(s: &Shared, key: &str, scheduled: bool) -> Result<Value> {
     if !id(key) {
         return Err(Error::InvalidSource);
     }

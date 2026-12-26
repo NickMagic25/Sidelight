@@ -228,6 +228,9 @@ def check_sidecar(model, env):
 
 def check_compose(s3, external=False):
     env = compose_env()
+    unlimited = dict.fromkeys(("SIDELIGHT_FOLLOWED_MAX_APPS", "SIDELIGHT_FOLLOWED_APP_MAX_MB",
+                               "SIDELIGHT_FOLLOWED_TOTAL_MAX_MB", "SIDELIGHT_FOLLOWED_TOTAL_MAX_RELEASES"), "-1")
+    env.update(unlimited, SIDELIGHT_FOLLOWED_APP_MAX_RELEASES="5")
     files = ["compose.yaml"]
     config = ["compose", "--env-file", os.devnull, "config", "--format", "json"]
     if external:
@@ -258,6 +261,8 @@ def check_compose(s3, external=False):
     assert staged == model
     assert set(model["services"]) == ({"api", "web", "tailscale", "network"} if external else {"api", "web"})
     api, web = model["services"]["api"], model["services"]["web"]
+    assert unlimited.items() <= api["environment"].items()
+    assert api["environment"]["SIDELIGHT_FOLLOWED_APP_MAX_RELEASES"] == "5"
     assert "ports" not in api and api["image"] == "sidelight-server:local"
     assert web["image"] == "sidelight-web:local"
     assert {v["target"]: v["source"] for v in api["volumes"]} == {"/data": "library", "/state": "worker-state"}

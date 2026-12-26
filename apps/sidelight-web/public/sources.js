@@ -40,10 +40,10 @@ const result = {
   busy: 'The server is already working. Try again when it finishes.',
   storage_error: 'The server couldn’t save the change. Check the library and storage.',
   not_found: 'This source is no longer followed.',
-  limit: 'The server can’t follow any more apps. Stop following one first.',
+  limit: 'The server can’t follow any more apps. Stop following one or raise the server limit.',
   already_followed: 'You’re already following this app.',
-  app_import_limit: 'Imports paused: this app reached its limit. Delete one of its older automatic imports from the library, or raise the limit on the server.',
-  total_import_limit: 'Imports paused: followed apps reached their shared limit. Delete older automatic imports from the library, or raise the limit on the server.',
+  app_import_limit: 'Imports paused. Removing eligible older versions would not free enough room. Check this app’s default and installed versions or raise its limit.',
+  total_import_limit: 'Imports paused at the shared limit. Free space by deleting older automatic imports or raise the shared limit.',
   import_limit_invalid: 'Imports paused: the server’s limits for followed apps aren’t valid numbers. Correct them and restart the server.',
   not_managed: 'Install the followed version on this server’s device first.',
 };
@@ -54,8 +54,15 @@ const count = (value) => Number.isSafeInteger(value) && value >= 0;
 const gigabytes = (value) => (value / 1e9).toLocaleString(undefined, { maximumFractionDigits: 2 });
 /** What automatic imports use of the owner's limits. Older servers don't report it. */
 function usage(retention) {
-  const part = (label, scope) => [scope?.releases, scope?.bytes, scope?.maxReleases, scope?.maxBytes].every(count)
-    ? `${label}: ${scope.releases} of ${scope.maxReleases} releases, ${gigabytes(scope.bytes)} of ${gigabytes(scope.maxBytes)} GB` : '';
+  const part = (label, scope) => {
+    if (![scope?.releases, scope?.bytes].every(count) ||
+        ![scope.maxReleases, scope.maxBytes].every(n => n === -1 || count(n))) return '';
+    const releases = scope.maxReleases === -1 ? `${scope.releases} releases (unlimited)`
+      : `${scope.releases} of ${scope.maxReleases} releases`;
+    const used = gigabytes(scope.bytes);
+    const size = scope.maxBytes === -1 ? `${used} GB (unlimited)` : `${used} of ${gigabytes(scope.maxBytes)} GB`;
+    return `${label}: ${releases}, ${size}`;
+  };
   return [part('Automatic imports kept', retention?.app), part('All followed apps', retention?.total)].filter(Boolean).join(' · ');
 }
 
@@ -184,6 +191,7 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
     const { id, code } = source;
     const on = updated(source);
     const more = devices().length > on.length;
+    const summary = usage(source.retention);
     return el('li', {},
       el('h3', {}, el('bdi', {}, text(source.name) || source.bundleId), ' ', el('bdi', {}, text(source.version)),
         source.prerelease ? el('span', { class: 'badge' }, 'Pre-release') : null),
@@ -192,7 +200,7 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
       code ? el('p', { class: good(code) ? 'fine' : 'error' }, message(code)) : null,
       source.kind === 'github' ? el('p', { class: 'fine' },
         source.includePrereleases ? 'Includes pre-releases. To switch to stable releases, stop following and add the link again.' : 'Stable releases only') : null,
-      usage(source.retention) ? el('p', { class: 'fine' }, usage(source.retention)) : null,
+      summary ? el('p', { class: 'fine' }, summary) : null,
       el('p', { class: 'fine' }, on.length ? `Updates automatically on ${on.map(called).join(', ')}` : 'Library imports only'),
       el('div', { class: 'account-acts' },
         button('Check now', () => change({ action: 'check', id })), view(source.appId),
@@ -257,7 +265,7 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
       kind === 'ipa' ? null : el('div', {},
         el('label', { class: 'toggle' }, 'Follow this app', follow),
         el('p', { class: 'fine', id: 'follow-help' },
-          'Every six hours the server checks for releases and imports them into your library, up to the server’s limits. You can enable device updates separately.')),
+          'The server checks every six hours. At a limit, it replaces this app’s oldest eligible automatic imports. Manual imports, defaults and versions in use stay in your library. Device updates are separate.')),
       submit, button('Back', () => home(null, null, url, includePrereleases), 'btn quiet wide'));
     form.addEventListener('submit', (event) => {
       event.preventDefault();

@@ -52,7 +52,7 @@ fn numeric(version: &str) -> bool {
 
 // Compare dotted, unsigned numbers without bounded integer conversions.
 // Build changes and test suffixes are never upgrades by themselves.
-pub(super) fn higher(next: &str, current: &str) -> bool {
+pub(crate) fn higher(next: &str, current: &str) -> bool {
     if !numeric(next) || !numeric(current) {
         return false;
     }

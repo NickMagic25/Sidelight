@@ -248,7 +248,8 @@ def check_subscriptions(request, save_fixture, first, tablet, tv):
         response = request("POST", "sources", 200, body, "browser")["source"]
         check(sorted(response["autoUpdateDevices"]) == sorted(expected), "wrong subscription targets")
         usage = response["retention"]
-        check(usage["app"]["releases"] == 0 and usage["total"]["maxReleases"] == 100,
+        check(usage["app"]["releases"] == 0 and usage["total"]["maxReleases"] == 100
+              and usage["app"]["maxBytes"] == -1 and usage["total"]["maxBytes"] == -1,
               "unexpected followed-source usage for a manual import")
         check("bindings" not in response and "generation" not in response, "internal subscription details")
         check(request("GET", "sources")["sources"] == [response], "subscription was not saved")
@@ -653,6 +654,7 @@ def smoke(tmp, browser=None, setup_browser=None):
         fixture.chmod(0o755)
         config["services"]["api"]["environment"] = {
             "SIDELIGHT_STAGING_DIR": "/staging",
+            "SIDELIGHT_FOLLOWED_APP_MAX_MB": "-1", "SIDELIGHT_FOLLOWED_TOTAL_MAX_MB": "-1",
             "SIDELIGHT_NETWORK": "external", "SIDELIGHT_TAILSCALE_SOCKS5": "127.0.0.1:1055"}
         config["services"]["api"]["tmpfs"] = ["/staging:size=4m,uid=65532,gid=65532,mode=0700"]
         config["services"]["api"]["volumes"] = [

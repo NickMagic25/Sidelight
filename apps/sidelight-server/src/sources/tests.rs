@@ -508,11 +508,11 @@ async fn limited(dir: &std::path::Path, releases: u64, bytes: u64) -> Shared {
     s
 }
 
-async fn delete_from_library(s: &Shared, app: &str) {
+async fn change_default(s: &Shared, app: &str, method: &str) {
     use tower::ServiceExt;
     let request = Request::builder()
-        .method("DELETE")
-        .uri(format!("/api/v1/apps/{app}"))
+        .method(method)
+        .uri(format!("/api/v1/apps/{app}/default"))
         .body(axum::body::Body::empty())
         .unwrap();
     let router = catalog::routes().with_state(s.clone());
@@ -552,17 +552,18 @@ async fn limits_are_checked_before_any_download() {
     let kept = retain(&s, &two).await.unwrap();
     assert_eq!(
         plan(&s, &row, &offer(&three.app, true)).await,
-        Ok(Plan::Full(Error::AppFull, 1))
+        Ok(Plan::Download(5_000))
     );
     // A stored release needs no room and no download, but still has to match.
     let mut stored = offer(&two.app, true);
     assert_eq!(plan(&s, &row, &stored).await, Ok(Plan::Stored(kept)));
     stored.version = "2.1".into();
     assert_eq!(plan(&s, &row, &stored).await, Err(Error::VersionMismatch));
-    // Without a checksum, the source can't show that it is the same file.
+    // The old file still exists until a newer release is verified.
+    assert!(s.catalog.get(&two.app.id).await.is_ok());
     assert_eq!(
         plan(&s, &row, &offer(&two.app, false)).await,
-        Ok(Plan::Full(Error::AppFull, 1))
+        Ok(Plan::Download(5_000))
     );
 }
 
@@ -584,7 +585,7 @@ async fn unreadable_limits_pause_imports_and_keep_consents() {
 }
 
 #[tokio::test]
-async fn a_full_source_pauses_across_restarts_until_the_owner_makes_room() {
+async fn a_protected_release_pauses_imports_across_restarts_until_unpinned() {
     let dir = tempfile::tempdir().unwrap();
     let s = limited(dir.path(), 1, 1 << 40).await;
     let old = followed();
@@ -593,7 +594,8 @@ async fn a_full_source_pauses_across_restarts_until_the_owner_makes_room() {
     let three = demo(dir.path(), "3.0");
     let kept = retain(&s, &two).await.unwrap();
 
-    // The room went while this release was downloading.
+    // The owner chose the previous version as default during download.
+    change_default(&s, &kept.id, "PUT").await;
     let reason = retain(&s, &three).await.unwrap_err();
     assert_eq!(reason, Error::AppFull);
     let held = Held {
@@ -629,7 +631,7 @@ async fn a_full_source_pauses_across_restarts_until_the_owner_makes_room() {
         Ok(Plan::Full(Error::AppFull, three.app.size_bytes))
     );
 
-    delete_from_library(&s, &kept.id).await;
+    change_default(&s, &kept.id, "DELETE").await;
     assert_eq!(plan(&s, &row, &choice).await, Ok(Plan::Download(MAX_IPA)));
     let app = retain(&s, &three).await.unwrap();
     finish(&s, &row, Ok(Latest::Imported(choice, app.clone())))
@@ -637,4 +639,61 @@ async fn a_full_source_pauses_across_restarts_until_the_owner_makes_room() {
         .unwrap();
     let row = load(&s).await.unwrap().pop().unwrap();
     assert_eq!((row.info.app_id, row.held), (app.id, None));
+    assert!(s.catalog.get(&kept.id).await.is_err());
+}
+
+#[test]
+fn lowering_the_follow_limit_never_invalidates_existing_subscriptions() {
+    let rows: Vec<_> = (1..=65)
+        .map(|n| {
+            let mut row = followed();
+            row.info.id = format!("{n:064x}");
+            row.info.bundle_id = format!("org.example.item{n}");
+            row
+        })
+        .collect();
+    let loaded = parse(&serde_json::to_vec(&rows).unwrap()).unwrap();
+    assert_eq!(loaded, rows);
+    assert_eq!(
+        can_follow(64, &loaded, "org.example.new"),
+        Err(Error::Limit)
+    );
+    assert_eq!(can_follow(0, &[], "org.example.new"), Err(Error::Limit));
+    assert_eq!(can_follow(u64::MAX, &loaded, "org.example.new"), Ok(()));
+    assert_eq!(
+        can_follow(u64::MAX, &loaded, "org.example.item1"),
+        Err(Error::AlreadyFollowed)
+    );
+}
+
+#[tokio::test]
+async fn installed_pending_and_active_releases_cannot_be_rotated() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = limited(dir.path(), 3, 1 << 40).await;
+    let [one, two, three, four] = ["1", "2", "3", "4"].map(|v| demo(dir.path(), v));
+    for candidate in [&one, &two, &three] {
+        retain(&s, candidate).await.unwrap();
+    }
+    let path = s.data.join("operations.json");
+    let mut ledger = json!({
+        "installations":[{"deviceId":"phone","appId":one.app.id,"bundleId":one.app.bundle_id,
+            "installedBundleId":"org.example.demo.TEST","autoRefresh":true,
+            "pendingUpdate":{"appId":two.app.id,"after":"2026-01-01T00:00:00Z"}}],
+        "operations":[{"id":"job","deviceId":"phone","action":"export","status":"running",
+            "appId":three.app.id,"bundleId":three.app.bundle_id,"createdAt":"2026-01-01T00:00:00Z",
+            "automatic":false,"autoRefresh":false}]
+    });
+    crate::write_json(&path, &ledger).unwrap();
+    assert_eq!(
+        plan(&s, &followed(), &offer(&four.app, true)).await,
+        Ok(Plan::Full(Error::AppFull, 1))
+    );
+    assert_eq!(retain(&s, &four).await, Err(Error::AppFull));
+    ledger["operations"] = json!([]);
+    crate::write_json(&path, &ledger).unwrap();
+    retain(&s, &four).await.unwrap();
+    for candidate in [&one, &two, &four] {
+        assert!(s.catalog.get(&candidate.app.id).await.is_ok());
+    }
+    assert!(s.catalog.get(&three.app.id).await.is_err());
 }

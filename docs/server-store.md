@@ -83,6 +83,10 @@ under the job's private directory in `/state/tmp` and shares that disk's free sp
 
 ### S3-compatible storage
 
+S3 uses the same [followed-app retention settings](server-worker.md#limit-what-followed-apps-keep) as local storage.
+Set `SIDELIGHT_FOLLOWED_APP_MAX_MB=-1` and `SIDELIGHT_FOLLOWED_TOTAL_MAX_MB=-1` to keep release counts
+without limiting their combined size.
+
 Use an existing private bucket and a dedicated prefix with consistent listing. Grant the API credentials list access for the prefix and read, write and delete access to its objects. Put the access key ID and secret access key in separate files outside the checkout, one value per file. On Linux, [Compose file secrets](https://docs.docker.com/compose/how-tos/use-secrets/) must be readable by the container user. For example, keep the files owned by UID 65532 with mode 0400 inside a private directory. Do not put credential values in environment variables.
 
 Set the following variables, replacing the example host, region, bucket and paths. The endpoint is the service origin. The API uses path-style requests.

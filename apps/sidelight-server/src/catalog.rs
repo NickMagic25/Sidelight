@@ -12,7 +12,7 @@ use anyhow::{Result, anyhow, bail, ensure};
 use bucket::Bucket;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -65,6 +65,11 @@ pub struct Usage {
     pub bytes: u64,
 }
 impl Usage {
+    fn remove(&mut self, app: &App) {
+        self.releases -= 1;
+        self.bytes -= app.size_bytes;
+    }
+
     /// Bytes left after making room for one more release, if any.
     fn room(self, limit: Usage) -> Option<u64> {
         (self.releases < limit.releases)
@@ -171,6 +176,58 @@ impl Index {
             }
         }
         (app, total)
+    }
+
+    // A source can only displace its own automatic imports. Unknown defaults
+    // or device state protect everything. The incoming version is known only
+    // after downloading and inspecting the IPA.
+    fn eligible<'a>(
+        &'a self,
+        bundle: &str,
+        pins: Option<&BTreeSet<String>>,
+        next: Option<&str>,
+    ) -> Vec<&'a Record> {
+        let (Some(defaults), Some(pins)) = (&self.defaults, pins) else {
+            return Vec::new();
+        };
+        let default = defaults.get(bundle);
+        self.records
+            .values()
+            .filter(|rec| {
+                let app = &rec.app;
+                rec.automatic
+                    && app.bundle_id == bundle
+                    && default != Some(&app.id)
+                    && !pins.contains(&app.id)
+                    && next.is_none_or(|version| crate::sources::higher(version, &app.version))
+            })
+            .collect()
+    }
+
+    // Compute the entire plan before deleting anything. A single oversized
+    // release or a limit of zero must never empty the existing library.
+    fn rotation(
+        &self,
+        app: &App,
+        limits: Limits,
+        pins: Option<&BTreeSet<String>>,
+    ) -> Result<Vec<String>, Full> {
+        let (mut used, mut total) = self.usage(&app.bundle_id);
+        let mut remove = Vec::new();
+        if limits.admit(used, total, app.size_bytes).is_err() {
+            let mut candidates = self.eligible(&app.bundle_id, pins, Some(&app.version));
+            candidates.sort_unstable_by_key(|r| (r.added_at, &r.app.id));
+            for rec in candidates {
+                used.remove(&rec.app);
+                total.remove(&rec.app);
+                remove.push(rec.app.id.clone());
+                if limits.admit(used, total, app.size_bytes).is_ok() {
+                    break;
+                }
+            }
+        }
+        limits.admit(used, total, app.size_bytes)?;
+        Ok(remove)
     }
 
     fn app(&self, id: &str) -> Result<App> {
@@ -349,6 +406,24 @@ impl Catalog {
         self.0.index.read().await.usage(bundle)
     }
 
+    /// Bound the transfer by the space available after rotating all eligible
+    /// versions. No file is removed in anticipation of a download.
+    pub async fn allowance(
+        &self,
+        bundle: &str,
+        limits: Limits,
+        need: u64,
+        pins: Option<&BTreeSet<String>>,
+    ) -> Result<u64, Full> {
+        let idx = self.0.index.read().await;
+        let (mut used, mut total) = idx.usage(bundle);
+        for rec in idx.eligible(bundle, pins, None) {
+            used.remove(&rec.app);
+            total.remove(&rec.app);
+        }
+        limits.admit(used, total, need)
+    }
+
     /// Source downloads use private scratch files. Never rename or remove the
     /// caller's file. Importing an identical release again is idempotent here.
     pub async fn add(&self, path: &Path) -> Result<App> {
@@ -357,11 +432,16 @@ impl Catalog {
 
     /// Like `add`, for a release that no person chose. Fails with `Full`
     /// instead of passing a limit. A release already stored is never charged.
-    pub async fn add_automatic(&self, path: &Path, limits: Limits) -> Result<App> {
-        self.import(path, Some(limits)).await
+    pub async fn add_automatic(
+        &self,
+        path: &Path,
+        limits: Limits,
+        state: &crate::Shared,
+    ) -> Result<App> {
+        self.import(path, Some((limits, state.clone()))).await
     }
 
-    async fn import(&self, path: &Path, limits: Option<Limits>) -> Result<App> {
+    async fn import(&self, path: &Path, automatic: Option<(Limits, crate::Shared)>) -> Result<App> {
         let permit = self.0.uploads.clone().acquire_owned().await?;
         let stage = self.stage()?;
         let mut src = File::open(path).await?.take(MAX_IPA + 1);
@@ -371,7 +451,7 @@ impl Catalog {
         file.flush().await?;
         file.sync_all().await?;
         drop(file);
-        self.commit(stage, true, permit, limits).await
+        self.commit(stage, true, permit, automatic).await
     }
 
     async fn publish(
@@ -388,7 +468,7 @@ impl Catalog {
         stage: TempDir,
         allow_existing: bool,
         permit: OwnedSemaphorePermit,
-        limits: Option<Limits>,
+        automatic: Option<(Limits, crate::Shared)>,
     ) -> Result<App> {
         let (stage, mut app, permit) = tokio::task::spawn_blocking(move || {
             let app = inspect(&stage.path().join("app.ipa"))?;
@@ -401,27 +481,40 @@ impl Catalog {
             // Keep the quota until S3 has committed or reclaimed the file,
             // even after a disconnected client's handler has been dropped.
             let _permit = permit;
+            // Match manual deletion's lock order. Only take the device gate
+            // for a rollover, never during the source download or inspection.
+            let rotation = if let Some((limits, s)) = &automatic {
+                let (used, total) = store.usage(&app.bundle_id).await;
+                if limits.admit(used, total, app.size_bytes).is_err() {
+                    let gate = s.gate.lock().await;
+                    Some((gate, crate::ops::pinned_apps(s).ok()))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let _guard = store.0.changes.lock().await;
             store.ensure_known().await?;
-            {
+            let victims = {
                 let idx = store.0.index.read().await;
                 if idx.records.contains_key(&app.id) {
                     ensure!(allow_existing, Rejected::Duplicate);
                     return idx.app(&app.id);
                 }
-                // Changes are serialized here, so concurrent imports cannot
-                // both take the last place.
-                if let Some(limits) = limits {
-                    let (used, total) = idx.usage(&app.bundle_id);
-                    limits.admit(used, total, app.size_bytes)?;
+                if let Some((limits, _)) = &automatic {
+                    let pins = rotation.as_ref().and_then(|(_, pins)| pins.as_ref());
+                    idx.rotation(&app, *limits, pins)?
+                } else {
+                    Vec::new()
                 }
-            }
+            };
             let added_at = Utc::now();
             app.uploaded_at = added_at.to_rfc3339_opts(SecondsFormat::Secs, true);
             let rec = Record {
                 app: app.clone(),
                 added_at,
-                automatic: limits.is_some(),
+                automatic: automatic.is_some(),
             };
             let bytes = serde_json::to_vec(&rec)?;
             let saved = match &store.0.bucket {
@@ -442,6 +535,11 @@ impl Catalog {
                 .await
                 .records
                 .insert(app.id.clone(), rec);
+            // Publish first. Failed uploads must leave every old version
+            // intact. If cleanup fails, the durable copy remains charged.
+            for id in victims {
+                store.erase(&id).await?;
+            }
             Ok(app)
         })
         .await?
@@ -506,6 +604,11 @@ impl Catalog {
         let app = self.0.index.read().await.app(id)?;
         ensure!(!app.is_default, Rejected::InUse);
         ensure!(!pinned, Rejected::Pinned);
+        self.erase(id).await
+    }
+
+    // Called with the catalog change lock and device gate held.
+    async fn erase(&self, id: &str) -> Result<()> {
         match &self.0.bucket {
             Some(b) => {
                 if let Err(error) = b.remove(id).await {
@@ -667,6 +770,7 @@ mod automatic_limits {
     async fn counts_what_is_stored(objects: Option<Arc<InMemory>>) {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
+        let state = crate::test_state(&dir.join("devices")).await;
         let store = open(dir, objects.as_ref()).await;
         let [one, two, three] = ["1", "2", "3"].map(|v| ipa(dir, "org.example.a", v));
         let other = ipa(dir, "org.example.b", "1");
@@ -674,25 +778,39 @@ mod automatic_limits {
         // The owner's copy is free, and so is finding it again from a source.
         let manual = store.add(&one).await.unwrap();
         assert_eq!(
-            store.add_automatic(&one, limits(0, 0)).await.unwrap(),
+            store
+                .add_automatic(&one, limits(0, 0), &state)
+                .await
+                .unwrap(),
             manual
         );
         assert_eq!(store.usage("org.example.a").await, Default::default());
 
-        let kept = store.add_automatic(&two, limits(1, 2)).await.unwrap();
+        let kept = store
+            .add_automatic(&two, limits(1, 2), &state)
+            .await
+            .unwrap();
+        store.choose(&kept.id, false).await.unwrap();
         let held = usage(1, kept.size_bytes);
         assert_eq!(store.usage("org.example.a").await, (held, held));
         assert_eq!(store.usage("org.example.b").await, (Usage::default(), held));
         assert_eq!(
-            full(store.add_automatic(&three, limits(1, 2)).await),
+            full(store.add_automatic(&three, limits(1, 2), &state).await),
             Full::App
         );
         assert_eq!(
-            full(store.add_automatic(&other, limits(1, 1)).await),
+            full(store.add_automatic(&other, limits(1, 1), &state).await),
             Full::Total
         );
         // An identical release is not a second one, even with nothing left.
-        assert_eq!(store.add_automatic(&two, limits(1, 1)).await.unwrap(), kept);
+        assert_eq!(
+            store
+                .add_automatic(&two, limits(1, 1), &state)
+                .await
+                .unwrap()
+                .id,
+            kept.id
+        );
         assert_eq!(store.list().await.unwrap().len(), 2);
 
         store.close().await.unwrap();
@@ -700,7 +818,7 @@ mod automatic_limits {
         let store = open(dir, objects.as_ref()).await;
         assert_eq!(store.usage("org.example.a").await, (held, held));
         assert_eq!(
-            full(store.add_automatic(&three, limits(1, 2)).await),
+            full(store.add_automatic(&three, limits(1, 2), &state).await),
             Full::App
         );
         // The owner can always add a copy. Only deleting an automatic one
@@ -708,26 +826,106 @@ mod automatic_limits {
         let by_hand = store.add(&three).await.unwrap();
         store.remove(&by_hand.id, false).await.unwrap();
         assert_eq!(
-            full(store.add_automatic(&three, limits(1, 2)).await),
+            full(store.add_automatic(&three, limits(1, 2), &state).await),
             Full::App
         );
+        store.choose(&kept.id, true).await.unwrap();
         store.remove(&kept.id, false).await.unwrap();
         store.close().await.unwrap();
         drop(store);
         let store = open(dir, objects.as_ref()).await;
         assert_eq!(store.usage("org.example.a").await, Default::default());
-        store.add_automatic(&three, limits(1, 1)).await.unwrap();
+        store
+            .add_automatic(&three, limits(1, 1), &state)
+            .await
+            .unwrap();
         assert!(store.get(&manual.id).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn rotate_only_the_oldest_eligible_releases_on_disk_and_s3() {
+        for objects in [None, Some(Arc::new(InMemory::new()))] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path();
+            let state = crate::test_state(&dir.join("devices")).await;
+            let store = open(dir, objects.as_ref()).await;
+            let [one, two, three, four, five] =
+                ["1", "2", "3", "4", "5"].map(|v| ipa(dir, "org.example.a", v));
+            let other = ipa(dir, "org.example.b", "1");
+            let manual = store.add(&one).await.unwrap();
+            let cap = limits(2, 3);
+            let unrelated = store.add_automatic(&other, cap, &state).await.unwrap();
+            let oldest = store.add_automatic(&two, cap, &state).await.unwrap();
+            let next = store.add_automatic(&three, cap, &state).await.unwrap();
+            let newest = store.add_automatic(&four, cap, &state).await.unwrap();
+            assert!(store.get(&oldest.id).await.is_err());
+            assert!(store.get(&next.id).await.is_ok());
+            assert_eq!(store.list().await.unwrap().len(), 4);
+            // A stale release cannot displace either newer release.
+            assert_eq!(
+                full(store.add_automatic(&two, cap, &state).await),
+                Full::App
+            );
+            let size = inspect(&five).unwrap().size_bytes;
+            let mut bytes = limits(u64::MAX, u64::MAX);
+            bytes.app.bytes = size - 1;
+            assert_eq!(
+                full(store.add_automatic(&five, bytes, &state).await),
+                Full::App
+            );
+            assert_eq!(store.list().await.unwrap().len(), 4);
+            // The global byte cap needs both old releases. Never remove
+            // another app even if it was added first.
+            bytes.app.bytes = u64::MAX;
+            bytes.total.bytes = size + unrelated.size_bytes;
+            let last = store.add_automatic(&five, bytes, &state).await.unwrap();
+            store.close().await.unwrap();
+            drop(store);
+            let store = open(dir, objects.as_ref()).await;
+            for gone in [oldest, next, newest] {
+                assert!(store.get(&gone.id).await.is_err());
+            }
+            for kept in [manual, unrelated, last] {
+                assert!(store.get(&kept.id).await.is_ok());
+            }
+            assert_eq!(
+                store.usage("org.example.a").await,
+                (usage(1, size), usage(2, bytes.total.bytes))
+            );
+            store.close().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_publication_preserves_the_previous_version() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let state = crate::test_state(&dir.join("devices")).await;
+        let store = open(dir, None).await;
+        let [one, two] = ["1", "2"].map(|v| ipa(dir, "org.example.a", v));
+        let cap = limits(1, 1);
+        let old = store.add_automatic(&one, cap, &state).await.unwrap();
+        // Simulate an unavailable destination at the final rename.
+        let apps = store.0.dir.join("apps");
+        std::fs::rename(&apps, dir.join("saved")).unwrap();
+        assert!(store.add_automatic(&two, cap, &state).await.is_err());
+        std::fs::rename(dir.join("saved"), &apps).unwrap();
+        assert_eq!(store.get(&old.id).await.unwrap(), old);
     }
 
     #[tokio::test]
     async fn uncertain_publication_is_counted_before_another_import() {
         let dir = tempfile::tempdir().unwrap();
         let objects = Arc::new(InMemory::new());
+        let state = crate::test_state(&dir.path().join("devices")).await;
         let store = open(dir.path(), Some(&objects)).await;
         let first = ipa(dir.path(), "example.app", "1");
         let second = ipa(dir.path(), "example.app", "2");
-        let added = store.add_automatic(&first, limits(1, 1)).await.unwrap();
+        let added = store
+            .add_automatic(&first, limits(1, 1), &state)
+            .await
+            .unwrap();
+        store.choose(&added.id, false).await.unwrap();
         // Simulate a committed record whose acknowledgement never arrived.
         {
             let mut index = store.0.index.write().await;
@@ -735,7 +933,7 @@ mod automatic_limits {
             index.uncertain = true;
         }
         assert_eq!(
-            full(store.add_automatic(&second, limits(1, 1)).await),
+            full(store.add_automatic(&second, limits(1, 1), &state).await),
             Full::App
         );
         assert!(store.get(&added.id).await.is_ok());
@@ -754,11 +952,12 @@ mod automatic_limits {
     #[tokio::test]
     async fn concurrent_imports_cannot_share_the_last_place() {
         let root = tempfile::tempdir().unwrap();
+        let state = crate::test_state(&root.path().join("devices")).await;
         let store = open(root.path(), None).await;
         let [a, b] = ["org.example.a", "org.example.b"].map(|id| ipa(root.path(), id, "1"));
         let (a, b) = tokio::join!(
-            store.add_automatic(&a, limits(1, 1)),
-            store.add_automatic(&b, limits(1, 1))
+            store.add_automatic(&a, limits(1, 1), &state),
+            store.add_automatic(&b, limits(1, 1), &state)
         );
         assert_ne!(a.is_ok(), b.is_ok());
         assert_eq!(full(if a.is_ok() { b } else { a }), Full::Total);

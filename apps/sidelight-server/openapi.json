@@ -160,7 +160,7 @@
       "post": {
         "operationId": "manageSources",
         "summary": "Preview, import or follow an app, check a source, stop following or change automatic device updates",
-        "description": "Preview a public HTTPS GitHub repository, AltStore-compatible feed or direct IPA URL. Import with the chosen key. Follow only feed or GitHub releases for 6-hour library checks. Device updates require explicit opt-in on each device for an exact managed release and a publisher checksum for future releases. A check returns the new source code, including any errors, in source.code. Removing a source keeps existing releases and does not cancel queued operations. Checks stop importing at the server's retention limits and report that in source.code. An import the owner asks for is not limited.",
+        "description": "Preview a public HTTPS GitHub repository, AltStore-compatible feed or direct IPA URL. Import with the chosen key. Follow only feed or GitHub releases for 6-hour library checks. Device updates require explicit opt-in on each device for an exact managed release and a publisher checksum for future releases. A check returns the new source code, including any errors, in source.code. Removing a source keeps existing releases and does not cancel queued operations. At a retention limit, a newer release replaces the oldest eligible automatic imports of the same app. If too little space can be reclaimed, source.code reports the pause. Manual imports are exempt.",
         "requestBody": {
           "required": true,
           "content": {
@@ -3017,7 +3017,7 @@
       },
       "SourceRetention": {
         "type": "object",
-        "description": "Releases that checks of followed sources added and the library still holds, against the limits set on the server. Copies the owner added don't count, nor do imports from before the server had limits. Nothing is deleted automatically.",
+        "description": "Releases that checks of followed sources added and the library still holds, against the limits set on the server. Copies the owner added don't count, nor do imports from before the server had limits. At a limit, the server replaces the oldest eligible automatic imports of the same app. Defaults, managed installations, pending updates and active jobs are protected.",
         "required": [
           "app",
           "total"
@@ -3056,15 +3056,15 @@
             "type": "integer",
             "format": "int64",
             "nullable": true,
-            "minimum": 0,
-            "description": "Null if the server's settings are invalid"
+            "minimum": -1,
+            "description": "-1 means unlimited, 0 pauses automatic imports, null indicates invalid settings"
           },
           "maxBytes": {
             "type": "integer",
             "format": "int64",
             "nullable": true,
-            "minimum": 0,
-            "description": "Null if the server's settings are invalid"
+            "minimum": -1,
+            "description": "-1 means unlimited, 0 pauses automatic imports, null indicates invalid settings"
           }
         }
       },

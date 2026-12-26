@@ -400,6 +400,12 @@ async function exercise() {
     await page.goto(origin);
     await page.locator('#sources-open').waitFor();
     if (last) {
+      await page.locator('#sources-open').click();
+      const usage = page.locator('dialog[open] .following').getByText(/Automatic imports kept/);
+      await usage.waitFor();
+      assert.match(await usage.textContent(), /0 of 10 releases, 0 GB \(unlimited\).*0 of 100 releases, 0 GB \(unlimited\)/);
+      await page.keyboard.press('Escape');
+      console.log('PASS  Mobile Chrome displays bounded release counts with unlimited storage');
       await removeLast(page, last);
       console.log('PASS  Mobile Chrome, last paired device removed, library retained and fresh setup required');
     } else if (first) {

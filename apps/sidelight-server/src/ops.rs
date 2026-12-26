@@ -144,13 +144,24 @@ impl Ledger {
 pub fn healthy(s: &AppState) -> bool {
     load(s).is_ok()
 }
+pub fn pinned_apps(s: &AppState) -> Result<std::collections::BTreeSet<String>> {
+    let ledger = load(s)?;
+    let mut ids: std::collections::BTreeSet<_> = ledger
+        .operations
+        .into_iter()
+        .filter(Job::active)
+        .map(|op| op.app_id)
+        .collect();
+    for install in ledger.installations {
+        ids.insert(install.app_id);
+        if let Some(pending) = install.pending_update {
+            ids.insert(pending.app_id);
+        }
+    }
+    Ok(ids)
+}
 pub fn pinned(s: &AppState, id: &str) -> bool {
-    load(s).map_or(true, |l| {
-        l.operations.iter().any(|op| op.active() && op.app_id == id)
-            || l.installations.iter().any(|i| {
-                i.app_id == id || i.pending_update.as_ref().is_some_and(|p| p.app_id == id)
-            })
-    })
+    pinned_apps(s).map_or(true, |ids| ids.contains(id))
 }
 pub fn asset_pinned(s: &AppState, id: &str) -> bool {
     let uses = |v: &Value| {
