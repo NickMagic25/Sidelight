@@ -167,6 +167,8 @@ pub(super) struct Starting {
     order: Order,
     bundle: String,
     known: HashSet<String>,
+    /// The stretch of management it was sent in (`stretch`).
+    stretch: u64,
     phase: Phase,
 }
 
@@ -774,9 +776,14 @@ impl Server {
         let attempt = self.new_attempt();
         let (cancel, cancelled) = oneshot::channel();
         self.cancel = Some(cancel);
+        let locked = self.locked_there();
         ask(
             move || async move {
-                or_cancelled(handshake::manage(&linked, proof(token)), cancelled).await
+                let work = async {
+                    locked.await;
+                    handshake::manage(&linked, proof(token)).await
+                };
+                or_cancelled(work, cancelled).await
             },
             move |got| Message::Unlocked(attempt, got.unwrap_or(Err(Error::Denied))),
         )
@@ -816,6 +823,7 @@ impl Server {
             }
             Ok(mut fleet) => {
                 (self.misses, self.problem) = (0, None);
+                let was_admin = self.is_admin();
                 let watched: HashSet<String> = self
                     .operations()
                     .iter()
@@ -840,6 +848,9 @@ impl Server {
                     .cloned();
                 if let Some(job) = over {
                     self.say(self.outcome(&job), job.status != Status::Succeeded);
+                }
+                if was_admin && !self.is_admin() {
+                    self.no_longer_admin();
                 }
                 return Task::batch([self.plan(), self.fetch_icons()]);
             }
@@ -899,6 +910,7 @@ impl Server {
             known: self.operations().iter().map(|job| job.id.clone()).collect(),
             order: order.clone(),
             bundle,
+            stretch: self.stretch(),
             phase: Phase::Sending,
         });
         if self.fake {
@@ -928,11 +940,11 @@ impl Server {
             }
             Err(Error::Ended(Access::Everyday)) => return self.ended(),
             Err(error) => {
-                self.starting = None;
+                let sent = self.starting.take();
                 if error == Error::Ended(Access::Management)
-                    && let Some(linked) = &mut self.linked
+                    && sent.is_none_or(|sent| sent.stretch == self.stretch())
                 {
-                    linked.lock();
+                    self.lock_here();
                 }
                 let said = self.refusal(&error);
                 self.say(said, true);

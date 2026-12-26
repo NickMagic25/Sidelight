@@ -132,6 +132,9 @@ Once unlocked, these are in Sidelight too:
 
 **If the hour runs out while you're typing,** Sidelight keeps what you typed, except passwords and codes, and asks you to unlock again.
 
+**If you stop being an admin,** the admin screens close here the next time Sidelight looks at the server. A change that was on its way may still have
+been made.
+
 **Lock** ends management here at once, and tells the server to end it too. If the server can't be told, Sidelight says so, and it ends there within
 the hour. Closing Sidelight forgets it on this computer only, so choose **Lock** first if you want it ended on the server as well.
 
