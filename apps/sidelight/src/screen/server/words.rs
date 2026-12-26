@@ -10,6 +10,7 @@ use crate::server::{Error, plain};
 /// Codes with advice of ours (`server_code_…` in the locale files). One that isn't here is shown as it is.
 const CODES: &[&str] = &[
     "addons_unconfirmed",
+    "already_managed",
     "app_conflict",
     "app_in_use",
     "app_missing",
@@ -26,6 +27,7 @@ const CODES: &[&str] = &[
     "certificate_unconfirmed",
     "device_identity_mismatch",
     "device_not_in_profile",
+    "device_unavailable",
     "device_unreachable",
     "enrollment_invalid",
     "entitlements_invalid",
@@ -58,6 +60,10 @@ const CODES: &[&str] = &[
     "sign_in_required",
     "signed_otherwise",
     "signing_blocked",
+    "takeover_device",
+    "takeover_identifier",
+    "takeover_missing",
+    "takeover_team",
     "target_changed",
     "team_missing",
     "team_unavailable",
@@ -104,7 +110,7 @@ fn known(code: &str, admin: bool) -> Option<String> {
 }
 
 /// What to do about a job's code. Empty where "look at the app" says it all.
-pub(super) fn advice(code: Option<&str>, automatic: bool, admin: bool) -> String {
+pub(in crate::screen) fn advice(code: Option<&str>, automatic: bool, admin: bool) -> String {
     match code {
         None => t!("server_code_none").into(),
         Some("install_unconfirmed" | "profile_unconfirmed") => String::new(),
@@ -116,7 +122,7 @@ pub(super) fn advice(code: Option<&str>, automatic: bool, admin: bool) -> String
 }
 
 /// Why the server, or this computer, didn't do something.
-pub(super) fn trouble(error: &Error, admin: bool) -> String {
+pub(in crate::screen) fn trouble(error: &Error, admin: bool) -> String {
     let refusal = match error {
         Error::Address => return t!("server_error_address").into(),
         Error::Token => return t!("server_error_token").into(),

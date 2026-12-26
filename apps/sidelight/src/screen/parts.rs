@@ -493,8 +493,18 @@ pub(super) fn select<M: Clone + 'static>(
 pub(super) fn item_then_remove<M: Clone + 'static>(
     look: Look,
     width: f32,
-    (mark, label, message): (Symbol, String, M),
-    (remove, removing): (String, M),
+    choice: (Symbol, String, M),
+    remove: (String, M),
+) -> Element<'static, M> {
+    items_then_remove(look, width, vec![choice], Some(remove))
+}
+
+/// The same with any number of choices, and the removal only where there is one.
+pub(super) fn items_then_remove<M: Clone + 'static>(
+    look: Look,
+    width: f32,
+    items: Vec<(Symbol, String, M)>,
+    remove: Option<(String, M)>,
 ) -> Element<'static, M> {
     let item = |mark: Symbol, label: String, ink: Color, message: M| {
         let inside = row![symbol(mark, 14.0, ink), words(label, appearance::TEXT, ink)]
@@ -502,15 +512,15 @@ pub(super) fn item_then_remove<M: Clone + 'static>(
             .align_y(Center);
         menu_item(look, false, inside, message)
     };
-    menu(
-        look,
-        width,
-        [
-            item(mark, label, look.text, message),
-            container(line(look)).padding([2, 6]).into(),
-            item(Symbol::Minus, remove, look.red, removing),
-        ],
-    )
+    let mut rows: Vec<_> = items
+        .into_iter()
+        .map(|(mark, label, message)| item(mark, label, look.text, message))
+        .collect();
+    if let Some((remove, removing)) = remove {
+        rows.push(container(line(look)).padding([2, 6]).into());
+        rows.push(item(Symbol::Minus, remove, look.red, removing));
+    }
+    menu(look, width, rows)
 }
 
 /// A menu's box round its rows.
