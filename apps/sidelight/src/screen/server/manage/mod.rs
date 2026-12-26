@@ -20,14 +20,19 @@ mod tv_file;
 mod usb;
 
 #[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 mod signing_tests;
 #[cfg(test)]
 mod tests;
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use chrono::Utc;
+use futures::FutureExt;
 use futures::channel::oneshot;
+use futures::future::Shared;
 use iced::Alignment::Center;
 use iced::Length::Fill;
 use iced::widget::{Column, column, container, row};
@@ -43,6 +48,10 @@ use crate::background::{self, Threads};
 use crate::screen::parts::{self, setting, small, words};
 use crate::server::manage as ask;
 
+/// How long the server gets to let go of what it holds, and then to end management, when it's locked here.
+const LETTING_GO: Duration = Duration::from_secs(5);
+const LOCKING: Duration = Duration::from_secs(10);
+
 /// One screen. A device's is by its ID, and an app's by its bundle ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Area {
@@ -56,6 +65,16 @@ pub enum Area {
     App(String),
     /// The signing options of an install or a signed file.
     Options,
+}
+
+impl Area {
+    /// Only an admin has it. The options of a signed file are too, but those of an install aren't.
+    fn for_admins(&self) -> bool {
+        matches!(
+            self,
+            Self::Accounts | Self::People | Self::Files | Self::Sources | Self::App(_)
+        )
+    }
 }
 
 /// What needs a yes first. Nothing here is sent any other way, and each yes sends it once.
@@ -80,8 +99,30 @@ pub enum Sure {
     RemoveLink(String),
 }
 
+impl Sure {
+    /// Only an admin may do it.
+    fn for_admins(&self) -> bool {
+        match self {
+            Self::SignOut(_)
+            | Self::Revoke(..)
+            | Self::EndSessions(_)
+            | Self::RemovePerson(_)
+            | Self::DeleteFile(_)
+            | Self::UpdateDevice(..)
+            | Self::StopFollowing(_)
+            | Self::Give(..)
+            | Self::DeleteApp(_) => true,
+            Self::RemoveDevice(_) | Self::PairUsb(_) | Self::CopyTv(..) | Self::RemoveLink(_) => {
+                false
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
+    /// The answer to something `job` asked, by its wait's ID.
+    Answered(u64, Box<super::Message>),
     Open(Area),
     Back,
     Ask(Sure),
@@ -140,6 +181,12 @@ pub struct Manage {
     at: Option<Area>,
     /// The hour that management lasts.
     hour: Option<Wait>,
+    /// When management last began or ended here, counted with the waits: one with a lower ID was asked before that.
+    since: u64,
+    /// The wait whose answer is being heard.
+    hearing: Option<u64>,
+    /// The server is being told to end management, until this resolves.
+    locking: Option<Shared<oneshot::Receiver<()>>>,
     /// An answer said that the link itself has ended.
     ended: bool,
     accounts: accounts::State,
@@ -158,6 +205,13 @@ type Tasks = Task<super::Message>;
 impl Server {
     pub(super) fn on_manage(&mut self, message: Message) -> Tasks {
         let task = match message {
+            Message::Answered(id, message) => {
+                let before = self.manage.hearing.replace(id);
+                let task = self.update(*message);
+                self.manage.hearing = before;
+                task
+            }
+            Message::Open(area) if area.for_admins() && !self.is_admin() => Task::none(),
             Message::Open(area) => {
                 self.leave_area();
                 self.note = None;
@@ -318,8 +372,11 @@ impl Server {
             super::or_cancelled(work(linked), stopped).await
         });
         // Stopped: nobody waits for its answer.
-        let task = Task::future(async move { answered.await.ok().flatten() })
-            .and_then(move |answer| Task::done(done(id, answer).into()));
+        let task =
+            Task::future(async move { answered.await.ok().flatten() }).and_then(move |answer| {
+                let message = Box::new(done(id, answer).into());
+                Task::done(Message::Answered(id, message).into())
+            });
         Some((wait, task))
     }
 
@@ -341,7 +398,12 @@ impl Server {
     fn heard<T>(&mut self, answer: Result<T, Error>) -> Result<T, Error> {
         match &answer {
             Err(Error::Ended(Access::Everyday)) => self.manage.ended = true,
-            Err(Error::Ended(Access::Management) | Error::ManageRequired) => self.lock_here(),
+            Err(Error::Ended(Access::Management) | Error::ManageRequired) => {
+                // What was asked before the last unlock says nothing about management now.
+                if self.manage.hearing.is_none_or(|id| id > self.manage.since) {
+                    self.lock_here();
+                }
+            }
             _ => {}
         }
         answer
@@ -350,7 +412,10 @@ impl Server {
     /// Why something wasn't done, with the words an area has of its own for a code.
     fn why(&self, error: &Error, own: impl Fn(&str) -> Option<String>) -> String {
         match error {
-            Error::Ended(Access::Management) | Error::ManageRequired => t!("manage_ran_out").into(),
+            Error::Ended(Access::Management) | Error::ManageRequired => match self.unlocked() {
+                true => t!("manage_ran_out_before").into(),
+                false => t!("manage_ran_out").into(),
+            },
             Error::Unknown => t!("manage_unknown").into(),
             error => error
                 .code()
@@ -371,6 +436,7 @@ impl Server {
 
     /// Management just unlocked: it locks by itself when its hour is over, and the open area is read.
     pub(super) fn management_began(&mut self) -> Tasks {
+        self.manage.since = next_id();
         let held = self.linked.as_ref().and_then(|linked| linked.management());
         let Some(left) = held.and_then(|held| (held.expires - Utc::now()).to_std().ok()) else {
             return Task::none();
@@ -388,8 +454,54 @@ impl Server {
         Task::batch(tasks)
     }
 
+    /// Which stretch of management this is: another one has another number.
+    pub(super) fn stretch(&self) -> u64 {
+        self.manage.since
+    }
+
+    /// Resolves once the server has been told to end management, or that has taken too long. That ends every token of
+    /// this link, so a new one is asked for only afterwards.
+    pub(super) fn locked_there(&self) -> impl Future<Output = ()> + Send + 'static {
+        let locking = self.manage.locking.clone();
+        async move {
+            if let Some(locking) = locking {
+                let _ = locking.await;
+            }
+        }
+    }
+
+    /// The person is no longer an admin here: what only an admin has closes, with its questions and its waits.
+    pub(super) fn no_longer_admin(&mut self) {
+        let asked = match &self.dialog {
+            Some(Dialog::Question(question)) => match &question.then {
+                Then::Manage(sure) => sure.for_admins(),
+                Then::Send(order) => order.access() == Access::Management,
+                Then::Stop(..) | Then::Unlink => false,
+            },
+            _ => false,
+        };
+        if asked {
+            self.dialog = None;
+        }
+        let area = self.manage.at.as_ref();
+        if area.is_some_and(Area::for_admins) || self.options_locked() {
+            self.leave_area();
+        }
+        let manage = &mut self.manage;
+        manage.accounts = accounts::State::default();
+        manage.people = people::State::default();
+        manage.files = files::State::default();
+        manage.sources = sources::State::default();
+        manage.library = library::State::default();
+        manage.exports = exports::State::default();
+        manage.options.no_longer_admin();
+        manage.devices.no_longer_admin();
+        self.say(t!("manage_no_admin"), true);
+    }
+
     /// The token is gone from here. What was typed stays, but for what's secret.
-    fn lock_here(&mut self) {
+    pub(super) fn lock_here(&mut self) {
+        self.manage.since = next_id();
         if let Some(linked) = &mut self.linked {
             linked.lock();
         }
@@ -415,20 +527,29 @@ impl Server {
             return Task::none();
         }
         let turn = self.turn;
+        let (over, locking) = oneshot::channel::<()>();
+        self.manage.locking = Some(locking.shared());
         super::ask(
             move || async move {
-                if let Some(challenge) = challenge {
-                    ask::cancel_sign_in(&linked, &challenge).await;
-                }
-                for (device, held) in steps {
-                    let _ = match held {
-                        Held::Step(id) => ask::setup(&linked, &device, &ask::AskSetup::Cancel(id))
-                            .await
-                            .map(drop),
-                        Held::Tv(id) => ask::cancel_tv(&linked, &device, &id).await,
-                    };
-                }
-                ask::lock(&linked).await
+                let _over = over; // let go of at the end, however it ends
+                let letting_go = async {
+                    if let Some(challenge) = challenge {
+                        ask::cancel_sign_in(&linked, &challenge).await;
+                    }
+                    for (device, held) in steps {
+                        let _ = match held {
+                            Held::Step(id) => {
+                                ask::setup(&linked, &device, &ask::AskSetup::Cancel(id))
+                                    .await
+                                    .map(drop)
+                            }
+                            Held::Tv(id) => ask::cancel_tv(&linked, &device, &id).await,
+                        };
+                    }
+                };
+                let _ = tokio::time::timeout(LETTING_GO, letting_go).await;
+                let told = tokio::time::timeout(LOCKING, ask::lock(&linked)).await;
+                told.unwrap_or(Err(Error::Unknown))
             },
             move |told| Message::Locked(turn, told).into(),
         )

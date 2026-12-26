@@ -144,6 +144,14 @@ impl State {
         self.files.iter().flatten().find(|file| file.id == id)
     }
 
+    /// Nothing of the server's files or its key stays chosen.
+    pub(super) fn no_longer_admin(&mut self) {
+        (self.files, self.reading, self.problem) = (None, None, None);
+        for draft in self.drafts.values_mut() {
+            draft.drop_admins();
+        }
+    }
+
     pub(super) fn made_up(&mut self, files: Vec<Asset>) {
         self.files = Some(files);
     }

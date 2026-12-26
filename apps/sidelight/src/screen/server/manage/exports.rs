@@ -197,7 +197,8 @@ impl Server {
             }
             Act::Place(job, place) => {
                 state.asking = false;
-                if let Some(place) = place {
+                // The box may have outlasted the person's role.
+                if let Some(place) = place.filter(|_| self.is_admin()) {
                     return self.download(job, place);
                 }
             }

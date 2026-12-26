@@ -217,6 +217,14 @@ impl std::fmt::Debug for Options {
     }
 }
 
+const ADMINS: [&str; 5] = [
+    "certificateId",
+    "entitlementsId",
+    "iconId",
+    "tweaks",
+    "shareKey",
+];
+
 impl Options {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -245,15 +253,14 @@ impl Options {
 
     /// The options that use an admin's files or key.
     fn for_admins(&self) -> bool {
-        [
-            "certificateId",
-            "entitlementsId",
-            "iconId",
-            "tweaks",
-            "shareKey",
-        ]
-        .iter()
-        .any(|key| self.0.contains_key(*key))
+        ADMINS.iter().any(|key| self.0.contains_key(*key))
+    }
+
+    /// Leaves out what only an admin may choose.
+    pub fn drop_admins(&mut self) {
+        for key in ADMINS.iter().chain(&["signing"]) {
+            self.0.remove(*key);
+        }
     }
 
     /// Apple renews what an Apple Account signs. Nothing else can be refreshed.
