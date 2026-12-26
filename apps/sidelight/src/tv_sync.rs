@@ -47,6 +47,7 @@ pub struct Details {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Target {
     pub id: String,
+    // Keep the exact server text for the pre-send comparison. Only the label is cleaned.
     pub name: String,
 }
 
@@ -180,16 +181,18 @@ struct Device {
 
 impl Target {
     fn valid(&self) -> bool {
-        // Only iOS slots have legacy IDs. Match the server's generated TV
-        // IDs and name limits, and reject names that can reorder the prompt.
+        // Only iOS slots have legacy IDs. Match the server's generated TV IDs
+        // and its exact name rules, or an entry it accepted would go missing.
+        let name = self.name.as_str();
         self.id.len() == 64
-            && self.id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            && !self.name.is_empty()
-            && self.name.trim() == self.name
-            && self.name.chars().count() <= 60
-            && !self.name.chars().any(|c| {
-                c.is_control() || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
-            })
+            && self
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            && !name.is_empty()
+            && name.trim() == name
+            && name.chars().count() <= 60
+            && !name.chars().any(char::is_control)
     }
 }
 
@@ -364,10 +367,14 @@ mod tests {
     }
 
     fn devices() -> String {
-        let t = selected();
+        listing(&selected().name)
+    }
+
+    fn listing(name: &str) -> String {
+        let id = selected().id;
         reply(
             200,
-            &json!({"devices":[{"id":t.id,"platform":"tvos","name":t.name}]}).to_string(),
+            &json!({"devices":[{"id":id,"platform":"tvos","name":name}]}).to_string(),
         )
     }
 
@@ -451,9 +458,10 @@ mod tests {
             {"id":"../elsewhere","name":"Danger","platform":"tvos"},
             {"id":"B".repeat(64),"name":"Uppercase","platform":"tvos"},
             {"id":"1".repeat(64),"name":"Name\nbreak","platform":"tvos"},
-            {"id":"2".repeat(64),"name":"\u{202e}flip","platform":"tvos"},
+            {"id":"2".repeat(64),"name":" Untrimmed","platform":"tvos"},
             {"id":"3".repeat(64),"name":"📺".repeat(61),"platform":"tvos"},
-            {"id":"4".repeat(64),"name":" ","platform":"tvos"}
+            {"id":"4".repeat(64),"name":" ","platform":"tvos"},
+            {"id":"5".repeat(64),"name":"","platform":"tvos"}
         ]});
         assert_eq!(
             exercise(vec![reply(200, &rows.to_string())], targets).await,
@@ -464,6 +472,46 @@ mod tests {
             exercise(vec![reply(200, &repeated.to_string())], targets).await,
             Err(Error::Server)
         );
+    }
+
+    #[tokio::test]
+    async fn selection_preserves_the_server_name_verbatim() {
+        let longest = "📺".repeat(60);
+        for name in [
+            "👨\u{200d}👩\u{200d}👧 room",
+            "خانه\u{200c}ها",
+            longest.as_str(),
+            "\u{202e}flip",
+            "Den\u{200e}\u{200f}\u{061c}",
+            "Up\u{2028}stairs\u{2029}TV",
+            "\u{200f}",
+        ] {
+            let found = exercise(vec![listing(name)], targets).await.unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].name, name);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_exact_name_is_compared_before_sending() {
+        let (plain, marked) = ("Den", "D\u{200e}en");
+        for (approved, current, expected) in [
+            (plain, marked, Error::Missing),
+            (marked, plain, Error::Missing),
+            // An unchanged name goes on to the local read, which fails here.
+            (marked, marked, Error::Pairing),
+        ] {
+            let target = Target {
+                name: approved.into(),
+                ..selected()
+            };
+            let mut replies = vec![listing(current)];
+            if approved == current {
+                replies.push(ready());
+            }
+            let run = async |details| transfer(details, target, || Err("no pairing")).await;
+            assert_eq!(exercise(replies, run).await, Err(expected));
+        }
     }
 
     #[tokio::test]

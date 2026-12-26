@@ -159,6 +159,8 @@ to be able to remove them separately, use one of the other ways.
 1. On the web page, choose **Add device** and add an **Apple TV** if you haven't yet. Web setup has to be on.
 2. In Sidelight, open **Settings → Self-hosted library → Sync Apple TV pairing**. Choose the TV, then **Continue**.
 3. Enter the server's HTTPS address and the owner token, then choose **Find devices**. Sidelight doesn't save the token.
+   **Make sure the server's web page opens on this computer.** For a Tailscale address, use the Tailscale app on this computer to
+   connect to the server's network. Its access rules must let you open the page. Signing in to **Refresh from anywhere** alone won't work.
 4. Choose the TV's entry on the server, then **Continue**. The entry must not be paired yet.
 5. Check the TV, the server and the entry, then choose **Send pairing**.
 6. When Sidelight says the server saved the pairing, choose this TV on the web page and continue its setup until

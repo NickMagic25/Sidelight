@@ -231,8 +231,10 @@ async fn desktop_to_server() {
 
     let server = Server::start(&image, true).await;
     let phone = server.add("Phone", "ios").await;
-    let other = server.add("Other TV", "tvos").await;
-    let chosen = server.add("Chosen TV", "tvos").await;
+    let other = server.add("خانه\u{200c}ها", "tvos").await;
+    let chosen = server
+        .add("Family 👨\u{200d}👩\u{200d}👧\u{200e}", "tvos")
+        .await;
     let listed = targets(server.details()).await.unwrap();
     assert!(listed.len() == 2 && listed.contains(&other) && listed.contains(&chosen));
     let wrong = Details::loopback(server.port, "0".repeat(64).into());
@@ -240,7 +242,8 @@ async fn desktop_to_server() {
     assert_eq!(copy(wrong, &chosen).await, Err(Error::Token));
     assert_eq!(copy(server.details(), &phone).await, Err(Error::Missing));
     let stale = Target {
-        name: "Previous TV".into(),
+        // Same displayed label, different raw name.
+        name: chosen.name.trim_end_matches('\u{200e}').into(),
         ..chosen.clone()
     };
     assert_eq!(copy(server.details(), &stale).await, Err(Error::Missing));

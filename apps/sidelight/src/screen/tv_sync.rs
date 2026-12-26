@@ -253,7 +253,12 @@ fn target_label(target: &Target) -> (String, String) {
 
 fn named(name: &str) -> String {
     let name = shown(name);
-    let name = if name.is_empty() { "Apple TV" } else { &name };
+    // Joiners are meaningful within a name, but cannot label an entry on their own.
+    let blank = name.chars().all(|c| {
+        c.is_whitespace()
+            || matches!(c, '\u{200b}'..='\u{200d}' | '\u{2060}'..='\u{2064}' | '\u{feff}')
+    });
+    let name = if blank { "Apple TV" } else { &name };
     format!("\u{2068}{name}\u{2069}")
 }
 
@@ -700,6 +705,17 @@ mod tests {
         let (name, about) = tv_label(&tv("Sam's\n\u{202e} TV"));
         assert_eq!(name, "\u{2068}Sam's TV\u{2069}");
         assert_eq!(about, "AppleTV14,1  ·  …12345678");
+        let marked = "D\u{200e}e\u{200f}n\u{061c}\u{2028}\u{2029}";
+        assert_eq!(target_label(&target(marked)), target_label(&target("Den")));
+        let joined = "خانه\u{200c}ها 👨\u{200d}👩\u{200d}👧";
+        assert_eq!(
+            target_label(&target(joined)).0,
+            format!("\u{2068}{joined}\u{2069}")
+        );
+        assert_eq!(
+            named("\u{200b}\u{200c} \u{200d}\u{2060}\u{feff}"),
+            named("")
+        );
         let (name, about) = target_label(&target("\u{2069}\n"));
         assert_eq!(
             (name.as_str(), about.as_str()),
@@ -723,6 +739,10 @@ mod tests {
                 }
             };
             has(t!("tv_sync_title", locale = locale), &["Apple TV"]);
+            has(
+                t!("tv_sync_bad_server", locale = locale),
+                &["HTTPS", "Tailscale"],
+            );
             has(
                 t!("tv_sync_none", locale = locale, button = "BUTTON"),
                 &["BUTTON"],
@@ -809,6 +829,7 @@ mod tests {
             ("unchosen", Step::Source(vec![tv("Den"); 30], None), "C"),
             ("chosen", Step::Source(vec![tv("Den"); 30], Some(0)), "CN"),
             ("form", Step::Server(tv("Den")), "CN"),
+            ("bad server", Step::Server(tv("Den")), "CN"),
             ("finding", Step::Finding(tv("Den"), details()), "C"),
             (
                 "no entry",
@@ -836,7 +857,11 @@ mod tests {
             ("busy", Step::Done(tv("Den"), Err(Error::Busy)), "CB"),
         ] {
             let mut sync = at(step).unwrap();
-            sync.form.error = Some(Error::Disabled);
+            sync.form.error = Some(if frame == "bad server" {
+                Error::Server
+            } else {
+                Error::Disabled
+            });
             sync.cancel = Some(oneshot::channel().0);
             let mut dialog = appearance::reading_order(sync.view(Look::DARK));
             let mut tree = Tree::new(&dialog);
