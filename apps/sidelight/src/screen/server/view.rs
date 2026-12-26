@@ -10,6 +10,7 @@ use super::super::parts::{
     self, box_title, box_words, choices, gutter, headed, in_group, indent, line, menu, menu_item,
     menu_row, middle, over_window, page_list, progress, setting, setting_with, small, words,
 };
+use super::manage::{self, Area};
 use super::words as say;
 use super::{Busy, Dialog, InstallBox, Message, Phase, SCROLL, Server, Tab};
 use crate::appearance::{
@@ -26,6 +27,8 @@ const MENU_W: f32 = 260.0;
 const RECENT: usize = 30;
 /// Devices a box shows before they scroll.
 const DEVICES_H: f32 = 132.0;
+/// A question's words before they scroll, so its buttons stay in the smallest window.
+const QUESTION_H: f32 = 270.0;
 
 impl Server {
     pub fn view(&self, look: Look) -> Element<'_, Message> {
@@ -60,11 +63,12 @@ impl Server {
         }
         page = page.push(self.importing(look)).push(self.under_way(look));
         page = page.push(match (linked, self.record.is_some()) {
-            (true, _) => match self.tab {
-                Tab::Installed => self.installed(look),
-                Tab::Library => self.library(look),
-                Tab::Activity => self.activity(look),
-                Tab::Link => self.link_tab(look),
+            (true, _) => match (self.area(look), self.tab) {
+                (Some(area), _) => area,
+                (None, Tab::Installed) => self.installed(look),
+                (None, Tab::Library) => self.library(look),
+                (None, Tab::Activity) => self.activity(look),
+                (None, Tab::Link) => self.link_tab(look),
             },
             // Linked, but the keychain hasn't given its token (yet).
             (false, true) => self.unread(look),
@@ -453,7 +457,13 @@ impl Server {
                 let choose = (!self.devices().is_empty() && self.problem.is_none())
                     .then(|| Message::Choose(app.id.clone()));
                 let install = small(look, t!("server_install").into(), None, choose);
-                app_row(look, lines, Some(install))
+                // Its versions are an admin's to change.
+                let versions = admin.then(|| {
+                    let open = manage::Message::Open(Area::App(app.bundle_id.clone()));
+                    small(look, t!("manage_versions").into(), None, Some(open.into()))
+                });
+                let ends = row![].push(versions).push(install).spacing(8);
+                app_row(look, lines, Some(ends.into()))
             })
             .collect();
         if rows.is_empty() {
@@ -590,25 +600,31 @@ impl Server {
             .devices()
             .iter()
             .map(|device| {
-                let mark = symbol(kind(device), 16.0, look.dim);
-                let name = say::plain_name(&device.name);
-                match device.ready {
-                    true => {
-                        let ready =
-                            words(t!("server_device_ready"), appearance::TEXT_HELP, look.dim);
-                        setting(look, name, None, row![ready, mark].spacing(8))
-                    }
-                    false => {
-                        let why = Some((self.unready(device), look.amber_text));
-                        setting_with(look, name, why, mark)
-                    }
-                }
+                let open = manage::Message::Open(Area::Device(device.id.clone()));
+                let open = small(look, t!("manage_open").into(), None, Some(open.into()));
+                let end = row![symbol(kind(device), 16.0, look.dim), open]
+                    .spacing(10)
+                    .align_y(Center);
+                let about = match device.ready {
+                    true => (t!("server_device_ready").into(), look.dim),
+                    false => (self.unready(device), look.amber_text),
+                };
+                setting_with(look, say::plain_name(&device.name), Some(about), end)
             })
             .collect();
         if rows.is_empty() {
             rows.push(dim(look, t!("server_no_devices").into()));
         }
-        boxed(look, t!("server_devices").into(), None, rows)
+        let add = self.unlocked().then(|| {
+            let add = manage::Message::Open(Area::AddDevice);
+            small(
+                look,
+                t!("manage_add_device").into(),
+                Some(Symbol::Plus),
+                Some(add.into()),
+            )
+        });
+        boxed(look, t!("server_devices").into(), add, rows)
     }
 
     /// Management's lock, then `management_rows`.
@@ -638,14 +654,8 @@ impl Server {
                 )
             }
         };
-        let rows = std::iter::once(row).chain(self.management_rows(held.is_some()));
+        let rows = std::iter::once(row).chain(self.management_rows(look, held.is_some()));
         boxed(look, t!("server_management").into(), None, rows.collect())
-    }
-
-    /// Where the management screens' rows go (Apple Accounts, users, signing files, sources, device setup): each opens
-    /// its screen while `_unlocked`. Their calls go out with `Linked::session(Access::Management)`.
-    fn management_rows(&self, _unlocked: bool) -> Vec<Element<'_, Message>> {
-        Vec::new()
     }
 
     /// The first look isn't back yet (nothing, once it failed: the line above says so).
@@ -662,10 +672,15 @@ impl Server {
         Some(match self.dialog.as_ref()? {
             Dialog::Install(chosen) => self.install_box(look, chosen),
             Dialog::Question(question) => {
-                let words = box_words(look, question.body.clone());
+                let words =
+                    container(box_words(look, question.body.clone())).padding(padding::right(10));
+                let words = iced::widget::scrollable(words)
+                    .style(move |_, status| style::scroll(look, status, 1.0, 1.0));
                 let body = column![
                     box_title(Symbol::Alert, look.amber_dot, question.title.clone()),
-                    container(words).padding(indent(8.0, 16.0)),
+                    container(words)
+                        .max_height(QUESTION_H)
+                        .padding(indent(8.0, 16.0)),
                     choices(
                         look,
                         (t!("cancel").into(), Some(Message::CloseDialog)),
@@ -904,7 +919,7 @@ fn tabs(look: Look, on: Tab) -> Element<'static, Message> {
 }
 
 /// A group of rows with lines between, under its heading.
-fn boxed<'a>(
+pub(super) fn boxed<'a>(
     look: Look,
     title: String,
     control: Option<Element<'a, Message>>,
@@ -929,7 +944,7 @@ fn boxed_in<'a>(look: Look, body: impl Into<Element<'a, Message>>) -> Element<'a
 }
 
 /// A line across the page's top, with its button.
-fn banner<'a>(
+pub(super) fn banner<'a>(
     look: Look,
     said: String,
     ink: Color,
@@ -940,7 +955,7 @@ fn banner<'a>(
 }
 
 /// A dim line across a group, or the page.
-fn dim(look: Look, said: String) -> Element<'static, Message> {
+pub(super) fn dim(look: Look, said: String) -> Element<'static, Message> {
     container(words(said, appearance::TEXT_HELP, look.dim))
         .padding([10, 12])
         .width(Fill)

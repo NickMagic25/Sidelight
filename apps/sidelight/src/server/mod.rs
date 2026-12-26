@@ -1,9 +1,11 @@
 //! The self-hosted server this app is linked to: another way to see and do what its web page does.
 //!
-//! `handshake` gets a link, `vault` keeps it, `request` carries every call and `api` names the everyday ones. Everything
-//! works from the origin the person typed. An address in a reply is never followed.
+//! `handshake` gets a link, `vault` keeps it, `request` carries every call, `api` names the everyday ones and `manage`
+//! those of the management screens. Everything works from the origin the person typed. An address in a reply is never
+//! followed.
 pub mod api;
 pub mod handshake;
+pub mod manage;
 pub mod request;
 pub mod vault;
 
@@ -157,6 +159,16 @@ pub struct Management {
     pub expires: DateTime<Utc>,
 }
 
+impl Management {
+    /// For previews and tests, which ask no server.
+    pub fn made_up(expires: DateTime<Utc>) -> Self {
+        Self {
+            token: "0".repeat(64).into(),
+            expires,
+        }
+    }
+}
+
 /// A link ready to use, with management if it's unlocked.
 #[derive(Clone, Debug)]
 pub struct Linked {
@@ -192,6 +204,11 @@ impl Linked {
         self.management
             .as_ref()
             .filter(|held| held.expires > Utc::now())
+    }
+
+    /// Its token, for pairing a device: that has connections of its own.
+    pub fn management_token(&self) -> Option<Private> {
+        self.management().map(|held| held.token.clone())
     }
 
     pub fn unlock(&mut self, management: Management) {
