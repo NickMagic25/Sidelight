@@ -1,0 +1,41 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+# Sign-in through an identity provider. Replace every example value. See docs/users.md.
+# Create Secret sidelight-oidc with the key client-secret first. For a public client,
+# remove SIDELIGHT_OIDC_CLIENT_SECRET_FILE, the volume and its mount.
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: sidelight
+      spec:
+        template:
+          spec:
+            containers:
+              - name: api
+                env:
+                  - name: SIDELIGHT_OIDC_ISSUER
+                    value: https://id.example.com/realms/home
+                  - name: SIDELIGHT_OIDC_CLIENT_ID
+                    value: sidelight
+                  - name: SIDELIGHT_PUBLIC_URL
+                    value: https://store.example.com
+                  - name: SIDELIGHT_OIDC_ADMIN_GROUPS
+                    value: sidelight-admins
+                  - name: SIDELIGHT_OIDC_USER_GROUPS
+                    value: sidelight-users
+                  - name: SIDELIGHT_OIDC_CLIENT_SECRET_FILE
+                    value: /run/secrets/oidc/client-secret
+                volumeMounts:
+                  - name: oidc
+                    mountPath: /run/secrets/oidc
+                    readOnly: true
+            volumes:
+              - name: oidc
+                secret:
+                  secretName: sidelight-oidc
+                  defaultMode: 0440
+                  items:
+                    - key: client-secret
+                      path: client-secret

@@ -9,7 +9,7 @@ off**. It reaches each device over Tailscale, and you control it from a web page
 | **Setting up an iPhone or iPad** | Once, over USB, with the Sidelight desktop app |
 | **Setting up an Apple TV** | Once, on the web page if the server can find the TV. Otherwise from the desktop app, or with a command on a Mac or Linux computer |
 | **After that** | Everything happens on the web page or through the API |
-| **What to protect** | The owner token. **Anyone who has it controls every device on the server** |
+| **What to protect** | The owner token. **Anyone who has it controls every device on the server**. [Give other people their own sign-in](users.md) instead |
 
 **The server is optional.** The desktop app works by itself without one, and keeps working as before if you add one. You can
 [use both](#using-the-desktop-app-as-well), each looking after its own apps.
@@ -95,7 +95,8 @@ sidecar doesn't recognize, its [SOCKS proxy can use the system route](https://gi
 block direct traffic from the Docker networks to `100.64.0.0/10` and `fd7a:115c:a1e0::/48` at the host or network firewall.
 The sidecar still needs normal Internet access. The server always verifies the pairing and device ID.
 
-**Reaching the page isn't the same as controlling the server.** Tailscale decides who can open the page. It still asks for the owner token.
+**Reaching the page isn't the same as controlling the server.** Tailscale decides who can open the page. It still asks for the owner token,
+or for [each person's own sign-in](users.md) if you connect an identity provider.
 
 ### 1. Start the server
 
@@ -107,11 +108,13 @@ docker compose exec api sidelight-server token
 
 The last command prints the owner token. Open the server at its HTTPS address, such as `https://sidelight.example.ts.net`. The Tailscale admin
 console shows the full name. Sign in as **sidelight**, with the token as the password.
+This page assumes that sign-in. With [an identity provider](users.md), people sign in there, and use a
+[desktop token](users.md#add-your-own-device) where the desktop app asks for the owner token.
 
 **If the address doesn't open,** run `docker compose logs tailscale` on the server. The containers can start even when Tailscale couldn't sign in,
 for example because the key was already used or doesn't have the tag. The first certificate can also take a moment.
 
-`SIDELIGHT_ALLOW_WEB_SETUP=1` allows setup from the web page. While it's on, **anyone with the owner token can pair a
+`SIDELIGHT_ALLOW_WEB_SETUP=1` allows setup from the web page. While it's on, **anyone with the owner token, or any signed-in user, can pair a
 device**, so [turn it off](#4-allow-device-changes) when you finish. If you'd rather leave it
 off, [use a terminal](#set-up-in-a-terminal) instead.
 
@@ -525,6 +528,7 @@ each device. Apps that contain your signing key can't have it.
 - A version is only installed if the source gives a SHA-256 checksum and its number is plainly higher, such as `1.3` after `1.2`.
 - The server queues an update when it's free. If the device is asleep or the app is in use, the server
   checks again after about 30 minutes. Turning off device updates or unfollowing the source cancels deferred attempts.
+  So does [giving the device to someone else](users.md#claim-existing-devices).
   An update already in progress can still finish. A result marked **uncertain** needs your attention.
 - If an imported IPA can't be read or its add-ons can't be verified, the server skips that version. The installed copy
   keeps its renewal schedule. The next verified release can still update it.
@@ -686,8 +690,8 @@ through a relay, which can be slow, and the server can't tell. Allowing the conn
 | `tailscale-state` | The Tailscale container's sign-in | They can join your Tailscale network as the server and reach whatever its tag can |
 
 **The owner token is the key to everything.** Whoever has it can install apps on every device, download signed files and your signing key,
-and revoke certificates. The confirmations prevent mistakes. They don't stop someone who has the token. There are no separate accounts,
-so add another person's device only if they trust you with it.
+and revoke certificates. The confirmations prevent mistakes. They don't stop someone who has the token. If other people
+need access, [give them their own sign-in](users.md) instead of the token. Either way, add another person's device only if they trust you with it.
 
 **The part that accepts uploads runs in the same container, as the same user, as the part that holds your keys.** The earlier version kept them
 apart. Import apps and signing files only from sources you trust, and let only people you trust reach the server.
@@ -734,7 +738,7 @@ changed since then is lost.
 
 ## Limits
 
-- **One owner token, with full access.** There are no separate users.
+- **One owner token, with full access.** Separate users need [an identity provider](users.md), and still share one library and the Apple sign-ins.
 - **One job at a time** across all devices. A long install makes the others wait.
 - **A device can't be renamed.** You can [remove it](#remove-a-device) and add it again, which means setting it up from the start.
 - One copy of each library app on a device. The same app can be on several devices.

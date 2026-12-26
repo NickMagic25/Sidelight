@@ -41,12 +41,12 @@
   <div class="gate">
     <p class="brand"><img src="/icon.png" width="36" height="36" alt="">Sidelight</p>
     <h1 id="signedout-title" tabindex="-1">Sign in again</h1>
-    <p class="lede">The server didn’t accept your browser’s sign-in, so your library was cleared from this page.</p>
+    <p id="signedout-lede" class="lede">The server didn’t accept your browser’s sign-in, so your library was cleared from this page.</p>
     <p id="signedout-notice" class="notice" role="status" hidden></p>
     <button id="signin" class="btn primary wide" type="button">Sign in</button>
-    <p class="fine">Your browser asks for the name and password. If it doesn’t ask, it’s still using the old ones: quit the browser completely, or open this page in a private window.</p>
+    <p id="signedout-help" class="fine">Your browser asks for the name and password. If it doesn’t ask, it’s still using the old ones: quit the browser completely, or open this page in a private window.</p>
 
-    <section class="where" aria-labelledby="where-title">
+    <section id="signedout-where" class="where" aria-labelledby="where-title">
       <h2 id="where-title">What to enter</h2>
       <p>The user name is <strong>sidelight</strong>. The password is your access token. To see it, run this in the folder with Sidelight’s Compose file:</p>
       <div class="cmd">
@@ -62,6 +62,7 @@
   <header class="top">
     <p class="brand"><img src="/icon.png" width="32" height="32" alt="">Sidelight</p>
     <button id="account-open" class="btn account-open" type="button" hidden><svg class="g" aria-hidden="true"><use href="#g-person"/></svg>Apple Account<span id="account-need" class="sr"></span></button>
+    <button id="you-open" class="btn you-open" type="button" aria-haspopup="dialog" hidden><span id="you-initial" class="tile" aria-hidden="true"></span><span class="sr">Your account: </span><bdi id="you-name"></bdi></button>
   </header>
 
   <main id="panes" class="panes">
@@ -70,7 +71,7 @@
         <h1 id="library-title" tabindex="-1">Library</h1>
         <span id="count" class="count"></span>
         <button id="reload" class="iconbtn" type="button" aria-label="Reload library"><svg class="g" aria-hidden="true"><use href="#g-reload"/></svg></button>
-        <button id="sources-open" class="btn" type="button" aria-haspopup="dialog">Sources</button>
+        <button id="sources-open" class="btn" type="button" aria-haspopup="dialog" hidden>Sources</button>
         <button id="import" class="btn primary" type="button" hidden><svg class="g" aria-hidden="true"><use href="#g-import"/></svg>Import IPA</button>
       </div>
       <input id="file" type="file" accept=".ipa,.tipa,application/octet-stream" multiple hidden>
@@ -81,6 +82,7 @@
           autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search">
       </div>
 
+      <p id="shelf-notice" class="notice" role="status" hidden></p>
       <p id="shelf-error" class="error banner" role="alert" hidden></p>
 
       <section id="fleet" class="fleet" aria-label="Your devices" hidden></section>
@@ -102,7 +104,7 @@
       <div id="empty" class="empty" hidden>
         <div class="slot" aria-hidden="true"><svg class="g"><use href="#g-import"/></svg></div>
         <h2>No apps yet</h2>
-        <p>Drop an IPA anywhere on this page, or choose one from your files.</p>
+        <p id="empty-text">Drop an IPA anywhere on this page, or choose one from your files.</p>
         <button id="empty-import" class="btn primary" type="button">Import IPA</button>
         <p id="empty-limit" class="fine"></p>
       </div>
@@ -116,7 +118,7 @@
 
     <section id="detail" class="detail" aria-labelledby="detail-title" hidden></section>
   </main>
-  <p class="fine signed">Your browser keeps you signed in, usually until you quit it.</p>
+  <p id="signed" class="fine signed" hidden>Your browser keeps you signed in, usually until you quit it.</p>
 </div>
 
 <div id="drop" class="drop" aria-hidden="true" hidden>

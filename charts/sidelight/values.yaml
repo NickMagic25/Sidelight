@@ -82,6 +82,32 @@ web:
 auth:
   existingSecret: ""
   secretKey: token # 64 hexadecimal characters
+  # People sign in at your identity provider. The owner token then works only as a
+  # Bearer token, for scripts and recovery. See docs/users.md.
+  oidc:
+    enabled: false
+    issuer: "" # exactly as the provider states it, including any trailing slash
+    clientId: ""
+    publicUrl: "" # HTTPS address people open, without a path
+    existingSecret: "" # client secret. Empty only for a public client
+    clientSecretKey: client-secret
+    adminGroups: [admin] # exact, case-sensitive names
+    userGroups: [user]
+    groupsClaim: groups # or a path such as realm_access.roles
+    scopes: [] # empty for the server's default
+    sessionHours: 12 # 1 to 168. A group change can take this long to apply
+    # PEM bundle for a provider with a private CA, added to the public roots. Choose
+    # one source at most. A changed bundle applies without a restart.
+    ca:
+      existingConfigMap: ""
+      existingSecret: ""
+      key: ca.crt
+      # Render a trust-manager Bundle, which needs trust-manager in the cluster.
+      trustManager:
+        enabled: false
+        name: "" # of the cluster-wide Bundle and its ConfigMap. Empty for a unique one
+        sources: [] # passed through as the Bundle's sources, read from its trust namespace
+        # - configMap: { name: home-ca, key: ca.crt }
 
 # What the server may do to devices. The Apple team comes from the account chosen
 # on the web page. To pin one, set SIDELIGHT_TEAM_ID in api.env.

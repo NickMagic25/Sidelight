@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    auth::SYSTEM,
     devices::{self, resolve},
     random_id, routes, test_state,
 };
@@ -51,8 +52,8 @@ async fn deleting_original_never_promotes_or_retargets_another_device() {
             ]),
         )
         .unwrap();
-        let original = resolve(&s, first).unwrap();
-        let second = resolve(&s, &tv).unwrap();
+        let original = resolve(&s, &SYSTEM, first).unwrap();
+        let second = resolve(&s, &SYSTEM, &tv).unwrap();
         private_dir(&second.dir).unwrap();
         fs::write(original.dir.join("ipad.plist"), b"old").unwrap();
         fs::write(second.dir.join("ipad.plist"), b"other").unwrap();
@@ -63,7 +64,7 @@ async fn deleting_original_never_promotes_or_retargets_another_device() {
         assert!(!original.dir.join("ipad.plist").exists());
         assert!(original.dir.join(".removed").exists());
         devices::init(&s.state).unwrap();
-        let remaining = resolve(&s, &tv).unwrap();
+        let remaining = resolve(&s, &SYSTEM, &tv).unwrap();
         assert_eq!(remaining.dir, second.dir);
         assert_eq!(remaining.address, "100.64.0.2");
         assert!(!remaining.address_pinned);
@@ -77,7 +78,7 @@ async fn deleting_original_never_promotes_or_retargets_another_device() {
         devices::init(&s.state).unwrap();
         assert!(devices::available(&s));
         assert!(registry(&s.state).unwrap().is_empty());
-        assert!(resolve(&s, "").is_err());
+        assert!(resolve(&s, &SYSTEM, "").is_err());
     }
 }
 
@@ -91,7 +92,7 @@ async fn refuses_active_worker_or_terminal_without_marking_the_slot() {
     drop(held);
     let file = lock(&s, &slot).unwrap();
     assert_eq!(delete(&s, &slot.id).await, 409);
-    assert!(resolve(&s, &slot.id).is_ok());
+    assert!(resolve(&s, &SYSTEM, &slot.id).is_ok());
     drop(file);
     assert_eq!(delete(&s, &slot.id).await, 204);
 }
@@ -110,14 +111,14 @@ async fn removal_resumes_after_storage_failure_or_a_missing_directory() {
         ]),
     )
     .unwrap();
-    let dir = resolve(&s, &tv).unwrap().dir;
+    let dir = resolve(&s, &SYSTEM, &tv).unwrap().dir;
     private_dir(&dir).unwrap();
     fs::write(dir.join("ipad.plist"), b"paired").unwrap();
     let source = s.data.join("sources.json");
     fs::write(&source, b"invalid").unwrap();
     assert_eq!(delete(&s, &tv).await, 503);
     // A pre-existing problem is caught before the durable intent is written.
-    assert!(resolve(&s, &tv).is_ok());
+    assert!(resolve(&s, &SYSTEM, &tv).is_ok());
     assert_eq!(fs::read(dir.join("ipad.plist")).unwrap(), b"paired");
     assert_eq!(list(&s).await.len(), 2);
     assert!(devices::available(&s));
@@ -129,8 +130,8 @@ async fn removal_resumes_after_storage_failure_or_a_missing_directory() {
     all[1].removing = true;
     write_json(&path, &all).unwrap();
     assert!(recover(&s).is_err());
-    assert!(resolve(&s, &tv).is_err());
-    assert!(resolve(&s, "default").is_ok());
+    assert!(resolve(&s, &SYSTEM, &tv).is_err());
+    assert!(resolve(&s, &SYSTEM, "default").is_ok());
     assert!(devices::available(&s));
     let shown = list(&s).await;
     assert_eq!(shown.len(), 2);
@@ -151,7 +152,7 @@ async fn removal_resumes_after_storage_failure_or_a_missing_directory() {
     recover(&s).unwrap();
     assert!(devices::available(&s));
     assert!(!dir.exists());
-    assert_eq!(resolve(&s, "").unwrap().id, "default");
+    assert_eq!(resolve(&s, &SYSTEM, "").unwrap().id, "default");
 }
 
 #[tokio::test]
@@ -164,7 +165,7 @@ async fn a_retry_can_finish_cleanup_after_a_late_storage_error() {
     assert!(recover(&s).is_err());
     assert!(devices::available(&s));
     assert_eq!(list(&s).await.len(), 1);
-    assert!(resolve(&s, "default").is_err());
+    assert!(resolve(&s, &SYSTEM, "default").is_err());
     fs::remove_dir(&address).unwrap();
     assert_eq!(delete(&s, "default").await, 204);
     assert!(list(&s).await.is_empty());
@@ -185,8 +186,8 @@ async fn a_link_cannot_redirect_private_cleanup() {
     .unwrap();
     let other = s.state.join("assets");
     fs::write(other.join("keep"), b"safe").unwrap();
-    std::os::unix::fs::symlink(&other, resolve(&s, &tv).unwrap().dir).unwrap();
+    std::os::unix::fs::symlink(&other, resolve(&s, &SYSTEM, &tv).unwrap().dir).unwrap();
     assert_eq!(delete(&s, &tv).await, 503);
-    assert!(resolve(&s, &tv).is_ok());
+    assert!(resolve(&s, &SYSTEM, &tv).is_ok());
     assert_eq!(fs::read(other.join("keep")).unwrap(), b"safe");
 }

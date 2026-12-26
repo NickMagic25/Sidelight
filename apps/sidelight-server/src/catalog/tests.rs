@@ -110,7 +110,7 @@ async fn reopen_previous_disk_format_and_verify_private_job_copies() -> Result<(
     assert!(!dir.join("incoming/leftover").exists());
     let old = store.get(id).await?;
     assert!(old.is_default && old.addons.is_none());
-    assert_eq!(store.add(&path).await?, old);
+    assert_eq!(store.add(&path, || true).await?, old);
     let dest = tmp.path().join("job.ipa");
     store.copy_to(id, &dest).await?;
     assert_eq!(fs::metadata(&dest)?.permissions().mode() & 0o777, 0o600);
@@ -120,10 +120,10 @@ async fn reopen_previous_disk_format_and_verify_private_job_copies() -> Result<(
     fs::write(item.join("app.ipa"), vec![0; app.size_bytes as usize])?;
     assert!(store.copy_to(id, &edited).await.is_err());
     assert!(!edited.exists());
-    assert!(store.remove(id, false).await.is_err());
-    store.choose(id, true).await?;
-    assert!(store.remove(id, true).await.is_err());
-    store.remove(id, false).await?;
+    assert!(store.remove(id, false, || true).await.is_err());
+    store.choose(id, true, || true).await?;
+    assert!(store.remove(id, true, || true).await.is_err());
+    store.remove(id, false, || true).await?;
     store.close().await?;
     assert!(
         Catalog::open_local(tmp.path())
@@ -149,7 +149,7 @@ async fn reject_invalid_archives_and_symlinks() -> Result<()> {
         archive(&"x".repeat(256), "Payload/Example.app/file", 0)?,
     ] {
         fs::write(&path, invalid)?;
-        let err = store.add(&path).await.unwrap_err();
+        let err = store.add(&path, || true).await.unwrap_err();
         assert!(matches!(
             err.downcast_ref::<Rejected>(),
             Some(Rejected::Invalid)
@@ -157,7 +157,7 @@ async fn reject_invalid_archives_and_symlinks() -> Result<()> {
     }
     assert!(store.list().await?.is_empty());
     fs::write(&path, ipa("1"))?;
-    let app = store.add(&path).await?;
+    let app = store.add(&path, || true).await?;
     let file = store.0.dir.join("apps").join(&app.id).join("app.ipa");
     fs::remove_file(&file)?;
     std::os::unix::fs::symlink(&path, &file)?;
@@ -182,9 +182,9 @@ async fn s3_guard_and_commit_markers_survive_restart() -> Result<()> {
     let store = remote(a.path(), objects.clone()).await?;
     let source = a.path().join("input.ipa");
     fs::write(&source, ipa("1"))?;
-    let app = store.add(&source).await?;
+    let app = store.add(&source, || true).await?;
     let id = &app.id;
-    store.choose(id, false).await?;
+    store.choose(id, false, || true).await?;
     let record = key(&format!("apps/{id}/app.json"));
     assert!(objects.head(&record).await.is_ok());
     assert!(objects.head(&key("defaults.json")).await.is_ok());
@@ -215,8 +215,8 @@ async fn s3_guard_and_commit_markers_survive_restart() -> Result<()> {
         .put(&uploaded, vec![0; app.size_bytes as usize].into())
         .await?;
     assert!(new.open_download(&app).await.is_err());
-    new.choose(id, true).await?;
-    new.remove(id, false).await?;
+    new.choose(id, true, || true).await?;
+    new.remove(id, false, || true).await?;
     assert!(objects.head(&record).await.is_err() && objects.head(&uploaded).await.is_err());
     new.close().await?;
     assert!(remote(a.path(), objects).await?.list().await?.is_empty());
@@ -230,7 +230,7 @@ async fn multipart_upload_and_unknown_defaults_recover() -> Result<()> {
     let catalog = remote(folder.path(), objects.clone()).await?;
     let path = folder.path().join("large.ipa");
     fs::write(&path, archive("1", "Payload/Example.app/Asset", 8 << 20)?)?;
-    let app = catalog.add(&path).await?;
+    let app = catalog.add(&path, || true).await?;
     let mut reader = catalog.open_download(&app).await?;
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes).await?;
@@ -242,7 +242,7 @@ async fn multipart_upload_and_unknown_defaults_recover() -> Result<()> {
     catalog.0.index.write().await.defaults = None;
     assert!(!catalog.ready().await);
     assert!(catalog.list().await.is_err());
-    assert!(catalog.remove(&app.id, false).await.is_err());
+    assert!(catalog.remove(&app.id, false, || true).await.is_err());
     let defaults = serde_json::json!({"org.example.test":app.id});
     objects
         .put(&key("defaults.json"), serde_json::to_vec(&defaults)?.into())
@@ -261,6 +261,7 @@ async fn call(
     headers: &[(&str, &str)],
 ) -> Response {
     let mut request = Request::builder()
+        .extension(crate::auth::SYSTEM.clone())
         .method(method)
         .uri(format!("/api/v1/{path}"));
     for &(name, value) in headers {
@@ -395,5 +396,28 @@ async fn http_rollback_ranges_and_late_confirmations() -> Result<()> {
     call(&router, "DELETE", &a, 204, vec![], &[]).await;
     read(&a, 404).await;
     read(stable, 404).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_s3_upload_is_not_committed_for_someone_signed_out_meanwhile() -> Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let folder = tempfile::tempdir()?;
+    let objects = Arc::new(InMemory::new());
+    let catalog = remote(folder.path(), objects.clone()).await?;
+    let path = folder.path().join("input.ipa");
+    fs::write(&path, ipa("1"))?;
+    // Asked before the transfer starts, then again before the commit marker.
+    let asked = AtomicBool::new(false);
+    let still = move || !asked.swap(true, Ordering::Relaxed);
+    let error = catalog.add(&path, still).await.unwrap_err();
+    assert!(signed_out(&error), "{error}");
+    assert!(catalog.list().await?.is_empty());
+    let app = inspect(&path)?;
+    for name in ["app.ipa", "app.json"] {
+        let object = key(&format!("apps/{}/{name}", app.id));
+        assert!(objects.head(&object).await.is_err());
+    }
+    catalog.add(&path, || true).await?;
     Ok(())
 }

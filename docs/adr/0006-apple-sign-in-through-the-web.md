@@ -60,5 +60,6 @@ can't revoke a certificate or remove an app or profile, because that can stop ap
 ## Revisit when
 
 - People ask to remove profiles or revoke certificates from the page, as the desktop app can.
-- Several people share a server. One token for everything would then be too much.
+- ~~Several people share a server. One token for everything would then be too much.~~ [0016](0016-sign-in-through-an-identity-provider.md) keeps the Apple
+  sign-in to admins.
 - Apple offers a sign-in that doesn't give the password to other software.
