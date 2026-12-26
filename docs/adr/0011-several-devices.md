@@ -4,7 +4,8 @@
 - Date: 2026-12-24
 - Changes [0005](0005-headless-device-worker.md), which allowed one iPhone or iPad per server
 - Changed by [0013](0013-deployment-managed-tailscale.md), where one deployment-managed connection can serve every device, and
-  [0014](0014-pair-apple-tv-on-the-web-page.md), which also pairs an Apple TV from the web page. [0015](0015-copy-an-apple-tv-pairing-from-the-desktop.md) allows an alternative this record ruled out
+  [0014](0014-pair-apple-tv-on-the-web-page.md), which also pairs an Apple TV from the web page. [0015](0015-copy-an-apple-tv-pairing-from-the-desktop.md) allows an alternative this record ruled out.
+  [0016](0016-sign-in-through-an-identity-provider.md) lets each device have its own owner
 
 ## Context
 
@@ -51,6 +52,9 @@ the same Tailscale user, because the check that the right device answered depend
 
 **The server still has one owner.** Whoever holds the owner token controls every device, and all of them share the Apple sign-ins and
 signing keys.
+
+> **Changed on 2026-12-26.** This is still the default. With [an identity provider](0016-sign-in-through-an-identity-provider.md), everyone, admins
+> included, sees and controls only their own devices. The Apple sign-ins and signing keys stay shared.
 
 ## Alternatives considered
 

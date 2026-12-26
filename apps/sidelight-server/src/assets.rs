@@ -1,6 +1,8 @@
 //! Server-only signing assets. The browser can retrieve descriptions, never key material.
 use crate::{
-    AppState, Shared, helper, invalid, ops, problem, random_id, storage_error, valid_id, write_json,
+    AppState, Shared,
+    auth::{Caller, signed_out},
+    helper, invalid, ops, problem, random_id, storage_error, valid_id, write_json,
 };
 use axum::{
     Json, Router,
@@ -88,11 +90,14 @@ async fn list(State(s): State<Shared>) -> Response {
     Json(json!({"assets":items})).into_response()
 }
 
-async fn remove(State(s): State<Shared>, Param(id): Param<String>) -> Response {
+async fn remove(State(s): State<Shared>, who: Caller, Param(id): Param<String>) -> Response {
     if !valid_id(&id) {
         return invalid();
     }
     let _lock = s.gate.lock().await;
+    if !who.current(&s) {
+        return signed_out();
+    }
     let Ok(mut items) = load(&s.state) else {
         return storage_error();
     };
@@ -268,7 +273,7 @@ async fn stage(mut form: Multipart, folder: &Path) -> Result<Asset, Box<Response
         expires_at: v["expiresAt"].as_str().map(str::to_owned),
     })
 }
-async fn add(State(s): State<Shared>, form: Multipart) -> Response {
+async fn add(State(s): State<Shared>, who: Caller, form: Multipart) -> Response {
     let folder = s.state.join("assets");
     let Ok(dir) = tempfile::Builder::new()
         .prefix(".upload-")
@@ -287,11 +292,18 @@ async fn add(State(s): State<Shared>, form: Multipart) -> Response {
         Ok(asset) => asset,
         Err(r) => return *r,
     };
+    keep(&s, &who, dir, asset).await
+}
+/// Dropping the staged folder deletes it, so a refusal leaves nothing behind.
+async fn keep(s: &AppState, who: &Caller, dir: tempfile::TempDir, asset: Asset) -> Response {
     let _lock = s.gate.lock().await;
+    if !who.current(s) {
+        return signed_out();
+    }
     let Ok(mut assets) = load(&s.state) else {
         return storage_error();
     };
-    let dest = folder.join(&asset.id);
+    let dest = s.state.join("assets").join(&asset.id);
     if fs::rename(dir.path(), &dest).is_err() {
         return storage_error();
     }
@@ -302,4 +314,45 @@ async fn add(State(s): State<Shared>, form: Multipart) -> Response {
         return storage_error();
     }
     response
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn signing_files_do_not_change_after_the_session_ended() {
+    use crate::identity::{
+        Role,
+        tests::{ended_while, signed_in},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let staged = |s: &AppState| {
+        let mut dir = tempfile::Builder::new();
+        dir.prefix(".upload-").tempdir_in(s.state.join("assets"))
+    };
+    let asset = || Asset {
+        id: random_id(),
+        name: "icon.png".into(),
+        kind: "icon".into(),
+        team_id: None,
+        expires_at: None,
+    };
+    let (s, who) = signed_in(tmp.path(), Role::Admin).await;
+    let kept = asset();
+    let id = kept.id.clone();
+    let res = keep(&s, &who, staged(&s).unwrap(), kept).await;
+    assert_eq!(res.status(), 201);
+
+    let gate = s.gate.lock().await;
+    let late = keep(&s, &who, staged(&s).unwrap(), asset());
+    let gone = remove(State(s.clone()), who.clone(), Param(id.clone()));
+    let both = futures::future::join(late, gone);
+    let (late, gone) = ended_while(&s, both, gate).await;
+    assert_eq!(
+        (late.status(), gone.status()),
+        (401.try_into().unwrap(), 401.try_into().unwrap())
+    );
+    let left: Vec<_> = load(&s.state).unwrap().into_iter().map(|a| a.id).collect();
+    assert_eq!(left, std::slice::from_ref(&id));
+    let files: Vec<_> = fs::read_dir(s.state.join("assets")).unwrap().collect();
+    assert_eq!(files.len(), 1);
+    assert!(s.state.join("assets").join(id).is_dir());
 }

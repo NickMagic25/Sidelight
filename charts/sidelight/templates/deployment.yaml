@@ -151,6 +151,16 @@ spec:
               mountPath: /run/secrets/auth
               readOnly: true
             {{- end }}
+            {{- if and $.Values.auth.oidc.enabled $.Values.auth.oidc.existingSecret }}
+            - name: oidc
+              mountPath: /run/secrets/oidc
+              readOnly: true
+            {{- end }}
+            {{- if and $.Values.auth.oidc.enabled (include "sidelight.oidcCA" $) }}
+            - name: oidc-ca
+              mountPath: /run/secrets/oidc-ca
+              readOnly: true
+            {{- end }}
             {{- with .extraVolumeMounts }}{{ toYaml . | nindent 12 }}{{- end }}
         {{- end }}
       volumes:
@@ -199,6 +209,34 @@ spec:
             items:
               - key: {{ .secretKey | quote }}
                 path: token
+        {{- end }}
+        {{- end }}
+        {{- with .Values.auth.oidc }}
+        {{- if and .enabled .existingSecret }}
+        - name: oidc
+          secret:
+            secretName: {{ .existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: {{ .clientSecretKey | quote }}
+                path: client-secret
+        {{- end }}
+        {{- end }}
+        {{- with .Values.auth.oidc }}
+        {{- $ca := include "sidelight.oidcCA" $ }}
+        {{- if and .enabled $ca }}
+        - name: oidc-ca
+          {{- if .ca.existingSecret }}
+          secret:
+            secretName: {{ $ca }}
+          {{- else }}
+          configMap:
+            name: {{ $ca }}
+          {{- end }}
+            defaultMode: 0440
+            items:
+              - key: {{ .ca.key | quote }}
+                path: ca.crt
         {{- end }}
         {{- end }}
         {{- with .Values.extraVolumes }}{{ toYaml . | nindent 8 }}{{- end }}

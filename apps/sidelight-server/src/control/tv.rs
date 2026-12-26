@@ -1,9 +1,10 @@
 //! The same helper must keep its discovery results and the TV handshake alive
 //! across three HTTP requests. The browser receives only display names and
 //! indices, never a pairing record or a way to choose an arbitrary endpoint.
-use super::{Helper, INTERNAL, Result, failed, request, ticket, valid_ticket};
+use super::{Helper, INTERNAL, Result, SIGNED_OUT, failed, request, ticket, valid_ticket};
 use crate::{
     Shared,
+    auth::Caller,
     devices::{self, Device},
     enabled, invalid, problem,
 };
@@ -256,13 +257,14 @@ struct Session {
 impl Session {
     fn start(
         s: &Shared,
+        who: &Caller,
         device: &Device,
         mut cmd: Command,
         deadline: Instant,
     ) -> Result<Arc<Self>> {
         let permit = s.worker.clone().try_acquire_owned().map_err(|_| "busy")?;
         // The registry may have changed while the request body arrived.
-        if !devices::resolve(s, &device.id)
+        if !devices::resolve(s, who, &device.id)
             .is_ok_and(|current| current.platform == "tvos" && current.dir == device.dir)
         {
             return Err("device_not_found");
@@ -347,12 +349,17 @@ impl Pairing {
     async fn run(
         &self,
         s: &Shared,
+        who: &Caller,
         device: &Device,
         ask: Ask,
         command: impl FnOnce() -> Command,
         until: Instant,
     ) -> Result<Value> {
         let mut active = self.active.lock().await;
+        // Nothing below waits before it starts, stops or answers the helper.
+        if !who.current(s) {
+            return Err(SIGNED_OUT);
+        }
         let session = if let Some(id) = ask.setup_id() {
             let session = active.upgrade().ok_or(EXPIRED)?;
             if device.id != session.device_id
@@ -372,7 +379,7 @@ impl Pairing {
             }
             session
         } else {
-            let session = Session::start(s, device, command(), Instant::now() + LIFETIME)?;
+            let session = Session::start(s, who, device, command(), Instant::now() + LIFETIME)?;
             *active = Arc::downgrade(&session);
             session
         };
@@ -383,6 +390,7 @@ impl Pairing {
 
 pub(super) async fn handle(
     State(s): State<Shared>,
+    who: Caller,
     Path(id): Path<String>,
     req: Request,
 ) -> Response {
@@ -390,7 +398,7 @@ pub(super) async fn handle(
     if !enabled("SIDELIGHT_ALLOW_WEB_SETUP") {
         return problem(403, "setup_disabled", "Enable web setup on the server.");
     }
-    let Ok(device) = devices::resolve(&s, &id) else {
+    let Ok(device) = devices::resolve(&s, &who, &id) else {
         return problem(404, "device_not_found", "Choose an Apple TV.");
     };
     if device.platform != "tvos" {
@@ -402,7 +410,7 @@ pub(super) async fn handle(
     match s
         .control
         .tv
-        .run(&s, &device, ask, crate::helper, until)
+        .run(&s, &who, &device, ask, crate::helper, until)
         .await
     {
         Ok(answer) => Json(answer).into_response(),

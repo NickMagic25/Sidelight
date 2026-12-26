@@ -112,6 +112,8 @@ When moving from embedded, keep the old connections until you have verified ever
 
 ## Connect privately
 
+**For several people,** add the [oidc component](oidc/kustomization.yaml) to your overlay and follow [Sign-in and users](../../docs/users.md). They then sign in at your identity provider. The rest of this section describes the default, one owner token.
+
 Read the owner token in a private terminal. Anyone with this token controls the library, accounts and enabled device operations.
 
 ```sh
@@ -121,7 +123,7 @@ kubectl exec deployment/sidelight -c api -- /usr/local/bin/sidelight-server toke
 - **Operator** deployments use the HTTPS address above. Web listens only on the primary Pod IP (`status.podIP`) to keep plaintext HTTP off secondary interfaces. The local port-forward path below requires a loopback listener and is unavailable in these overlays.
 - **Embedded** deployments can run `kubectl port-forward service/sidelight 8787:80` and open [the local page](http://127.0.0.1:8787/) while forwarding runs.
 
-Sign in as **sidelight** with the token as the password. Native clients send `Authorization: Bearer <token>`. Only GET and HEAD for `/healthz` and `/api/v1/openapi.json` are public. The web readiness check calls the proxied health path. The API probes run `/usr/local/bin/sidelight-server healthcheck` on loopback.
+Sign in as **sidelight** with the token as the password. Native clients send `Authorization: Bearer <token>`. Only GET and HEAD for `/healthz`, `/api/v1/openapi.json` and the static sign-in page (`/signin`, `/signin.js`, `/app.css`, `/icon.png`) are public, plus GET for `/api/v1/auth/login` and `/api/v1/auth/callback`, which return 404 without an identity provider. The web readiness check calls the proxied health path. The API probes run `/usr/local/bin/sidelight-server healthcheck` on loopback.
 
 The default token is generated once at `/data/api-token`. For a managed token, mount an existing Secret read-only in **api** only, with a group-readable file (mode 0440) containing 64 random hexadecimal characters. Set `SIDELIGHT_TOKEN_FILE` in that container to its absolute file path. Keep this setting across upgrades and restart after rotation. Never store credential values in YAML, image layers, URLs or logs.
 
@@ -131,16 +133,16 @@ For embedded networking, supply a private gateway with a trusted certificate and
 
 Verify these requirements through your actual gateway, including the operator's HTTPS proxy.
 
-- Preserve the original `Host` including any nonstandard port, `Origin`, `Sec-Fetch-Site`, `Authorization` and `X-Sidelight-Client`. Keep absent headers absent. Browser writes require a matching HTTPS origin or local loopback. Forwarded scheme headers cannot satisfy this check.
+- Preserve the original `Host` including any nonstandard port, `Origin`, `Sec-Fetch-Site`, `Authorization` and `X-Sidelight-Client`. With an identity provider, also preserve `X-Sidelight-User`, `Cookie`, `Set-Cookie`, `Accept` and `Sec-Fetch-Mode`. Keep absent headers absent. Browser writes require a matching HTTPS origin or local loopback. Forwarded scheme headers cannot satisfy this check.
 - Pass HTTP/1.1 `POST /api/v1/enrollment` with `Connection: Upgrade` and `Upgrade: sidelight-enrollment-v1`. Support the 101 response and three simultaneous bidirectional streams for at least three minutes. Allow this custom protocol explicitly if the gateway only supports WebSocket by default. Use the final address without redirects.
-- Allow raw uploads up to 1 GiB and transfers up to 30 minutes. Allow over three minutes for account operations. Disable request and response buffering, caching and retries for these routes. **Never log request or response bodies, authorization headers, pairing codes or sign-in URLs.** Apply the same rule to tracing, error reports and gateway plugins.
+- Allow raw uploads up to 1 GiB and transfers up to 30 minutes. Allow over three minutes for account operations. Disable request and response buffering, caching and retries for these routes. **Never log request or response bodies, authorization headers, pairing codes, cookies or sign-in URLs, including the query of `/api/v1/auth/callback`.** Apply the same rule to tracing, error reports and gateway plugins.
 - Allow outbound DNS and HTTPS from the Pod for source downloads, optional S3, Apple and Anisette. Allow the configured device routes. Tailscale needs outbound access from the operator proxies or, in embedded mode, from the Sidelight Pod.
 
 ## Set up devices
 
 Read the [device guide](../../docs/server-worker.md) before pairing. Only pair with a server you control. Start with device writes and new certificates disabled. The following settings belong to **api**. Each change recreates the Pod, so finish active work first. Keep the settings in your site overlay for future applies.
 
-**Optional web setup.** While enabled, anyone with the owner token can enroll devices. Enable it only during setup.
+**Optional web setup.** While enabled, anyone with the owner token, or any signed-in user, can enroll devices. Enable it only during setup.
 
 ```sh
 kubectl set env deployment/sidelight --containers=api SIDELIGHT_ALLOW_WEB_SETUP=1
@@ -148,7 +150,7 @@ kubectl rollout status deployment/sidelight
 ```
 
 1. Sign in over private HTTPS. Choose the first device or **Add device**, select the platform and give the new device a distinct name.
-2. For **iPhone or iPad**, get a code under **Device setup**. Enter the HTTPS address, owner token and one-time code in the desktop app within three minutes with the device connected over USB. Approve pairing on the device.
+2. For **iPhone or iPad**, get a code under **Device setup**. Enter the HTTPS address, owner token (or a [desktop token](../../docs/users.md#add-your-own-device)) and one-time code in the desktop app within three minutes with the device connected over USB. Approve pairing on the device.
 3. For **Apple TV**, follow [Find Apple TVs](../APPLE-TV.md#pair-and-check) and enter the six digits shown on the TV. If the Pod can't see the TV, [copy the pairing from the desktop app](../../docs/server-worker.md#copy-the-pairing-from-the-desktop-app), which then shares it with the server. For a separate pairing, run `sidelight-cli apple-tv pair --for-server TV.sltv` on a Mac or Linux computer on its LAN. Under **Use a pairing file instead**, upload that private file (up to 16,384 bytes). Delete it after success. Anyone with it can access the TV.
 4. In **embedded mode**, link the selected server connection with the same Tailscale user as the device. Keep the pairing code, setup ID and login URL private. Operator deployments skip this step.
 5. Enter the device’s Tailscale IP and choose **Check connection**. In operator mode, enter the exact IP in the map. A successful check saves the address. Repeat with the desktop off. A nonempty `SIDELIGHT_DEVICE_ADDRESS` pins **only the first device’s address**. Leave it empty to use the saved address. Set up each additional device separately.

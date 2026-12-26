@@ -106,15 +106,27 @@ def smoke():
     basic = "Basic " + base64.b64encode(("sidelight:" + token).encode()).decode()
     browser = {"Authorization": basic}
     assets = ROOT / "apps/sidelight-web/public"
+    # The sign-in page has to open before anyone is signed in. Nothing else may.
+    public = {"signin.js", "app.css", "icon.png"}
     for asset in assets.iterdir():
         url = "/" + asset.name
-        request("GET", url, 401, auth=False)
+        if asset.name in public:
+            check(request("GET", url, auth=False) == asset.read_bytes(), f"public {url}")
+            request("POST", url, 401, b"", auth=False)
+        else:
+            request("GET", url, 401, auth=False)
         check(request("GET", url, auth=False, headers=browser) == asset.read_bytes(), f"stale {url}")
     for url in ["/", "/unknown", "/healthz/", "/api/v1/openapi.json/extra", "/api/v1/session",
                 "/api/v1/capabilities", "/api/v1/devices", "/api/v1/unknown"]:
         request("GET", url, 401, auth=False)
         request("HEAD", url, 401, auth=False)
         request("GET", url, 401, auth=False, headers={"Authorization": "Bearer wrong"})
+    check(request("GET", "/signin", auth=False) == (assets/"signin.html").read_bytes(), "public sign-in page")
+    request("HEAD", "/signin", auth=False)
+    request("GET", "/signin/", 401, auth=False)
+    for url in ("/api/v1/auth/login", "/api/v1/auth/callback"):
+        request("GET", url, 404, auth=False)  # no identity provider here
+    check(request("GET", "/api/v1/me") == {"mode": "token", "role": "admin", "user": None}, "token mode")
     check(request("GET", "/", auth=False, headers=browser) == (assets/"index.html").read_bytes(), "index")
     for url in ("/healthz", "/api/v1/openapi.json"):
         request("HEAD", url, auth=False)

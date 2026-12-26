@@ -32,7 +32,10 @@ fn legacy_authorizations_never_select_devices_on_their_own() {
     let row = prior();
     assert_eq!(row.generation, "old-slot");
     assert!(!row.permits("unrelated", "old-slot", &row.info.app_id));
-    assert_eq!(row.public()["autoUpdateDevices"], json!([]));
+    assert_eq!(
+        row.public(&Reach::everything())["autoUpdateDevices"],
+        json!([])
+    );
     assert!(!row.info.include_prereleases);
     assert!(!row.info.prerelease);
     let raw = serde_json::to_vec(&[&row, &row]).unwrap();
@@ -53,7 +56,7 @@ fn independent_consents_survive_restart_without_exposing_generations() {
     row.bindings.insert("tablet".into(), "private-b".into());
     let data = serde_json::to_vec(&[row]).unwrap();
     let mut loaded = parse(&data).unwrap().pop().unwrap();
-    let view = loaded.public();
+    let view = loaded.public(&Reach::everything());
     assert_eq!(view["autoUpdateDevices"], json!(["phone", "tablet"]));
     assert_eq!(view["autoUpdate"], true);
     assert!(!view.to_string().contains("private"));
@@ -68,7 +71,7 @@ fn independent_consents_survive_restart_without_exposing_generations() {
     assert!(loaded.permits("tablet", "private-b", &app));
     loaded.disable();
     assert!(!loaded.permits("tablet", "private-b", &app));
-    assert_eq!(loaded.public()["autoUpdate"], false);
+    assert_eq!(loaded.public(&Reach::everything())["autoUpdate"], false);
 }
 
 #[test]
@@ -171,7 +174,7 @@ async fn call(s: &Shared, action: Option<Value>, signed: bool, status: u16) -> V
     let route = routes()
         .with_state(s.clone())
         .layer(axum::middleware::from_fn_with_state(
-            std::sync::Arc::<str>::from("mock-token"),
+            (std::sync::Arc::<str>::from("mock-token"), s.clone()),
             crate::auth::protect,
         ));
     let mut req = Request::builder()
@@ -282,7 +285,7 @@ async fn legacy_consent_maps_one_installation_and_verified_updates_wait_per_devi
     let old = prior();
     let mut installs = Vec::new();
     for (index, target) in ids.iter().enumerate() {
-        let d = crate::devices::resolve(&s, target).unwrap();
+        let d = crate::devices::resolve(&s, &crate::auth::SYSTEM, target).unwrap();
         std::fs::create_dir_all(&d.dir).unwrap();
         // These are inert fixture bytes. Neither slot has a wireless route,
         // and this test starts no signer, worker or scheduler.
@@ -298,7 +301,10 @@ async fn legacy_consent_maps_one_installation_and_verified_updates_wait_per_devi
     crate::write_json(&ledger, &json!({"operations":[],"installations":installs})).unwrap();
     save(&s, &[old]).unwrap();
     let mut migrated = load(&s).await.unwrap().pop().unwrap();
-    assert_eq!(migrated.public()["autoUpdateDevices"], json!([ids[0]]));
+    assert_eq!(
+        migrated.public(&Reach::everything())["autoUpdateDevices"],
+        json!([ids[0]])
+    );
     migrated
         .bindings
         .insert(ids[1].clone(), "other-slot".into());
@@ -320,7 +326,7 @@ async fn legacy_consent_maps_one_installation_and_verified_updates_wait_per_devi
     )
     .unwrap();
     zip.finish().unwrap();
-    let app = s.catalog.add(&archive).await.unwrap();
+    let app = s.catalog.add(&archive, || true).await.unwrap();
     let choice = Choice {
         key: "f".repeat(64),
         digest: app.id.clone(),
@@ -329,9 +335,14 @@ async fn legacy_consent_maps_one_installation_and_verified_updates_wait_per_devi
         ..Choice::default()
     };
     validate(&choice, &app, Some(&migrated.info)).unwrap();
-    let view = finish(&s, &migrated, Ok(Latest::Imported(choice, app.clone())))
-        .await
-        .unwrap();
+    let view = finish(
+        &s,
+        &crate::auth::SYSTEM,
+        &migrated,
+        Ok(Latest::Imported(choice, app.clone())),
+    )
+    .await
+    .unwrap();
     assert_eq!(view["code"], "update_waiting");
     assert_eq!(view["autoUpdate"], true);
     let updated: Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
@@ -347,9 +358,14 @@ async fn legacy_consent_maps_one_installation_and_verified_updates_wait_per_devi
             Ok(false)
         );
     }
-    let removed = change(&s, &migrated.info.id, Some((Some(&ids[1]), false)))
-        .await
-        .unwrap();
+    let removed = change(
+        &s,
+        &crate::auth::SYSTEM,
+        &migrated.info.id,
+        Some((Some(&ids[1]), false)),
+    )
+    .await
+    .unwrap();
     assert_eq!(removed["autoUpdateDevices"], json!([ids[0]]));
     assert_eq!(
         authorized(&s, &ids[1], "other-slot", &app.id).await,
@@ -357,7 +373,7 @@ async fn legacy_consent_maps_one_installation_and_verified_updates_wait_per_devi
     );
     assert_eq!(authorized(&s, &ids[0], "old-slot", &app.id).await, Ok(true));
     assert_eq!(
-        finish(&s, &migrated, Err(Error::Unavailable)).await,
+        finish(&s, &crate::auth::SYSTEM, &migrated, Err(Error::Unavailable)).await,
         Err(Error::Busy)
     );
 }
@@ -398,7 +414,7 @@ async fn removing_a_device_ends_only_its_consents() {
     assert_eq!(load(&s).await.unwrap(), expected);
     // A check that began before the removal can't bring the consent back.
     assert_eq!(
-        finish(&s, &rows[1], Err(Error::Unavailable)).await,
+        finish(&s, &crate::auth::SYSTEM, &rows[1], Err(Error::Unavailable)).await,
         Err(Error::Busy)
     );
     let after = std::fs::read(&path).unwrap();
@@ -438,7 +454,10 @@ async fn a_legacy_consent_ends_with_its_own_device_and_never_moves() {
     // Still the legacy record, which resolves to the device it always meant.
     assert_eq!(std::fs::read(&path).unwrap(), before);
     let phone = load(&s).await.unwrap().pop().unwrap();
-    assert_eq!(phone.public()["autoUpdateDevices"], json!(["phone"]));
+    assert_eq!(
+        phone.public(&Reach::everything())["autoUpdateDevices"],
+        json!(["phone"])
+    );
 
     // Two records of one generation select no device, and must not once one is gone.
     ledger(json!([
@@ -449,7 +468,10 @@ async fn a_legacy_consent_ends_with_its_own_device_and_never_moves() {
         remove_device(&s, "phone").unwrap();
         ops::remove_device(&s, "phone").unwrap();
         let ended = load(&s).await.unwrap().pop().unwrap();
-        assert_eq!(ended.public()["autoUpdateDevices"], json!([]));
+        assert_eq!(
+            ended.public(&Reach::everything())["autoUpdateDevices"],
+            json!([])
+        );
         assert_eq!(ended.info.code, "update_paused");
         assert_eq!(ended.info.app_id, old.info.app_id);
     }
@@ -513,6 +535,7 @@ async fn change_default(s: &Shared, app: &str, method: &str) {
     let request = Request::builder()
         .method(method)
         .uri(format!("/api/v1/apps/{app}/default"))
+        .extension(SYSTEM.clone())
         .body(axum::body::Body::empty())
         .unwrap();
     let router = catalog::routes().with_state(s.clone());
@@ -549,7 +572,7 @@ async fn limits_are_checked_before_any_download() {
     );
     row.held = None;
 
-    let kept = retain(&s, &two).await.unwrap();
+    let kept = retain(&s, &SYSTEM, &two).await.unwrap();
     assert_eq!(
         plan(&s, &row, &offer(&three.app, true)).await,
         Ok(Plan::Download(5_000))
@@ -577,8 +600,13 @@ async fn unreadable_limits_pause_imports_and_keep_consents() {
     let new = demo(dir.path(), "2.0");
     let error = plan(&s, &row, &offer(&new.app, true)).await.unwrap_err();
     assert_eq!(error, Error::RetentionInvalid);
-    assert_eq!(retain(&s, &new).await, Err(Error::RetentionInvalid));
-    let shown = finish(&s, &row, Err(error)).await.unwrap();
+    assert_eq!(
+        retain(&s, &SYSTEM, &new).await,
+        Err(Error::RetentionInvalid)
+    );
+    let shown = finish(&s, &crate::auth::SYSTEM, &row, Err(error))
+        .await
+        .unwrap();
     assert_eq!(shown["code"], "import_limit_invalid");
     assert_eq!(shown["autoUpdateDevices"], json!(["phone"]));
     assert_eq!(shown["retention"]["app"]["maxBytes"], Value::Null);
@@ -592,19 +620,24 @@ async fn a_protected_release_pauses_imports_across_restarts_until_unpinned() {
     save(&s, std::slice::from_ref(&old)).unwrap();
     let two = demo(dir.path(), "2.0");
     let three = demo(dir.path(), "3.0");
-    let kept = retain(&s, &two).await.unwrap();
+    let kept = retain(&s, &SYSTEM, &two).await.unwrap();
 
     // The owner chose the previous version as default during download.
     change_default(&s, &kept.id, "PUT").await;
-    let reason = retain(&s, &three).await.unwrap_err();
+    let reason = retain(&s, &SYSTEM, &three).await.unwrap_err();
     assert_eq!(reason, Error::AppFull);
     let held = Held {
         key: three.app.id.clone(),
         bytes: three.app.size_bytes,
     };
-    let paused = finish(&s, &old, Ok(Latest::Full(reason, held.clone())))
-        .await
-        .unwrap();
+    let paused = finish(
+        &s,
+        &crate::auth::SYSTEM,
+        &old,
+        Ok(Latest::Full(reason, held.clone())),
+    )
+    .await
+    .unwrap();
     assert_eq!(paused["code"], "app_import_limit");
     // The offer stays unseen and the device's consent stays as it was.
     assert_eq!(paused["key"], json!(old.info.key));
@@ -633,10 +666,15 @@ async fn a_protected_release_pauses_imports_across_restarts_until_unpinned() {
 
     change_default(&s, &kept.id, "DELETE").await;
     assert_eq!(plan(&s, &row, &choice).await, Ok(Plan::Download(MAX_IPA)));
-    let app = retain(&s, &three).await.unwrap();
-    finish(&s, &row, Ok(Latest::Imported(choice, app.clone())))
-        .await
-        .unwrap();
+    let app = retain(&s, &SYSTEM, &three).await.unwrap();
+    finish(
+        &s,
+        &crate::auth::SYSTEM,
+        &row,
+        Ok(Latest::Imported(choice, app.clone())),
+    )
+    .await
+    .unwrap();
     let row = load(&s).await.unwrap().pop().unwrap();
     assert_eq!((row.info.app_id, row.held), (app.id, None));
     assert!(s.catalog.get(&kept.id).await.is_err());
@@ -672,7 +710,7 @@ async fn installed_pending_and_active_releases_cannot_be_rotated() {
     let s = limited(dir.path(), 3, 1 << 40).await;
     let [one, two, three, four] = ["1", "2", "3", "4"].map(|v| demo(dir.path(), v));
     for candidate in [&one, &two, &three] {
-        retain(&s, candidate).await.unwrap();
+        retain(&s, &SYSTEM, candidate).await.unwrap();
     }
     let path = s.data.join("operations.json");
     let mut ledger = json!({
@@ -688,12 +726,184 @@ async fn installed_pending_and_active_releases_cannot_be_rotated() {
         plan(&s, &followed(), &offer(&four.app, true)).await,
         Ok(Plan::Full(Error::AppFull, 1))
     );
-    assert_eq!(retain(&s, &four).await, Err(Error::AppFull));
+    assert_eq!(retain(&s, &SYSTEM, &four).await, Err(Error::AppFull));
     ledger["operations"] = json!([]);
     crate::write_json(&path, &ledger).unwrap();
-    retain(&s, &four).await.unwrap();
+    retain(&s, &SYSTEM, &four).await.unwrap();
     for candidate in [&one, &two, &four] {
         assert!(s.catalog.get(&candidate.app.id).await.is_ok());
     }
     assert!(s.catalog.get(&three.app.id).await.is_err());
+}
+
+#[tokio::test]
+async fn a_status_never_tells_of_devices_the_caller_cannot_see() {
+    use crate::identity::{Person, Role};
+    let dir = tempfile::tempdir().unwrap();
+    let s = crate::test_state(dir.path()).await;
+    let admin = |id: &str| {
+        let (id, name, email) = (id.repeat(64), String::new(), String::new());
+        Caller::browser(
+            Person { id, name, email },
+            Role::Admin,
+            String::new(),
+            Utc::now(),
+        )
+    };
+    let (boss, chief) = (admin("a"), admin("b"));
+    let (one, two) = ("1".repeat(64), "2".repeat(64));
+    crate::write_json(
+        &s.state.join("devices.json"),
+        &json!([
+            {"id":one,"platform":"ios","name":"One","owner":boss.id()},
+            {"id":two,"platform":"ios","name":"Two","owner":chief.id()}
+        ]),
+    )
+    .unwrap();
+    let mut bound = prior();
+    bound.generation.clear();
+    bound.bindings.insert(one.clone(), "slot".into());
+    let mut plain = bound.clone();
+    plain.disable();
+    let app = |digest: bool| {
+        let app = candidate();
+        let choice = offer(&app, digest);
+        (choice, app)
+    };
+    type Make<'a> = &'a dyn Fn() -> Result<Latest>;
+    let outcomes: [(Make, &str); 5] = [
+        // No such installation, so its update can't be queued.
+        (
+            &|| {
+                let (choice, app) = app(true);
+                Ok(Latest::Imported(choice, app))
+            },
+            "update_paused",
+        ),
+        (
+            &|| {
+                let (choice, app) = app(false);
+                Ok(Latest::Imported(choice, app))
+            },
+            "unverified_release",
+        ),
+        (&|| Ok(Latest::Current(app(false).0)), "unverified_release"),
+        (&|| Err(Error::Unavailable), "source_unavailable"),
+        (&|| Err(Error::AssetChanged), "asset_changed"),
+    ];
+    for (outcome, expected) in outcomes {
+        let mut seen = Vec::new();
+        for row in [&bound, &plain] {
+            save(&s, std::slice::from_ref(row)).unwrap();
+            finish(&s, &SYSTEM, row, outcome()).await.unwrap();
+            let kept = load(&s).await.unwrap().pop().unwrap();
+            let mut views = Vec::new();
+            for who in [&SYSTEM, &boss, &chief] {
+                let mut view = view(&s, who, &kept).await.unwrap();
+                view.as_object_mut().unwrap().remove("checkedAt");
+                views.push(view);
+            }
+            seen.push(views);
+        }
+        // The owner of the device hears about it, and so does token mode.
+        assert_eq!(seen[0][0]["code"], expected);
+        assert_eq!(seen[0][1]["code"], expected);
+        // To the other admin it is a source that nobody's device follows.
+        assert_eq!(seen[0][2], seen[1][2], "{expected}");
+    }
+
+    let mut both = bound.clone();
+    both.bindings.insert(two.clone(), "slot".into());
+    both.updates = BTreeMap::from([
+        (one.clone(), "update_waiting".into()),
+        (two.clone(), "update_queued".into()),
+    ]);
+    let code =
+        async |row: &Subscription, who: &Caller| view(&s, who, row).await.unwrap()["code"].clone();
+    assert_eq!(code(&both, &boss).await, "update_waiting");
+    assert_eq!(code(&both, &chief).await, "update_queued");
+    assert_eq!(code(&both, &SYSTEM).await, "update_waiting");
+
+    // As stored before: it reads, but doesn't say whose device it was.
+    let mut old = serde_json::to_value([&bound]).unwrap();
+    old[0]["code"] = json!("update_waiting");
+    let old = parse(&serde_json::to_vec(&old).unwrap()).unwrap().remove(0);
+    assert_eq!(code(&old, &SYSTEM).await, "update_waiting");
+    assert_eq!(code(&old, &chief).await, "imported");
+}
+
+#[tokio::test]
+async fn sources_do_not_change_after_the_session_ended() {
+    use crate::identity::{
+        Role,
+        tests::{ended_while, signed_in},
+    };
+    let id = "a".repeat(64);
+    let phone = "1".repeat(64);
+    let mut row = followed();
+    row.bindings = BTreeMap::from([(phone.clone(), "slot".into())]);
+    // Each waits for something else right before it saves.
+    for what in ["off", "on", "remove", "check", "import", "automatic"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, who) = signed_in(dir.path(), Role::Admin).await;
+        let app = catalog::Usage {
+            releases: 9,
+            bytes: 1 << 40,
+        };
+        std::sync::Arc::get_mut(&mut s).unwrap().sources.limits = Some(Limits { app, total: app });
+        crate::write_json(
+            &s.state.join("devices.json"),
+            &json!([{"id":phone,"platform":"ios","name":"Phone","owner":who.id()}]),
+        )
+        .unwrap();
+        save(&s, std::slice::from_ref(&row)).unwrap();
+        let new = demo(dir.path(), "2.0");
+        let set = |on| Some((Some(phone.as_str()), on));
+        let result = match what {
+            "off" => {
+                let held = s.catalog.hold().await;
+                ended_while(&s, change(&s, &who, &id, set(false)), held)
+                    .await
+                    .map(drop)
+            }
+            "on" => {
+                let held = s.gate.lock().await;
+                ended_while(&s, change(&s, &who, &id, set(true)), held)
+                    .await
+                    .map(drop)
+            }
+            "remove" => {
+                let held = s.sources.mutations.lock().await;
+                ended_while(&s, change(&s, &who, &id, None), held)
+                    .await
+                    .map(drop)
+            }
+            "check" => {
+                let found = Ok(Latest::Imported(offer(&new.app, true), new.app.clone()));
+                let held = s.sources.mutations.lock().await;
+                ended_while(&s, finish(&s, &who, &row, found), held)
+                    .await
+                    .map(drop)
+            }
+            "import" => {
+                let held = s.catalog.hold().await;
+                ended_while(&s, publish(&s, &who, &new, false, false), held)
+                    .await
+                    .map(drop)
+            }
+            _ => {
+                let held = s.catalog.hold().await;
+                ended_while(&s, retain(&s, &who, &new), held)
+                    .await
+                    .map(drop)
+            }
+        };
+        assert_eq!(result, Err(Error::SignedOut), "{what}");
+        assert_eq!(
+            load(&s).await.unwrap(),
+            std::slice::from_ref(&row),
+            "{what}"
+        );
+        assert!(s.catalog.list().await.unwrap().is_empty(), "{what}");
+    }
 }

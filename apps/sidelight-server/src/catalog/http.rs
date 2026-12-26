@@ -1,5 +1,9 @@
 use super::{App, Catalog, Change, MAX_IPA, Rejected, TRANSFER_TIMEOUT, disk};
-use crate::{Shared, problem};
+use crate::{
+    Shared,
+    auth::{Caller, signed_out},
+    problem,
+};
 use anyhow::{Result, ensure};
 use axum::{
     Json, Router,
@@ -65,6 +69,7 @@ fn failure(error: anyhow::Error) -> Response {
             "interrupted_upload",
             "The upload was interrupted. Try sending the IPA again.",
         ),
+        Some(SignedOut) => signed_out(),
         None => {
             eprintln!("Could not access the catalog. Check storage and permissions.");
             problem(
@@ -108,7 +113,7 @@ async fn details(State(s): State<Shared>, Path(id): Path<String>) -> Response {
     }
 }
 
-async fn upload(State(s): State<Shared>, headers: HeaderMap, body: Body) -> Response {
+async fn upload(State(s): State<Shared>, who: Caller, headers: HeaderMap, body: Body) -> Response {
     if !headers
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -134,8 +139,8 @@ async fn upload(State(s): State<Shared>, headers: HeaderMap, body: Body) -> Resp
             "Two uploads are in progress. Try again shortly.",
         );
     };
-    let Ok(result) = timeout(TRANSFER_TIMEOUT, receive(&s.catalog, body, length, permit)).await
-    else {
+    let received = receive(&s.catalog, body, length, permit, who.still(&s));
+    let Ok(result) = timeout(TRANSFER_TIMEOUT, received).await else {
         return problem(
             408,
             "interrupted_upload",
@@ -158,6 +163,7 @@ async fn receive(
     body: Body,
     length: Option<u64>,
     permit: tokio::sync::OwnedSemaphorePermit,
+    still: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<App> {
     let stage = store.stage()?;
     let mut file = disk::create(&stage.path().join("app.ipa")).await?;
@@ -173,11 +179,12 @@ async fn receive(
     file.flush().await?;
     file.sync_all().await?;
     drop(file);
-    store.publish(stage, false, permit).await
+    store.publish(stage, false, permit, still).await
 }
 
 async fn change(
     State(s): State<Shared>,
+    who: Caller,
     Path(id): Path<String>,
     method: Method,
     uri: Uri,
@@ -186,12 +193,13 @@ async fn change(
     let pending = Change::new(&s.catalog);
     let result = tokio::spawn(async move {
         let _pending = pending;
+        let still = who.still(&s);
         if uri.path().ends_with("/default") {
-            s.catalog.choose(&id, method == Method::DELETE).await
+            s.catalog.choose(&id, method == Method::DELETE, still).await
         } else {
             let _guard = s.gate.lock().await;
             let pinned = crate::ops::pinned(&s, &id);
-            s.catalog.remove(&id, pinned).await
+            s.catalog.remove(&id, pinned, still).await
         }
     })
     .await;

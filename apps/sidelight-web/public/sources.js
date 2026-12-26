@@ -66,7 +66,7 @@ function usage(retention) {
   return [part('Automatic imports kept', retention?.app), part('All followed apps', retention?.total)].filter(Boolean).join(' · ');
 }
 
-export function appSources({ $, el, icon, when, session, refresh, openApp, toast, devices }) {
+export function appSources({ $, el, icon, when, session, refresh, openApp, toast, signsIn, devices }) {
   const heading = el('h2', { id: 'sources-title', tabindex: '-1' });
   const close = () => dialog.close();
   const panel = el('div', {});
@@ -222,7 +222,7 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
     show(remove ? 'Stop following?' : 'Update this app automatically?',
       el('p', {}, el('bdi', { class: 'whose' }, text(source.name)), ' ', el('bdi', {}, text(source.version)), ' · ', el('bdi', {}, source.bundleId)), origin(source.url),
       remove
-        ? el('p', {}, 'This stops future checks and device updates from this source. Copies in your library, installed apps and work already queued stay in place.')
+        ? el('p', {}, 'This stops future checks and device updates from this source. Copies in your library, installed apps and work already queued stay in place.', signsIn() ? ' It applies to everyone’s devices, including ones you don’t see here.' : '')
         : el('div', {},
           el('p', {}, `First install the followed version on ${free.length === 1 ? called(free[0]) : 'the device'}. The server can then replace that app with newer releases from this source without asking each time.`),
           which,

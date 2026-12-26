@@ -68,7 +68,12 @@ type Result<T> = std::result::Result<T, &'static str>;
 const MAX_REQUEST: usize = 16 << 10;
 const INTERNAL: &str = "internal_error";
 
+const SIGNED_OUT: &str = "unauthorized";
+
 fn failed(code: &str) -> Response {
+    if code == SIGNED_OUT {
+        return crate::auth::signed_out();
+    }
     Json(json!({"status":"error","code":code})).into_response()
 }
 

@@ -4,6 +4,7 @@ mod auth;
 mod catalog;
 mod control;
 mod devices;
+mod identity;
 // Parse the deployment's routing contract identically in both binaries.
 #[path = "../../sidelight-enroll/src/unix/tailnet/network.rs"]
 mod network;
@@ -41,6 +42,8 @@ struct AppState {
     catalog: catalog::Catalog,
     sources: sources::Sources,
     control: control::Control,
+    // Who can sign in, through OIDC. None: only the owner token.
+    identity: Option<identity::Identity>,
     // The gate serializes durable metadata changes, never a device transfer.
     gate: Mutex<()>,
     // The desktop signer and sign-in helper share account and key state.
@@ -312,16 +315,16 @@ fn routes(s: Shared, token: String) -> Router {
                 )
             }),
         )
-        .route("/api/v1/session", get(|| async { StatusCode::NO_CONTENT }))
+        .merge(identity::routes())
         .merge(devices::routes())
         .merge(control::routes())
         .merge(assets::routes())
         .merge(catalog::routes())
         .merge(ops::routes())
         .merge(sources::routes())
-        .with_state(s)
+        .with_state(s.clone())
         .layer(axum::middleware::from_fn_with_state(
-            Arc::<str>::from(token),
+            (Arc::<str>::from(token), s),
             auth::protect,
         ))
 }
@@ -408,6 +411,8 @@ async fn main() -> Result<()> {
              Omit both in embedded mode."
         )
     })?;
+    let sign_in = identity::Settings::from_env()
+        .context("OIDC sign-in is not set up correctly, so the server did not start")?;
     let _ = rustls::crypto::ring::default_provider().install_default();
     let state = location("SIDELIGHT_STATE_DIR", "/state");
     let _data_lock = lock_volume(&data, "library.lock")?;
@@ -425,6 +430,9 @@ async fn main() -> Result<()> {
     devices::init(&state)?;
     assets::init(&state)?;
     ops::init(&data, &state)?;
+    let identity = sign_in
+        .map(|settings| identity::Identity::open(&state, settings))
+        .transpose()?;
     let listener = tokio::net::TcpListener::bind(address).await?;
     let catalog = catalog::Catalog::open(&data).await?;
     let s = Arc::new(AppState {
@@ -435,6 +443,7 @@ async fn main() -> Result<()> {
         gate: Mutex::new(()),
         worker: Arc::new(Semaphore::new(1)),
         control: Default::default(),
+        identity,
         sources: Default::default(),
         stop: tokio::sync::watch::channel(false).0,
     });
@@ -460,6 +469,10 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 async fn test_state(root: &Path) -> Shared {
+    test_state_with(root, None).await
+}
+#[cfg(test)]
+async fn test_state_with(root: &Path, sign_in: Option<identity::Settings>) -> Shared {
     let state = root.join("state");
     let data = root.join("data");
     for dir in [&data, &state] {
@@ -477,6 +490,7 @@ async fn test_state(root: &Path) -> Shared {
     }
     devices::init(&state).unwrap();
     ops::init(&data, &state).unwrap();
+    let identity = sign_in.map(|settings| identity::Identity::open(&state, settings).unwrap());
     let catalog = catalog::Catalog::open_local(&data).await.unwrap();
     Arc::new(AppState {
         data,
@@ -486,6 +500,7 @@ async fn test_state(root: &Path) -> Shared {
         gate: Mutex::new(()),
         worker: Arc::new(Semaphore::new(1)),
         control: Default::default(),
+        identity,
         sources: Default::default(),
         stop: tokio::sync::watch::channel(false).0,
     })

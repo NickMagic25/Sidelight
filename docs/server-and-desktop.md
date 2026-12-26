@@ -19,7 +19,8 @@ Follow the [setup guide](server-worker.md) to install it.
 - Runs with [Docker Compose](server-worker.md#set-up-once) or on [Kubernetes](../deploy/kubernetes/README.md), on a Linux machine that stays on.
 - **A web page** in English, light or dark, that also works from a phone.
 - **An [HTTP API](server-store.md)** that does everything the page does, for other apps to use.
-- One owner token gives full access. There are no separate users.
+- One owner token gives full access. **For several people,** [connect an identity provider](users.md). Its groups decide who is an admin, and
+  everyone sees only their own devices.
 
 ### Networking
 

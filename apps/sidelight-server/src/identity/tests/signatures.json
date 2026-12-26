@@ -1,0 +1,27 @@
+{
+  "jwks": {
+    "keys": [
+      {
+        "kty": "RSA",
+        "use": "sig",
+        "kid": "rsa",
+        "alg": "RS256",
+        "n": "pK19sDmX1PctPWKpANr8w1Aj0HlncDMTNfVaItOfqyo3W_XKzrIYybV3kGsYrFTMisCKQpYShJdBbH7T3CVaT6NlGTsrczCsKGn-r1fmByQZrX5NH2cJXt1oFkBw_kmobYHY2u0awwj-c5GsnAPfJYTPeydQLd3qKvreVqNJGz_vzFuJXVVhkz1J16Z6F3LvDeOIWIRHrSrk8HDy2UIX-vo0ZulaT4CTWb5R_ifoq0MsB0GHBdfGF2jdjTfC4lpbqbr4qvN28sc4jNVoc3ZvmcZZj8fPdkLXgOzbyzIf3dA0MaGfAlp9feQhLq5V24oR_gAeGlbkfDdQjGegcAjtFQ",
+        "e": "AQAB"
+      },
+      {
+        "kty": "EC",
+        "use": "sig",
+        "kid": "ec",
+        "alg": "ES256",
+        "crv": "P-256",
+        "x": "Q-ywZN5nqcdrgYqw-YsgVgVPr85VB-9hDpYvEpQSzdY",
+        "y": "tz7IagXgM07sb1V6b1QRjlNNc-Wl8G4HSK-jn0P-ZEk"
+      }
+    ]
+  },
+  "tokens": {
+    "RS256": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InJzYSJ9.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlIiwiYXVkIjoic3RvcmUiLCJzdWIiOiJmaXh0dXJlIiwibm9uY2UiOiJmaXh0dXJlLW5vbmNlIiwiaWF0IjoxNzY3MjI1NjAwLCJleHAiOjQxMDI0NDQ4MDAsImdyb3VwcyI6WyJhZG1pbiJdfQ.S5EI2WeXr_N2XZeJdq5Zb7ztEImzWSwVIlIX9XP-NCCu0kBKvJitoj7uBkX-fk2oxHNuEH8sVfL8hSaOBK55TQzuVUfJvy-_vBw9hsTx8tUpn7181sDBSEpRIM7BeOhLXCyYd7GogfcAloQQE6a9QQAJw3BkjuybQEAlOjMiAYMLVAal8zTAi6t__rAaL8BYQ9HhiADd6DoqlHQsvF8OWbo5ImP4PhJEI4LBPy3Erjqqy2le7AXisSdCfD87GZtE5xVi3HvrbEfVISMwMMbQ2UCT7o_KgMRk3Wbzv69lZwmGUesCMTTvzWNqhBinAQF8S9sIwy3Nj9M3F7e5BKx3AQ",
+    "ES256": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImVjIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlIiwiYXVkIjoic3RvcmUiLCJzdWIiOiJmaXh0dXJlIiwibm9uY2UiOiJmaXh0dXJlLW5vbmNlIiwiaWF0IjoxNzY3MjI1NjAwLCJleHAiOjQxMDI0NDQ4MDAsImdyb3VwcyI6WyJhZG1pbiJdfQ.OTAT0LZVvoHq-jt_YMwd1AnXajvP0h6-1s9fzZrwDc6gPOqHnxnORS6LkOeCgzM4YwLpmxHz0E1jvnd-8D1TKg"
+  }
+}
