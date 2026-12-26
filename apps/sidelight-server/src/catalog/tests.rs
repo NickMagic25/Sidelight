@@ -242,6 +242,8 @@ async fn multipart_upload_and_unknown_defaults_recover() -> Result<()> {
     catalog.0.index.write().await.defaults = None;
     assert!(!catalog.ready().await);
     assert!(catalog.list().await.is_err());
+    // Memory still knows, without asking the storage.
+    assert_eq!(catalog.platform(&app.id).await, Some(Platform::Ios));
     assert!(catalog.remove(&app.id, false, || true).await.is_err());
     let defaults = serde_json::json!({"org.example.test":app.id});
     objects
@@ -419,5 +421,285 @@ async fn an_s3_upload_is_not_committed_for_someone_signed_out_meanwhile() -> Res
         assert!(objects.head(&object).await.is_err());
     }
     catalog.add(&path, || true).await?;
+    Ok(())
+}
+
+/// Turns every record into one from before platforms and icons were kept.
+fn age(record: &[u8]) -> Vec<u8> {
+    let mut old: serde_json::Value = serde_json::from_slice(record).unwrap();
+    let row = old.as_object_mut().unwrap();
+    assert!(row.remove("details").is_some());
+    row.remove("icon");
+    let app = row["app"].as_object_mut().unwrap();
+    app.remove("platform");
+    app.remove("hasIcon");
+    serde_json::to_vec(&old).unwrap()
+}
+
+#[tokio::test]
+async fn older_libraries_get_platforms_and_icons_once() -> Result<()> {
+    use manifest::icon_tests::{ipa, png};
+    let picture = png(60, [1, 2, 3, 255]);
+    let with_icon = ipa(
+        serde_json::json!({"CFBundleIconFiles":["Icon"],"CFBundleVersion":"1"}),
+        &[("Icon.png", picture.clone())],
+    );
+    let for_tv = ipa(serde_json::json!({"DTPlatformName":"appletvos"}), &[]);
+    for objects in [None, Some(Arc::new(InMemory::new()))] {
+        let tmp = tempfile::tempdir()?;
+        let open = async || match &objects {
+            Some(objects) => remote(tmp.path(), objects.clone()).await,
+            None => Catalog::open_local(tmp.path()).await,
+        };
+        let store = open().await?;
+        let mut apps = Vec::new();
+        for bytes in [&with_icon, &for_tv] {
+            let path = tmp.path().join("input.ipa");
+            fs::write(&path, bytes)?;
+            apps.push(store.add(&path, || true).await?);
+        }
+        let [phone, tv] = &apps[..] else { panic!() };
+        store.choose(&phone.id, false, || true).await?;
+        store.close().await?;
+        let mut before = Vec::new();
+        let read = async |id: &str, file: &str| -> Result<Vec<u8>> {
+            Ok(match &objects {
+                Some(objects) => objects
+                    .get(&key(&format!("apps/{id}/{file}")))
+                    .await?
+                    .bytes()
+                    .await?
+                    .to_vec(),
+                None => fs::read(tmp.path().join("catalog/library/apps").join(id).join(file))?,
+            })
+        };
+        let write = async |id: &str, file: &str, bytes: Vec<u8>| -> Result<()> {
+            match &objects {
+                Some(objects) => {
+                    let name = key(&format!("apps/{id}/{file}"));
+                    objects.put(&name, bytes.into()).await?;
+                }
+                None => {
+                    let dir = tmp.path().join("catalog/library/apps").join(id);
+                    fs::write(dir.join(file), bytes)?;
+                }
+            }
+            Ok(())
+        };
+        for app in [phone, tv] {
+            before.push(read(&app.id, "app.json").await?);
+            write(&app.id, "app.json", age(before.last().unwrap())).await?;
+        }
+        // Damaged since: left alone, and no reason not to start.
+        let broken = vec![0; tv.size_bytes as usize];
+        write(&tv.id, "app.ipa", broken).await?;
+        let store = open().await?;
+        let old = store.get(&phone.id).await?;
+        assert!(old.is_default && old.platform.is_none() && !old.has_icon);
+        store.fill_in(Duration::from_secs(60)).await;
+        let app = store.get(&phone.id).await?;
+        assert!(app.is_default && app.has_icon);
+        assert_eq!(app.platform, Some(Platform::Ios));
+        assert_eq!(store.icon(&phone.id).await?.unwrap(), picture);
+        assert!(store.get(&tv.id).await?.platform.is_none());
+        store.close().await?;
+        // It is saved, exactly as a new import would be, and the archive is as it was.
+        assert_eq!(read(&phone.id, "app.json").await?, before[0]);
+        assert_eq!(read(&phone.id, "app.ipa").await?, with_icon);
+        assert_eq!(read(&tv.id, "app.json").await?, age(&before[1]));
+
+        write(&tv.id, "app.ipa", for_tv.clone()).await?;
+        let store = open().await?;
+        assert_eq!(store.icon(&phone.id).await?.unwrap(), picture);
+        store.fill_in(Duration::from_secs(60)).await;
+        assert_eq!(read(&tv.id, "app.json").await?, before[1]);
+        assert!(store.icon(&tv.id).await?.is_none());
+        // A damaged icon goes missing. The library opens all the same.
+        let text = String::from_utf8(before[0].clone())?;
+        let text = text.replace("\"icon\":\"", "\"icon\":\"?");
+        store.close().await?;
+        write(&phone.id, "app.json", text.into_bytes()).await?;
+        assert!(!open().await?.get(&phone.id).await?.has_icon);
+    }
+    Ok(())
+}
+
+/// An S3 library with one app in a record from before platforms and icons were kept. Returns that record's name too.
+async fn aged(root: &Path, objects: &Arc<InMemory>) -> Result<(Key, App)> {
+    let store = remote(root, objects.clone()).await?;
+    let path = root.join("input.ipa");
+    fs::write(&path, ipa("1"))?;
+    let app = store.add(&path, || true).await?;
+    store.close().await?;
+    let record = key(&format!("apps/{}/app.json", app.id));
+    let bytes = objects.get(&record).await?.bytes().await?;
+    objects.put(&record, age(&bytes).into()).await?;
+    Ok((record, app))
+}
+
+#[tokio::test]
+async fn stopping_waits_for_a_record_being_written() -> Result<()> {
+    use object_store::throttle::{ThrottleConfig, ThrottledStore};
+    let tmp = tempfile::tempdir()?;
+    let objects = Arc::new(InMemory::new());
+    let (record, _) = aged(tmp.path(), &objects).await?;
+    let inner: Arc<dyn ObjectStore> = objects.clone();
+    let slow = ThrottleConfig {
+        wait_put_per_call: Duration::from_millis(300),
+        ..Default::default()
+    };
+    let store = remote(tmp.path(), Arc::new(ThrottledStore::new(inner, slow))).await?;
+    let library = store.clone();
+    let task = tokio::spawn(async move { library.fill_in(Duration::from_secs(60)).await });
+    // The change lock is held for the write.
+    while store.0.changes.try_lock().is_ok() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    store.close().await?;
+    let written = async || Ok::<_, anyhow::Error>(objects.get(&record).await?.bytes().await?);
+    let saved = written().await?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&saved)?["details"],
+        1
+    );
+    // And nothing comes after the server gave up the library.
+    objects.delete(&record).await?;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(written().await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_record_that_lands_after_its_archive_is_gone_does_not_stop_the_library() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let objects = Arc::new(InMemory::new());
+    let (record, app) = aged(tmp.path(), &objects).await?;
+    let late = objects.get(&record).await?.bytes().await?;
+    let store = remote(tmp.path(), objects.clone()).await?;
+    store.remove(&app.id, false, || true).await?;
+    objects.put(&record, late.into()).await?;
+    store.close().await?;
+    let store = remote(tmp.path(), objects.clone()).await?;
+    assert!(store.list().await?.is_empty());
+    store.add(&tmp.path().join("input.ipa"), || true).await?;
+    store.close().await?;
+    assert_eq!(remote(tmp.path(), objects).await?.list().await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_record_that_cannot_be_saved_holds_nothing_up() -> Result<()> {
+    use object_store::throttle::{ThrottleConfig, ThrottledStore};
+    let tmp = tempfile::tempdir()?;
+    let objects = Arc::new(InMemory::new());
+    let (_, app) = aged(tmp.path(), &objects).await?;
+    let inner: Arc<dyn ObjectStore> = objects.clone();
+    let slow = Arc::new(ThrottledStore::new(inner, ThrottleConfig::default()));
+    let store = remote(tmp.path(), slow.clone()).await?;
+    slow.config_mut(|config| config.wait_put_per_call = Duration::from_secs(600));
+    // Nor is it read again from the storage, as nothing about it is in doubt.
+    slow.config_mut(|config| config.wait_list_per_call = Duration::from_secs(600));
+    let library = store.clone();
+    let task = tokio::spawn(async move { library.fill_in(Duration::from_millis(300)).await });
+    while store.0.changes.try_lock().is_ok() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let free = tokio::time::timeout(Duration::from_secs(5), store.0.changes.lock()).await?;
+    assert!(!store.0.index.read().await.uncertain);
+    drop(free);
+    assert!(store.get(&app.id).await?.platform.is_none());
+    slow.config_mut(|config| config.wait_put_per_call = Duration::ZERO);
+    tokio::time::timeout(Duration::from_secs(5), task).await??;
+    assert_eq!(store.platform(&app.id).await, app.platform);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stored_archive_that_is_refused_now_is_not_marked_as_read() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = Catalog::open_local(tmp.path()).await?;
+    let path = tmp.path().join("input.ipa");
+    fs::write(&path, ipa("1"))?;
+    let app = store.add(&path, || true).await?;
+    // As an older version could have stored it.
+    let bytes = archive("1", "Payload/../file", 0)?;
+    fs::write(&path, &bytes)?;
+    let mut file = fs::File::open(&path)?;
+    let (id, size_bytes) = manifest::digest(&mut file)?;
+    fs::create_dir(store.0.dir.join("apps").join(&id))?;
+    fs::copy(&path, store.0.dir.join("apps").join(&id).join("app.ipa"))?;
+    let mut rec = store.0.index.read().await.records[&app.id].clone();
+    rec.app = App {
+        id: id.clone(),
+        size_bytes,
+        platform: None,
+        ..app
+    };
+    rec.details = 0;
+    store.0.index.write().await.records.insert(id.clone(), rec);
+    store.fill_in(Duration::from_secs(60)).await;
+    let idx = store.0.index.read().await;
+    assert_eq!(
+        (idx.records[&id].details, idx.records[&id].app.platform),
+        (0, None)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_archive_out_of_reach_is_read_later() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let objects = Arc::new(InMemory::new());
+    let (_, app) = aged(tmp.path(), &objects).await?;
+    let store = remote(tmp.path(), objects.clone()).await?;
+    let name = key(&format!("apps/{}/app.ipa", app.id));
+    let bytes = objects.get(&name).await?.bytes().await?;
+    objects.delete(&name).await?;
+    let library = store.clone();
+    let task = tokio::spawn(async move { library.fill_in(Duration::from_millis(50)).await });
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(!task.is_finished());
+    assert!(store.platform(&app.id).await.is_none());
+    objects.put(&name, bytes.into()).await?;
+    tokio::time::timeout(Duration::from_secs(5), task).await??;
+    assert_eq!(store.platform(&app.id).await, app.platform);
+    Ok(())
+}
+
+#[tokio::test]
+async fn icons_are_served_as_pictures() -> Result<()> {
+    use manifest::icon_tests::{ipa, png};
+    let root = tempfile::tempdir()?;
+    let state = crate::test_state(root.path()).await;
+    let router = routes().with_state(state.clone());
+    let picture = png(60, [1, 2, 3, 255]);
+    let mut ids = Vec::new();
+    for files in [vec![("Icon.png", picture.clone())], vec![]] {
+        let path = root.path().join("input.ipa");
+        fs::write(
+            &path,
+            ipa(serde_json::json!({"CFBundleIconFiles":["Icon"]}), &files),
+        )?;
+        ids.push(state.catalog.add(&path, || true).await?.id);
+    }
+    let get = async |id: &str, status| {
+        let path = format!("apps/{id}/icon");
+        call(&router, "GET", &path, status, vec![], &[]).await
+    };
+    let reply = get(&ids[0], 200).await;
+    assert_eq!(reply.headers()[CONTENT_TYPE], "image/png");
+    assert_eq!(data(reply).await, picture);
+    let reply: serde_json::Value = serde_json::from_slice(&data(get(&ids[1], 404).await).await)?;
+    assert_eq!(reply["error"]["code"], "no_icon");
+    let reply: serde_json::Value =
+        serde_json::from_slice(&data(get(&"a".repeat(64), 404).await).await)?;
+    assert_eq!(reply["error"]["code"], "not_found");
+    let list = call(&router, "GET", "apps", 200, vec![], &[]).await;
+    let list: serde_json::Value = serde_json::from_slice(&data(list).await)?;
+    assert_eq!(list["apps"][1]["hasIcon"], true);
+    assert_eq!(list["apps"][0]["hasIcon"], false);
+    assert_eq!(list["apps"][0]["platform"], "ios");
     Ok(())
 }

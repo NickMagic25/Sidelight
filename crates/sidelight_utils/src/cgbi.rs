@@ -1,6 +1,8 @@
 //! Apple's "CgBI" PNGs, the form Xcode packs app icons in: a CgBI chunk first, the pixels deflated without
 //! zlib's wrapper, and stored blue-green-red-alpha with each colour already multiplied by its alpha. Nothing
 //! else reads them, so they are turned back into ordinary PNGs before they are shown.
+//!
+//! `sidelight-server` compiles this file by its path too. It may use only `std` and `flate2`.
 
 use flate2::{Compression, Crc, read::DeflateDecoder, write::ZlibEncoder};
 use std::io::{Read, Write};
@@ -8,16 +10,17 @@ use std::io::{Read, Write};
 const SIGNATURE: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
 
 /// An ordinary PNG made from a CgBI one; anything else, or a CgBI PNG that can't be read, comes back as it was.
-pub fn normalize(png: Vec<u8>) -> Vec<u8> {
+/// So does one wider or higher than `max_side`, which keeps a made-up size from filling the memory.
+pub fn normalize(png: Vec<u8>, max_side: usize) -> Vec<u8> {
     let is_cgbi = png.len() >= 20 && png[..8] == SIGNATURE && &png[12..16] == b"CgBI";
     if !is_cgbi {
         return png;
     }
-    convert(&png).unwrap_or(png)
+    convert(&png, max_side).unwrap_or(png)
 }
 
-/// Only 8-bit colour with alpha is converted, the one kind Xcode writes.
-fn convert(png: &[u8]) -> Option<Vec<u8>> {
+/// Only 8-bit colour with alpha is converted, the one kind Xcode writes. More than one header means that it isn't Xcode's.
+fn convert(png: &[u8], max_side: usize) -> Option<Vec<u8>> {
     let mut kept: Vec<(&[u8], &[u8])> = Vec::new();
     let mut header = None;
     let mut deflated = Vec::new();
@@ -31,8 +34,8 @@ fn convert(png: &[u8]) -> Option<Vec<u8>> {
             b"CgBI" => {}
             b"IDAT" => deflated.extend_from_slice(body),
             _ => {
-                if kind == b"IHDR" && body.len() >= 13 {
-                    header = Some(body);
+                if kind == b"IHDR" && (body.len() != 13 || header.replace(body).is_some()) {
+                    return None;
                 }
                 kept.push((kind, body));
                 if kind == b"IEND" {
@@ -49,18 +52,23 @@ fn convert(png: &[u8]) -> Option<Vec<u8>> {
     }
     let width = u32::from_be_bytes(header[0..4].try_into().ok()?) as usize;
     let height = u32::from_be_bytes(header[4..8].try_into().ok()?) as usize;
-    let line = width.checked_mul(4)? + 1;
+    if width > max_side || height > max_side {
+        return None;
+    }
+    let line = width * 4 + 1;
+    let whole = height * line;
 
     let mut filtered = Vec::new();
     DeflateDecoder::new(deflated.as_slice())
+        .take(whole as u64)
         .read_to_end(&mut filtered)
         .ok()?;
-    if filtered.len() < height.checked_mul(line)? {
+    if filtered.len() < whole {
         return None;
     }
 
     // Rewritten unfiltered (filter 0 on every row), so each row is its filter byte and its pixels as they are.
-    let mut rows = Vec::with_capacity(height * line);
+    let mut rows = Vec::with_capacity(whole);
     let mut above = vec![0; line - 1];
     for stored in filtered.chunks_exact(line).take(height) {
         let row = unfilter(stored[0], &stored[1..], &above);

@@ -137,6 +137,7 @@ const OPEN: &[&str] = &[
     "GET /capabilities",
     "GET /apps",
     "GET /apps/{id}",
+    "GET /apps/{id}/icon",
     "GET /devices",
     "POST /devices",
     "DELETE /devices/{id}",

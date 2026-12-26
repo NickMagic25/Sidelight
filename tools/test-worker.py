@@ -721,7 +721,11 @@ def smoke(tmp, browser=None, setup_browser=None):
         run("export", first, "share_key_confirmation_required", "needs_attention", options=sharing)
         print("PASS  Simulated signing, two installations, pin, update, export, restart, refresh and scoped opt-out")
         if browser is not None:
-            browser(port, basic, first, second)
+            # The same app for Apple TV, with a bundle ID of its own.
+            tv_copy = ipa("1", plistlib.FMT_XML, "org.example.test.tvos", "appletvos")
+            tv_copy = request("POST", "apps", 201, tv_copy)["id"]
+            browser(port, basic, first, second, tv_app=tv_copy)
+            request("DELETE", "apps/" + tv_copy, 204)
             check_external_tv(request, compose, device, studio, "100.64.0.32")
             check_external_tv(request, compose, device, direct, "100.64.0.31")
             check_private(compose, ("038517", "938517", "login.tailscale.com/"))
@@ -803,12 +807,12 @@ def smoke(tmp, browser=None, setup_browser=None):
         compose("down", "--volumes")
 
 
-def web_flow(port, basic, first=None, second=None, last=None):
+def web_flow(port, basic, first=None, second=None, last=None, tv_app=None):
     # Only the generated token for this isolated Compose project reaches Chrome.
     command = ["node", str(Path(__file__).with_name("test-web.cjs"))]
     pairing = base64.b64encode(synthetic_pairing()).decode() if not first and not last else None
     subprocess.run(command, input=json.dumps(dict(port=port, basic=basic, first=first, second=second, last=last,
-                                                   pairing=pairing)),
+                                                   tvApp=tv_app, pairing=pairing)),
                    text=True, check=True)
 
 

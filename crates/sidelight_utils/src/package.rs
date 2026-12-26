@@ -387,7 +387,7 @@ fn icon(zip: &mut ZipArchive<fs::File>, app_folder: &str, info: &Dictionary) -> 
     let found = candidates
         .filter_map(|path| read_entry(zip, &path).ok())
         .filter(|png| !png.is_empty())
-        .map(cgbi::normalize);
+        .map(|png| cgbi::normalize(png, 4096)); // far more than any icon has
     found.fold(None, |best: Option<Vec<u8>>, png| match &best {
         Some(kept) if png_width(kept) >= png_width(&png) => best,
         _ => Some(png),

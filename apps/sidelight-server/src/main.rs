@@ -459,13 +459,17 @@ async fn main() -> Result<()> {
     let app = routes(s.clone(), token);
     let sources = tokio::spawn(sources::run(s.clone()));
     let worker = tokio::spawn(ops::run(s.clone()));
+    let library = s.catalog.clone();
+    let details = tokio::spawn(async move { library.fill_in(Duration::from_secs(60)).await });
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown(s.stop.clone()))
         .await;
     s.stop.send_replace(true);
     s.control.shutdown().await;
-    sources.abort();
-    let _ = sources.await;
+    for task in [sources, details] {
+        task.abort();
+        let _ = task.await;
+    }
     worker.await?;
     s.catalog.close().await?;
     Ok(result?)
