@@ -8,6 +8,7 @@ const INSECURE = 'This page isn’t on a private connection, so your Apple Accou
 const WORDS = {
   // The password step
   credentials_refused: 'Apple didn’t accept that email or password.',
+  account_unknown: 'Apple doesn’t recognise that email. Check it for a typo. Don’t keep trying, because too many tries can lock an account.',
   account_locked: 'Apple has locked this account after too many tries. Unlock it at iforgot.apple.com before you sign in again.',
   sign_in_expired: 'This sign-in ran out. Type your password again to get a new code.',
   sign_in_required: 'Apple ended this sign-in. Sign in again.',
