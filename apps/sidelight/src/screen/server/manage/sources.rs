@@ -89,7 +89,8 @@ pub struct State {
     address: String,
     prereleases: bool,
     refusal: Option<String>,
-    preview: Option<Wait>,
+    /// The link being read, and whether its pre-releases were asked for.
+    preview: Option<(Wait, String, bool)>,
     offer: Option<Offer>,
     change: Option<(Wait, What)>,
 }
@@ -111,6 +112,16 @@ impl State {
         self.change
             .take_if(|(wait, _)| wait.id == id)
             .map(|(_, what)| what)
+    }
+
+    /// The preview waited for, and the link and choice of the one that shows.
+    #[cfg(test)]
+    pub(super) fn previewed(&self) -> (Option<u64>, Option<(&str, bool)>) {
+        let offer = self.offer.as_ref();
+        (
+            self.preview.as_ref().map(|(wait, ..)| wait.id),
+            offer.map(|offer| (offer.url.as_str(), offer.prereleases)),
+        )
     }
 
     pub(super) fn made_up(&mut self, list: Vec<Source>, offer: Option<(String, Found)>) {
@@ -152,6 +163,12 @@ fn source_name(source: &Source) -> String {
     format!("{name} {}", crate::server::plain(&source.version, 30))
         .trim()
         .to_owned()
+}
+
+/// Which app a question is about, and where it comes from.
+fn whence(source: &Source) -> String {
+    let bundle = crate::server::plain(&source.bundle_id, 200);
+    format!("{bundle}\n{}", crate::server::plain(&source.url, 2048))
 }
 
 /// What a check found, or why it didn't.
@@ -218,8 +235,12 @@ impl Server {
             Act::Address(typed) => {
                 // A yes to one repository's test builds never carries over to another.
                 (state.address, state.prereleases, state.refusal) = (typed, false, None);
+                state.preview = None;
             }
-            Act::Prereleases(on) => state.prereleases = on,
+            Act::Prereleases(on) => {
+                // What's being read was asked for with the other choice.
+                (state.prereleases, state.preview) = (on, None);
+            }
             Act::Preview => {
                 if state.preview.is_some() {
                     return Task::none();
@@ -231,26 +252,27 @@ impl Server {
                 }
                 let prereleases = state.prereleases && is_repository(&url);
                 state.prereleases = prereleases;
+                let link = url.clone();
                 let job = self.job(
                     Access::Management,
-                    move |linked| async move { ask::preview(&linked, &url, prereleases).await },
+                    move |linked| async move { ask::preview(&linked, &link, prereleases).await },
                     Act::Previewed,
                 );
                 if let Some((wait, task)) = job {
                     let state = &mut self.manage.sources;
-                    (state.preview, state.refusal) = (Some(wait), None);
+                    (state.preview, state.refusal) = (Some((wait, url, prereleases)), None);
                     self.note = None;
                     return task;
                 }
             }
             Act::Previewed(id, found) => {
-                if answers(&mut state.preview, id) {
+                let asked = state.preview.take_if(|(wait, ..)| wait.id == id);
+                if let Some((_, url, prereleases)) = asked {
                     let found = self.heard(found);
                     let state = &mut self.manage.sources;
                     match found {
                         Ok(found) => {
-                            let url = state.address.trim().to_owned();
-                            state.offer = Some(Offer::new(url, state.prereleases, found));
+                            state.offer = Some(Offer::new(url, prereleases, found));
                             return to_top();
                         }
                         Err(error) => self.manage.sources.refusal = Some(self.why_source(&error)),
@@ -434,7 +456,8 @@ impl Server {
         let device = self
             .device(device)
             .map(|device| say::plain_name(&device.name))?;
-        let mut body = t!("manage_sources_update_body", device = device).into_owned();
+        let said = t!("manage_sources_update_body", device = device);
+        let mut body = format!("{}\n\n{said}", whence(source));
         if source.include_prereleases {
             body = format!("{body}\n\n{}", t!("manage_sources_update_tests"));
         }
@@ -445,7 +468,7 @@ impl Server {
 
     pub(super) fn ask_stop_following(&self, id: &str) -> Option<(String, String, String)> {
         let source = self.manage.sources.source(id)?;
-        let mut body = t!("manage_sources_stop_body").into_owned();
+        let mut body = format!("{}\n\n{}", whence(source), t!("manage_sources_stop_body"));
         if self.mode() == Mode::Oidc {
             body = format!("{body} {}", t!("manage_sources_stop_others"));
         }
