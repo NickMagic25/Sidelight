@@ -101,8 +101,9 @@ pub(super) fn replace(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     let mut f = tempfile::NamedTempFile::new_in(dir.join("incoming"))?;
     f.write_all(bytes)?;
     f.as_file().sync_all()?;
-    f.persist(dir.join(name))?;
-    sync(dir)
+    let path = dir.join(name);
+    f.persist(&path)?;
+    sync(path.parent().unwrap())
 }
 
 pub(super) fn publish(dir: &Path, stage: TempDir, id: &str, bytes: &[u8]) -> Result<()> {

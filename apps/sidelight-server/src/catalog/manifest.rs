@@ -1,5 +1,6 @@
-use super::{App, MAX_DOCUMENT, MAX_IPA, Rejected, fields::Fields};
+use super::{App, MAX_DOCUMENT, MAX_IPA, Platform, Rejected, fields::Fields};
 use anyhow::{Result, ensure};
+use bytes::Bytes;
 use chrono::{SecondsFormat, Utc};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -8,6 +9,9 @@ use std::io::{BufReader, Cursor, Read, Seek};
 use std::path::Path;
 use zip::{ZipArchive, read::HasZipMetadata};
 
+mod icon;
+#[cfg(test)]
+pub(super) use icon::tests as icon_tests;
 mod program;
 
 // Hold uploads and source downloads to the same limits as the signing helper,
@@ -19,7 +23,19 @@ use server_archive::{Budget, entry_count};
 /// Parse and hash a private archive without unpacking it. The caller should
 /// run this blocking work off the async executor.
 pub fn inspect(path: &Path) -> Result<App> {
+    read(path).map(|(app, _)| app)
+}
+
+/// `inspect`, with the app's icon as a PNG if it has one that can be shown.
+pub(super) fn read(path: &Path) -> Result<(App, Option<Bytes>)> {
     let mut file = File::open(path)?;
+    let (id, size) = digest(&mut file)?;
+    let (mut app, icon) = parse(file, size)?;
+    app.id = id;
+    Ok((app, icon))
+}
+
+pub(super) fn digest(file: &mut File) -> Result<(String, u64)> {
     let len = file.metadata()?.len();
     ensure!(len <= MAX_IPA, Rejected::TooLarge);
     let mut hash = Sha256::new();
@@ -35,14 +51,16 @@ pub fn inspect(path: &Path) -> Result<App> {
         hash.update(&buf[..n]);
     }
     ensure!(size == len, "archive changed while being inspected");
-    server_archive::check(&mut file).map_err(|_| Rejected::Invalid)?;
-    let mut app = describe(file, size).map_err(|_| Rejected::Invalid)?;
-    app.id = hex::encode(hash.finalize());
-    app.size_bytes = size;
-    Ok(app)
+    Ok((hex::encode(hash.finalize()), size))
 }
 
-fn describe(mut file: File, size: u64) -> Result<App> {
+/// The app comes without its ID.
+pub(super) fn parse(mut file: File, size: u64) -> Result<(App, Option<Bytes>), Rejected> {
+    server_archive::check(&mut file).map_err(|_| Rejected::Invalid)?;
+    describe(file, size).map_err(|_| Rejected::Invalid)
+}
+
+fn describe(mut file: File, size: u64) -> Result<(App, Option<Bytes>)> {
     let count = entry_count(&mut file, size)?;
     file.rewind()?;
     let mut zip = ZipArchive::new(BufReader::new(Budget {
@@ -124,17 +142,26 @@ fn describe(mut file: File, size: u64) -> Result<App> {
         .ok_or(Rejected::Invalid)?;
     let version = if short.is_empty() { build } else { short };
     ensure!(!version.is_empty(), Rejected::Invalid);
-    Ok(App {
+    // As the signing helper tells them apart before it installs one.
+    let tv = info.platform.iter().any(|name| name == "appletvos")
+        || info.families.iter().any(|family| family == "3");
+    let addons = addons(&mut zip, &root);
+    // Last, as it may use up what the archive may still have read of it.
+    let icon = icon::find(&mut zip, &root, &info.icons);
+    let app = App {
         id: String::new(),
         name: name.into(),
         bundle_id: bundle.into(),
         version: version.into(),
         build: build.into(),
-        addons: addons(&mut zip, &root),
+        platform: Some(if tv { Platform::Tvos } else { Platform::Ios }),
+        addons,
         size_bytes: size,
         uploaded_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
         is_default: false,
-    })
+        has_icon: icon.is_some(),
+    };
+    Ok((app, icon))
 }
 
 fn addons<R: Read + Seek>(zip: &mut ZipArchive<R>, root: &str) -> Option<Vec<String>> {

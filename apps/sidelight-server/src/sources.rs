@@ -34,7 +34,7 @@ use tokio::{
 use crate::{
     AppState, Shared,
     auth::{Caller, SYSTEM},
-    catalog::{self, App, Full, Limits, MAX_IPA},
+    catalog::{self, App, Full, Limits, MAX_IPA, Platform},
     devices::{self, Reach},
     ops, problem, valid_id as id,
 };
@@ -225,6 +225,9 @@ struct Info {
     bundle_id: String,
     version: String,
     app_id: String,
+    // Older records have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    platform: Option<Platform>,
     checked_at: DateTime<Utc>,
     code: String,
     #[serde(default)]
@@ -562,11 +565,21 @@ async fn list(State(s): State<Shared>, who: Caller) -> Result<Json<Value>> {
     Ok(Json(json!({"sources":sources})))
 }
 
+/// The one its limits are counted for. An older record's is the library's word
+/// on the copy it last imported.
+async fn platform(s: &AppState, info: &Info) -> Option<Platform> {
+    match info.platform {
+        None => s.catalog.platform(&info.app_id).await,
+        known => known,
+    }
+}
+
 /// The subscription as every response shows it, with its use of the limits.
 async fn view(s: &AppState, who: &Caller, row: &Subscription) -> Result<Value> {
     let reach = devices::reach(s, who).map_err(|_| Error::Storage)?;
     let mut out = row.public(&reach);
-    let used = s.catalog.usage(&row.info.bundle_id).await;
+    let platform = platform(s, &row.info).await;
+    let used = s.catalog.usage(&row.info.bundle_id, platform).await;
     out["retention"] = retention::view(s.sources.limits, used);
     Ok(out)
 }
@@ -635,6 +648,7 @@ async fn submit(State(s): State<Shared>, who: Caller, req: Request) -> Result<Re
                         bundle_id: app.bundle_id,
                         version: app.version,
                         app_id: app.id,
+                        platform: app.platform,
                         checked_at: Utc::now(),
                         code: "imported".into(),
                         include_prereleases,
@@ -861,9 +875,8 @@ async fn allowance(
     need: u64,
 ) -> std::result::Result<u64, Full> {
     let pins = ops::pinned_apps(s).ok();
-    s.catalog
-        .allowance(&old.info.bundle_id, limits, need, pins.as_ref())
-        .await
+    let app = (old.info.bundle_id.as_str(), platform(s, &old.info).await);
+    s.catalog.allowance(app, limits, need, pins.as_ref()).await
 }
 
 /// Usage may have changed since `plan`, so ask again which limit refuses `size`.
@@ -952,6 +965,7 @@ fn automatic_block(choice: &Choice, app: &App, apps: &[App]) -> Option<&'static 
     }
     if apps.iter().any(|item| {
         item.bundle_id == app.bundle_id
+            && catalog::same_platform(item.platform, app.platform)
             && item.id != app.id
             && !feed::higher(&app.version, &item.version)
     }) {
@@ -1051,6 +1065,7 @@ async fn finish(
             row.info.name = app.name.clone();
             row.info.version = app.version.clone();
             row.info.app_id = app.id.clone();
+            row.info.platform = app.platform.or(row.info.platform);
             row.info.code = "imported".into();
             if prior.auto_update {
                 if let Some(reason) = blocked {

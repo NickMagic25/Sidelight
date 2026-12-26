@@ -156,6 +156,7 @@ const USER: &[(&str, &str)] = &[
     ("GET", "/api/v1/capabilities"),
     ("GET", "/api/v1/apps"),
     ("GET", "/api/v1/apps/{id}"),
+    ("GET", "/api/v1/apps/{id}/icon"),
     ("GET", "/api/v1/devices"),
     ("POST", "/api/v1/devices"),
     ("DELETE", "/api/v1/devices/{id}"),

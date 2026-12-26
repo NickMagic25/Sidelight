@@ -24,8 +24,11 @@ duplicate, and different bytes always become a separate entry. Deleting one vers
   bucket holds the whole library, so a new API container can start from it with an empty data folder. The data folder
   still provides temporary space for uploads and downloads.
 
-Each IPA has a small JSON record beside it. Startup checks that both files exist, the record identifies the right
-archive and the lengths match. It avoids reading every IPA at startup. The bucket backend verifies the digest on
+Each IPA has a small JSON record beside it, which also holds the app's icon. A newer server may rewrite the record once to
+add details it reads from the IPA, but never the IPA. Startup checks that both files exist, the record identifies the right
+archive and the lengths match. In a bucket, a record
+without its file is reported and left out instead: a late write can bring one back after a deletion. It avoids reading
+every IPA at startup. The bucket backend verifies the digest on
 download. For a local file, the client should check the digest against the ID to detect same-length corruption.
 
 **The owner chooses which version to hand out.** Each bundle ID can have one default, and
