@@ -8,7 +8,7 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::request::{Call, Outgoing};
+use super::request::{Call, Form, Outgoing};
 use super::{Access, Linked, Result, safe_id};
 
 /// A server's own limit on one upload is 15 minutes; its answer comes just after.
@@ -69,6 +69,9 @@ pub struct App {
     #[serde(default)]
     pub size_bytes: u64,
     pub uploaded_at: DateTime<Utc>,
+    /// Its add-ons, as `removedAddons` names them. `None` if the server doesn't know them.
+    #[serde(default)]
+    pub addons: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -214,7 +217,6 @@ impl Options {
 /// Taking over an app this computer installed: the server checks all three before it changes anything.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code, reason = "the transfer sends it")]
 pub struct TakeOver {
     pub installed_bundle_id: String,
     pub team_id: String,
@@ -347,6 +349,32 @@ pub async fn import(linked: &Linked, file: Outgoing) -> Result<App> {
         .file(file)
         .timeout(UPLOAD);
     linked.session(Access::Everyday)?.send(call).await
+}
+
+/// Adds a signing file, and gives its ID. It takes management.
+pub async fn add_asset(linked: &Linked, kind: &str, file: &std::path::Path) -> Result<String> {
+    #[derive(Deserialize)]
+    struct Asset {
+        id: String,
+    }
+    let form = Form::new()
+        .field("kind", &kind.to_owned().into())
+        .file("file", file)
+        .await?;
+    let call = Call::change(Method::POST, &["assets"])
+        .form(form)
+        .timeout(UPLOAD);
+    let Asset { id } = linked.session(Access::Management)?.send(call).await?;
+    match safe_id(&id) {
+        true => Ok(id),
+        false => Err(super::Error::Unknown),
+    }
+}
+
+/// Removes a signing file that nothing uses.
+pub async fn remove_asset(linked: &Linked, id: &str) -> Result<()> {
+    let call = Call::change(Method::DELETE, &["assets", id]);
+    linked.session(Access::Management)?.done(call).await
 }
 
 /// Ends this link on the server. One that's already gone counts as ended.

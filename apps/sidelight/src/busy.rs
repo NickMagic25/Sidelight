@@ -15,6 +15,8 @@ pub(crate) enum Holder {
     PhoneInstall,
     /// An app updated from its GitHub page.
     AppUpdate,
+    /// A transfer to the server about to begin: only for a moment, to see that nothing else still has the device.
+    Transfer,
 }
 
 impl Holder {
@@ -140,7 +142,7 @@ impl Drop for Held {
 /// Words for an install refused because `holder` has the device or is installing.
 pub(crate) fn refused(holder: Holder) -> String {
     match holder {
-        Holder::Pass | Holder::RefreshNow => t!("busy_refreshing").to_string(),
+        Holder::Pass | Holder::RefreshNow | Holder::Transfer => t!("busy_refreshing").to_string(),
         Holder::ComputerInstall => t!("busy_computer_installing").to_string(),
         Holder::PhoneInstall => t!("busy_phone_installing").to_string(),
         Holder::AppUpdate => t!("busy_updating_app").to_string(),

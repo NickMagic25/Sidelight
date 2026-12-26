@@ -127,6 +127,15 @@ impl Package {
         Ok(())
     }
 
+    /// Whether the app has anything under `inside`, a path in its own folder.
+    pub fn holds(&self, inside: &str) -> bool {
+        let app = app_info_plist(&self.entries).and_then(|info| info.strip_suffix("Info.plist"));
+        let mut entries = self.entries.iter();
+        app.is_some_and(|app| {
+            entries.any(|e| e.strip_prefix(app).is_some_and(|e| e.starts_with(inside)))
+        })
+    }
+
     /// The bytes the app takes unpacked.
     pub fn unpacked_bytes(&self) -> u64 {
         self.unpacked
