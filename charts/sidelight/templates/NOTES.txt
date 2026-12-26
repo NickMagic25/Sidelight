@@ -1,0 +1,34 @@
+{{- $fullname := include "sidelight.fullname" . -}}
+Wait for Sidelight to start:
+
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ $fullname }}
+
+Read the owner token in a private terminal. It controls everything, so keep it secret:
+
+  kubectl -n {{ .Release.Namespace }} exec deployment/{{ $fullname }} -c api -- /usr/local/bin/sidelight-server token
+
+Sign in as "sidelight" with the token as the password.
+{{- if .Values.tailscale.ingress.enabled }}
+
+Get the HTTPS address:
+
+  kubectl -n {{ .Release.Namespace }} get ingress {{ $fullname }}-tailscale
+{{- end }}
+{{- if not (or .Values.tailscale.ingress.enabled .Values.ingress.enabled .Values.gatewayRoutes.enabled) }}
+
+No ingress or Gateway route is enabled, so the page is only reachable inside the cluster.
+{{- if not (include "sidelight.podIPOnly" .) }} For local access:
+
+  kubectl -n {{ .Release.Namespace }} port-forward service/{{ $fullname }} 8787:{{ .Values.service.port }}
+
+Then open http://127.0.0.1:8787/
+{{- end }}
+{{- end }}
+{{- if .Values.devices.allowWebSetup }}
+
+Web setup is on. Set devices.allowWebSetup to false after pairing.
+{{- end }}
+{{- if .Values.devices.allowNewCertificate }}
+
+New signing certificates are allowed. Set devices.allowNewCertificate to false after the first install.
+{{- end }}

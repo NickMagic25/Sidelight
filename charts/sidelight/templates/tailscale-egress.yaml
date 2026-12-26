@@ -1,0 +1,27 @@
+{{- with .Values.tailscale.egress }}
+{{- if .enabled }}
+{{- $tags := join "," .tags }}
+{{- range .devices }}
+{{- $name := include "sidelight.egressName" (dict "root" $ "device" .) }}
+{{- /* The operator replaces externalName. Keep its value on upgrade, so Helm
+neither reverts it nor conflicts over the field. */}}
+{{- $live := lookup "v1" "Service" $.Release.Namespace $name }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "sidelight.labels" $ | nindent 4 }}
+  annotations:
+    tailscale.com/tailnet-ip: {{ .address | quote }}
+    {{- with $tags }}
+    tailscale.com/tags: {{ . | quote }}
+    {{- end }}
+spec:
+  # No ports or proxy group: a standalone proxy keeps the port the device chose.
+  type: ExternalName
+  externalName: {{ dig "spec" "externalName" "" ($live | default dict) | default "pending.invalid" }}
+{{- end }}
+{{- end }}
+{{- end }}
