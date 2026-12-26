@@ -35,7 +35,7 @@ Import each release separately. Every distinct archive has its own SHA-256 ID, e
 
 1. Select a build and choose **Set as default**. Copy its download link for a client you trust. Use a private HTTPS origin reachable from that client. A loopback link points to the computer on which it is opened.
 2. The link refers to a bundle ID and contains no token. Clients must sign in. New imports leave the existing choice alone.
-3. For rollback, open an older build and choose **Set as default** again. The same link now serves the older bytes. Both builds remain available by archive ID. This changes downloads only. To put an older build on the device, use [**Update**](server-worker.md#everyday-use).
+3. For rollback, open an older build under **Other copies of this app** and choose **Set as default** again. The same link now serves the older bytes. Both builds remain available by archive ID. This changes downloads only. To put an older build on the device, use [**Update**](server-worker.md#everyday-use).
 4. To stop distributing a default, choose **Clear default**. The link then returns 404. To delete a chosen archive, first change or clear the default. An IPA that the server manages on any device can't be deleted until you choose **Stop managing** there. Deletion only removes that version from the library.
 
 ## Choose storage
@@ -220,7 +220,8 @@ a Bearer token, with admin rights, but sees only devices without an owner. A use
 | `GET /users` | Admins only. A `users` array of everyone who has signed in, with `role`, `lastSignInAt`, `deviceCount` and `signedIn`. |
 | `DELETE /users/{id}/sessions` | Admins only. Sign that person out everywhere. Returns 204. |
 | `DELETE /users/{id}` | Admins only. [Remove that person](users.md#when-someone-leaves) and all their devices. Returns 204, or 409 `busy` while any work is running. They are already signed out then, so send it again later. It can't be undone, so ask first. |
-| `GET /apps` | An `apps` array with a row for each immutable archive, newest first. |
+| `GET /apps` | An `apps` array with a row for each immutable archive, newest first. `platform` is `ios` or `tvos`, and is missing if the server can't tell. `hasIcon` says whether the next route has a picture. Older servers send neither. |
+| `GET /apps/{id}/icon` | The app's icon as a PNG, at most 1024 pixels wide. 404 `no_icon` if there is none. |
 | `POST /apps` | Send the raw IPA as `application/octet-stream`. Returns 201 with metadata. An identical upload returns 409. |
 | `GET /apps/{id}` | Metadata for an archive. The ID is the lowercase SHA-256 digest of the original bytes. |
 | `GET /apps/{id}/ipa` | Original file with byte range support. Check the downloaded digest before reuse. |
@@ -320,9 +321,11 @@ func capabilities(api: URL, token: String) async throws -> Capabilities {
 - One upload is limited to 1 GiB, and the API accepts up to two at a time. An upload or download has a 30-minute deadline. Make room for temporary files as well as stored versions. Browsers assemble downloads in memory. Prefer a native file download task for large archives.
 - Up to four downloads run at once. Each S3 download, including a range request, stages and verifies the whole object before sending bytes. The deadline also covers this step. A HEAD request uses metadata only.
 - The server reads the main app's XML or binary Info.plist with bounded inspection. Names, bundle identifiers and versions are supplied by the file. Importing an IPA establishes neither signature validity nor installability. Only import apps from sources you trust.
+- Icons come from the PNG files that Info.plist names, up to 1 MiB each to read and 256 KiB to keep. Apple TV apps usually keep theirs in a compiled asset catalog, which the server doesn't read. The library page then shows the icon of the same app for iPhone, or a letter.
+- Apps stored by an older version get their platform and icon once, in the background after the first start. The server reads each file again for this, so an S3 library is downloaded once. If storage is out of reach, it tries again later.
 
 ## Verify locally
 
 Build the images first. Run `python3 tools/test-store.py` from the repository root to exercise the API alone and behind the proxy with synthetic archives. It creates its own randomly named Compose project on a loopback port, replaces both containers, checks persistence and removes only its test project and volume. It doesn't contact a real device. For the S3 path, first run `docker pull dxflrs/garage:v2.1.0@sha256:4c9b34c113e61358466e83fd6e7d66e6d18657ede14b776eb78a93ee8da7cf6a`, then `python3 tools/test-store-s3.py`. The test creates a private single-node Garage bucket with random credentials, starts twice with fresh API volumes, compares the original IPA bytes and verifies that rollback and deletion survive. It removes its own project after the run.
 
-Run `cargo test --locked -p sidelight-server` for the server's own tests.
+Run `cargo test --locked -p sidelight-server` for the server's own tests, and `node --test tools/test-library.mjs` for how the page groups and orders versions.

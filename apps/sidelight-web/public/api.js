@@ -54,6 +54,8 @@ function readApp(value) {
     bundleId: text(value.bundleId),
     version: text(value.version),
     build: text(value.build),
+    platform: ['ios', 'tvos'].includes(value.platform) ? value.platform : '', // '' when the server doesn't say
+    hasIcon: value.hasIcon === true,
     sizeBytes: Number.isFinite(value.sizeBytes) ? value.sizeBytes : 0,
     uploadedAt: text(value.uploadedAt),
     isDefault: value.isDefault === true,
@@ -337,6 +339,12 @@ export class Session {
     const value = await this.#ask(settled ? '/apps?settled=1' : '/apps');
     if (!Array.isArray(value?.apps)) throw unexpected();
     return value.apps.map(readApp);
+  }
+
+  /** The app's own icon, as a picture to keep in memory: the server asks for nothing to be stored. */
+  async icon(id) {
+    const { controller, release } = this.#linked();
+    try { return await (await this.#fetch(`/apps/${id}/icon`, 'GET', controller)).blob(); } finally { release(); }
   }
 
   async remove(id) {

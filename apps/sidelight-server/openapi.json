@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Sidelight Server",
-    "version": "1.7.0",
+    "version": "1.8.0",
     "description": "A private IPA library and device manager shared by web and native clients. It has either one owner with a token or, with OpenID Connect set up, people with the role admin or user. A user can call only the operations that say so. Admins and users alike see and manage only the devices they registered: anyone else's is answered like one that doesn't exist. Admins, and the owner token, also see devices that nobody owns. An app ID identifies one immutable archive. A server can manage several iPhones, iPads and Apple TVs. Every device action names its device. Use trusted HTTPS only."
   },
   "servers": [
@@ -679,6 +679,54 @@
             "$ref": "#/components/responses/Error403"
           }
         }
+      }
+    },
+    "/apps/{id}/icon": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/AppId"
+          }
+        },
+        {
+          "$ref": "#/components/parameters/PageUser"
+        }
+      ],
+      "get": {
+        "operationId": "getAppIcon",
+        "summary": "Read the app's icon",
+        "responses": {
+          "200": {
+            "description": "The largest usable icon in the archive, up to 1024 pixels wide and 256 KiB",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/PersonChanged"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "description": "Open to users. Returns 404 no_icon when hasIcon is false."
       }
     },
     "/apps/{id}/ipa": {
@@ -3664,6 +3712,14 @@
           "appId": {
             "$ref": "#/components/schemas/AppId"
           },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "ios",
+              "tvos"
+            ],
+            "description": "What the followed app runs on. Its own limits count only automatic imports for this platform. Absent in older subscriptions."
+          },
           "autoUpdate": {
             "type": "boolean",
             "description": "Whether any device the caller can see updates automatically"
@@ -3699,7 +3755,7 @@
       },
       "SourceRetention": {
         "type": "object",
-        "description": "Releases that checks of followed sources added and the library still holds, against the limits set on the server. Copies the owner added don't count, nor do imports from before the server had limits. At a limit, the server replaces the oldest eligible automatic imports of the same app. Defaults, managed installations, pending updates and active jobs are protected.",
+        "description": "Releases that checks of followed sources added and the library still holds, against the limits set on the server. Copies the owner added don't count, nor do imports from before the server had limits. At a limit, the server replaces the oldest eligible automatic imports of the same app for the same platform. Defaults, managed installations, pending updates and active jobs are protected.",
         "required": [
           "app",
           "total"
@@ -3986,6 +4042,14 @@
           "build": {
             "type": "string"
           },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "ios",
+              "tvos"
+            ],
+            "description": "What the app runs on: ios for iPhone and iPad, tvos for Apple TV. Absent if it isn't known. Copies stored by an older server get it shortly after this one starts."
+          },
           "addons": {
             "$ref": "#/components/schemas/AddonFolders"
           },
@@ -4000,6 +4064,10 @@
           "isDefault": {
             "type": "boolean",
             "description": "Selected for download by bundle ID"
+          },
+          "hasIcon": {
+            "type": "boolean",
+            "description": "Whether GET /apps/{id}/icon has a picture. Apple TV apps usually have none that the server can read. Clients can show the icon of the same app for iPhone instead."
           }
         }
       },

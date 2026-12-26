@@ -23,6 +23,8 @@ fn candidate() -> App {
         size_bytes: 1234,
         uploaded_at: "2026-01-02T00:00:00Z".into(),
         is_default: false,
+        has_icon: false,
+        platform: None,
         addons: None,
     }
 }
@@ -93,9 +95,15 @@ fn exact_source_archive_and_upgrade_rules() {
     collision.id = "f".repeat(64);
     collision.version = "2.0.00".into();
     assert_eq!(
-        automatic_block(&choice, &app, &[collision]),
+        automatic_block(&choice, &app, std::slice::from_ref(&collision)),
         Some("version_conflict")
     );
+    // The other platform's copy, with the same bundle ID, is no older version of this one.
+    let mut ours = app.clone();
+    ours.platform = Some(Platform::Ios);
+    collision.platform = Some(Platform::Tvos);
+    let apps = std::slice::from_ref(&collision);
+    assert_eq!(automatic_block(&choice, &ours, apps), None);
     choice.digest = "d".repeat(64);
     assert_eq!(validate(&choice, &app, None), Err(Error::DigestMismatch));
     choice.digest.clear();
