@@ -1512,7 +1512,7 @@
         "description": "Install unmanaged bundles. Refresh requires the managed archive, update requires another version of the same bundle. Export signs a copy for download and changes nothing on the device. An adhoc or keep export needs no Apple team and no paired device, but still names a device. Only one operation can run at a time across all devices. Automatic work never replaces an unknown app or shares the signing key. After an interrupted request, check recent operations before retrying. Open to users. Not with the action export, a signing file or the shared key.",
         "responses": {
           "202": {
-            "description": "Queued. Poll the Location URL for the verified result. With a takeOver.transferId the server already knows, the operation it has, whatever became of it.",
+            "description": "Queued. Poll the Location URL for the verified result. With a takeOver.transferId that one of the 100 kept operations has, and the same request otherwise, that operation, whatever became of it. An older ID counts as a new one.",
             "headers": {
               "Location": {
                 "schema": {
@@ -1539,7 +1539,7 @@
             }
           },
           "409": {
-            "description": "Refused for the current state: busy, device_unavailable, app_conflict, already_managed (with takeOver), app_missing, asset_missing or team_unavailable",
+            "description": "Refused for the current state: busy, device_unavailable, app_conflict, already_managed (with takeOver), transfer_conflict (a known takeOver.transferId with another device, app or options), app_missing, asset_missing or team_unavailable",
             "content": {
               "application/json": {
                 "schema": {
