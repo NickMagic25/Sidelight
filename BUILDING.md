@@ -108,6 +108,10 @@ text: add that to `tools/licences/`. It needs Go, and Rust's own files for Mac, 
 
 ## Tests
 
+On a minimal Linux system, install a font with Japanese glyphs before running the desktop layout tests
+(`fonts-noto-cjk` on Debian and Ubuntu). Without it, the update dialog test can measure Japanese text too narrowly
+and fail because the example fits without an ellipsis.
+
 The server's [iPhone and iPad enrollment](docs/server-enrollment.md) has a separate offline rehearsal.
 Run `tools/test-enrollment.sh` with Docker, or use the native commands in the guide.
 ```sh
