@@ -48,6 +48,7 @@ pub(crate) mod sidestore;
 mod signed_out;
 pub(crate) use signed_out::{marked, wake_by, window_open};
 mod top_bar;
+mod transfer;
 mod trust;
 mod tv_pairing;
 mod tv_sync;
@@ -297,6 +298,8 @@ pub enum Message {
     /// The self-hosted server's page opened, from Settings or the main page, and its own messages.
     OpenServer,
     Server(server::Message),
+    /// Handing an app over to it: the box, which opens over any page.
+    Transfer(transfer::Message),
     Certificates(certificates::Message),
     GitHubLink(github_link::Message),
     /// The Install SideStore box's steps.
@@ -411,6 +414,7 @@ pub struct Sidelight {
     before_server: Option<Box<Screen>>,
     /// The self-hosted server this app is linked to, if any: it outlives its page.
     server: Box<server::Server>,
+    transfer: Box<transfer::Transfer>,
     /// The install page, kept while its progress shows, for Back after a failure.
     install_page: Option<package::PackageScreen>,
     devices: Vec<Device>,
@@ -503,7 +507,7 @@ impl Sidelight {
         let followed = sidelight_store::AppUpdates::load(&crate::app_updates::list_path());
         // On Linux none yet: the first look for the desktop's tray (subscriptions::tray_times) makes it.
         let tray = crate::tray::wanted(&store)
-            .then(|| Tray::new(&store, &followed, false))
+            .then(|| Tray::new(&store, &followed, Default::default()))
             .flatten();
         let locale = store.locale().map(str::to_string);
         if locale.is_some() {
@@ -534,6 +538,11 @@ impl Sidelight {
                 Some(_) => server::Server::preview(),
                 None => server::Server::new(crate::server::vault::Vault::of_app()),
             }),
+            transfer: Box::new(transfer::Transfer::new(
+                preview::board()
+                    .is_none()
+                    .then(crate::defaults::get_data_path),
+            )),
             install_page: None,
             devices: Vec::new(),
             selected_device: None,
@@ -588,7 +597,8 @@ impl Sidelight {
             true => crate::self_update::check(),
             false => Task::none(),
         };
-        (app, Task::batch([opening, mode, look]))
+        let left = Task::done(Message::Transfer(transfer::Message::Resume));
+        (app, Task::batch([opening, mode, look, left]))
     }
 
     pub fn look(&self) -> appearance::Look {
@@ -979,8 +989,15 @@ impl Sidelight {
                 if !matches!(self.screen, Screen::Server) || self.main_window.is_none() {
                     self.server.close();
                 }
-                self.server.update(message).map(Message::Server)
+                let linked = self.server.has_link();
+                let task = self.server.update(message).map(Message::Server);
+                // A new link may be to the server an earlier transfer was left with.
+                match self.server.has_link() && !linked {
+                    true => Task::batch([task, self.resume_transfers()]),
+                    false => task,
+                }
             }
+            Message::Transfer(message) => self.on_transfer(message),
             Message::Certificates(message) => self.on_certificates(message),
             Message::GitHubLink(message) => self.on_github_link(message),
             Message::SideStore(message) => self.on_sidestore(message),
@@ -1070,6 +1087,10 @@ impl Sidelight {
                     TrayAction::StopUpdating { id } => {
                         crate::app_updates::stop_updating(&id);
                         to(Message::UpdateTray)
+                    }
+                    TrayAction::Transfer { udid, installed_id } => {
+                        let open = transfer::Message::Open(udid, installed_id);
+                        Task::done(Message::ShowWindow).chain(to(Message::Transfer(open)))
                     }
                 }
             }
@@ -1326,7 +1347,40 @@ impl Sidelight {
             let left = std::mem::replace(&mut self.screen, Screen::Server);
             self.before_server = Some(Box::new(left));
         }
-        self.server.open().map(Message::Server)
+        let open = self.server.open().map(Message::Server);
+        Task::batch([open, self.resume_transfers()])
+    }
+
+    fn resume_transfers(&mut self) -> Task<Message> {
+        self.transfer
+            .resume(self.server.for_transfer())
+            .map(Message::Transfer)
+    }
+
+    fn on_transfer(&mut self, message: transfer::Message) -> Task<Message> {
+        let (task, after) = match message {
+            transfer::Message::Open(udid, id) => {
+                let open = self.transfer.open(udid, id, self.server.for_transfer());
+                (open, transfer::After::Nothing)
+            }
+            transfer::Message::Resume => return self.resume_transfers(),
+            message => self.transfer.update(message),
+        };
+        let task = task.map(Message::Transfer);
+        let then = match after {
+            transfer::After::Nothing => return task,
+            transfer::After::LinkEnded => self.server.link_ended().map(Message::Server),
+            transfer::After::Settled(settled) => {
+                kept_apps::clear(&settled.phone, settled.kept);
+                let page = match &self.screen {
+                    Screen::Device(page) => self.read_device(page.device.clone()),
+                    Screen::Server => Task::done(Message::Server(server::Message::Reload)),
+                    _ => Task::none(),
+                };
+                Task::batch([Task::done(Message::UpdateTray), page])
+            }
+        };
+        Task::batch([task, then])
     }
 
     /// Reads Apps and Profiles' details from `device`, reaching an Apple TV first.
@@ -1375,6 +1429,9 @@ impl Sidelight {
                 Task::none()
             }
             device_view::Message::Refresh(folder) => self.refresh_now(device.udid, folder),
+            device_view::Message::Transfer(id) => {
+                self.on_transfer(transfer::Message::Open(device.udid, id))
+            }
             device_view::Message::Stop(folder) => self.forget(&device.udid, &folder),
             device_view::Message::RemoveOld => {
                 let udid = device.udid.clone();
@@ -1854,6 +1911,7 @@ impl Sidelight {
             || self.tv_pairing.is_some()
             || (self.update.is_some() && !installing)
             || settings_box
+            || self.transfer.has_dialog()
             || matches!(&self.screen, Screen::Server if self.server.has_dialog());
         if self.questions.is_empty()
             && !installing
@@ -1873,6 +1931,16 @@ impl Sidelight {
         }
         if let Some(open) = &self.sidestore {
             return stack![base, open.view(self.look()).map(Message::SideStore)].into();
+        }
+        if self.questions.is_empty()
+            && let Some(dialog) = self.transfer.view(self.look())
+        {
+            // Keep Tab and pastes out of any field behind it.
+            return stack![
+                appearance::standby(false, base),
+                dialog.map(Message::Transfer)
+            ]
+            .into();
         }
         match (self.questions.front(), &self.tv_pairing, &self.update) {
             (Some(question), _, _) => stack![base, self.view_question(question)].into(),
@@ -1961,7 +2029,11 @@ impl Sidelight {
                     )
                     .map(Message::Settings);
             }
-            Screen::Device(page) => return page.view(look).map(Message::DeviceView),
+            Screen::Device(page) => {
+                let linked = self.server.has_link();
+                let moving = linked.then(|| self.transfer.moving(&page.device.udid));
+                return page.view(look, moving.as_deref()).map(Message::DeviceView);
+            }
             Screen::Server => return self.server.view(look).map(Message::Server),
             Screen::Progress(page) => page.view(look).map(Message::Progress),
         };

@@ -45,6 +45,23 @@ fn remove_folder(folder: &Path) {
     }
 }
 
+/// The kept copies and reminders of apps taken off the list of the device called `phone`, removed.
+pub(super) fn clear(phone: &str, gone: Vec<RefreshApp>) {
+    for kept in gone {
+        let folder = kept.path.clone();
+        #[cfg(target_os = "macos")]
+        {
+            let name = phone.to_owned();
+            let _ = crate::background::run(Threads::One, move || async move {
+                crate::reminders::remove_reminders(&name, &[kept]).await
+            });
+        }
+        std::thread::spawn(move || remove_folder(&folder));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = phone;
+}
+
 impl Sidelight {
     /// Renews the kept app at folder `app` on the device `udid` now, away from Auto Refresh's own passes. Apps and
     /// Profiles hears when it ends, however it ends.
@@ -128,19 +145,7 @@ impl Sidelight {
             gone = crate::refresh::take_off(store, udid, ours)?;
             Ok(())
         });
-        for kept in gone {
-            let folder = kept.path.clone();
-            #[cfg(target_os = "macos")]
-            {
-                let name = name.clone();
-                let _ = crate::background::run(Threads::One, move || async move {
-                    crate::reminders::remove_reminders(&name, &[kept]).await
-                });
-            }
-            std::thread::spawn(move || remove_folder(&folder));
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = name;
+        clear(&name, gone);
         Task::done(Message::UpdateTray)
     }
 
@@ -149,7 +154,10 @@ impl Sidelight {
     /// Also Apps and Profiles' updates, its device read again when an app on it has been updated.
     pub(super) fn update_tray(&mut self) -> Task<Message> {
         let store = saved_settings();
-        let update = self.update_found.is_some();
+        let update = crate::tray::Extra {
+            update: self.update_found.is_some(),
+            linked: self.server.has_link(),
+        };
         let apps = sidelight_store::AppUpdates::load(&crate::app_updates::list_path());
         let changed = match &mut self.screen {
             super::Screen::Device(page) => page.note_updates(&apps).then(|| page.device.clone()),
