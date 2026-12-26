@@ -4,6 +4,13 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ## [Unreleased]
 
+### Added
+- **The server can link the desktop app to your account.** You approve each computer in the browser, or with the owner token, for 30 days. Apple Accounts,
+  signing files, users and device setup need another approval, for an hour at most. **Linked computers** on the web page shows them and removes them.
+  ([users.md](docs/users.md#linked-computers))
+- **The server can take over an app that the desktop installed.** It first checks that it's the same app, Apple team and device, and
+  otherwise changes nothing. ([server-store.md](docs/server-store.md#take-over-an-app-from-the-desktop))
+
 ### Fixed
 - **Signing in works again when Apple answers -20970** ("Your account information was entered incorrectly") to the right
   email and password. Since 25 December Apple gives that answer to any sign-in that doesn't say which app it comes from,
