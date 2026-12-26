@@ -1,0 +1,205 @@
+# Sidelight keeps a single writer. Only 1, or 0 to stop it for a backup.
+replicaCount: 1
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  automount: false
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+# Finding Apple TVs needs a second interface on the TV's subnet, e.g. with Multus:
+#   k8s.v1.cni.cncf.io/networks: sidelight-tv-lan
+podLabels: {}
+podSecurityContext:
+  fsGroup: 65532
+  # Reapplying group permissions to the whole tree breaks private files.
+  fsGroupChangePolicy: OnRootMismatch
+  runAsGroup: 65532
+  runAsNonRoot: true
+  runAsUser: 65532
+  seccompProfile:
+    type: RuntimeDefault
+# Used by every container, including the init container.
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
+  readOnlyRootFilesystem: true
+
+# Rust server: library, pairing, signing and schedules. Listens on Pod loopback.
+# The init container that prepares storage uses the same image.
+api:
+  image:
+    repository: sidelight-server
+    tag: local
+    digest: "" # sha256:... takes precedence over tag
+    pullPolicy: IfNotPresent
+  env: []
+  envFrom: []
+  extraVolumeMounts: []
+  resources: {}
+  probes:
+    startup:
+      periodSeconds: 10
+      timeoutSeconds: 3
+      failureThreshold: 60
+    readiness:
+      periodSeconds: 10
+      timeoutSeconds: 3
+      failureThreshold: 3
+    liveness:
+      periodSeconds: 20
+      timeoutSeconds: 3
+      failureThreshold: 3
+
+# Caddy: serves the page and proxies /api to the server.
+web:
+  image:
+    repository: sidelight-web
+    tag: local
+    digest: ""
+    pullPolicy: IfNotPresent
+  env: []
+  envFrom: []
+  extraVolumeMounts: []
+  resources: {}
+  probes:
+    readiness:
+      periodSeconds: 10
+      timeoutSeconds: 3
+      failureThreshold: 3
+    liveness:
+      periodSeconds: 15
+      timeoutSeconds: 3
+      failureThreshold: 3
+
+# Owner token. When existingSecret is empty the server generates one in /data.
+auth:
+  existingSecret: ""
+  secretKey: token # 64 hexadecimal characters
+
+# What the server may do to devices. The Apple team comes from the account chosen
+# on the web page. To pin one, set SIDELIGHT_TEAM_ID in api.env.
+devices:
+  allowWebSetup: false # turn on only while pairing
+  allowWrites: false # install, update and refresh apps
+  allowNewCertificate: false # turn on only for a team's first install
+  primaryAddress: "" # pins the first device's address only
+
+# Limits on what followed sources may import. 0 pauses imports.
+followedSources:
+  perApp:
+    maxReleases: 10
+    maxMB: 4000
+  total:
+    maxReleases: 100
+    maxMB: 10000
+
+# Private state: pairings, Apple session, signing files, managed apps and token.
+# Also holds the library itself unless s3 is enabled. Required either way.
+persistence:
+  existingClaim: ""
+  storageClassName: ""
+  accessModes: [ReadWriteOnce] # ReadWriteOncePod if your driver supports it
+  size: 20Gi
+  annotations: {}
+  retain: true # keep the claim on helm uninstall
+
+# Optional scratch volume for unpacking and signing. Created and deleted with the
+# Pod. When disabled, signing uses the claim above.
+staging:
+  enabled: false
+  storageClassName: ""
+  accessModes: [ReadWriteOnce]
+  size: 10Gi
+
+# Keep the library in a bucket. Only files that pass inspection are uploaded.
+s3:
+  enabled: false
+  endpoint: "" # HTTPS origin without a path
+  region: ""
+  bucket: ""
+  prefix: sidelight
+  allowHttp: false
+  existingSecret: ""
+  accessKeyKey: access-key
+  secretKeyKey: secret-key
+
+# Needs the Tailscale operator. The two parts work independently.
+tailscale:
+  # Reach devices through one operator egress proxy each. When disabled, the
+  # server uses its embedded per-device Tailscale connections.
+  egress:
+    enabled: false
+    tags: ["tag:sidelight-egress"]
+    # Each entry renders an egress Service and its entry in the server's map.
+    devices: []
+    # - name: tv # Service <fullname>-tv
+    #   address: 100.90.0.10
+  # Private HTTPS on the tailnet.
+  ingress:
+    enabled: false
+    hostname: sidelight # public in certificate logs
+    tags: ["tag:sidelight-web"]
+    annotations: {}
+
+service:
+  type: ClusterIP
+  port: 80
+  annotations: {}
+
+# For any other ingress controller.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts: []
+  # - store.example.com
+  tls: []
+  # - secretName: sidelight-tls
+  #   hosts: [store.example.com]
+
+# Gateway API routes. A rule without backendRefs goes to this chart's Service,
+# except when it redirects.
+gatewayRoutes:
+  enabled: false
+  items: []
+  # - kind: HTTPRoute # or TCPRoute, UDPRoute
+  #   name: sidelight # defaults to the full name
+  #   port: 80
+  #   hostnames: [store.example.com] # HTTPRoute only
+  #   externalDNS: false
+  #   parentRefs:
+  #     - {name: web-gateway, namespace: gateway-system, sectionName: https}
+  #   rules: [] # defaults to all traffic
+  # Also: apiVersion, namespace, labels, annotations
+
+# Envoy Gateway only. Renders a BackendTrafficPolicy for each HTTPRoute above that
+# isn't a redirect. It always allows the upgrade used to pair an iPhone or iPad,
+# which Envoy Gateway blocks by default.
+backendTrafficPolicy:
+  enabled: false
+  annotations: {}
+  timeout:
+    http:
+      requestTimeout: 0s # no limit. Transfers can take 30 minutes
+      connectionIdleTimeout: 0s
+  spec: {} # any other BackendTrafficPolicy fields
+
+externalSecrets:
+  enabled: false
+  items: []
+  # - name: sidelight-s3
+  #   spec: {} # passed through as the ExternalSecret spec
+  # Also: namespace, labels, annotations
+
+extraVolumes: []
+nodeSelector:
+  kubernetes.io/os: linux
+tolerations: []
+affinity: {}

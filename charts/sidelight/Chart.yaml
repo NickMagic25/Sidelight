@@ -1,0 +1,8 @@
+apiVersion: v2
+name: sidelight
+description: Private Sidelight server for keeping sideloaded apps signed and up to date.
+type: application
+version: 0.1.0
+appVersion: "1.4.2"
+# Generic ephemeral volumes, used by staging.
+kubeVersion: ">=1.23.0-0"
