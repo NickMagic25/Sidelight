@@ -13,6 +13,8 @@ pub enum Reply {
     Json(u16, String),
     /// Anything at all, such as a proxy's own page.
     Raw(String),
+    /// A file of this media type.
+    File(&'static str, Vec<u8>),
     /// 204.
     Nothing,
     /// The whole request is read, and then the line goes dead.
@@ -82,6 +84,17 @@ pub async fn serve(replies: Vec<Reply>) -> (Origin, JoinHandle<Vec<Asked>>) {
                 body,
             });
             let answer = match reply {
+                Reply::File(media, bytes) => {
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: {media}\r\nContent-Length: {}\r\n\r\n",
+                        bytes.len()
+                    );
+                    stream.write_all(head.as_bytes()).await.unwrap();
+                    // Whoever asked may have heard enough.
+                    let _ = stream.write_all(&bytes).await;
+                    let _ = stream.shutdown().await;
+                    continue;
+                }
                 Reply::Json(status, body) => format!(
                     "HTTP/1.1 {status} Reply\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
                     body.len()

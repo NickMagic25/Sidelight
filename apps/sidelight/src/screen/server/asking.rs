@@ -2,10 +2,10 @@
 use iced::Task;
 use rust_i18n::t;
 
-use super::{Message, Server, manage, words};
+use super::{Message, Server, library, manage, words};
 use crate::enrollment::Private;
 use crate::server::Access;
-use crate::server::api::{Action, App, Options, Order, Status};
+use crate::server::api::{Action, App, Device, Options, Order, Platform, Status};
 
 /// The box over the page.
 #[derive(Debug, Clone)]
@@ -48,12 +48,11 @@ impl Server {
     pub(super) fn asked(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Choose(app) => {
-                let devices = self.devices();
-                let ready = devices.iter().find(|device| device.ready);
+                let (app, device) = self.first_choice(app);
                 self.dialog = Some(Dialog::Install(InstallBox {
                     app,
                     versions: false,
-                    device: ready.or(devices.first()).map(|device| device.id.clone()),
+                    device,
                     auto: true,
                 }));
             }
@@ -68,8 +67,12 @@ impl Server {
                 }
             }
             Message::On(device) => {
+                let Some(Dialog::Install(chosen)) = &self.dialog else {
+                    return Task::none();
+                };
+                let app = self.copy_for(&chosen.app, &device);
                 if let Some(Dialog::Install(chosen)) = &mut self.dialog {
-                    chosen.device = Some(device);
+                    (chosen.app, chosen.device) = (app, Some(device));
                 }
             }
             Message::Auto(on) => {
@@ -169,7 +172,7 @@ impl Server {
     }
 
     /// Sends an order that may need management: locked, it says so instead of being refused.
-    fn send_unlocked(&mut self, order: Order) -> Task<Message> {
+    pub(super) fn send_unlocked(&mut self, order: Order) -> Task<Message> {
         let locked = |linked: &crate::server::Linked| linked.management().is_none();
         if order.access() == Access::Management && self.linked.as_ref().is_some_and(locked) {
             let said = match self.is_admin() {
@@ -179,7 +182,8 @@ impl Server {
             self.say(said, true);
             return Task::none();
         }
-        self.send(order)
+        let follow = self.follow_export(&order);
+        Task::batch([follow, self.send(order)])
     }
 
     /// The last try stopped because another copy is there, and nothing was asked for since.
@@ -194,8 +198,14 @@ impl Server {
             && self.installation(&job.bundle_id, &job.device_id).is_none()
     }
 
-    /// The options an install goes out with: those of a try that didn't finish, which must be sent again as they were.
+    /// The options an install goes out with. A try that may have worked has to be sent again as it was; otherwise it's
+    /// what was chosen here, or else what the last try had.
     pub(super) fn options_for(&self, app: &App, device: &str) -> Options {
+        if !self.recovering(app, device)
+            && let Some(draft) = self.drafted(&app.id, device)
+        {
+            return draft.clone();
+        }
         self.last(&app.bundle_id, device)
             .filter(|last| {
                 last.app_id == app.id
@@ -204,6 +214,56 @@ impl Server {
             })
             .map(|last| last.options.clone())
             .unwrap_or_default()
+    }
+
+    /// Where the install box starts: a device that some copy of this app is made for, and the newest such copy.
+    fn first_choice(&self, app: String) -> (String, Option<String>) {
+        let devices = self.devices();
+        let fits = |device: &&Device| self.has_copy_for(&app, device.platform);
+        let device = devices
+            .iter()
+            .filter(|device| device.ready)
+            .find(fits)
+            .or(devices.iter().find(fits))
+            .or(devices.first())
+            .map(|device| device.id.clone());
+        let copy = device
+            .as_ref()
+            .map(|device| self.copy_for(&app, device))
+            .unwrap_or(app);
+        (copy, device)
+    }
+
+    /// This copy if the device can take it, or else the newest of the same app that it can.
+    fn copy_for(&self, app: &str, device: &str) -> String {
+        let fits = |app: &App| self.misfit(app, device).is_none();
+        let platform = self.device(device).map(|device| device.platform);
+        let group = library::group_of(self.apps(), app);
+        let other = platform.and_then(|platform| group?.fitting(platform));
+        match (self.app(app), other) {
+            (Some(own), Some(other)) if !fits(own) => other.id.clone(),
+            _ => app.to_owned(),
+        }
+    }
+
+    /// Some copy of this app may go on a platform.
+    fn has_copy_for(&self, app: &str, platform: Platform) -> bool {
+        library::group_of(self.apps(), app).is_some_and(|group| group.fitting(platform).is_some())
+    }
+
+    /// Why a copy can't go on a device, whatever else holds. The server would only turn it down after signing.
+    pub(super) fn misfit(&self, app: &App, device: &str) -> Option<String> {
+        let device = self.device(device)?;
+        let made = app.platform.filter(|made| *made != device.platform)?;
+        let name = words::plain_name(&device.name);
+        let said = match made {
+            Platform::Tv => t!("server_misfit_tv", device = name),
+            Platform::Phone => t!("server_misfit_phone", device = name),
+        };
+        Some(match self.has_copy_for(&app.id, device.platform) {
+            true => format!("{said} {}", t!("server_misfit_other")),
+            false => said.into(),
+        })
     }
 
     /// What pressing the button for `app` on a device does there.
@@ -222,7 +282,7 @@ impl Server {
             Action::Install => fleet.capabilities.install,
             Action::Refresh => fleet.capabilities.refresh,
             Action::Update => fleet.capabilities.update,
-            Action::Export => false,
+            Action::Export => fleet.capabilities.export,
         };
         let device = self.device(device);
         let said = |reason: Option<&String>, otherwise: String| {
@@ -241,7 +301,8 @@ impl Server {
         }
         match device {
             None => Some(t!("server_why_no_device").into()),
-            Some(device) if !device.ready => said(
+            // A signed file leaves the device alone.
+            Some(device) if !device.ready && action != Action::Export => said(
                 device.reason.as_ref(),
                 t!(
                     "server_why_not_ready",
@@ -264,6 +325,10 @@ impl Server {
             return Task::none();
         }
         let listed = self.app(app).cloned();
+        let misfit = listed.as_ref().and_then(|app| self.misfit(app, device));
+        if action != Action::Refresh && misfit.is_some() {
+            return Task::none();
+        }
         let held = self
             .installations()
             .iter()
@@ -311,7 +376,9 @@ impl Server {
             .as_ref()
             .is_some_and(|last| last.status == Status::Uncertain)
             || self.starting.as_ref().is_some_and(|starting| {
-                starting.bundle == bundle && starting.order.device_id == device
+                starting.bundle == bundle
+                    && starting.order.device_id == device
+                    && starting.order.action != Action::Export
             });
         let mut questions: Vec<(String, String, String)> = Vec::new();
         if doubtful {

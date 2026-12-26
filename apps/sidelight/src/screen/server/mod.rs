@@ -4,6 +4,8 @@
 //! The state outlives the page, as management stays unlocked and an import goes on while another page shows. Nothing
 //! is asked of the server unless the page shows (`shown`), apart from what a person started here.
 mod asking;
+mod icons;
+mod library;
 mod manage;
 mod preview;
 mod view;
@@ -104,6 +106,8 @@ pub enum Message {
     Lock,
 
     Fleet(u64, u64, Result<Box<Fleet>, Error>),
+    /// Some of the apps' icons, by the copy they belong to.
+    Icons(u64, Vec<(String, icons::Fetched)>),
 
     /// Open the box to install an app from the library, by its ID.
     Choose(String),
@@ -207,6 +211,7 @@ pub struct Server {
     dialog: Option<Dialog>,
 
     fleet: Option<Fleet>,
+    icons: icons::Icons,
     /// Why the last look failed, over what the one before it brought.
     problem: Option<String>,
     misses: u32,
@@ -261,6 +266,7 @@ impl Server {
             menu: None,
             dialog: None,
             fleet: None,
+            icons: icons::Icons::default(),
             problem: None,
             misses: 0,
             look: 0,
@@ -498,6 +504,8 @@ impl Server {
                     return self.looked(fleet);
                 }
             }
+            Message::Icons(turn, fetched) if turn == self.turn => return self.got_icons(fetched),
+            Message::Icons(..) => {}
 
             Message::Address(address) => {
                 self.form.address = address;
@@ -673,6 +681,7 @@ impl Server {
         (self.record, self.linked, self.fleet, self.problem) = (None, None, None, None);
         (self.starting, self.import, self.dialog, self.menu) = (None, None, None, None);
         (self.changing, self.misses) = (false, 0);
+        self.icons = icons::Icons::default();
         self.manage = manage::Manage::default();
     }
 
@@ -813,10 +822,13 @@ impl Server {
                     .filter(|job| job.active())
                     .map(|job| job.id.clone())
                     .collect();
-                if fleet.apps.is_none() {
+                if fleet.apps.is_some() {
+                    self.icons.renew();
+                } else {
                     fleet.apps = self.fleet.take().and_then(|before| before.apps);
                 }
                 self.fleet = Some(*fleet);
+                self.settle_drafts();
                 let found = self.find_started();
                 let over = self
                     .operations()
@@ -829,6 +841,7 @@ impl Server {
                 if let Some(job) = over {
                     self.say(self.outcome(&job), job.status != Status::Succeeded);
                 }
+                return Task::batch([self.plan(), self.fetch_icons()]);
             }
         }
         self.plan()

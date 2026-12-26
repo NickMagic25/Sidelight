@@ -11,6 +11,7 @@ use reqwest::{Method, Url};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use super::api::{App, Device, Platform, Role, UPLOAD};
 use super::request::{Call, Form};
@@ -934,6 +935,18 @@ fn tv_call(device: &str, body: &impl Serialize) -> Call {
     Call::change(Method::POST, &["devices", device, "tv-setup"])
         .timeout(DEVICE)
         .json(body)
+}
+
+/// Sends the pairing that `sidelight-cli` made for this server.
+pub async fn send_tv_file(linked: &Linked, device: &str, bytes: Zeroizing<Vec<u8>>) -> Result<()> {
+    let call = Call::change(Method::POST, &["devices", device, "tv-pairing"])
+        .bytes(bytes)
+        .timeout(Duration::from_secs(60));
+    let reply: Value = told(linked, Access::Management, call).await?;
+    match reply["status"] == "ok" {
+        true => Ok(()),
+        false => Err(Error::Unknown),
+    }
 }
 
 pub async fn find_tvs(linked: &Linked, device: &str) -> Result<Seen> {

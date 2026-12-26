@@ -2,6 +2,8 @@
 //!
 //! What matters to whoever calls is whether a change may have been made. A refusal the server explained is final. No
 //! answer, or one that isn't the server's, is `Unreachable` for a look and `Unknown` for a change.
+pub mod download;
+
 use std::collections::VecDeque;
 use std::fmt;
 use std::path::Path;
@@ -13,7 +15,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use hyper::body::{Body, Frame, SizeHint};
-use reqwest::{Client, Method, StatusCode, header};
+use reqwest::{Client, Method, Response, StatusCode, header};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, ReadBuf};
@@ -106,6 +108,11 @@ impl Call {
     pub fn file(mut self, file: Outgoing) -> Self {
         self.body = Some(("application/octet-stream".into(), file));
         self
+    }
+
+    /// A small file already read, wiped from memory once sent.
+    pub fn bytes(self, bytes: Zeroizing<Vec<u8>>) -> Self {
+        self.file(Outgoing::bytes(bytes))
     }
 
     /// A `multipart/form-data` body.
@@ -382,6 +389,18 @@ async fn exchange(
     bearer: Option<(Access, &Private)>,
     call: Call,
 ) -> Result<Answer> {
+    let kind = call.kind;
+    let response = start(origin, bearer, call, "application/json").await?;
+    read(response, kind, bearer.map(|(access, _)| access)).await
+}
+
+/// Sends `call`, and gives the answer with none of its body read. `accept` is the media type wanted.
+async fn start(
+    origin: &Origin,
+    bearer: Option<(Access, &Private)>,
+    call: Call,
+    accept: &'static str,
+) -> Result<Response> {
     // Only the path and query change on the reviewed origin.
     let mut url = origin.0.clone();
     if !call.path.iter().all(|piece| safe_id(piece)) {
@@ -394,7 +413,7 @@ async fn exchange(
     let mut request = client(origin)?
         .request(call.method, url)
         .timeout(call.timeout)
-        .header(header::ACCEPT, "application/json");
+        .header(header::ACCEPT, accept);
     if let Some((_, token)) = bearer {
         request = request.bearer_auth(token.0.as_str());
     }
@@ -406,29 +425,28 @@ async fn exchange(
             .body(reqwest::Body::wrap(body));
     }
     let lost = lost(call.kind);
-    let mut response = request.send().await.map_err(|error| {
+    request.send().await.map_err(|error| {
         // A connection never made, or a body that never all left, can't have changed anything.
         match error.is_connect() || sent.is_some_and(|sent| !sent.all()) {
             true => Error::Unreachable,
-            false => lost.clone(),
+            false => lost,
         }
-    })?;
+    })
+}
 
+/// Reads a JSON answer, or the refusal in it.
+async fn read(mut response: Response, kind: Kind, access: Option<Access>) -> Result<Answer> {
+    let lost = lost(kind);
     let status = response.status();
     if status == StatusCode::NO_CONTENT {
         return Ok(Answer::Empty);
     }
     // Anything that isn't one JSON answer of a sensible size came from something else, or was cut short.
-    let mut types = response.headers().get_all(header::CONTENT_TYPE).iter();
-    let json = types
-        .next()
-        .and_then(|media| media.to_str().ok())
-        .and_then(|media| media.split(';').next())
-        .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"));
+    let json = is_media(&response, "application/json");
     let long = response
         .content_length()
         .is_some_and(|length| length > REPLY_LIMIT as u64);
-    if !json || types.next().is_some() || long {
+    if !json || long {
         return Err(lost);
     }
     let mut body = Zeroizing::new(Vec::new());
@@ -442,13 +460,20 @@ async fn exchange(
         return Ok(Answer::Json(body));
     }
     // A server that broke part way may have made the change. 501 is one it doesn't know how to make.
-    if call.kind == Kind::Change
-        && status.is_server_error()
-        && status != StatusCode::NOT_IMPLEMENTED
-    {
+    if kind == Kind::Change && status.is_server_error() && status != StatusCode::NOT_IMPLEMENTED {
         return Err(lost);
     }
-    Err(refused(status, &body, bearer.map(|(access, _)| access)).unwrap_or(lost))
+    Err(refused(status, &body, access).unwrap_or(lost))
+}
+
+/// The answer says once what it is, and it's `wanted`.
+fn is_media(response: &Response, wanted: &str) -> bool {
+    let mut types = response.headers().get_all(header::CONTENT_TYPE).iter();
+    let media = types.next().and_then(|media| media.to_str().ok());
+    media
+        .and_then(|media| media.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case(wanted))
+        && types.next().is_none()
 }
 
 #[derive(serde::Deserialize)]

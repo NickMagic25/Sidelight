@@ -6,16 +6,21 @@
 //! change goes on when its area is left, and what came of it shows at the top of the Server page.
 mod accounts;
 mod devices;
+mod exports;
 mod files;
 mod library;
 mod links;
+mod options;
 mod people;
 mod preview;
 mod setup;
 mod sources;
 mod tv;
+mod tv_file;
 mod usb;
 
+#[cfg(test)]
+mod signing_tests;
 #[cfg(test)]
 mod tests;
 
@@ -49,6 +54,8 @@ pub enum Area {
     AddDevice,
     Device(String),
     App(String),
+    /// The signing options of an install or a signed file.
+    Options,
 }
 
 /// What needs a yes first. Nothing here is sent any other way, and each yes sends it once.
@@ -88,6 +95,8 @@ pub enum Message {
     Sources(sources::Act),
     Devices(devices::Act),
     Library(library::Act),
+    Options(options::Act),
+    Exports(exports::Act),
     Links(links::Act),
 }
 
@@ -102,6 +111,7 @@ macro_rules! into_message {
 }
 into_message!(Accounts: accounts::Act, People: people::Act, Files: files::Act, Sources: sources::Act);
 into_message!(Devices: devices::Act, Library: library::Act, Links: links::Act);
+into_message!(Options: options::Act, Exports: exports::Act);
 
 impl From<Message> for super::Message {
     fn from(message: Message) -> Self {
@@ -138,6 +148,8 @@ pub struct Manage {
     sources: sources::State,
     devices: devices::State,
     library: library::State,
+    options: options::State,
+    exports: exports::State,
     links: links::State,
 }
 
@@ -152,6 +164,7 @@ impl Server {
                 self.manage.at = Some(area);
                 Task::batch([self.read_area(), to_top()])
             }
+            Message::Back if self.manage.at == Some(Area::Options) => self.close_options(),
             Message::Back => {
                 self.leave_area();
                 to_top()
@@ -190,6 +203,8 @@ impl Server {
             Message::Sources(act) => self.on_sources(act),
             Message::Devices(act) => self.on_devices(act),
             Message::Library(act) => self.on_library(act),
+            Message::Options(act) => self.on_options(act),
+            Message::Exports(act) => self.on_exports(act),
             Message::Links(act) => self.on_links(act),
         };
         match std::mem::take(&mut self.manage.ended) {
@@ -212,7 +227,9 @@ impl Server {
             Some(Area::Sources) => self.read_sources(),
             Some(Area::Links) => self.read_links(),
             Some(Area::Device(id)) => self.read_device(&id),
-            Some(Area::AddDevice | Area::App(_)) | None => Task::none(),
+            // Their names are part of what a signed file was made with.
+            Some(Area::Options | Area::App(_)) => self.read_option_files(),
+            Some(Area::AddDevice) | None => Task::none(),
         }
     }
 
@@ -227,6 +244,8 @@ impl Server {
         self.manage.files.leave();
         self.manage.sources.leave();
         self.manage.links.leave();
+        self.manage.options.leave();
+        self.manage.exports.leave();
     }
 
     fn question(&self, sure: &Sure) -> Option<(String, String, String)> {
@@ -420,7 +439,7 @@ impl Server {
     /// The area open on this tab, if one is.
     pub(super) fn area(&self, look: Look) -> Option<Element<'_, super::Message>> {
         let area = self.manage.at.as_ref()?;
-        let library = matches!(area, Area::App(_));
+        let library = matches!(area, Area::App(_) | Area::Options);
         if library != (self.tab == Tab::Library) {
             return None;
         }
@@ -437,6 +456,7 @@ impl Server {
                 let name = app.map_or(bundle, |app| &app.name);
                 (say::plain_name(name), self.view_app(look, bundle))
             }
+            Area::Options => (self.options_title(), self.view_options(look)),
         };
         let head = row![
             small(
@@ -452,7 +472,8 @@ impl Server {
         .spacing(10)
         .align_y(Center);
         // Linked computers are the link's own to read, and so is what's on a device.
-        let locked = (!self.unlocked()).then(|| self.locked_banner(look));
+        let needs = *area != Area::Options || self.options_locked();
+        let locked = (needs && !self.unlocked()).then(|| self.locked_banner(look));
         Some(column![head].push(locked).push(body).spacing(14).into())
     }
 

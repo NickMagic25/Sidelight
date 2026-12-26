@@ -4,7 +4,7 @@ use std::path::Path;
 use chrono::{DateTime, Datelike, Local, Utc};
 use rust_i18n::t;
 
-use crate::server::api::{Action, App};
+use crate::server::api::{Action, App, Platform};
 use crate::server::{Error, plain};
 
 /// Codes with advice of ours (`server_code_…` in the locale files). One that isn't here is shown as it is.
@@ -201,6 +201,26 @@ pub(super) fn version(app: &App) -> String {
         true => version,
         false => format!("{version} ({build})"),
     }
+}
+
+/// The same with what the copy is made for, where an app has copies for more than one platform.
+pub(super) fn copy(app: &App, several: bool) -> String {
+    match app.platform.filter(|_| several) {
+        Some(platform) => format!("{} {}", system(platform), version(app)),
+        None => version(app),
+    }
+}
+
+/// Apple's own names, the same in every language.
+pub(super) fn system(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Phone => "iOS",
+        Platform::Tv => "tvOS",
+    }
+}
+
+pub(super) fn platforms_differ(apps: &[&App]) -> bool {
+    apps.iter().any(|app| app.platform != apps[0].platform)
 }
 
 /// A day in the app's language, with its year when that isn't this one.
