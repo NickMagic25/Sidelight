@@ -108,6 +108,12 @@ impl Refresher {
         AccountStore::load_sync(&Some(self.store_path.clone())).map_err(|e| e.to_string())
     }
 
+    /// The linked server is taking `app` over: it isn't refreshed from here until that's settled.
+    fn left_to_server(&self, udid: &str, app: &RefreshApp) -> bool {
+        let data = self.store_path.parent().unwrap_or(&self.store_path);
+        crate::server::transfer::holds_kept(data, udid, app)
+    }
+
     /// Whether `account`'s sign-in is marked as ended: an unmarked one is retried as any failure.
     fn marked(&self, account: &str) -> bool {
         self.saved().is_ok_and(|s| s.sign_in_ended(account))
@@ -164,6 +170,13 @@ impl Refresher {
             for app in &phone.apps {
                 if stopped.contains(&phone.account) || self.declined(&phone.account) {
                     break;
+                }
+                if self.left_to_server(udid, app) {
+                    log::info!(
+                        "{:?} is being transferred to the server; left alone",
+                        app.path
+                    );
+                    continue;
                 }
                 if app.scheduled_refresh > now {
                     // Refreshed, here or from the menu: a later failure starts the retry count again.
@@ -450,6 +463,13 @@ impl Refresher {
                 }
             }
         };
+        // Asked with the device held: a transfer to the server saves its hold first, then waits for the device.
+        if self.left_to_server(&phone.udid, app) {
+            return match self.who {
+                Holder::RefreshNow => Err(t!("transfer_holds_refresh").into()),
+                _ => Ok(()),
+            };
+        }
         let device = &crate::install::reach_apple_tv(device).await?;
         log::info!("Refreshing {:?}", app.path);
         // A retry after a failure starts quietly; its outcome still shows.
@@ -1054,6 +1074,54 @@ mod tests {
 
     use super::*;
     use chrono::TimeZone;
+
+    /// Neither a pass nor Refresh Now signs anything for an app on its way to the server. Another app isn't held.
+    #[test]
+    fn an_app_being_transferred_is_left_alone() {
+        let _turn = crate::busy::installs_in_turn();
+        let data = crate::server::stand_in::folder("held-refresh");
+        crate::server::transfer::tests::hold(&data, "held-refresh", "com.example.tiny.TEAM123456");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let app = |id: &str| RefreshApp {
+            path: data.join(id),
+            name: Some("Tiny".into()),
+            bundle_id: Some(id.into()),
+            scheduled_refresh: Utc::now(),
+            resign_owed: false,
+            original_bundle_id: None,
+        };
+        let phone = RefreshDevice {
+            udid: "held-refresh".into(),
+            name: "iPhone".into(),
+            account: "nobody@example.com".into(),
+            apps: Vec::new(),
+            is_mac: false,
+            remote: Default::default(),
+            apple_tv: false,
+            tablet: false,
+        };
+        let device = Device::saved("iPhone", "held-refresh", false, false);
+        let store = AccountStore::default();
+        let renew = |who: Holder, id: &str| {
+            let refresher = Refresher {
+                store_path: data.join("accounts.json"),
+                who,
+                ..Refresher::new()
+            };
+            runtime.block_on(refresher.renew(&store, &phone, &app(id), &device, None))
+        };
+        let held = "com.example.tiny.TEAM123456";
+        assert_eq!(renew(Holder::Pass, held), Ok(()));
+        let said = t!("transfer_holds_refresh").to_string();
+        assert_eq!(renew(Holder::RefreshNow, held), Err(said.clone()));
+        // The next one gets as far as its account, which isn't there.
+        let other = renew(Holder::RefreshNow, "com.example.other").unwrap_err();
+        assert_ne!(other, said);
+        std::fs::remove_dir_all(data).unwrap();
+    }
 
     #[test]
     fn new_profiles_only_when_the_installed_copy_has_todays_certificate() {

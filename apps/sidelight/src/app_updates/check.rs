@@ -323,6 +323,9 @@ pub(crate) async fn look<W: World>(
     }
     let mut told = HashSet::new();
     for app in saved.apps.iter().filter(|a| a.waiting.is_some()) {
+        if super::left_to_server(list, app) {
+            continue;
+        }
         let wait = state.retry.get(&app.id).copied();
         if install(state, world, app, marked.contains(&app.id)).await {
             told.insert(app.id.clone());

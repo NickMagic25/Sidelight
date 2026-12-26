@@ -11,7 +11,7 @@ use rust_i18n::t;
 use sidelight_utils::{Device, contents};
 
 use super::parts::{
-    gutter, headed, item_then_remove, line, middle, page_list, setting, setting_with, small, words,
+    gutter, headed, items_then_remove, line, middle, page_list, setting, setting_with, small, words,
 };
 use crate::appearance::{
     self, Align, HACK, INTER_MEDIUM, INTER_SEMIBOLD, Look, MENU_GAP_NEAR, Symbol, popover, ringed,
@@ -46,6 +46,8 @@ pub enum Message {
     Stop(String),
     /// An Auto Refresh app's "…" menu opened, by its kept copy's folder, or closed.
     Menu(Option<String>),
+    /// Hand an app over to the linked server, by its identifier on the device.
+    Transfer(String),
     /// Check Now for an app that updates from GitHub or a source, by its entry's id.
     CheckUpdate(String),
     /// Remove every profile no app needs: run out, or replaced by a newer one for the same app.
@@ -130,6 +132,7 @@ impl Profile {
 pub struct Updating {
     pub id: String,
     pub name: String,
+    pub installed_id: String,
     pub installed: sidelight_store::AppVersion,
     pub said: String,
     pub warns: bool,
@@ -141,6 +144,7 @@ impl Updating {
         Self {
             id: app.id.clone(),
             name: app.name.clone(),
+            installed_id: app.installed_id.clone(),
             installed: app.installed.clone(),
             said: crate::tray::update_words(app, line),
             warns: line.warns(),
@@ -218,6 +222,7 @@ impl DeviceScreen {
             }
             Message::Tab(tab) => self.tab = tab,
             Message::Menu(open) => self.menu = open,
+            Message::Transfer(_) => self.menu = None,
             Message::Refresh(folder) => {
                 self.menu = None;
                 self.refreshing.push(folder);
@@ -254,12 +259,13 @@ impl DeviceScreen {
             .collect()
     }
 
-    pub fn view(&self, look: Look) -> Element<'_, Message> {
+    /// `moving`: with this computer linked to a server, the apps on their way to it.
+    pub fn view(&self, look: Look, moving: Option<&[String]>) -> Element<'_, Message> {
         let now = SystemTime::now();
         let body = match self.tab {
             Tab::Info => self.info(look, now),
-            Tab::Apps if self.updating.is_empty() => self.apps(look, now),
-            Tab::Apps => column![self.app_updates(look), self.apps(look, now)]
+            Tab::Apps if self.updating.is_empty() => self.apps(look, now, moving),
+            Tab::Apps => column![self.app_updates(look), self.apps(look, now, moving)]
                 .spacing(14)
                 .into(),
             Tab::Profiles => self.profiles(look, now),
@@ -398,7 +404,12 @@ impl DeviceScreen {
         page.into()
     }
 
-    fn apps<'a>(&'a self, look: Look, now: SystemTime) -> Element<'a, Message> {
+    fn apps<'a>(
+        &'a self,
+        look: Look,
+        now: SystemTime,
+        moving: Option<&[String]>,
+    ) -> Element<'a, Message> {
         let Some(apps) = &self.apps else {
             return reading(look, &self.problem);
         };
@@ -409,7 +420,22 @@ impl DeviceScreen {
             let count = words(apps.len().to_string(), appearance::TEXT_HELP, look.dim);
             let rows = apps
                 .into_iter()
-                .map(|app| app_row(look, app, now, &self.refreshing, self.menu.as_deref()))
+                .map(|app| {
+                    let ours = |updating: &Updating| updating.installed_id == app.bundle_id;
+                    let server = match moving {
+                        _ if app.kept.is_none() && !self.updating.iter().any(ours) => None,
+                        Some(moving) if moving.contains(&app.bundle_id) => Some(true),
+                        moving => moving.map(|_| false),
+                    };
+                    app_row(
+                        look,
+                        app,
+                        now,
+                        &self.refreshing,
+                        self.menu.as_deref(),
+                        server,
+                    )
+                })
                 .collect();
             boxed(look, title, Some(count.into()), rows)
         };
@@ -613,13 +639,15 @@ fn left_words(ends: SystemTime, now: SystemTime, look: Look) -> (String, Color) 
 const APP_MENU_W: f32 = 290.0;
 
 /// Its name (and Sidelight's mark), bundle ID and version; on the right, how long it has and, for an Auto
-/// Refresh app, its "…" menu: Refresh, then Stop Auto Refresh.
+/// Refresh app, its "…" menu: Refresh, then Stop Auto Refresh. `server`: with a linked server, whether the app is on
+/// its way there.
 fn app_row<'a>(
     look: Look,
     app: &'a App,
     now: SystemTime,
     refreshing: &[String],
     menu: Option<&str>,
+    server: Option<bool>,
 ) -> Element<'a, Message> {
     let name = words(app.name.clone(), appearance::TEXT, look.text);
     let below = format!("{} · {}", app.bundle_id, app.version);
@@ -633,28 +661,42 @@ fn app_row<'a>(
         };
         names = names.push(words(said, appearance::TEXT_HELP, look.dim));
     }
+    if server == Some(true) {
+        names = names.push(words(
+            t!("transfer_moving"),
+            appearance::TEXT_HELP,
+            look.dim,
+        ));
+    }
     let icon = super::package::icon_picture(look, app.icon.clone(), ICON, 1.0);
     let mut parts = row![icon, names].spacing(12).align_y(Center);
     if let Some(ends) = app.ends {
         let (said, ink) = left_words(ends, now, look);
         parts = parts.push(words(said, appearance::TEXT_HELP, ink));
     }
-    if let Some(folder) = &app.kept {
-        let open = menu == Some(folder.as_str());
+    // An app that only updates by itself has the menu for the server alone.
+    if app.kept.is_some() || server.is_some() {
+        let key = app.kept.as_ref().unwrap_or(&app.bundle_id);
+        let open = menu == Some(key.as_str());
         // Greyed while a Refresh sent from here runs.
         let toggle =
-            (!refreshing.contains(folder)).then(|| Message::Menu((!open).then(|| folder.clone())));
+            (!refreshing.contains(key)).then(|| Message::Menu((!open).then(|| key.clone())));
         let more = small(look, String::new(), Some(Symbol::More), toggle);
-        let choices = item_then_remove(
-            look,
-            APP_MENU_W,
-            (
-                Symbol::Refresh,
-                t!("device_view_refresh").into(),
-                Message::Refresh(folder.clone()),
-            ),
-            (t!("tray_forget").into(), Message::Stop(folder.clone())),
-        );
+        let mut items = Vec::new();
+        if let Some(folder) = &app.kept
+            && server != Some(true)
+        {
+            let label = t!("device_view_refresh").into();
+            items.push((Symbol::Refresh, label, Message::Refresh(folder.clone())));
+        }
+        if server.is_some() {
+            let label = t!("transfer_menu").into();
+            let to_server = Message::Transfer(app.bundle_id.clone());
+            items.push((Symbol::Share, label, to_server));
+        }
+        let stop = app.kept.as_ref().filter(|_| server != Some(true));
+        let stop = stop.map(|folder| (t!("tray_forget").into(), Message::Stop(folder.clone())));
+        let choices = items_then_remove(look, APP_MENU_W, items, stop);
         parts = parts.push(popover(
             ringed(open, look, appearance::RADIUS_SMALL, more),
             open.then_some(choices),

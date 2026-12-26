@@ -47,11 +47,28 @@ pub enum TrayAction {
     Show,
     Update,
     Quit,
-    RefreshApp { udid: String, app_path: String },
-    ForgetApp { udid: String, app_path: String },
-    CheckNow { id: String },
-    OpenPage { url: String },
-    StopUpdating { id: String },
+    RefreshApp {
+        udid: String,
+        app_path: String,
+    },
+    ForgetApp {
+        udid: String,
+        app_path: String,
+    },
+    CheckNow {
+        id: String,
+    },
+    OpenPage {
+        url: String,
+    },
+    StopUpdating {
+        id: String,
+    },
+    /// Hand an app over to the linked server, by its device and its identifier there.
+    Transfer {
+        udid: String,
+        installed_id: String,
+    },
 }
 
 /// The page line's address (a website only if it's one) and words.
@@ -70,6 +87,24 @@ fn page_of(app: &FollowedApp) -> (String, String) {
     (url, t!("tray_open_website").into())
 }
 
+/// What else the menu offers.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Extra {
+    /// Sidelight's own update.
+    pub(crate) update: bool,
+    /// Transfer to Server, with this computer linked to one.
+    pub(crate) linked: bool,
+}
+
+impl From<bool> for Extra {
+    fn from(update: bool) -> Self {
+        Self {
+            update,
+            linked: false,
+        }
+    }
+}
+
 pub(crate) struct Tray {
     #[cfg(not(target_os = "linux"))]
     _icon: TrayIcon,
@@ -85,10 +120,10 @@ pub(crate) struct Tray {
 
 impl Tray {
     /// The icon with its menu; none on Linux with no tray (`linux_tray::host`) or if it couldn't be shown.
-    pub(crate) fn new(store: &AccountStore, apps: &AppUpdates, update: bool) -> Option<Self> {
+    pub(crate) fn new(store: &AccountStore, apps: &AppUpdates, extra: Extra) -> Option<Self> {
         let menu = Menu::new();
         let mut lines = Lines::default();
-        let actions = lines.fill(&menu, store, apps, update);
+        let actions = lines.fill(&menu, store, apps, extra);
         #[cfg(target_os = "linux")]
         return Some(Self {
             shown: Shown::new(&menu, crate::defaults::png_pixels(PICTURE))?,
@@ -121,15 +156,15 @@ impl Tray {
     /// The menu brought up to date from the saved apps (one added or forgotten, or the time left changed), in place.
     /// On Linux made anew (GTK can't change a submenu's words there) and sent only when changed. Swapping GTK's shuts
     /// it, so one open on screen waits for the next time.
-    pub(crate) fn update(&mut self, store: &AccountStore, apps: &AppUpdates, update: bool) {
+    pub(crate) fn update(&mut self, store: &AccountStore, apps: &AppUpdates, extra: Extra) {
         #[cfg(not(target_os = "linux"))]
         {
-            self.actions = self.lines.fill(&self.menu, store, apps, update);
+            self.actions = self.lines.fill(&self.menu, store, apps, extra);
         }
         #[cfg(target_os = "linux")]
         {
             let menu = Menu::new();
-            let actions = Lines::default().fill(&menu, store, apps, update);
+            let actions = Lines::default().fill(&menu, store, apps, extra);
             if !self.shown.menu_open() && !same(&menu.items(), &self.menu.items()) {
                 self.shown.set_menu(&menu);
                 (self.menu, self.actions) = (menu, actions);
@@ -165,8 +200,9 @@ impl Lines {
         menu: &Menu,
         store: &AccountStore,
         apps: &AppUpdates,
-        update: bool,
+        extra: impl Into<Extra>,
     ) -> HashMap<MenuId, TrayAction> {
+        let Extra { update, linked } = extra.into();
         let mut making = Making {
             last: &mut self.0,
             lines: HashMap::new(),
@@ -229,11 +265,12 @@ impl Lines {
                         &t!("tray_forget"),
                         forget,
                     );
-                    put(
-                        entry.as_submenu_unchecked(),
-                        &[refresh, forget],
-                        &making.renamed,
-                    );
+                    let mut choices = vec![refresh];
+                    if linked && !phone.is_mac {
+                        choices.extend(kept_id(app).map(|id| making.transfer(udid, id)));
+                    }
+                    choices.push(forget);
+                    put(entry.as_submenu_unchecked(), &choices, &making.renamed);
                     under.push(entry);
                 }
             }
@@ -279,11 +316,17 @@ impl Lines {
                         &t!("tray_stop_updating"),
                         stop,
                     );
-                    put(
-                        entry.as_submenu_unchecked(),
-                        &[check, page, stop],
-                        &making.renamed,
-                    );
+                    let mut choices = vec![check, page];
+                    // One that's refreshed too has it there.
+                    let kept = store.get_refresh_device(udid).is_some_and(|phone| {
+                        let mut apps = phone.apps.iter();
+                        phone.is_mac || apps.any(|a| kept_id(a).as_ref() == Some(&app.installed_id))
+                    });
+                    if linked && !kept {
+                        choices.push(making.transfer(udid, app.installed_id.clone()));
+                    }
+                    choices.push(stop);
+                    put(entry.as_submenu_unchecked(), &choices, &making.renamed);
                     under.push(entry);
                 }
             }
@@ -309,7 +352,20 @@ struct Making<'a> {
     renamed: HashSet<MenuId>,
 }
 
+/// The identifier a kept app has on its device.
+fn kept_id(app: &RefreshApp) -> Option<String> {
+    let id = app.bundle_id.clone();
+    id.or_else(|| crate::server::transfer::subject::copy_id(&app.path))
+}
+
 impl Making<'_> {
+    fn transfer(&mut self, udid: &str, installed_id: String) -> MenuItemKind {
+        let line = format!("transfer {udid} {installed_id}");
+        let udid = udid.to_owned();
+        let action = TrayAction::Transfer { udid, installed_id };
+        self.item(&line, &t!("transfer_menu"), action)
+    }
+
     /// The line `id`, showing `text`: the last making's, or a new one from `new`.
     fn line(
         &mut self,

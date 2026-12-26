@@ -5,6 +5,7 @@
 pub mod api;
 pub mod handshake;
 pub mod request;
+pub mod transfer;
 pub mod vault;
 
 #[cfg(test)]

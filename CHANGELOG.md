@@ -5,6 +5,8 @@ Newest first. Most entries link to the document that explains how the change wor
 ## [Unreleased]
 
 ### Added
+- **Transfer an app to your server.** The server takes over an app this computer installed, with its data, and Sidelight stops refreshing
+  it once the server has it. ([link-to-a-server.md](docs/link-to-a-server.md#transfer-an-app-to-the-server))
 - **Link Sidelight to your own server.** See its library, devices and apps in the desktop app, and install, update and refresh
   from there. ([link-to-a-server.md](docs/link-to-a-server.md))
 - **The server can link the desktop app to your account.** You approve each computer in the browser, or with the owner token, for 30 days. Apple Accounts,

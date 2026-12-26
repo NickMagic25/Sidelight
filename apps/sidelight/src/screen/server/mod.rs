@@ -32,6 +32,7 @@ use crate::server::{Access, Error, Linked, Management, Mode, Origin, Record};
 #[cfg(test)]
 use asking::Question;
 pub use asking::{Dialog, InstallBox};
+pub(super) use words::{advice, trouble};
 
 /// The page's scroll area.
 pub const SCROLL: &str = "server";
@@ -268,6 +269,19 @@ impl Server {
     /// This computer is linked to a server: the main page shows the way to it.
     pub fn has_link(&self) -> bool {
         self.record.is_some()
+    }
+
+    /// The link for a transfer, which goes on whatever page shows.
+    pub fn for_transfer(&self) -> super::transfer::Link {
+        super::transfer::Link {
+            linked: self.linked.clone(),
+            vault: self.vault.clone(),
+        }
+    }
+
+    /// A transfer heard that the server no longer knows the link.
+    pub fn link_ended(&mut self) -> Task<Message> {
+        self.ended()
     }
 
     pub fn has_dialog(&self) -> bool {
