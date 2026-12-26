@@ -4,6 +4,11 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ## [Unreleased]
 
+### Added
+- **An optional server that installs and refreshes apps with your computers off** (experimental). It runs in Docker or
+  Kubernetes, looks after several iPhones, iPads and Apple TVs, and is controlled from a web page.
+  ([server-worker.md](docs/server-worker.md))
+
 ### Changed
 - **The server's library shows each app once,** with its icon and latest version. The iPhone and Apple TV versions of an
   app share a row, and opening it lists every other copy. Apps already in the library get their icons after the update.
@@ -11,11 +16,14 @@ Newest first. Most entries link to the document that explains how the change wor
   together again if they share a bundle ID, so after going back, a new release can replace the other version's copies.
   ([server-worker.md](docs/server-worker.md#limit-what-followed-apps-keep))
 
+## [1.4.3] - 2026-12-27
+
 ### Fixed
-- **Signing in works again when Apple answers -20970** ("Your account information was entered incorrectly") to the right
-  email and password. Since 25 December Apple gives that answer to any sign-in that doesn't say which app it comes from,
-  before it checks the password. Sidelight now gives its name.
-  ([apple-changes.md](docs/apple-changes.md#a-sign-in-that-names-no-app--20970))
+- **Signing in works again.** Since the evening of 26 December Apple calls every Apple ID and password wrong ("Your
+  account information was entered incorrectly") when a sign-in doesn't name an app. Sidelight now names one.
+  ([apple-changes.md](docs/apple-changes.md#a-request-that-names-no-app--20970-for-everyone))
+- **A first sign-in gets past -29004** ("possible environment mismatch") at the first try. Apple had come to refuse nearly
+  every newly set-up computer. ([apple-changes.md](docs/apple-changes.md#a-refused-machine-identity--29004))
 
 ## [1.4.2] - 2026-12-23
 

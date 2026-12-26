@@ -6,7 +6,7 @@
 api:
   image:
     repository: ghcr.io/example/sidelight-server
-    tag: 1.4.2
+    tag: 1.4.3
   resources:
     requests: {cpu: 250m, memory: 512Mi}
     limits: {memory: 2Gi}
@@ -14,7 +14,7 @@ api:
 web:
   image:
     repository: ghcr.io/example/sidelight-web
-    tag: 1.4.2
+    tag: 1.4.3
   resources:
     requests: {cpu: 25m, memory: 32Mi}
     limits: {memory: 128Mi}

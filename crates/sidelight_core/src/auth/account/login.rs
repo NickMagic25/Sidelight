@@ -7,13 +7,13 @@ use aes::cipher::BlockModeDecrypt;
 use cbc::cipher::{KeyIvInit, block_padding::Pkcs7};
 use hmac::{Hmac, KeyInit, Mac};
 use plist::{Dictionary, Value};
-use reqwest::header::{CONNECTION, HeaderMap, HeaderValue};
+use reqwest::header::{CONNECTION, HeaderValue};
 use sha2::{Digest, Sha256};
 use srp::groups::G2048;
 
 use super::check_error;
 use super::two_factor_auth::SmsSent;
-use crate::auth::anisette_data::AnisetteData;
+use crate::auth::anisette_data::{AnisetteData, REFUSED_WITH_SERIAL};
 use crate::auth::{
     Account, LoginState, Said, TrustedPhoneNumber, TwoFactorAction, TwoFactorMethod,
     TwoFactorRequest, VerifyBody,
@@ -28,19 +28,6 @@ const REFUSED_IDENTITY: i64 = -29004;
 /// The most identities one sign-in tries, and the most on one server before the next.
 const IDENTITIES: u32 = 10;
 const ON_ONE_SERVER: u32 = 5;
-
-/// The app the password step comes from. Since 25 December 2026 Apple answers a first request that names none with
-/// -20970, "Your account information was entered incorrectly", without looking at the account (docs/apple-changes.md).
-fn name_app(headers: &mut HeaderMap) {
-    headers.insert(
-        "X-Apple-I-Client-Bundle-Id",
-        HeaderValue::from_static("io.github.second-light.Sidelight"),
-    );
-    headers.insert(
-        "X-Apple-Client-App-Name",
-        HeaderValue::from_static("Sidelight"),
-    );
-}
 
 #[derive(Default)]
 struct Tries {
@@ -297,6 +284,10 @@ impl Account {
             routes::forget(&tried.config, &tried.route);
         }
         tries.refused += 1;
+        if tries.refused == REFUSED_WITH_SERIAL {
+            let config = &mut self.anisette.lock().await.config;
+            *config = config.clone().without_set_up_serial();
+        }
         if tries.refused == IDENTITIES {
             return Err(Error::StillRefused(REFUSED_IDENTITY, words));
         }
@@ -413,8 +404,7 @@ impl Account {
         let a: [u8; 32] = rand::random();
         let anisette = self.get_anisette().await?;
 
-        let mut headers = Self::gsa_headers(&anisette)?;
-        name_app(&mut headers);
+        let headers = Self::gsa_headers(&anisette)?;
         let init = Dictionary::from_iter([
             (
                 "A2k".to_string(),
