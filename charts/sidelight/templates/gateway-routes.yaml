@@ -1,0 +1,43 @@
+{{- if .Values.gatewayRoutes.enabled }}
+{{- range $route := .Values.gatewayRoutes.items }}
+{{- $namespace := default $.Release.Namespace $route.namespace }}
+{{- $backend := dict "name" (include "sidelight.fullname" $) "port" (int (default $.Values.service.port $route.port)) }}
+{{- if ne $namespace $.Release.Namespace }}
+{{- /* Needs a ReferenceGrant in the release namespace. */}}
+{{- $_ := set $backend "namespace" $.Release.Namespace }}
+{{- end }}
+{{- $rules := list }}
+{{- range default (list dict) $route.rules }}
+{{- $rule := deepCopy . }}
+{{- if not (or $rule.backendRefs (include "sidelight.redirects" $rule)) }}
+{{- $_ := set $rule "backendRefs" (list $backend) }}
+{{- end }}
+{{- $rules = append $rules $rule }}
+{{- end }}
+---
+apiVersion: {{ default "gateway.networking.k8s.io/v1" $route.apiVersion }}
+kind: {{ $route.kind }}
+metadata:
+  name: {{ default (include "sidelight.fullname" $) $route.name }}
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "sidelight.labels" $ | nindent 4 }}
+    {{- with $route.labels }}{{ toYaml . | nindent 4 }}{{- end }}
+  {{- if or (and $route.externalDNS $route.hostnames) $route.annotations }}
+  annotations:
+    {{- if and $route.externalDNS $route.hostnames }}
+    external-dns.alpha.kubernetes.io/hostname: {{ join "," $route.hostnames | quote }}
+    {{- end }}
+    {{- with $route.annotations }}{{ toYaml . | nindent 4 }}{{- end }}
+  {{- end }}
+spec:
+  {{- if and (eq $route.kind "HTTPRoute") $route.hostnames }}
+  hostnames:
+    {{- toYaml $route.hostnames | nindent 4 }}
+  {{- end }}
+  parentRefs:
+    {{- toYaml $route.parentRefs | nindent 4 }}
+  rules:
+    {{- toYaml $rules | nindent 4 }}
+{{- end }}
+{{- end }}

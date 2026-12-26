@@ -1,0 +1,216 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sidelight.fullname" . }}
+  labels:
+    {{- include "sidelight.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  # The server locks its storage, so the old Pod must stop first.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "sidelight.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # No chart version here, so a chart change alone doesn't restart the server.
+      labels:
+        {{- include "sidelight.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}{{ toYaml . | nindent 8 }}{{- end }}
+    spec:
+      serviceAccountName: {{ include "sidelight.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      initContainers:
+        - name: prepare-storage
+          image: {{ include "sidelight.image" .Values.api.image | quote }}
+          imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              umask 077
+              owner="$(id -u):$(id -g)"
+              cd /volume
+              for dir in data state state/config state/config/Sidelight state/devices state/enrollment state/enrollment/apps state/assets state/exports state/tmp; do
+                if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then
+                  echo "Unsafe storage path $dir" >&2
+                  exit 1
+                fi
+                if [ ! -d "$dir" ]; then
+                  mkdir -m 0700 "$dir"
+                fi
+                # Clear setgid inherited from a group-writable volume root too.
+                chmod 00700 "$dir"
+                if [ "$(stat -c '%u:%g:%a' "$dir")" != "$owner:700" ]; then
+                  echo "Expected private storage owned by $owner at $dir" >&2
+                  exit 1
+                fi
+              done
+          {{- with .Values.api.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: storage
+              mountPath: /volume
+      containers:
+        {{- with .Values.web }}
+        - name: web
+          image: {{ include "sidelight.image" .image | quote }}
+          imagePullPolicy: {{ .image.pullPolicy }}
+          securityContext:
+            {{- toYaml $.Values.securityContext | nindent 12 }}
+          env:
+            {{- include "sidelight.env" (dict "chart" (include "sidelight.webEnv" $) "extra" .env "component" "web") | nindent 12 }}
+          {{- with .envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: web
+              containerPort: 8081
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: web
+            {{- toYaml .probes.readiness | nindent 12 }}
+          livenessProbe:
+            tcpSocket:
+              port: web
+            {{- toYaml .probes.liveness | nindent 12 }}
+          {{- with .resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: web-tmp
+              mountPath: /tmp
+            {{- with .extraVolumeMounts }}{{ toYaml . | nindent 12 }}{{- end }}
+        {{- end }}
+        {{- with .Values.api }}
+        - name: api
+          image: {{ include "sidelight.image" .image | quote }}
+          imagePullPolicy: {{ .image.pullPolicy }}
+          securityContext:
+            {{- toYaml $.Values.securityContext | nindent 12 }}
+          env:
+            {{- include "sidelight.env" (dict "chart" (include "sidelight.apiEnv" $) "extra" .env "component" "api") | nindent 12 }}
+          {{- with .envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          startupProbe:
+            exec:
+              command: ["/usr/local/bin/sidelight-server", "healthcheck"]
+            {{- toYaml .probes.startup | nindent 12 }}
+          readinessProbe:
+            exec:
+              command: ["/usr/local/bin/sidelight-server", "healthcheck"]
+            {{- toYaml .probes.readiness | nindent 12 }}
+          livenessProbe:
+            exec:
+              command: ["/usr/local/bin/sidelight-server", "healthcheck"]
+            {{- toYaml .probes.liveness | nindent 12 }}
+          {{- with .resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: storage
+              mountPath: /data
+              subPath: data
+            - name: storage
+              mountPath: /state
+              subPath: state
+            {{- if $.Values.staging.enabled }}
+            - name: signing
+              mountPath: /staging
+            {{- end }}
+            {{- if $.Values.s3.enabled }}
+            - name: s3
+              mountPath: /run/secrets/s3
+              readOnly: true
+            {{- end }}
+            {{- if $.Values.auth.existingSecret }}
+            - name: auth
+              mountPath: /run/secrets/auth
+              readOnly: true
+            {{- end }}
+            {{- with .extraVolumeMounts }}{{ toYaml . | nindent 12 }}{{- end }}
+        {{- end }}
+      volumes:
+        - name: storage
+          persistentVolumeClaim:
+            claimName: {{ include "sidelight.pvcName" . }}
+        - name: web-tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Mi
+        {{- with .Values.staging }}
+        {{- if .enabled }}
+        - name: signing
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                accessModes:
+                  {{- toYaml .accessModes | nindent 18 }}
+                {{- with .storageClassName }}
+                storageClassName: {{ . | quote }}
+                {{- end }}
+                resources:
+                  requests:
+                    storage: {{ .size | quote }}
+        {{- end }}
+        {{- end }}
+        {{- with .Values.s3 }}
+        {{- if .enabled }}
+        - name: s3
+          secret:
+            secretName: {{ .existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: {{ .accessKeyKey | quote }}
+                path: access-key
+              - key: {{ .secretKeyKey | quote }}
+                path: secret-key
+        {{- end }}
+        {{- end }}
+        {{- with .Values.auth }}
+        {{- if .existingSecret }}
+        - name: auth
+          secret:
+            secretName: {{ .existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: {{ .secretKey | quote }}
+                path: token
+        {{- end }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}{{ toYaml . | nindent 8 }}{{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

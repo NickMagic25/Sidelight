@@ -1,0 +1,109 @@
+# Mock install: Envoy Gateway exposed by the Tailscale operator, S3 library,
+# and an Apple TV and iPhone.
+# Every name, address and host here is a placeholder.
+# Anything left out keeps its default from ../values.yaml.
+
+api:
+  image:
+    repository: ghcr.io/example/sidelight-server
+    tag: 1.4.2
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {memory: 2Gi}
+
+web:
+  image:
+    repository: ghcr.io/example/sidelight-web
+    tag: 1.4.2
+  resources:
+    requests: {cpu: 25m, memory: 32Mi}
+    limits: {memory: 128Mi}
+
+auth:
+  existingSecret: sidelight-auth
+  secretKey: token
+
+devices:
+  allowWebSetup: false
+  allowWrites: true
+  allowNewCertificate: false
+
+followedSources:
+  perApp:
+    maxReleases: 5
+    maxMB: 2000
+  total:
+    maxReleases: 50
+    maxMB: 20000
+
+persistence:
+  storageClassName: longhorn
+  size: 20Gi
+
+staging:
+  enabled: true
+  storageClassName: longhorn
+  size: 20Gi
+
+s3:
+  enabled: true
+  endpoint: https://s3.example.com
+  region: garage
+  bucket: private-apps
+  prefix: sidelight
+  existingSecret: sidelight-s3
+
+# Outbound, from Sidelight to the devices. The Gateway only handles inbound.
+tailscale:
+  egress:
+    enabled: true
+    devices:
+      - name: tv
+        address: 100.90.0.10
+      - name: phone
+        address: 100.90.0.11
+
+gatewayRoutes:
+  enabled: true
+  items:
+    - kind: HTTPRoute
+      name: sidelight
+      port: 80
+      hostnames: [sidelight.example.com]
+      parentRefs:
+        - {name: tailscale-gateway, namespace: tailscale, sectionName: https}
+    - kind: HTTPRoute
+      name: sidelight-redirect
+      port: 80
+      hostnames: [sidelight.example.com]
+      parentRefs:
+        - {name: tailscale-gateway, namespace: tailscale, sectionName: http}
+      rules:
+        - filters:
+            - type: RequestRedirect
+              requestRedirect: {scheme: https, statusCode: 301}
+
+# Lets pairing and long transfers through Envoy Gateway.
+backendTrafficPolicy:
+  enabled: true
+
+# Creates the two Secrets named above.
+externalSecrets:
+  enabled: true
+  items:
+    - name: sidelight-auth
+      spec:
+        secretStoreRef: {kind: ClusterSecretStore, name: openbao}
+        target: {name: sidelight-auth, creationPolicy: Owner}
+        data:
+          - secretKey: token
+            remoteRef: {key: apps/sidelight, property: token}
+    - name: sidelight-s3
+      spec:
+        secretStoreRef: {kind: ClusterSecretStore, name: openbao}
+        target: {name: sidelight-s3, creationPolicy: Owner}
+        data:
+          - secretKey: access-key
+            remoteRef: {key: apps/sidelight, property: s3-access-key}
+          - secretKey: secret-key
+            remoteRef: {key: apps/sidelight, property: s3-secret-key}

@@ -1,0 +1,26 @@
+{{- with .Values.persistence }}
+{{- if not .existingClaim }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "sidelight.pvcName" $ }}
+  labels:
+    {{- include "sidelight.labels" $ | nindent 4 }}
+  {{- if or .retain .annotations }}
+  annotations:
+    {{- if .retain }}
+    helm.sh/resource-policy: keep
+    {{- end }}
+    {{- with .annotations }}{{ toYaml . | nindent 4 }}{{- end }}
+  {{- end }}
+spec:
+  accessModes:
+    {{- toYaml .accessModes | nindent 4 }}
+  {{- with .storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .size | quote }}
+{{- end }}
+{{- end }}

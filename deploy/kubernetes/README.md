@@ -6,6 +6,8 @@ The library works before you pair anything. Each iPhone, iPad or Apple TV has it
 
 For private HTTPS and device access, use the **Tailscale operator**. Its proxies run separately from the two Sidelight containers. To keep a previous installation's per-device Tailscale sign-ins and your own gateway, choose **embedded**. For Docker, see [the Compose instructions](#docker-alternative).
 
+A [Helm chart](../../charts/sidelight/README.md) now covers the same options and is intended to replace these manifests.
+
 ## Upgrading from the separate API and worker
 
 1. Wait until all operations finish and nothing is queued. Stop the old deployment and take a consistent, encrypted backup of the whole claim, including `data`, `state` and `jobs`, and any S3 data. For Compose, stop the old stack with its original configuration and keep its volumes. Retain your existing token and team settings.
