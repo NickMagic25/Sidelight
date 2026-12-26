@@ -10,12 +10,14 @@ mod tests;
 
 use anyhow::{Result, anyhow, bail, ensure};
 use bucket::Bucket;
+use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use tempfile::TempDir;
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -25,9 +27,20 @@ pub use http::routes;
 pub use manifest::{inspect, valid_addons};
 pub const MAX_IPA: u64 = 1 << 30;
 const MAX_DOCUMENT: u64 = 4 << 20;
-const TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 type Defaults = BTreeMap<String, String>;
 type Records = BTreeMap<String, Record>;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Platform {
+    Ios,
+    Tvos,
+}
+/// An unknown platform could be either, so it counts as the same.
+pub fn same_platform(a: Option<Platform>, b: Option<Platform>) -> bool {
+    a.is_none() || b.is_none() || a == b
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +50,10 @@ pub struct App {
     pub bundle_id: String,
     pub version: String,
     pub build: String,
+    /// What it runs on. Absent until an archive from before this was noted
+    /// has been read again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<Platform>,
     /// An absent list means this archive predates add-on selection or cannot
     /// be represented by a bounded list. An empty list means no add-ons.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,9 +62,11 @@ pub struct App {
     pub uploaded_at: String,
     #[serde(default)]
     pub is_default: bool,
+    #[serde(default)]
+    pub has_icon: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Record {
     app: App,
@@ -56,6 +75,38 @@ struct Record {
     /// in one commit, so usage is always derived from what is really stored.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     automatic: bool,
+    /// A PNG. Kept in the record, so that it comes and goes with the archive
+    /// and is there without reading that again.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "base64_png")]
+    icon: Option<Bytes>,
+    /// Which `DETAILS` the platform and icon are from. Zero in older records.
+    #[serde(default)]
+    details: u32,
+}
+
+/// Raise it when `manifest` learns to find more. Archives read by an earlier
+/// one are then read again, once.
+const DETAILS: u32 = 1;
+/// The longest pause before reading archives again that couldn't be read.
+const RETRY_AT_MOST: Duration = Duration::from_secs(6 * 60 * 60);
+/// Stopping waits for this write, and containers get 60 seconds to stop.
+const SAVE_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
+
+mod base64_png {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use bytes::Bytes;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(png: &Option<Bytes>, to: S) -> Result<S::Ok, S::Error> {
+        png.as_ref().map(|png| STANDARD.encode(png)).serialize(to)
+    }
+    /// A damaged icon must not keep the library from opening.
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Bytes>, D::Error> {
+        let text = Option::<String>::deserialize(from)?;
+        Ok(text
+            .and_then(|text| STANDARD.decode(text).ok())
+            .map(Bytes::from))
+    }
 }
 
 /// What followed sources have added and the library still holds.
@@ -81,6 +132,7 @@ impl Usage {
 
 /// Bounds on automatic additions. A bundle has at most one followed source,
 /// so counting by bundle ID also survives unfollowing and following again.
+/// `app` holds for each platform by itself, also if both share a bundle ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     pub app: Usage,
@@ -128,6 +180,7 @@ fn record(bytes: &[u8], id: &str, size: u64) -> Result<Record> {
         "invalid add-on list"
     );
     app.is_default = false; // defaults.json alone determines the current distribution.
+    app.has_icon = rec.icon.is_some();
     Ok(rec)
 }
 
@@ -150,6 +203,17 @@ impl std::fmt::Display for Rejected {
     }
 }
 impl std::error::Error for Rejected {}
+
+/// The stored bytes aren't the ones the ID stands for, or not an app this
+/// version accepts. Reading them again soon won't help.
+#[derive(Debug)]
+struct Damaged;
+impl std::fmt::Display for Damaged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("archive changed")
+    }
+}
+impl std::error::Error for Damaged {}
 pub fn signed_out(error: &anyhow::Error) -> bool {
     matches!(error.downcast_ref(), Some(Rejected::SignedOut))
 }
@@ -164,13 +228,14 @@ struct Index {
     closed: bool,
 }
 impl Index {
-    /// Automatic additions of one bundle, and of all of them.
-    fn usage(&self, bundle: &str) -> (Usage, Usage) {
+    /// Automatic additions of one bundle for one platform, and all of them.
+    fn usage(&self, bundle: &str, platform: Option<Platform>) -> (Usage, Usage) {
         let (mut app, mut total) = (Usage::default(), Usage::default());
         for rec in self.records.values().filter(|rec| rec.automatic) {
             for sum in [
                 Some(&mut total),
-                (rec.app.bundle_id == bundle).then_some(&mut app),
+                (rec.app.bundle_id == bundle && same_platform(rec.app.platform, platform))
+                    .then_some(&mut app),
             ]
             .into_iter()
             .flatten()
@@ -187,7 +252,7 @@ impl Index {
     // after downloading and inspecting the IPA.
     fn eligible<'a>(
         &'a self,
-        bundle: &str,
+        (bundle, platform): (&str, Option<Platform>),
         pins: Option<&BTreeSet<String>>,
         next: Option<&str>,
     ) -> Vec<&'a Record> {
@@ -201,6 +266,9 @@ impl Index {
                 let app = &rec.app;
                 rec.automatic
                     && app.bundle_id == bundle
+                    // One not read yet, or that can't be, may be for the other platform.
+                    && app.platform.is_some()
+                    && same_platform(app.platform, platform)
                     && default != Some(&app.id)
                     && !pins.contains(&app.id)
                     && next.is_none_or(|version| crate::sources::higher(version, &app.version))
@@ -216,10 +284,11 @@ impl Index {
         limits: Limits,
         pins: Option<&BTreeSet<String>>,
     ) -> Result<Vec<String>, Full> {
-        let (mut used, mut total) = self.usage(&app.bundle_id);
+        let (mut used, mut total) = self.usage(&app.bundle_id, app.platform);
         let mut remove = Vec::new();
         if limits.admit(used, total, app.size_bytes).is_err() {
-            let mut candidates = self.eligible(&app.bundle_id, pins, Some(&app.version));
+            let mut candidates =
+                self.eligible((&app.bundle_id, app.platform), pins, Some(&app.version));
             candidates.sort_unstable_by_key(|r| (r.added_at, &r.app.id));
             for rec in candidates {
                 used.remove(&rec.app);
@@ -412,22 +481,119 @@ impl Catalog {
     }
 
     /// Reads memory only, so it is safe under the subscription lock.
-    pub async fn usage(&self, bundle: &str) -> (Usage, Usage) {
-        self.0.index.read().await.usage(bundle)
+    pub async fn usage(&self, bundle: &str, platform: Option<Platform>) -> (Usage, Usage) {
+        self.0.index.read().await.usage(bundle, platform)
+    }
+
+    /// What a copy runs on, as far as memory says. Safe under the subscription lock too.
+    pub async fn platform(&self, id: &str) -> Option<Platform> {
+        self.0.index.read().await.records.get(id)?.app.platform
+    }
+
+    /// The icon as a PNG, if the archive has one that can be shown.
+    async fn icon(&self, id: &str) -> Result<Option<Bytes>> {
+        ensure!(self.ready().await, Rejected::Unavailable);
+        let idx = self.0.index.read().await;
+        Ok(idx.records.get(id).ok_or(Rejected::Missing)?.icon.clone())
+    }
+
+    /// Finds the platform and icon of archives stored before the library kept
+    /// them. Runs beside everything else, one archive at a time. Tries again
+    /// after `wait`, then ever later, as storage can be out of reach for a
+    /// while. An archive it can't use stays as it is until the next start.
+    pub async fn fill_in(&self, mut wait: Duration) {
+        let mut damaged = BTreeSet::new();
+        loop {
+            let old: Vec<App> = {
+                let idx = self.0.index.read().await;
+                let old = idx.records.values().filter(|rec| rec.details < DETAILS);
+                old.map(|rec| rec.app.clone())
+                    .filter(|app| !damaged.contains(&app.id))
+                    .collect()
+            };
+            let mut failed = 0;
+            for app in old {
+                match self.read_again(&app).await {
+                    Ok(()) => {}
+                    Err(error) if error.is::<Damaged>() => {
+                        eprintln!(
+                            "Could not find the platform of stored app {}. It may be damaged. Trying again at the next start.",
+                            &app.id[..12]
+                        );
+                        damaged.insert(app.id);
+                    }
+                    Err(_) => failed += 1,
+                }
+            }
+            if failed == 0 {
+                return;
+            }
+            eprintln!(
+                "Could not read {failed} stored apps for their platform and icon. Trying again in {} s.",
+                wait.as_secs()
+            );
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(RETRY_AT_MOST);
+        }
+    }
+
+    async fn read_again(&self, app: &App) -> Result<()> {
+        // Bounds the scratch files together with uploads.
+        let permit = self.0.uploads.clone().acquire_owned().await?;
+        let mut file = self.open_download(app).await?.into_std().await;
+        let (id, size) = (app.id.clone(), app.size_bytes);
+        let found = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            ensure!(manifest::digest(&mut file)? == (id, size), Damaged);
+            // An older version may have let in what this one refuses.
+            Ok(manifest::parse(file, size).map_err(|_| Damaged)?)
+        })
+        .await??;
+        // Like every change, it goes on once it starts, even if the server
+        // stops, but not for long: nothing else waits for these details.
+        let (store, id) = (self.clone(), app.id.clone());
+        tokio::spawn(async move { store.save_details(&id, found).await }).await?
+    }
+
+    async fn save_details(&self, id: &str, (app, icon): (App, Option<Bytes>)) -> Result<()> {
+        let _guard = self.0.changes.lock().await;
+        let current = {
+            let idx = self.0.index.read().await;
+            ensure!(!idx.closed && !idx.uncertain, Rejected::Unavailable);
+            idx.records.get(id).cloned()
+        };
+        let Some(mut rec) = current else {
+            return Ok(()); // deleted meanwhile
+        };
+        rec.app.platform = app.platform;
+        rec.app.has_icon = icon.is_some();
+        rec.icon = icon;
+        rec.details = DETAILS;
+        let bytes = serde_json::to_vec(&rec)?;
+        // One whole file in place of the other: a crash leaves either. After
+        // a failure too, so there is nothing to find out before trying again.
+        let name = format!("apps/{id}/app.json");
+        match &self.0.bucket {
+            Some(b) => tokio::time::timeout(SAVE_WITHIN, b.put(&name, bytes)).await??,
+            None => disk::replace(&self.0.dir, &name, &bytes)?,
+        }
+        let mut idx = self.0.index.write().await;
+        idx.records.insert(id.into(), rec);
+        Ok(())
     }
 
     /// Bound the transfer by the space available after rotating all eligible
     /// versions. No file is removed in anticipation of a download.
     pub async fn allowance(
         &self,
-        bundle: &str,
+        (bundle, platform): (&str, Option<Platform>),
         limits: Limits,
         need: u64,
         pins: Option<&BTreeSet<String>>,
     ) -> Result<u64, Full> {
         let idx = self.0.index.read().await;
-        let (mut used, mut total) = idx.usage(bundle);
-        for rec in idx.eligible(bundle, pins, None) {
+        let (mut used, mut total) = idx.usage(bundle, platform);
+        for rec in idx.eligible((bundle, platform), pins, None) {
             used.remove(&rec.app);
             total.remove(&rec.app);
         }
@@ -496,9 +662,9 @@ impl Catalog {
         automatic: Option<(Limits, crate::Shared)>,
         still: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<App> {
-        let (stage, mut app, permit) = tokio::task::spawn_blocking(move || {
-            let app = inspect(&stage.path().join("app.ipa"))?;
-            Ok::<_, anyhow::Error>((stage, app, permit))
+        let (stage, mut app, icon, permit) = tokio::task::spawn_blocking(move || {
+            let (app, icon) = manifest::read(&stage.path().join("app.ipa"))?;
+            Ok::<_, anyhow::Error>((stage, app, icon, permit))
         })
         .await??;
         // Once a change starts, complete it even if the HTTP client leaves.
@@ -510,7 +676,7 @@ impl Catalog {
             // Match manual deletion's lock order. Only take the device gate
             // for a rollover, never during the source download or inspection.
             let rotation = if let Some((limits, s)) = &automatic {
-                let (used, total) = store.usage(&app.bundle_id).await;
+                let (used, total) = store.usage(&app.bundle_id, app.platform).await;
                 if limits.admit(used, total, app.size_bytes).is_err() {
                     let gate = s.gate.lock().await;
                     Some((gate, crate::ops::pinned_apps(s).ok()))
@@ -542,6 +708,8 @@ impl Catalog {
                 app: app.clone(),
                 added_at,
                 automatic: automatic.is_some(),
+                icon,
+                details: DETAILS,
             };
             let bytes = serde_json::to_vec(&rec)?;
             let saved = match &store.0.bucket {
@@ -678,13 +846,13 @@ impl Catalog {
         use futures::TryStreamExt;
         while let Some(bytes) = stream.try_next().await? {
             count += bytes.len() as u64;
-            ensure!(count <= app.size_bytes, "archive grew");
+            ensure!(count <= app.size_bytes, Damaged);
             hash.update(&bytes);
             out.write_all(&bytes).await?;
         }
         ensure!(
             count == app.size_bytes && hex::encode(hash.finalize()) == app.id,
-            "archive changed"
+            Damaged
         );
         out.flush().await?;
         Ok(())
@@ -723,7 +891,11 @@ mod automatic_limits {
     use std::io::Write;
 
     fn ipa(dir: &Path, bundle: &str, version: &str) -> PathBuf {
-        let path = dir.join(format!("{bundle}-{version}.ipa"));
+        ipa_for(dir, bundle, version, "iphoneos")
+    }
+
+    fn ipa_for(dir: &Path, bundle: &str, version: &str, platform: &str) -> PathBuf {
+        let path = dir.join(format!("{bundle}-{version}-{platform}.ipa"));
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
         zip.start_file(
             "Payload/Demo.app/Info.plist",
@@ -732,7 +904,7 @@ mod automatic_limits {
         .unwrap();
         let info = serde_json::json!({
             "CFBundleDisplayName":"Demo","CFBundleIdentifier":bundle,
-            "CFBundleShortVersionString":version,"CFBundleVersion":"1"
+            "CFBundleShortVersionString":version,"CFBundleVersion":"1","DTPlatformName":platform
         });
         plist::to_writer_xml(&mut zip, &info).unwrap();
         zip.finish().unwrap().flush().unwrap();
@@ -813,7 +985,7 @@ mod automatic_limits {
                 .unwrap(),
             manual
         );
-        assert_eq!(store.usage("org.example.a").await, Default::default());
+        assert_eq!(store.usage("org.example.a", None).await, Default::default());
 
         let kept = store
             .add_automatic(&two, limits(1, 2), &state, || true)
@@ -821,8 +993,11 @@ mod automatic_limits {
             .unwrap();
         store.choose(&kept.id, false, || true).await.unwrap();
         let held = usage(1, kept.size_bytes);
-        assert_eq!(store.usage("org.example.a").await, (held, held));
-        assert_eq!(store.usage("org.example.b").await, (Usage::default(), held));
+        assert_eq!(store.usage("org.example.a", None).await, (held, held));
+        assert_eq!(
+            store.usage("org.example.b", None).await,
+            (Usage::default(), held)
+        );
         assert_eq!(
             full(
                 store
@@ -853,7 +1028,7 @@ mod automatic_limits {
         store.close().await.unwrap();
         drop(store);
         let store = open(dir, objects.as_ref()).await;
-        assert_eq!(store.usage("org.example.a").await, (held, held));
+        assert_eq!(store.usage("org.example.a", None).await, (held, held));
         assert_eq!(
             full(
                 store
@@ -879,7 +1054,7 @@ mod automatic_limits {
         store.close().await.unwrap();
         drop(store);
         let store = open(dir, objects.as_ref()).await;
-        assert_eq!(store.usage("org.example.a").await, Default::default());
+        assert_eq!(store.usage("org.example.a", None).await, Default::default());
         store
             .add_automatic(&three, limits(1, 1), &state, || true)
             .await
@@ -949,11 +1124,73 @@ mod automatic_limits {
                 assert!(store.get(&kept.id).await.is_ok());
             }
             assert_eq!(
-                store.usage("org.example.a").await,
+                store.usage("org.example.a", None).await,
                 (usage(1, size), usage(2, bytes.total.bytes))
             );
             store.close().await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn platforms_with_one_bundle_id_have_limits_of_their_own() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let state = crate::test_state(&dir.join("devices")).await;
+        let store = open(dir, None).await;
+        let add = async |version: &str, platform: &str, cap: Limits| {
+            let path = ipa_for(dir, "org.example.a", version, platform);
+            store.add_automatic(&path, cap, &state, || true).await
+        };
+        let (ios, tvos) = (Some(Platform::Ios), Some(Platform::Tvos));
+        let cap = limits(1, 9);
+        let phone = add("1", "iphoneos", cap).await.unwrap();
+        let tv = add("1", "appletvos", cap).await.unwrap();
+        assert_eq!((phone.platform, tv.platform), (ios, tvos));
+        assert_eq!(store.list().await.unwrap().len(), 2);
+        // Only the older copy for the same platform makes room.
+        let next = add("2", "appletvos", cap).await.unwrap();
+        assert!(store.get(&phone.id).await.is_ok() && store.get(&tv.id).await.is_err());
+        let (own, total) = store.usage("org.example.a", ios).await;
+        assert_eq!((own.releases, total.releases), (1, 2));
+        // The shared limit stays shared, yet never costs the other platform its copy.
+        let refused = add("3", "iphoneos", limits(9, 1)).await;
+        assert_eq!(full(refused), Full::Total);
+        assert_eq!(store.list().await.unwrap().len(), 2);
+
+        // One not read again yet could be for either. It counts, and it stays.
+        {
+            let mut idx = store.0.index.write().await;
+            let rec = idx.records.get_mut(&next.id).unwrap();
+            (rec.app.platform, rec.details) = (None, 0);
+        }
+        let app = ("org.example.a", tvos);
+        let none = BTreeSet::new();
+        let room = async || store.allowance(app, cap, 1, Some(&none)).await;
+        assert_eq!(room().await, Err(Full::App));
+        assert_eq!(full(add("3", "appletvos", cap).await), Full::App);
+        store.fill_in(Duration::from_secs(60)).await;
+        assert!(room().await.is_ok());
+        add("3", "appletvos", cap).await.unwrap();
+        assert!(store.get(&next.id).await.is_err() && store.get(&phone.id).await.is_ok());
+
+        // One that was read and still says nothing is never displaced either, for whichever platform.
+        store
+            .0
+            .index
+            .write()
+            .await
+            .records
+            .get_mut(&phone.id)
+            .unwrap()
+            .app
+            .platform = None;
+        assert_eq!(full(add("9", "iphoneos", cap).await), Full::App);
+        for platform in [ios, tvos, None] {
+            let app = ("org.example.a", platform);
+            let room = store.allowance(app, cap, 1, Some(&none)).await;
+            assert_eq!(room, Err(Full::App));
+        }
+        assert!(store.get(&phone.id).await.is_ok());
     }
 
     #[tokio::test]
@@ -1033,7 +1270,7 @@ mod automatic_limits {
         );
         assert_ne!(a.is_ok(), b.is_ok());
         assert_eq!(full(if a.is_ok() { b } else { a }), Full::Total);
-        assert_eq!(store.usage("").await.1.releases, 1);
+        assert_eq!(store.usage("", None).await.1.releases, 1);
     }
 
     #[test]

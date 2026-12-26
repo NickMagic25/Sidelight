@@ -301,8 +301,79 @@ async function signIn(page) {
   }));
 }
 
+// Every copy of an app, for either platform, is behind one row.
+async function library(page, first, second, tvApp) {
+  const row = page.locator('#apps .row');
+  const versions = page.locator('#versions');
+  const title = page.locator('.hero');
+  await choose(page, 'Tablet');
+  assert.equal(await row.count(), 1);
+  assert.equal(await page.locator('#count').textContent(), '1');
+  assert.equal(await row.getAttribute('data-id'), second);
+  await row.getByText('iOS and tvOS · org.example.test', { exact: true }).waitFor();
+  assert.deepEqual(await row.locator('.ver bdi').allTextContents(), ['iOS 1.2', 'tvOS 1.1']);
+  const drawn = box => page.waitForFunction(selector => document.querySelector(selector)?.naturalWidth === 120, box + ' .tile img');
+  await drawn('#apps');
+  await page.locator('#search').fill('test.TVOS');
+  assert.equal(await row.count(), 1);
+  await page.locator('#search').fill('');
+
+  await row.click();
+  await title.getByText(/^iOS 1\.2/).waitFor();
+  assert.deepEqual((await versions.locator('button bdi').allTextContents()).map(text => text.slice(0, 8)), ['iOS 1.1 ', 'tvOS 1.1']);
+  await choose(page, 'Living room');
+  await title.getByText(/^tvOS 1\.1/).waitFor();
+  assert.equal(await row.getAttribute('data-id'), tvApp);
+  await drawn('.hero'); // borrowed: this copy has no icon of its own
+  assert.equal(await versions.locator('[data-id="' + tvApp + '"]').count(), 0);
+  await choose(page, 'Tablet');
+  await title.getByText(/^iOS 1\.2/).waitFor();
+
+  // Another copy starts at its top, says when it doesn't fit the device, and is named by platform before it's deleted.
+  const detail = page.locator('#detail');
+  assert(await detail.evaluate(box => { box.scrollTop = box.scrollHeight; return box.scrollTop; }) > 0);
+  await versions.locator('[data-id="' + tvApp + '"]').click();
+  await title.getByText(/^tvOS 1\.1/).waitFor();
+  assert.equal(await detail.evaluate(box => box.scrollTop), 0);
+  assert.equal(await page.locator('#device [data-key=act]').getAttribute('aria-disabled'), 'true');
+  assert.match(await page.locator('#device-why').textContent(), /This copy is for Apple TV.*Tablet.*Choose a copy for iOS/);
+  assert(await page.locator('#device [data-key=export]').isDisabled());
+  await page.locator('#delete').click();
+  assert.match(await page.locator('#confirm-title').textContent(), /tvOS 1\.1/);
+  await page.locator('#confirm-no').click();
+  await choose(page, 'Living room');
+  assert.doesNotMatch(await page.locator('#device').textContent(), /This copy is for/);
+  await choose(page, 'Tablet');
+
+  // The top of open details follows what the server learns about the copy.
+  const list = await page.evaluate(async () => (await fetch('/api/v1/apps', { cache: 'no-store' })).json());
+  for (const app of list.apps) Object.assign(app, { platform: undefined, hasIcon: false });
+  const early = route => route.fulfill({ json: list });
+  await page.route('**/api/v1/apps*', early);
+  await page.reload();
+  await row.click();
+  await title.getByText(/^1\.2/).waitFor();
+  assert.equal(await page.locator('.hero img').count(), 0);
+  await page.unroute('**/api/v1/apps*', early);
+  await page.locator('#reload').click();
+  await title.getByText(/^iOS 1\.2/).waitFor();
+  await drawn('.hero');
+
+  // Nothing is cut off on a small phone.
+  await page.locator('#detail .shut').click();
+  await page.setViewportSize({ width: 320, height: 850 });
+  assert(await row.locator('.ver bdi').evaluateAll(all => all.every(one => one.scrollWidth <= one.clientWidth)));
+  assert.deepEqual(await row.locator('.ver bdi').allTextContents(), ['iOS 1.2', 'tvOS 1.1']);
+  await page.setViewportSize({ width: 1100, height: 850 });
+}
+
 async function manage(page, first, second) {
-  const detail = id => page.locator('[data-id="' + id + '"]').click();
+  const detail = async id => {
+    await page.locator('#apps .row').click();
+    const other = page.locator('#versions [data-id="' + id + '"]');
+    if (await other.count()) await other.click();
+    await other.waitFor({ state: 'detached' });
+  };
   const options = page.locator('dialog.options[open]');
   const device = page.locator('#device');
   const tablet = await choose(page, 'Tablet');
@@ -346,7 +417,9 @@ async function manage(page, first, second) {
     }, op.id, { polling: 500 });
     await page.locator('[data-key=act]:not([aria-disabled=true])').filter({ hasText: 'Refresh' }).waitFor();
   }
+  const installed = text => page.locator('#apps .row .badge.on').getByText(text).waitFor();
   await act('Install');
+  await installed(/^Installed \W1\.1\W$/); // the row stands for 1.2, so it says that this is another version
   await detail(second);
   const calls = [];
   page.on('request', r => {
@@ -356,6 +429,7 @@ async function manage(page, first, second) {
   await page.locator('#confirm-no').click();
   assert.deepEqual(calls, []);
   await act('Update');
+  await installed(/^Installed$/);
   await act('Refresh');
   await device.locator('[data-key=export]').click();
   await options.locator('select[name=certificateId]').selectOption('keep');
@@ -375,10 +449,22 @@ async function manage(page, first, second) {
   await choose(page, 'iPhone or iPad');
   await device.locator('[data-key=act]').filter({ hasText: 'Install' }).waitFor();
   assert.equal(await device.locator('[data-key=signed]').count(), 0);
+  await page.locator('#detail .shut').click();
+  await page.setViewportSize({ width: 375, height: 850 });
+  const badge = page.locator('#apps .badge.off').filter({ hasText: 'On ' });
+  await badge.evaluate(one => { one.textContent = 'On the Living Room Apple TV'; });
+  assert.equal(await badge.evaluate(one => {
+    const text = document.createRange();
+    text.selectNodeContents(one);
+    return new Set([...text.getClientRects()].map(rect => Math.round(rect.top))).size;
+  }), 1);
+  await page.locator('#fleet [data-key=recent]').click();
+  await page.locator('#fleet details').getByText(/Refreshed.*iOS 1\.2/).waitFor({ state: 'attached' });
+  await page.setViewportSize({ width: 1100, height: 850 });
 }
 
 async function exercise() {
-  const { port, basic, first, second, last, pairing } = JSON.parse(fs.readFileSync(0, 'utf8'));
+  const { port, basic, first, second, last, tvApp, pairing } = JSON.parse(fs.readFileSync(0, 'utf8'));
   assert(/^\d+$/.test(port));
   const origin = 'http://127.0.0.1:' + port;
   const password = Buffer.from(basic.slice(6), 'base64').toString().split(':')[1];
@@ -416,6 +502,8 @@ async function exercise() {
       await inventory.getByText(/Expired and replaced/).waitFor();
       await inventory.getByText(/Team ABCDE12345.*Until/).waitFor();
       await page.keyboard.press('Escape');
+      await library(page, first, second, tvApp);
+      console.log('PASS  Chrome, one row for every copy of an app, by platform, with its icon');
       await manage(page, first, second);
       console.log('PASS  Chrome, simulated SMS and code retry, device choice, options, update, refresh and signed download');
       await pairTv(page);
