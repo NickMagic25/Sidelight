@@ -1,6 +1,6 @@
 //! An app folder and the parts inside it that are signed on their own: extensions, frameworks and libraries.
 
-use crate::{Error, PlistInfoTrait};
+use crate::{Error, PlistInfoTrait, program_name::valid_program_name};
 use goblin::mach::{
     fat::FAT_MAGIC,
     header::{MH_MAGIC, MH_MAGIC_64},
@@ -9,7 +9,7 @@ use plist::{Dictionary, Value};
 use std::{
     collections::HashMap,
     fs,
-    io::{Cursor, Read},
+    io::{Cursor, ErrorKind, Read},
     path::{Path, PathBuf},
 };
 
@@ -83,6 +83,70 @@ impl Bundle {
         all.sort_by_key(|b| b.bundle_dir.components().count());
         all.reverse();
         Ok(all)
+    }
+
+    /// The bundle's program, a real file directly in its folder, or `None` when its Info.plist names none (resources
+    /// only, or a loose library) or a framework's isn't there. An error when another's isn't, or it isn't one to open.
+    pub fn program(&self) -> Result<Option<PathBuf>, Error> {
+        if self.info_plist_path.as_os_str().is_empty() {
+            return Ok(None);
+        }
+        let Some(name) = program_named(&self.info_plist_path)? else {
+            return Ok(None);
+        };
+        if self.bundle_type == BundleType::Unknown && name.is_empty() {
+            return Ok(None);
+        }
+        let program = program_in(&self.bundle_dir, &name)?;
+        if program.is_none() && self.bundle_type != BundleType::Framework {
+            return Err(Error::BundleInfoPlistMissing);
+        }
+        Ok(program)
+    }
+
+    /// Checks the program of this bundle and of every part inside it, before any is read or written: what an app or a
+    /// tweak brings says where they are.
+    pub fn check_programs(&self) -> Result<(), Error> {
+        self.check_programs_within(u64::MAX)
+    }
+
+    /// `check_programs`, none over `most` bytes: signing holds each in memory.
+    pub fn check_programs_within(&self, most: u64) -> Result<(), Error> {
+        let root = self.bundle_dir.canonicalize()?;
+        for part in self.collect_bundles_sorted()? {
+            part.check_program(&root, most)?;
+        }
+        Ok(())
+    }
+
+    fn check_program(&self, root: &Path, most: u64) -> Result<(), Error> {
+        if self.info_plist_path.as_os_str().is_empty() {
+            return Ok(()); // a loose library, never a link
+        }
+        for path in [&self.bundle_dir, &self.info_plist_path] {
+            if !path.canonicalize()?.starts_with(root) {
+                return Err(Error::PackageNotAsDescribed);
+            }
+        }
+        // Resource bundles often name a program they don't have, and aren't signed on their own.
+        if self.bundle_type == BundleType::Unknown {
+            return Ok(());
+        }
+        if let Some(program) = self.program()?
+            && fs::metadata(program)?.len() > most
+        {
+            return Err(Error::PackageNotAsDescribed);
+        }
+        // The code signer goes by a Mac bundle's Info.plist and folder for programs where there is one.
+        let program_folder = self.bundle_dir.join("Contents/MacOS");
+        for info in ["Info.plist", "Contents/Info.plist", "Resources/Info.plist"] {
+            // One that can't be read stops the signer by itself, or isn't a bundle's.
+            if let Ok(Some(name)) = program_named(&self.bundle_dir.join(info)) {
+                program_in(&self.bundle_dir, &name)?;
+                program_in(&program_folder, &name)?;
+            }
+        }
+        Ok(())
     }
 
     /// Sets one top-level key; the file is always written back as XML.
@@ -249,6 +313,32 @@ fn translated(file: &[u8]) -> Option<Dictionary> {
         }
     }
     read(&format!("{{{plain}}}")).or_else(|| read(&plain))
+}
+
+/// The program an Info.plist names, if it names one.
+fn program_named(info_plist: &Path) -> Result<Option<String>, Error> {
+    let info = Value::from_file(info_plist)?;
+    let named = info
+        .as_dictionary()
+        .and_then(|i| i.get("CFBundleExecutable"));
+    named
+        .map(|name| name.as_string().map(str::to_owned))
+        .map(|name| name.ok_or(Error::PackageNotAsDescribed))
+        .transpose()
+}
+
+/// The program `name` directly in `folder`, or `None` when nothing is there. A path, a link or a folder is an error.
+pub(crate) fn program_in(folder: &Path, name: &str) -> Result<Option<PathBuf>, Error> {
+    if !valid_program_name(name) {
+        return Err(Error::PackageNotAsDescribed);
+    }
+    let program = folder.join(name);
+    match fs::symlink_metadata(&program) {
+        Ok(found) if found.is_file() => Ok(Some(program)),
+        Ok(_) => Err(Error::PackageNotAsDescribed),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Every part inside `folder`, in the order the folder lists them, the parts of an app inside an app (a Watch app)
@@ -469,6 +559,129 @@ mod tests {
             before,
             "not one it can read"
         );
+    }
+
+    fn names(at: &Path, program: impl Into<Value>) {
+        let bundle = Bundle::new(at).unwrap();
+        bundle
+            .set_info_plist_key("CFBundleExecutable", program)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_program_is_a_real_file_in_its_own_bundle() {
+        let dir = crate::Stage::new("programs").unwrap();
+        let app = made(&dir.path().join("Game.app"), &[]);
+        let bundle = Bundle::new(&app).unwrap();
+        assert_eq!(bundle.program().unwrap(), Some(app.join("Program")));
+        bundle.check_programs().unwrap();
+
+        fs::write(dir.path().join("Beside"), b"").unwrap();
+        fs::create_dir(app.join("Folder")).unwrap();
+        for name in ["", ".", "../Beside", "Folder/../Program", "Folder"] {
+            names(&app, name);
+            let refused = bundle.program();
+            assert!(
+                matches!(refused, Err(Error::PackageNotAsDescribed)),
+                "{name:?}"
+            );
+            assert!(bundle.check_programs().is_err(), "{name:?}");
+        }
+        names(&app, 5);
+        assert!(matches!(
+            bundle.program(),
+            Err(Error::PackageNotAsDescribed)
+        ));
+        names(&app, "Gone");
+        assert!(matches!(
+            bundle.program(),
+            Err(Error::BundleInfoPlistMissing)
+        ));
+
+        // Only its size is looked at: the file takes no room.
+        let big = fs::File::create(app.join("Big")).unwrap();
+        if big.set_len(1 << 31).is_ok() {
+            names(&app, "Big");
+            bundle.check_programs().unwrap();
+            bundle.check_programs_within(1 << 31).unwrap();
+            assert!(bundle.check_programs_within((1 << 31) - 1).is_err());
+        }
+    }
+
+    #[test]
+    fn every_part_is_checked_and_resources_need_no_program() {
+        let dir = crate::Stage::new("programs").unwrap();
+        let app = made(&dir.path().join("Game.app"), &[]);
+        let bundle = Bundle::new(&app).unwrap();
+        let plain = app.join("Plain.bundle");
+        fs::create_dir(&plain).unwrap();
+        Value::Dictionary(plist::Dictionary::new())
+            .to_file_xml(plain.join("Info.plist"))
+            .unwrap();
+        assert_eq!(Bundle::new(&plain).unwrap().program().unwrap(), None);
+        let resources = made(&app.join("Res.bundle"), &[]);
+        fs::remove_file(resources.join("Program")).unwrap();
+        bundle.check_programs().unwrap();
+        names(&resources, "");
+        bundle.check_programs().unwrap();
+        for name in ["../Program", "Folder/Program"] {
+            names(&resources, name);
+            bundle.check_programs().unwrap();
+        }
+        names(&resources, 5);
+        bundle.check_programs().unwrap();
+        fs::write(app.join("Contents"), b"").unwrap();
+        bundle.check_programs().unwrap();
+
+        for part in [
+            "PlugIns/Share.appex",
+            "Frameworks/F.framework",
+            "Watch/W.app/PlugIns/Deep.appex",
+        ] {
+            let part = made(&app.join(part), &[]);
+            bundle.check_programs().unwrap();
+            names(&part, "../Program");
+            assert!(bundle.check_programs().is_err(), "{part:?}");
+            names(&part, "Program");
+            fs::remove_file(part.join("Program")).unwrap();
+            let framework = part.extension().is_some_and(|e| e == "framework");
+            assert_eq!(bundle.check_programs().is_ok(), framework, "{part:?}");
+            fs::write(part.join("Program"), b"").unwrap();
+        }
+        bundle.check_programs().unwrap();
+
+        // The code signer would go by this one.
+        let mac = made(&app.join("Frameworks/F.framework/Resources"), &[]);
+        bundle.check_programs().unwrap();
+        names(&mac, "../Program");
+        assert!(bundle.check_programs().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_is_never_reached_through_a_link() {
+        use std::os::unix::fs::symlink;
+        let dir = crate::Stage::new("programs").unwrap();
+        let app = made(&dir.path().join("Game.app"), &[]);
+        let bundle = Bundle::new(&app).unwrap();
+        symlink("Program", app.join("Link")).unwrap();
+        names(&app, "Link");
+        assert!(matches!(
+            bundle.program(),
+            Err(Error::PackageNotAsDescribed)
+        ));
+        names(&app, "Program");
+
+        // A part linked from inside the app is there twice; one from outside isn't the app's.
+        let inside = made(&app.join("Real.framework"), &[]);
+        symlink(&inside, app.join("Again.framework")).unwrap();
+        bundle.check_programs().unwrap();
+        let outside = made(&dir.path().join("Other.framework"), &[]);
+        symlink(&outside, app.join("Other.framework")).unwrap();
+        assert!(matches!(
+            bundle.check_programs(),
+            Err(Error::PackageNotAsDescribed)
+        ));
     }
 
     #[test]

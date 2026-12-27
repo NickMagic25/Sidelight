@@ -170,10 +170,36 @@ where
     C: Fn(u16) -> F,
     F: Future<Output = Result<Box<dyn ReadWrite>, Error>>,
 {
+    open_tunnel_with_progress(connect, door, pairing, |_| {}).await
+}
+
+/// Stage about to start. No identifiers or underlying device errors.
+#[derive(Clone, Copy)]
+pub enum TunnelStage {
+    Connect,
+    Authenticate,
+    Tunnel,
+    Discovery,
+}
+
+/// As `open_tunnel`, with stage boundaries for a redacted connection report.
+pub async fn open_tunnel_with_progress<C, F>(
+    connect: C,
+    door: u16,
+    pairing: &mut RpPairingFile,
+    mut starting: impl FnMut(TunnelStage),
+) -> Result<TunnelLink, Error>
+where
+    C: Fn(u16) -> F,
+    F: Future<Output = Result<Box<dyn ReadWrite>, Error>>,
+{
     let open = async {
+        starting(TunnelStage::Connect);
         let stream = connect(door).await?;
+        starting(TunnelStage::Authenticate);
         let mut rpc = RemotePairingClient::new(RpPairingSocket::new(stream), HOST, pairing);
         verify(&mut rpc).await?;
+        starting(TunnelStage::Tunnel);
         let port = rpc.create_tcp_listener().await?;
         let tunnel =
             connect_tls_psk_tunnel_native(connect(port).await?, rpc.encryption_key()).await?;
@@ -191,6 +217,7 @@ where
         let mut adapter = Adapter::new(Box::new(tunnel.into_inner()), me, phone);
         adapter.set_mss(TUNNEL_MSS);
         let mut handle = adapter.to_async_handle();
+        starting(TunnelStage::Discovery);
         let services = RsdHandshake::new(handle.connect(rsd).await?).await?;
         Ok(TunnelLink(Arc::new(tokio::sync::Mutex::new((
             handle, services,

@@ -9,6 +9,7 @@ mod background;
 mod busy;
 mod certificate_reset;
 mod defaults;
+mod enrollment;
 #[cfg(target_os = "linux")]
 mod gtk_turn;
 mod install;
@@ -36,6 +37,7 @@ mod startup;
 mod subscriptions;
 mod takeover;
 mod tray;
+mod tv_sync;
 mod uninstall;
 mod update_reminder;
 #[cfg(target_os = "linux")]

@@ -5,11 +5,13 @@ pub mod app_sources;
 pub mod apple_tv;
 mod blocked;
 mod bundle;
+mod bundle_id;
 mod cgbi;
 pub mod contents;
 mod device;
 pub mod device_service_setup;
 mod device_watch;
+pub mod enrollment;
 pub mod github_releases;
 mod in_use;
 pub mod installs;
@@ -19,9 +21,11 @@ mod options;
 mod ours;
 pub mod own_certificate;
 mod package;
+mod program_name;
 pub mod remote;
 mod saving;
 pub mod self_update;
+pub mod server_archive;
 mod signer;
 mod stage;
 pub mod system_updates;
@@ -36,6 +40,7 @@ pub mod wifi;
 
 pub use blocked::signing_blocked;
 pub use bundle::{Bundle, BundleType};
+pub use bundle_id::valid_bundle_id;
 pub use device::{
     Device, InstalledCopy, StoreApps, device_service_left_alone, get_device_for_id,
     install_app_mac, no_real_devices, usbmuxd,
@@ -50,6 +55,7 @@ pub use options::{
 };
 pub use ours::make_ours;
 pub use package::{Package, app_info, app_info_plist, folder_bytes};
+pub use program_name::MAX_PROGRAM;
 use saving::Copies;
 pub use saving::{copy_file, let_end, save_file, stop_copies};
 pub use signer::{Signer, picture_in};

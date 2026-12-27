@@ -1,13 +1,15 @@
-//! Settings: the Apple IDs, General, Refresh from anywhere, This device, Pairing files and
-//! Troubleshooting, in one page that scrolls.
+//! Settings: the Apple IDs, General, Refresh from anywhere, Home server, This device, Pairing files
+//! and Troubleshooting, in one page that scrolls.
 use std::collections::{BTreeMap, HashMap};
 
+use super::enrollment;
 use super::guide::Guide;
 use super::parts::{
     group, headed, in_group, item_then_remove, line, menu, menu_row, middle, page_list, select,
     setting, setting_with, small, words,
 };
 use super::remote::RemoteSection;
+use super::tv_sync;
 use super::utilities::{self, UtilitiesScreen};
 use super::wifi::Wifi;
 use crate::appearance::{
@@ -98,6 +100,40 @@ pub enum Message {
     /// Show me how: its box, or none to close it.
     Guide(Option<Guide>),
     OpenGuide(Guide),
+    Enrollment(enrollment::Message),
+    TvSync(tv_sync::Message),
+}
+
+/// A home server is optional. Opening Settings never contacts it.
+fn library(look: Look) -> Element<'static, Message> {
+    let show = small(
+        look,
+        t!("guide_show_me_how").into(),
+        None,
+        Some(Message::Guide(Some(Guide::Library))),
+    );
+    let setup = small(
+        look,
+        t!("usb_setup").into(),
+        Some(Symbol::Link),
+        Some(Message::Enrollment(enrollment::Message::Open)),
+    );
+    let sync = small(
+        look,
+        t!("tv_sync_title").into(),
+        Some(Symbol::Tv),
+        Some(Message::TvSync(tv_sync::Message::Open)),
+    );
+    let body = column![
+        words(t!("library_help"), appearance::TEXT, look.text),
+        row![setup, sync, show].spacing(10).wrap(),
+    ]
+    .spacing(8);
+    group(
+        look,
+        t!("library_title"),
+        container(body).padding(in_group(10.0, 12.0)),
+    )
 }
 
 /// Show in Menu Bar (Show in System Tray on Windows and Linux); while it is off, a Quit button too, as the icon's
@@ -155,6 +191,8 @@ pub struct SettingsScreen {
     pub remote: RemoteSection,
     pub device: UtilitiesScreen,
     pub guide: Option<Guide>,
+    pub(super) enrollment: Option<Box<enrollment::Setup>>,
+    pub(super) tv_sync: Option<Box<tv_sync::Sync>>,
     /// What came of Reset Anisette Data, shown in its row until Settings is left.
     reset: Option<Result<(), String>>,
 }
@@ -174,6 +212,8 @@ impl SettingsScreen {
             remote: RemoteSection::default(),
             device: UtilitiesScreen::new(device),
             guide: None,
+            enrollment: None,
+            tv_sync: None,
             reset: None,
         }
     }
@@ -221,9 +261,28 @@ impl SettingsScreen {
         }
     }
 
+    /// The box that sets up a device for the server, if one is open.
+    pub(super) fn pairing_box(
+        &self,
+        look: Look,
+        devices: &[Device],
+    ) -> Option<Element<'_, Message>> {
+        if let Some(setup) = &self.enrollment {
+            return Some(setup.view(look, devices).map(Message::Enrollment));
+        }
+        let sync = self.tv_sync.as_ref()?;
+        Some(sync.view(look).map(Message::TvSync))
+    }
+
     /// What the page does itself; the rest (sign-ins, saved settings, Apple) is done by screen/mod.rs.
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Enrollment(message) => {
+                enrollment::update(&mut self.enrollment, message).map(Message::Enrollment)
+            }
+            Message::TvSync(message) => {
+                tv_sync::update(&mut self.tv_sync, message).map(Message::TvSync)
+            }
             Message::Menu(menu) => {
                 self.menu = menu;
                 Task::none()
@@ -326,6 +385,7 @@ impl SettingsScreen {
             self.certificates(look, certificates),
             self.general(look, locale, any_auto_refresh, self.any_updates, store),
             self.remote.view(look, store),
+            library(look),
             self.this_device(look, wifi),
         ]
         .spacing(14);
@@ -727,6 +787,34 @@ mod tests {
             name: name.into(),
             id: id.into(),
         }
+    }
+
+    #[test]
+    fn optional_enrollment_leaves_standalone_settings_alone() {
+        use enrollment::Message as Usb;
+
+        let mut screen = SettingsScreen::new(None);
+        assert!(screen.enrollment.is_none());
+        let _ = screen.update(Message::TeamsLoaded(
+            "desktop@example.invalid".to_owned(),
+            vec![team("Local", "T")],
+        ));
+        let before = (screen.auto_start, screen.any_updates, screen.teams.clone());
+        let _ = screen.update(Message::Enrollment(Usb::Open));
+        assert!(screen.enrollment.is_some());
+        let _ = screen.update(Message::Enrollment(Usb::Close));
+        assert!(screen.enrollment.is_none());
+        let _ = screen.update(Message::TvSync(tv_sync::Message::Open));
+        assert!(screen.tv_sync.is_some() && screen.enrollment.is_none());
+        let _ = screen.update(Message::TvSync(tv_sync::Message::Close));
+        assert!(screen.tv_sync.is_none());
+        assert_eq!(
+            before,
+            (screen.auto_start, screen.any_updates, screen.teams.clone())
+        );
+        let _ = screen.update(Message::Guide(Some(Guide::Library)));
+        assert_eq!(screen.guide, Some(Guide::Library));
+        assert!(screen.enrollment.is_none());
     }
 
     #[test]

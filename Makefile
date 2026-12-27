@@ -91,7 +91,7 @@ ifeq ($(BUNDLE),1)
 endif
 
 linux:
-	$(CARGO_BUILD) --bins --workspace
+	$(CARGO_BUILD) -p sidelight -p sidelight-cli
 	$(HELPER)/build.sh linux$(if $(filter aarch64 arm64,$(ARCH)),-arm64)
 	mkdir -p dist
 	cp $(OUT)/sidelight dist/Sidelight-$(SUFFIX)
@@ -137,7 +137,7 @@ ifeq ($(APPIMAGE),1)
 endif
 
 windows:
-	$(CARGO_BUILD) --bins --workspace
+	$(CARGO_BUILD) -p sidelight -p sidelight-cli
 	mkdir -p dist
 	cd $(HELPER) && go build -trimpath -tags "$$(sed -n 's/^TAGS=//p' build.sh)" -ldflags "-s -w" \
 		-o build/sidelight-tailnet.exe .

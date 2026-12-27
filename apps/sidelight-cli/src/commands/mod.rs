@@ -27,6 +27,12 @@ pub struct Cli {
     command: Command,
 }
 
+impl Cli {
+    pub fn pairing_for_server(&self) -> bool {
+        matches!(&self.command, Command::AppleTv(args) if args.for_server())
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Sign an iOS app bundle with certificate and provisioning profile
@@ -208,9 +214,76 @@ pub async fn pick_team(session: &DeveloperSession) -> Result<String> {
     Ok(teams[picked].team_id.clone())
 }
 
+/// Something typed unseen in a terminal.
+#[cfg(not(windows))]
+fn hidden(prompt: &str, may_be_empty: bool) -> Result<String> {
+    let ask = dialoguer::Password::new().with_prompt(prompt);
+    Ok(ask.allow_empty_password(may_be_empty).interact()?)
+}
+
+/// Something typed unseen in a terminal. `dialoguer` can't do it here: it leaves out Backspace, so a mistake put right
+/// stays in the password.
+#[cfg(windows)]
+fn hidden(prompt: &str, may_be_empty: bool) -> Result<String> {
+    let term = dialoguer::console::Term::stderr();
+    if !term.is_term() {
+        return Err(anyhow!("There's no terminal to ask in"));
+    }
+    loop {
+        term.write_str(&format!("{prompt}: "))?;
+        // Older Git Bash has a terminal of its own kind, whose keys can't be read.
+        let typed = typed(|| term.read_key()).map_err(|_| {
+            anyhow!("This terminal can't hide what you type. Use PowerShell or Command Prompt")
+        })?;
+        term.write_line("")?;
+        if may_be_empty || !typed.is_empty() {
+            return Ok(typed);
+        }
+    }
+}
+
+/// The line these keys type, Backspace taking back the last letter.
+#[cfg(any(windows, test))]
+fn typed(
+    mut key: impl FnMut() -> std::io::Result<dialoguer::console::Key>,
+) -> std::io::Result<String> {
+    use dialoguer::console::Key;
+    let mut line = String::new();
+    loop {
+        match key()? {
+            Key::Enter => return Ok(line),
+            Key::Backspace => _ = line.pop(),
+            Key::Char(letter) => line.push(letter),
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
+
+    #[test]
+    fn backspace_takes_back_a_letter_typed_unseen() {
+        use dialoguer::console::Key;
+        let line = |keys: &[Key]| {
+            let mut keys = keys.iter().cloned();
+            super::typed(|| {
+                keys.next()
+                    .ok_or_else(|| std::io::ErrorKind::BrokenPipe.into())
+            })
+        };
+        let [a, e, b, back] = [
+            Key::Char('a'),
+            Key::Char('é'),
+            Key::Char('b'),
+            Key::Backspace,
+        ];
+        let keys = [back.clone(), a, e, back, Key::ArrowLeft, b, Key::Enter];
+        assert_eq!(line(&keys).unwrap(), "ab");
+        assert_eq!(line(&[Key::Enter]).unwrap(), "");
+        assert!(line(&[]).is_err());
+    }
 
     /// clap's own checks of every command and option; a debug build otherwise makes them only on the command run.
     #[test]

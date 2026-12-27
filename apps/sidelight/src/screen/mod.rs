@@ -26,6 +26,7 @@ pub(crate) mod certificates;
 mod code_entry;
 mod device_service;
 mod device_view;
+mod enrollment;
 pub(crate) mod general;
 pub(crate) mod github_link;
 mod guide;
@@ -47,6 +48,7 @@ pub(crate) use signed_out::{marked, wake_by, window_open};
 mod top_bar;
 mod trust;
 mod tv_pairing;
+mod tv_sync;
 mod update;
 mod update_reminder;
 mod utilities;
@@ -1124,6 +1126,12 @@ impl Sidelight {
                 }
             }
             Message::HideWindow => {
+                if let Screen::Settings(page) = &mut self.screen
+                    && (enrollment::hold_on_hide(&mut page.enrollment)
+                        || tv_sync::hold_on_hide(&mut page.tv_sync))
+                {
+                    return Task::none();
+                }
                 let Some(id) = self.main_window.take() else {
                     return Task::none();
                 };
@@ -1946,7 +1954,11 @@ impl Sidelight {
             })
             .right(appearance::MARGIN - appearance::GUTTER);
         let base = container(column(page).spacing(appearance::GAP)).padding(margins);
+        // Tab and pastes stay out of the device-name fields behind the server's secrets.
+        let secrets = matches!(&self.screen, Screen::Settings(page)
+            if page.enrollment.is_some() || page.tv_sync.is_some());
         match over {
+            Some(over) if secrets => stack![appearance::standby(false, base), over].into(),
             Some(over) => stack![base, over].into(),
             None => base.into(),
         }
@@ -1957,13 +1969,14 @@ impl Sidelight {
         // An install to a phone finishes first, behind Settings too.
         let installing = self.progress().is_some_and(|p| p.installing);
         // It waits for any other box (a pairing code half typed) to close.
-        let guide = matches!(&self.screen, Screen::Settings(page) if page.guide.is_some());
+        let settings_box = matches!(&self.screen, Screen::Settings(page)
+            if page.guide.is_some() || page.enrollment.is_some() || page.tv_sync.is_some());
         let other_box = self.add_certificate.is_some()
             || self.github_link.is_some()
             || self.sidestore.is_some()
             || self.tv_pairing.is_some()
             || (self.update.is_some() && !installing)
-            || guide;
+            || settings_box;
         if self.questions.is_empty()
             && !installing
             && !other_box
@@ -1982,6 +1995,13 @@ impl Sidelight {
         }
         if let Some(open) = &self.sidestore {
             return Some(open.view(self.look()).map(Message::SideStore));
+        }
+        // Before an update's offer: updating closes the app, and a pairing with it.
+        if self.questions.is_empty()
+            && let Screen::Settings(page) = &self.screen
+            && let Some(dialog) = page.pairing_box(self.look(), &self.devices)
+        {
+            return Some(dialog.map(Message::Settings));
         }
         match (self.questions.front(), &self.tv_pairing, &self.update) {
             (Some(question), _, _) => Some(self.view_question(question)),

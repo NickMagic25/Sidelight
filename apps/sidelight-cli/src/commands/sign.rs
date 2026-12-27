@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, anyhow};
 use clap::Args;
-use dialoguer::{Confirm, Password, Select};
+use dialoguer::{Confirm, Select};
 use rust_i18n::t;
 use sidelight_core::developer::qh::certs::Cert;
 use sidelight_core::revocation::{self, Revocation};
@@ -21,7 +21,7 @@ use sidelight_utils::{
 use zeroize::Zeroizing;
 
 use super::device::{ThisMac, pick_device};
-use super::{accounts_file, data_folder, pick_team, signed_in};
+use super::{accounts_file, data_folder, hidden, pick_team, signed_in};
 
 #[derive(Args)]
 #[command(arg_required_else_help = true)]
@@ -307,11 +307,7 @@ async fn sign_own(
     if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
         return Err(anyhow!("--p12 needs a terminal to ask for its password"));
     }
-    let password = Password::new()
-        .with_prompt(format!("Password for {}", p12.display()))
-        .allow_empty_password(true)
-        .interact()?;
-    let password = Zeroizing::new(password);
+    let password = Zeroizing::new(hidden(&format!("Password for {}", p12.display()), true)?);
     let read = std::fs::read(p12)?;
     let now = SystemTime::now();
     let opened = own_certificate::open(&read, &password, profiles, now)

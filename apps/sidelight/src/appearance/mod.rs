@@ -1,6 +1,8 @@
 mod drop;
 mod fonts; // Inter and Hack, and fitting text to a width
 mod look;
+#[cfg(test)]
+mod smallest_window;
 pub(crate) mod style;
 mod switch;
 mod symbols;
@@ -14,6 +16,8 @@ pub(crate) use fonts::{
     text_width,
 };
 pub(crate) use look::Look;
+#[cfg(test)]
+pub(crate) use smallest_window::pressed_in_smallest;
 pub(crate) use switch::{switch, switch_unavailable};
 pub(crate) use symbols::{Symbol, symbol, symbol_stroke};
 #[cfg(all(test, debug_assertions))]

@@ -1,0 +1,14 @@
+# Use after compose.yaml and compose.tailscale.yaml on Linux for web pairing.
+# This existing network must be on the TV's LAN. See deploy/APPLE-TV.md.
+services:
+  network:
+    networks:
+      storage:
+        gw_priority: 1
+      tv-lan:
+        gw_priority: 0
+
+networks:
+  tv-lan:
+    external: true
+    name: "${SIDELIGHT_TV_LAN:?Set SIDELIGHT_TV_LAN to an existing Docker network on the Apple TV LAN}"

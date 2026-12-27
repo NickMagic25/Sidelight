@@ -462,7 +462,7 @@ impl Sidelight {
                                         y: Some(y),
                                     },
                                 ))
-                                // `remote` or `phone`: its Show me how box open.
+                                // `remote`, `phone` or `library`: its Show me how box open; `usb` or `tv`: the server's set-up box.
                                 .chain(match std::env::var("SIDELIGHT_PREVIEW_GUIDE").as_deref() {
                                     Ok("remote") => settings(settings::Message::Guide(Some(
                                         super::guide::Guide::Remote,
@@ -470,6 +470,34 @@ impl Sidelight {
                                     Ok("phone") => settings(settings::Message::Guide(Some(
                                         super::guide::Guide::Phone,
                                     ))),
+                                    Ok("library") => settings(settings::Message::Guide(Some(
+                                        super::guide::Guide::Library,
+                                    ))),
+                                    Ok("usb") => settings(settings::Message::Enrollment(
+                                        super::enrollment::Message::Open,
+                                    )),
+                                    Ok("usb-failed") => {
+                                        use super::enrollment::Message::*;
+                                        let typed = |s: &str| s.to_owned().into();
+                                        [
+                                            Open,
+                                            Address(typed("https://sidelight.example.ts.net")),
+                                            Token("a".repeat(64).into()),
+                                            Check,
+                                        ]
+                                        .into_iter()
+                                        .fold(
+                                            Task::none(),
+                                            |before, next| {
+                                                before.chain(settings(
+                                                    settings::Message::Enrollment(next),
+                                                ))
+                                            },
+                                        )
+                                    }
+                                    Ok("tv") => settings(settings::Message::TvSync(
+                                        super::tv_sync::Message::Open,
+                                    )),
                                     _ => Task::none(),
                                 })
                         }
