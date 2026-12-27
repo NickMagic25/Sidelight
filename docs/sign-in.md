@@ -289,7 +289,8 @@ Apple's round count only between 1 and 1,000,000.
 - `crates/sidelight_core/src/lib.rs`: `Error::TwoFactor`, `Error::SignInExpired`, `Error::SignInRefused`,
   `Error::StillRefused`, `client()`.
 - `apps/sidelight/src/screen/plain_error.rs`: `said` and `sign_in_error`, the same sentences in the app's language
-  (the `login_*` lines of `locales/`; a test checks the English matches `said.rs` word for word).
+  (the `login_*` lines of `locales/`; a test checks the English matches `said.rs` word for word); `Refusal`, for an Apple
+  ID Apple calls wrong and a version it turns away, whose words change when a newer Sidelight is out.
 - `apps/sidelight/src/screen/windows/login_window.rs`: the sign-in window, `AskCode`, `Failed`;
   `BodySized` makes the window taller while a long message needs it, so Cancel and Next always stay in view.
 - `apps/sidelight-cli/src/commands/account.rs`: `sidelight-cli account login`.

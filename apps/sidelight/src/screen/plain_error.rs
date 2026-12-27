@@ -256,6 +256,42 @@ pub fn sign_in_error(e: &sidelight_core::Error) -> String {
     }
 }
 
+/// Why the sign-in window's details or code weren't taken.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refusal {
+    Said(String),
+    /// Apple called the email or password wrong, though it takes this computer.
+    EnteredWrong,
+    /// Apple turns this version away, whatever the Apple ID. `told`: Sidelight looks for a newer one and will say.
+    TurnedAway {
+        told: bool,
+    },
+}
+
+impl Refusal {
+    pub fn of(e: &sidelight_core::Error) -> Self {
+        match e.entered_wrong() {
+            true => Refusal::EnteredWrong,
+            false => Refusal::Said(sign_in_error(e)),
+        }
+    }
+
+    /// In the person's language; `newer`: a newer Sidelight is out.
+    pub fn words(&self, newer: bool) -> String {
+        match self {
+            Refusal::Said(words) => words.clone(),
+            Refusal::EnteredWrong if newer => {
+                let wrong = t!("login_entered_wrong");
+                format!("{wrong}\n{}", t!("login_update_first"))
+            }
+            Refusal::EnteredWrong => t!("login_entered_wrong").to_string(),
+            Refusal::TurnedAway { .. } if newer => t!("login_version_ended").to_string(),
+            Refusal::TurnedAway { told: true } => t!("login_turned_away").to_string(),
+            Refusal::TurnedAway { told: false } => t!("login_turned_away_untold").to_string(),
+        }
+    }
+}
+
 /// Why no account came of a sign-in Apple accepted: its next steps (Xcode's token, the teams) failed. Apple's own words
 /// come with its code, as they may say what to do.
 pub fn after_sign_in_error(e: &sidelight_core::Error) -> String {
@@ -581,11 +617,33 @@ mod tests {
         let words = sign_in_error(&locked);
         assert!(words.contains("iforgot.apple.com"), "{words}");
         assert_eq!(plain_error(&format!("Error: {locked}")).body, words);
-        let other = Error::AuthSrpWithMessage(
-            -20970,
-            "Your account information was entered incorrectly.".into(),
-        );
+        let other = Error::AuthSrpWithMessage(-20101, "Entered incorrectly.".into());
         assert_eq!(sign_in_error(&other), other.to_string());
+    }
+
+    /// Apple's one answer for wrong details and for a version it no longer takes: never told apart by the person.
+    #[test]
+    fn details_apple_calls_wrong_and_a_version_it_turns_away() {
+        rust_i18n::set_locale("en");
+        let wrong = sidelight_core::Error::AuthSrpWithMessage(-20970, "Apple's words.".into());
+        let wrong = Refusal::of(&wrong);
+        let words = "Apple says this email or password is wrong (-20970). Check the email for typing mistakes, then \
+            type your password again.";
+        assert_eq!(wrong.words(false), words);
+        let first =
+            "Sure they're right? Update Sidelight first, as Apple may have changed something.";
+        assert_eq!(wrong.words(true), format!("{words}\n{first}"));
+
+        let [told, untold] = [true, false].map(|told| Refusal::TurnedAway { told });
+        let ended = "This version of Sidelight can't sign in any more, because Apple changed something. There's \
+            nothing wrong with your email or password.";
+        assert_eq!([told.words(true), untold.words(true)], [ended, ended]);
+        let away = "Apple is turning this version of Sidelight away, whatever email and password you type. Yours may \
+            be fine. Try again later";
+        let tells = "Sidelight will tell you when there's an update.";
+        assert_eq!(told.words(false), format!("{away}: {tells}"));
+        // Its look for updates is off, or the copy has none: nothing would tell
+        assert_eq!(untold.words(false), format!("{away}, or update Sidelight."));
     }
 
     #[test]

@@ -28,6 +28,10 @@ Newest first. Most entries link to the document that explains how the change wor
   tries up to 90 newly set-up computers rather than ten, several at once, says so while it does, and doesn't send your
   Apple ID again until one is accepted. ([apple-changes.md](docs/apple-changes.md#a-refused-machine-identity--29004))
 
+- **A failed sign-in says when it's Sidelight that needs updating.** If Apple stops taking sign-ins from your version, the
+  sign-in window tells you there's nothing wrong with your email or password, and gives you an Update button if a newer
+  one is out. If they really are wrong, it says so in plain words. ([troubleshooting.md](docs/troubleshooting.md))
+
 ### Removed
 - **Force Liquid Glass, Force iPad Fullscreen and Force Pro Motion**, which did little or nothing for most apps. An app
   installed with one of them keeps it through Auto Refresh, and loses it when it's next updated or installed again.

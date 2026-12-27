@@ -153,7 +153,8 @@ The line under it says why:
   as a last resort.
 - Sidelight makes that reset at most once in a sign-in ([sign-in.md](sign-in.md), "Automatic anisette reset").
 
-### "Authentication SRP error -20970: Your account information was entered incorrectly."
+### "Apple says this email or password is wrong (-20970)."
+- Up to 1.4.3, and in sidelight-cli: "Authentication SRP error -20970: Your account information was entered incorrectly."
 - Cause: the email or password is wrong. In 1.4.2 and earlier, everyone gets this since 26 December 2026, a right password
   included: Apple began to turn away sign-ins that don't name an app.
 - What to do: update to 1.4.3 or later and sign in again. If it still shows, check the email and password at
@@ -170,6 +171,12 @@ The line under it says why:
   ([apple-changes.md](apple-changes.md), "A refused machine identity").
 - What to do: try again later; "Reset Anisette Data" in Settings is the last resort.
 
+### "This version of Sidelight can't sign in any more", or "Apple is turning this version of Sidelight away"
+- Cause: Apple changed what it wants from a sign-in, so it refuses this version, whatever email and password you type.
+  Sidelight checks that before it says so ([apple-changes.md](apple-changes.md#moving-on), step 3).
+- What to do: press Update if the button is there. If not, there's no newer version yet, or Check for Updates is off:
+  try again later, or look on [GitHub](https://github.com/second-light/sidelight/releases).
+
 ### "The sign-in has expired. Sign in again for a new code."
 - Cause: the sign-in waited too long on the code screen, and Apple's session for it ran out (Apple answered the code
   check with 401 or 403).
@@ -177,8 +184,8 @@ The line under it says why:
 
 ### "Apple refused the sign-in at its first step (...), through every Anisette server and Mac identity tried."
 - Cause: Apple turned the computer away before the password step on every route Sidelight knows. This usually means
-  Apple changed something, or every anisette server is down at once. With -20970 in the brackets, Apple no longer takes
-  the Mac version Sidelight signs in as, or wants something new in the request: only a newer Sidelight puts that right.
+  Apple changed something, or every anisette server is down at once. With -20970 in the brackets (up to 1.4.3, and in sidelight-cli),
+  Apple no longer takes the Mac version Sidelight signs in as, or wants something new in the request: only a newer Sidelight puts that right.
   It doesn't mean the email or password is wrong.
 - What to do: try again later, and check for a newer Sidelight ([apple-changes.md](apple-changes.md)).
 

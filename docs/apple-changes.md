@@ -67,7 +67,9 @@ agent that goes with it (`Route` and `Identity` in `crates/sidelight_core/src/ro
    the sign-in at once; Cancel ends it before the next try.
 5. When no candidate is left after a refused first request, the user sees: "Apple refused the sign-in at its first step
    (HTTP 503), through every anisette server and Mac identity tried. Try again later, or update Sidelight." For a Mac
-   or a request turned away it says -20970 in place of HTTP 503.
+   or a request turned away, the window first asks GitHub for a newer Sidelight (unless Check for Updates is off), then
+   says that this version can't sign in any more, with an Update button, or that Apple is turning it away
+   (`Sidelight::turned_away`, `Refusal`). sidelight-cli says the line above with -20970 in place of HTTP 503.
 
 Apart from a failing anisette server, those two moves and one more take the sign-in to another route. A refused first request
 means Apple turned the computer away before looking at the account, the clearest sign that another route may help. A

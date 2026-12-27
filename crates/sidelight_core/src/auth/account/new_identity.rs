@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use futures::stream::{FuturesUnordered, StreamExt};
 
-use super::login::{ENTERED_WRONG, REFUSED_IDENTITY};
+use super::login::REFUSED_IDENTITY;
 use crate::auth::Account;
 use crate::auth::anisette_data::{AnisetteData, SET_UP};
 use crate::routes::{self, Route};
@@ -214,7 +214,7 @@ async fn try_one(
     let hex = || format!("{:016x}", rand::random::<u64>());
     let email = format!("sidelight-check-{}@gmail.com", hex());
     match account.password_step(&email, &hex()).await {
-        Err(Error::AuthSrpWithMessage(ENTERED_WRONG | crate::ACCOUNT_LOCKED, _)) => {
+        Err(Error::AuthSrpWithMessage(crate::ENTERED_WRONG | crate::ACCOUNT_LOCKED, _)) => {
             Answer::Accepted((data, folder))
         }
         Err(Error::AuthSrpWithMessage(REFUSED_IDENTITY, words)) => Answer::Refused(words),
