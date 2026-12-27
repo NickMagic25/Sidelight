@@ -25,8 +25,8 @@ or needs it.
 **The HTTP API stays at `/api/v1`.** Existing replies keep their shape. Device actions now say which device they are for, as
 described in [0011](0011-several-devices.md).
 
-**What stays the same:** one owner token, the two public paths in [0002](0002-authenticate-every-route.md), unchanged IPAs in a folder or
-bucket as in [0003](0003-immutable-ipa-storage.md), one running copy, and a desktop app that needs no server.
+**What stays the same:** one owner token, the two public paths in [0002](0002-authenticate-every-route.md), unchanged IPAs in a folder
+as in [0003](0003-immutable-ipa-storage.md), one running copy, and a desktop app that needs no server.
 
 **An upgrade keeps the same storage.** The new server mounts the existing library at `/data` and the worker's storage at `/state`, under
 their old volume names. The `/jobs` volume is no longer used. The owner waits until nothing is queued or running, stops the old

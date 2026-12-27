@@ -76,7 +76,7 @@ export SIDELIGHT_TAILSCALE_HOSTNAME=sidelight    # optional: the server's name i
 ```
 
 **Set these again in every new terminal** before a `docker compose` command. Without the first one, `up` starts the server without this
-connection. If your library uses S3, add `:compose.s3.yaml` to the end of the first line.
+connection.
 
 With this connection, the page opens only at the server's Tailscale address. `http://127.0.0.1:8787` on the server itself no longer works.
 
@@ -295,8 +295,8 @@ If you can't use the desktop app, there is a [manual way with a Mac and SSH](ser
 
 ### Other ways to connect
 
-Without `compose.tailscale.yaml`, the server makes its own Tailscale connections, as earlier versions did. Leave `COMPOSE_FILE` unset, and
-add `-f compose.yaml -f compose.s3.yaml` after `docker compose` if you use S3. The differences are:
+Without `compose.tailscale.yaml`, the server makes its own Tailscale connections, as earlier versions did. Leave `COMPOSE_FILE`
+unset. The differences are:
 
 - **You need your own HTTPS address,** with a certificate your computer trusts. [Set it up first](server-store.md#remote-access). Setup sends the
   owner token and pairings through it, so plain HTTP isn't accepted.
@@ -533,7 +533,7 @@ each device. Apps that contain your signing key can't have it.
 
 ### Limit what followed apps keep
 
-Set these on the **api** service for either local storage or S3. Compose reads them from the environment
+Set these on the **api** service. Compose reads them from the environment
 or its `.env` file.
 Recreate the API container with its existing volumes, then check the counters in **Sources**.
 
@@ -546,7 +546,7 @@ Recreate the API container with its existing volumes, then check the counters in
 | `SIDELIGHT_FOLLOWED_TOTAL_MAX_MB` | 10000 | Their combined size in MB |
 
 **Use `-1` to remove any one limit.** Empty or unset uses the default. One MB is 1,000,000 bytes.
-To keep five automatic releases per app on S3 with no other retention or subscription count limit, use
+To keep five automatic releases per app with no other retention or subscription count limit, use
 these Compose settings. Set the second line to `-1` too if you want to keep every release.
 
 ```dotenv
@@ -686,7 +686,7 @@ through a relay, which can be slow, and the server can't tell. Allowing the conn
 | Storage | Holds | If someone copies it |
 | --- | --- | --- |
 | `/state` | Every device's pairing, any Tailscale connections the server made itself, Apple sessions, signing keys, signing files, and records of the apps it installed | They may be able to reach your devices, use your Apple session and sign apps as you |
-| `/data` | The owner token, the lists of apps the server manages and follows, and, without S3, your IPAs | They can use the server and install apps on your devices |
+| `/data` | The owner token, the lists of apps the server manages and follows, and your IPAs | They can use the server and install apps on your devices |
 | `tailscale-state` | The Tailscale container's sign-in | They can join your Tailscale network as the server and reach whatever its tag can |
 
 **The owner token is the key to everything.** Whoever has it can install apps on every device, download signed files and your signing key,
@@ -707,11 +707,8 @@ apart. Import apps and signing files only from sources you trust, and let only p
 
 ### Back up
 
-**Back up `/data` and `/state` together,** with the server stopped. Do it before you upgrade or change the team. If you use S3, back up the
-bucket at the same time.
+**Back up `/data` and `/state` together,** with the server stopped. Do it before you upgrade or change the team.
 
-- **S3 doesn't replace the `/data` backup.** The list of managed apps is only in `/data`, on purpose: another server using the
-  same bucket must not start changing your devices.
 - **If `/data` is lost,** refreshes stop. With `/state` intact, choose **Install** for the exact version on the device, with the same
   install options, and the server takes the app back if its record matches. If the IPA was lost too, import the same file first.
 - **If `/state` is lost, the server can't refresh or update the apps it already installed.** You also have to pair every device and sign in
@@ -726,7 +723,7 @@ Earlier builds had separate `sidelight-api` and `sidelight-worker` images. The n
 
 1. **Wait until nothing is queued or running.** The new server doesn't read unfinished work from `/jobs`.
 2. Stop the old version with the same Compose files you started it with, and don't add `--volumes`.
-3. **Back up the `library`, `worker-state` and `jobs` volumes together,** and the S3 bucket if you use one.
+3. **Back up the `library`, `worker-state` and `jobs` volumes together.**
 4. Get the new version, then run `docker compose build`. Drop `-f compose.worker.yaml` from your commands, because that file is gone.
 5. Set `SIDELIGHT_TEAM_ID` and `SIDELIGHT_DEVICE_ADDRESS` **exactly as before,** leaving out any you didn't use. The server needs the
    same team setting to recognize your device. Keep it until every app has been refreshed or updated once.

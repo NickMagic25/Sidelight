@@ -32,7 +32,7 @@ Follow the [setup guide](server-worker.md) to install it.
 
 ### Storage
 
-- The app library is kept in a [local folder or an S3-compatible bucket](server-store.md#choose-storage). Each file can be up to 1 GB.
+- The app library is kept in a [local folder](server-store.md#choose-storage). Each file can be up to 1 GB.
 - Keeps every version you import, and gives other clients one download link that you can point at any version.
 - Pairings, Apple sign-ins and signing keys are kept in a separate private volume. [Back up both volumes together](server-worker.md#back-up).
 

@@ -388,11 +388,12 @@ async fn main() -> Result<()> {
     let address = env::var("SIDELIGHT_LISTEN")
         .unwrap_or_else(|_| "0.0.0.0:8080".into())
         .parse::<std::net::SocketAddr>()?;
+    let _ = rustls::crypto::ring::default_provider().install_default();
     if cmd == "healthcheck" {
-        let client = reqwest12::Client::builder()
+        let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(2))
             .no_proxy()
-            .redirect(reqwest12::redirect::Policy::none())
+            .redirect(reqwest::redirect::Policy::none())
             .build()?;
         let response = client
             .get(format!("http://{}/healthz", health_address(address)))
@@ -408,7 +409,6 @@ async fn main() -> Result<()> {
              Omit both in embedded mode."
         )
     })?;
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let state = location("SIDELIGHT_STATE_DIR", "/state");
     let _data_lock = lock_volume(&data, "library.lock")?;
     let _state_lock = lock_volume(&state, "server.lock")?;
@@ -481,7 +481,7 @@ async fn test_state(root: &Path) -> Shared {
     }
     devices::init(&state).unwrap();
     ops::init(&data, &state).unwrap();
-    let catalog = catalog::Catalog::open_local(&data).await.unwrap();
+    let catalog = catalog::Catalog::open(&data).await.unwrap();
     Arc::new(AppState {
         data,
         state,

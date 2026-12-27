@@ -1,4 +1,4 @@
-# Use with compose.yaml. Append compose.s3.yaml for an S3 library.
+# Use with compose.yaml.
 # Set SIDELIGHT_TAILSCALE_AUTHKEY_FILE to a private file outside this checkout.
 services:
   tailscale:

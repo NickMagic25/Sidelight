@@ -47,7 +47,7 @@ services:
 networks:
   library:
     internal: true
-  # Outbound access for source downloads, S3 and device services.
+  # Outbound access for source downloads and device services.
   storage: {}
 
 volumes:

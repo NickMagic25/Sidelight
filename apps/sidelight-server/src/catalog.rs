@@ -1,6 +1,5 @@
 //! One immutable IPA per SHA-256. The process lock on /data must be held
-//! before opening this catalog. S3 additionally protects the bucket prefix.
-mod bucket;
+//! before opening this catalog.
 mod disk;
 mod fields;
 mod http;
@@ -8,8 +7,7 @@ mod manifest;
 #[cfg(test)]
 mod tests;
 
-use anyhow::{Result, anyhow, bail, ensure};
-use bucket::Bucket;
+use anyhow::{Result, anyhow, ensure};
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -20,7 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::fs::File;
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, RwLock, Semaphore};
 
 pub use http::routes;
@@ -89,8 +87,6 @@ struct Record {
 const DETAILS: u32 = 1;
 /// The longest pause before reading archives again that couldn't be read.
 const RETRY_AT_MOST: Duration = Duration::from_secs(6 * 60 * 60);
-/// Stopping waits for this write, and containers get 60 seconds to stop.
-const SAVE_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
 
 mod base64_png {
     use base64::{Engine, engine::general_purpose::STANDARD};
@@ -216,10 +212,10 @@ impl std::error::Error for Damaged {}
 
 struct Index {
     records: Records,
-    // A failed write can still have committed on the storage backend.
+    // A failed write can still have reached the disk.
     uncertain: bool,
     // Unknown after an unconfirmed save. Never present a version as safe
-    // to delete when the bucket may have published it as a default.
+    // to delete when it may have been saved as a default.
     defaults: Option<Defaults>,
     closed: bool,
 }
@@ -310,7 +306,6 @@ impl Index {
 
 struct Library {
     dir: PathBuf,
-    bucket: Option<Bucket>,
     index: RwLock<Index>,
     changes: Mutex<()>,
     pending: AtomicUsize,
@@ -322,33 +317,9 @@ struct Library {
 pub struct Catalog(Arc<Library>);
 
 impl Catalog {
-    #[cfg(test)]
-    pub async fn open_local(root: &Path) -> Result<Self> {
-        Self::load(disk::prepare(root, false)?, None).await
-    }
-
     pub async fn open(root: &Path) -> Result<Self> {
-        let remote = match std::env::var("SIDELIGHT_STORAGE")
-            .unwrap_or_default()
-            .as_str()
-        {
-            "" | "local" => false,
-            "s3" => true,
-            _ => bail!("SIDELIGHT_STORAGE must be local or s3"),
-        };
-        let dir = disk::prepare(root, remote)?;
-        let bucket = if remote {
-            Some(Bucket::from_env(&dir)?)
-        } else {
-            None
-        };
-        Self::load(dir, bucket).await
-    }
-
-    async fn load(dir: PathBuf, bucket: Option<Bucket>) -> Result<Self> {
         let store = Self(Arc::new(Library {
-            dir,
-            bucket,
+            dir: disk::prepare(root)?,
             index: RwLock::new(Index {
                 records: Records::new(),
                 uncertain: false,
@@ -368,22 +339,14 @@ impl Catalog {
     }
 
     async fn initialize(&self) -> Result<()> {
-        if let Some(bucket) = &self.0.bucket {
-            bucket.acquire().await?;
-        }
         self.reload_records().await?;
         self.reload_defaults().await
     }
 
-    // At startup or under the change lock. Reuse the existing writer lease.
+    // At startup or under the change lock.
     async fn reload_records(&self) -> Result<()> {
-        let records = match &self.0.bucket {
-            Some(bucket) => bucket.load().await?,
-            None => {
-                let dir = self.0.dir.clone();
-                tokio::task::spawn_blocking(move || disk::load(&dir)).await??
-            }
-        };
+        let dir = self.0.dir.clone();
+        let records = tokio::task::spawn_blocking(move || disk::load(&dir)).await??;
         let mut idx = self.0.index.write().await;
         idx.records = records;
         idx.uncertain = false;
@@ -393,17 +356,11 @@ impl Catalog {
     pub async fn close(&self) -> Result<()> {
         let _guard = self.0.changes.lock().await;
         self.0.index.write().await.closed = true;
-        if let Some(bucket) = &self.0.bucket {
-            bucket.release().await?;
-        }
         Ok(())
     }
 
     async fn reload_defaults(&self) -> Result<()> {
-        let data = match &self.0.bucket {
-            Some(b) => b.read("defaults.json").await?,
-            None => disk::read_if_exists(&self.0.dir.join("defaults.json"))?,
-        };
+        let data = disk::read_if_exists(&self.0.dir.join("defaults.json"))?;
         let values: Defaults = match data {
             Some(bytes) => serde_json::from_slice(&bytes)?,
             None => Defaults::new(),
@@ -563,10 +520,7 @@ impl Catalog {
         // One whole file in place of the other: a crash leaves either. After
         // a failure too, so there is nothing to find out before trying again.
         let name = format!("apps/{id}/app.json");
-        match &self.0.bucket {
-            Some(b) => tokio::time::timeout(SAVE_WITHIN, b.put(&name, bytes)).await??,
-            None => disk::replace(&self.0.dir, &name, &bytes)?,
-        }
+        disk::replace(&self.0.dir, &name, &bytes)?;
         let mut idx = self.0.index.write().await;
         idx.records.insert(id.into(), rec);
         Ok(())
@@ -644,7 +598,7 @@ impl Catalog {
         // Once a change starts, complete it even if the HTTP client leaves.
         let store = self.clone();
         tokio::spawn(async move {
-            // Keep the quota until S3 has committed or reclaimed the file,
+            // Keep the quota until the file is committed or reclaimed,
             // even after a disconnected client's handler has been dropped.
             let _permit = permit;
             // Match manual deletion's lock order. Only take the device gate
@@ -685,11 +639,7 @@ impl Catalog {
                 details: DETAILS,
             };
             let bytes = serde_json::to_vec(&rec)?;
-            let saved = match &store.0.bucket {
-                Some(b) => b.publish(stage.path(), &app, bytes).await,
-                None => disk::publish(&store.0.dir, stage, &app.id, &bytes),
-            };
-            if let Err(error) = saved {
+            if let Err(error) = disk::publish(&store.0.dir, stage, &app.id, &bytes) {
                 store.0.index.write().await.uncertain = true;
                 // Don't spend this release's quota twice. If recovery fails,
                 // later changes must reconcile before admitting anything.
@@ -753,11 +703,7 @@ impl Catalog {
             bytes.len() as u64 <= MAX_DOCUMENT,
             "too many distribution settings"
         );
-        let saved = match &self.0.bucket {
-            Some(b) => b.put("defaults.json", bytes).await,
-            None => disk::replace(&self.0.dir, "defaults.json", &bytes),
-        };
-        if let Err(e) = saved {
+        if let Err(e) = disk::replace(&self.0.dir, "defaults.json", &bytes) {
             self.0.index.write().await.defaults = None;
             let _ = self.reload_defaults().await;
             return Err(e);
@@ -777,16 +723,7 @@ impl Catalog {
 
     // Called with the catalog change lock and device gate held.
     async fn erase(&self, id: &str) -> Result<()> {
-        match &self.0.bucket {
-            Some(b) => {
-                if let Err(error) = b.remove(id).await {
-                    self.0.index.write().await.uncertain = true;
-                    let _ = self.reload_records().await;
-                    return Err(error);
-                }
-            }
-            None => disk::remove(&self.0.dir, id)?,
-        }
+        disk::remove(&self.0.dir, id)?;
         self.0.index.write().await.records.remove(id);
         Ok(())
     }
@@ -810,10 +747,7 @@ impl Catalog {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
         let mut count = 0u64;
-        let mut stream = match &self.0.bucket {
-            Some(b) => b.stream(&app.id).await?,
-            None => disk::stream(&self.0.dir, &app.id).await?,
-        };
+        let mut stream = disk::stream(&self.0.dir, &app.id).await?;
         use futures::TryStreamExt;
         while let Some(bytes) = stream.try_next().await? {
             count += bytes.len() as u64;
@@ -830,13 +764,7 @@ impl Catalog {
     }
 
     async fn open_download(&self, app: &App) -> Result<File> {
-        if self.0.bucket.is_none() {
-            return disk::open_archive(&self.0.dir, app).await;
-        }
-        let mut file = File::from_std(tempfile::tempfile_in(self.incoming())?);
-        self.checked_copy(app, &mut file).await?;
-        file.rewind().await?;
-        Ok(file)
+        disk::open_archive(&self.0.dir, app).await
     }
 }
 
@@ -858,7 +786,6 @@ impl Drop for Change {
 #[cfg(test)]
 mod automatic_limits {
     use super::*;
-    use object_store::{ObjectStore, memory::InMemory};
     use std::io::Write;
 
     fn ipa(dir: &Path, bundle: &str, version: &str) -> PathBuf {
@@ -897,14 +824,8 @@ mod automatic_limits {
         *result.unwrap_err().downcast_ref::<Full>().unwrap()
     }
 
-    async fn open(root: &Path, objects: Option<&Arc<InMemory>>) -> Catalog {
-        let Some(objects) = objects else {
-            return Catalog::open_local(root).await.unwrap();
-        };
-        let dir = disk::prepare(root, true).unwrap();
-        let store: Arc<dyn ObjectStore> = objects.clone();
-        let bucket = Bucket::new(&dir, store, "owner/store".into()).unwrap();
-        Catalog::load(dir, Some(bucket)).await.unwrap()
+    async fn open(root: &Path) -> Catalog {
+        Catalog::open(root).await.unwrap()
     }
 
     #[test]
@@ -939,11 +860,12 @@ mod automatic_limits {
         );
     }
 
-    async fn counts_what_is_stored(objects: Option<Arc<InMemory>>) {
+    #[tokio::test]
+    async fn usage_survives_restart_and_resets_on_deletion() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
         let state = crate::test_state(&dir.join("devices")).await;
-        let store = open(dir, objects.as_ref()).await;
+        let store = open(dir).await;
         let [one, two, three] = ["1", "2", "3"].map(|v| ipa(dir, "org.example.a", v));
         let other = ipa(dir, "org.example.b", "1");
 
@@ -990,7 +912,7 @@ mod automatic_limits {
 
         store.close().await.unwrap();
         drop(store);
-        let store = open(dir, objects.as_ref()).await;
+        let store = open(dir).await;
         assert_eq!(store.usage("org.example.a", None).await, (held, held));
         assert_eq!(
             full(store.add_automatic(&three, limits(1, 2), &state).await),
@@ -1008,7 +930,7 @@ mod automatic_limits {
         store.remove(&kept.id, false).await.unwrap();
         store.close().await.unwrap();
         drop(store);
-        let store = open(dir, objects.as_ref()).await;
+        let store = open(dir).await;
         assert_eq!(store.usage("org.example.a", None).await, Default::default());
         store
             .add_automatic(&three, limits(1, 1), &state)
@@ -1018,57 +940,55 @@ mod automatic_limits {
     }
 
     #[tokio::test]
-    async fn rotate_only_the_oldest_eligible_releases_on_disk_and_s3() {
-        for objects in [None, Some(Arc::new(InMemory::new()))] {
-            let root = tempfile::tempdir().unwrap();
-            let dir = root.path();
-            let state = crate::test_state(&dir.join("devices")).await;
-            let store = open(dir, objects.as_ref()).await;
-            let [one, two, three, four, five] =
-                ["1", "2", "3", "4", "5"].map(|v| ipa(dir, "org.example.a", v));
-            let other = ipa(dir, "org.example.b", "1");
-            let manual = store.add(&one).await.unwrap();
-            let cap = limits(2, 3);
-            let unrelated = store.add_automatic(&other, cap, &state).await.unwrap();
-            let oldest = store.add_automatic(&two, cap, &state).await.unwrap();
-            let next = store.add_automatic(&three, cap, &state).await.unwrap();
-            let newest = store.add_automatic(&four, cap, &state).await.unwrap();
-            assert!(store.get(&oldest.id).await.is_err());
-            assert!(store.get(&next.id).await.is_ok());
-            assert_eq!(store.list().await.unwrap().len(), 4);
-            // A stale release cannot displace either newer release.
-            assert_eq!(
-                full(store.add_automatic(&two, cap, &state).await),
-                Full::App
-            );
-            let size = inspect(&five).unwrap().size_bytes;
-            let mut bytes = limits(u64::MAX, u64::MAX);
-            bytes.app.bytes = size - 1;
-            assert_eq!(
-                full(store.add_automatic(&five, bytes, &state).await),
-                Full::App
-            );
-            assert_eq!(store.list().await.unwrap().len(), 4);
-            // The global byte cap needs both old releases. Never remove
-            // another app even if it was added first.
-            bytes.app.bytes = u64::MAX;
-            bytes.total.bytes = size + unrelated.size_bytes;
-            let last = store.add_automatic(&five, bytes, &state).await.unwrap();
-            store.close().await.unwrap();
-            drop(store);
-            let store = open(dir, objects.as_ref()).await;
-            for gone in [oldest, next, newest] {
-                assert!(store.get(&gone.id).await.is_err());
-            }
-            for kept in [manual, unrelated, last] {
-                assert!(store.get(&kept.id).await.is_ok());
-            }
-            assert_eq!(
-                store.usage("org.example.a", None).await,
-                (usage(1, size), usage(2, bytes.total.bytes))
-            );
-            store.close().await.unwrap();
+    async fn rotate_only_the_oldest_eligible_releases() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let state = crate::test_state(&dir.join("devices")).await;
+        let store = open(dir).await;
+        let [one, two, three, four, five] =
+            ["1", "2", "3", "4", "5"].map(|v| ipa(dir, "org.example.a", v));
+        let other = ipa(dir, "org.example.b", "1");
+        let manual = store.add(&one).await.unwrap();
+        let cap = limits(2, 3);
+        let unrelated = store.add_automatic(&other, cap, &state).await.unwrap();
+        let oldest = store.add_automatic(&two, cap, &state).await.unwrap();
+        let next = store.add_automatic(&three, cap, &state).await.unwrap();
+        let newest = store.add_automatic(&four, cap, &state).await.unwrap();
+        assert!(store.get(&oldest.id).await.is_err());
+        assert!(store.get(&next.id).await.is_ok());
+        assert_eq!(store.list().await.unwrap().len(), 4);
+        // A stale release cannot displace either newer release.
+        assert_eq!(
+            full(store.add_automatic(&two, cap, &state).await),
+            Full::App
+        );
+        let size = inspect(&five).unwrap().size_bytes;
+        let mut bytes = limits(u64::MAX, u64::MAX);
+        bytes.app.bytes = size - 1;
+        assert_eq!(
+            full(store.add_automatic(&five, bytes, &state).await),
+            Full::App
+        );
+        assert_eq!(store.list().await.unwrap().len(), 4);
+        // The global byte cap needs both old releases. Never remove
+        // another app even if it was added first.
+        bytes.app.bytes = u64::MAX;
+        bytes.total.bytes = size + unrelated.size_bytes;
+        let last = store.add_automatic(&five, bytes, &state).await.unwrap();
+        store.close().await.unwrap();
+        drop(store);
+        let store = open(dir).await;
+        for gone in [oldest, next, newest] {
+            assert!(store.get(&gone.id).await.is_err());
         }
+        for kept in [manual, unrelated, last] {
+            assert!(store.get(&kept.id).await.is_ok());
+        }
+        assert_eq!(
+            store.usage("org.example.a", None).await,
+            (usage(1, size), usage(2, bytes.total.bytes))
+        );
+        store.close().await.unwrap();
     }
 
     #[tokio::test]
@@ -1076,7 +996,7 @@ mod automatic_limits {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
         let state = crate::test_state(&dir.join("devices")).await;
-        let store = open(dir, None).await;
+        let store = open(dir).await;
         let add = async |version: &str, platform: &str, cap: Limits| {
             let path = ipa_for(dir, "org.example.a", version, platform);
             store.add_automatic(&path, cap, &state).await
@@ -1138,7 +1058,7 @@ mod automatic_limits {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
         let state = crate::test_state(&dir.join("devices")).await;
-        let store = open(dir, None).await;
+        let store = open(dir).await;
         let [one, two] = ["1", "2"].map(|v| ipa(dir, "org.example.a", v));
         let cap = limits(1, 1);
         let old = store.add_automatic(&one, cap, &state).await.unwrap();
@@ -1153,9 +1073,8 @@ mod automatic_limits {
     #[tokio::test]
     async fn uncertain_publication_is_counted_before_another_import() {
         let dir = tempfile::tempdir().unwrap();
-        let objects = Arc::new(InMemory::new());
         let state = crate::test_state(&dir.path().join("devices")).await;
-        let store = open(dir.path(), Some(&objects)).await;
+        let store = open(dir.path()).await;
         let first = ipa(dir.path(), "example.app", "1");
         let second = ipa(dir.path(), "example.app", "2");
         let added = store
@@ -1177,20 +1096,10 @@ mod automatic_limits {
     }
 
     #[tokio::test]
-    async fn local_usage_survives_restart_and_resets_on_deletion() {
-        counts_what_is_stored(None).await;
-    }
-
-    #[tokio::test]
-    async fn s3_usage_survives_restart_and_resets_on_deletion() {
-        counts_what_is_stored(Some(Arc::new(InMemory::new()))).await;
-    }
-
-    #[tokio::test]
     async fn concurrent_imports_cannot_share_the_last_place() {
         let root = tempfile::tempdir().unwrap();
         let state = crate::test_state(&root.path().join("devices")).await;
-        let store = open(root.path(), None).await;
+        let store = open(root.path()).await;
         let [a, b] = ["org.example.a", "org.example.b"].map(|id| ipa(root.path(), id, "1"));
         let (a, b) = tokio::join!(
             store.add_automatic(&a, limits(1, 1), &state),

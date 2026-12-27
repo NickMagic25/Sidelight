@@ -933,7 +933,7 @@ async fn check(s: &Shared, key: &str, scheduled: bool) -> Result<Value> {
 }
 
 async fn finish(s: &AppState, prior: &Subscription, outcome: Result<Latest>) -> Result<Value> {
-    // The catalog may need to contact object storage. Never do that under
+    // The catalog may take a while to answer. Never wait for it under
     // the subscription lock. Always recheck the same record before saving.
     let blocked = if prior.auto_update
         && let Ok(Latest::Imported(choice, app)) = &outcome

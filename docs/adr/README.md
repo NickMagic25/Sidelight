@@ -8,7 +8,7 @@ and refresh apps with every desktop computer switched off. To run it, start with
 | --- | --- | --- |
 | [0001: Separate web and API services](0001-separate-web-and-api.md) | Accepted, partly superseded by 0010 | A web image beside one versioned HTTP API, which an iOS app can use without the web service |
 | [0002: Private application routes and public health and schema reads](0002-authenticate-every-route.md) | Accepted | One owner token, sent as Bearer by native clients and as Basic by browsers |
-| [0003: Immutable IPAs in a folder or a bucket](0003-immutable-ipa-storage.md) | Accepted | Files never change, the owner picks the one to hand out, and there is no database |
+| [0003: Immutable IPAs in a folder](0003-immutable-ipa-storage.md) | Accepted | Files never change, the owner picks the one to hand out, and there is no database |
 | [0004: Device operations stay out of the store](0004-separate-device-operations.md) | Superseded by 0005 | The web and API services never contact a device |
 | [0005: A headless worker does the device work](0005-headless-device-worker.md) | Accepted, partly superseded by 0010, not yet proved on a device | How the server proves its work, retries and stays out of the desktop app's way. The separate container is gone |
 | [0006: Apple sign-in through the web page](0006-apple-sign-in-through-the-web.md) | Accepted, not yet proved with a real account | The server uses the password once and doesn't keep it. The terminal sign-in stays |
