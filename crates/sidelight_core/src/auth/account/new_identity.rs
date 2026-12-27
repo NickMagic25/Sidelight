@@ -59,8 +59,8 @@ pub(crate) struct Limits {
     pub serial: bool,
 }
 
-/// Runs `trial` (given a server's number, and whether to set up with the serial number) several at a time until one is accepted, then drops the rest. `wanted` errs
-/// once the sign-in is no longer wanted; `refused` is told of each refusal.
+/// Runs `trial` (given a server's number, and whether to set up with the serial number) several at a time until one is
+/// accepted, then drops the rest. `wanted` errs once the sign-in is no longer wanted; `refused` is told of each refusal.
 pub(crate) async fn race<T, F: Future<Output = Answer<T>>>(
     servers: usize,
     limits: Limits,
@@ -115,6 +115,7 @@ pub(crate) async fn race<T, F: Future<Output = Answer<T>>>(
                 why = e;
             }
             Answer::Unsure(e) => {
+                load[server].2 = 0;
                 unsure += 1;
                 if unsure == APPLE_FAULTS {
                     return Err(e);

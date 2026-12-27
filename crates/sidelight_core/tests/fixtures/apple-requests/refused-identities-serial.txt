@@ -1,0 +1,59 @@
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+> GET https://another-server/v3/client_info
+< 200 (identity 2 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"AgICAgICAgICAgICAgICAg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+> GET https://another-server/v3/client_info
+< 200 (identity 3 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"AwMDAwMDAwMDAwMDAwMDAw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200 (the exchange's first half, s2k)
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200 (the proof matched the password)
+after 1 of the search refused, the serial is sent: true
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+> GET https://another-server/v3/client_info
+< 200 (identity 2 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"AgICAgICAgICAgICAgICAg==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+> GET https://another-server/v3/client_info
+< 200 (identity 3 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"AwMDAwMDAwMDAwMDAwMDAw==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+> GET https://another-server/v3/client_info
+< 200 (identity 4 set up, the old one gone: true)
+> POST https://another-server/v3/get_headers
+  | {"identifier":"BAQEBAQEBAQEBAQEBAQEBA==","adi_pb":"AQID"}
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200 (the exchange's first half, s2k)
+> POST https://gsa.apple.com/grandslam/GsService2
+< 200 (the proof matched the password)
+after 2 of the search refused, the serial is sent: false
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"ok","server":"another-server","step":"identity search"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"signed in","server":"another-server","step":"password step"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"apple -29004","server":"another-server","step":"password step"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"ok","server":"another-server","step":"identity search"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"signed in","server":"another-server","step":"password step"}

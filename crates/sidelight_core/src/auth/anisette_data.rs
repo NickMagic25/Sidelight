@@ -8,7 +8,7 @@ use omnisette::{AnisetteConfiguration, AnisetteHeaders};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use tokio::sync::Mutex;
 
-use crate::routes::{self, Route, Routes};
+use crate::routes::{self, Identity, Route, Routes};
 use crate::{Error, results};
 
 /// For a server that gives no user agent of its own.
@@ -76,17 +76,20 @@ impl AnisetteData {
         })
     }
 
-    /// For a sign-in: the first route after `after` (from the start if none) whose anisette server answers.
+    /// For a sign-in: the first route after `after` (from the start if none) whose anisette server answers, none with the
+    /// Mac `but`.
     pub async fn first_answering(
         config: &AnisetteConfiguration,
         after: Option<&Route>,
+        but: Option<&Identity>,
     ) -> Result<Self, Error> {
         let candidates = Routes::load(config.configuration_path()).candidates();
         let start = after
             .and_then(|a| candidates.iter().position(|c| c == a))
             .map_or(0, |i| i + 1);
         let mut failed = Error::SignInRefused("no other route to try".into());
-        for route in candidates.into_iter().skip(start) {
+        let rest = candidates.into_iter().skip(start);
+        for route in rest.filter(|route| but != Some(&route.identity)) {
             match Self::logged(config, &route).await {
                 Ok(data) => return Ok(data),
                 Err(e) => failed = e,

@@ -24,10 +24,13 @@ use crate::{AnisetteConfiguration, Error, asked_again, results, routes};
 
 /// Apple's answers at the password step that mean stale anisette data: -22410 ("could not be completed"), -45061.
 const STALE_ANISETTE: [i64; 2] = [-22410, -45061];
-/// "Possible environment mismatch": nearly every new machine identity, each for good (docs/apple-changes.md).
+/// "Possible environment mismatch": a machine identity refused for good (docs/apple-changes.md).
 pub(super) const REFUSED_IDENTITY: i64 = -29004;
 /// "Entered incorrectly": an address nobody has, or any address at all from a Mac Apple turns away.
 pub(super) const ENTERED_WRONG: i64 = -20970;
+
+/// Searches for a new identity in one sign-in, at most.
+const SEARCHES: u32 = 4;
 
 struct Tries<'a> {
     /// When the saved accounts were last written, if there are any
@@ -35,6 +38,7 @@ struct Tries<'a> {
     reset: bool,
     faults: u32,
     refused: u32,
+    searches: u32,
     /// Told of each refusal
     searching: &'a dyn Fn(u32),
 }
@@ -54,8 +58,10 @@ impl Account {
     ) -> Result<Account, Error> {
         let anisette = match ahead {
             Some(Ok(data)) => data,
-            Some(Err(failed)) => AnisetteData::first_answering(&config, Some(&failed)).await?,
-            None => AnisetteData::first_answering(&config, None).await?,
+            Some(Err(failed)) => {
+                AnisetteData::first_answering(&config, Some(&failed), None).await?
+            }
+            None => AnisetteData::first_answering(&config, None, None).await?,
         };
         let account =
             Self::login_with_anisette(appleid, code, anisette, accounts_saved, searching).await;
@@ -86,6 +92,7 @@ impl Account {
             reset: false,
             faults: 0,
             refused: 0,
+            searches: 0,
             searching: &searching,
         };
         let account = Account::new_with_anisette(anisette)?;
@@ -285,24 +292,21 @@ impl Account {
         tries: &mut Tries<'_>,
     ) -> Result<Account, Error> {
         let tried = self.anisette.lock().await.clone();
-        let kept = tries
-            .accounts_saved
-            .is_some_and(|saved| routes::in_use(&tried.config, &tried.route, saved));
-        if !kept {
+        // Not the saved accounts' own, whichever was refused: the new one would take its place
+        let kept = |route: &Route| {
+            let saved = tries.accounts_saved;
+            saved.is_some_and(|saved| routes::in_use(&tried.config, route, saved))
+        };
+        let mut open = Routes::load(tried.config.configuration_path()).candidates();
+        open.retain(|route| !kept(route));
+        if !kept(&tried.route) {
             routes::forget(&tried.config, &tried.route);
         }
         tries.refused += 1;
+        tries.searches += 1;
         (tries.searching)(tries.refused);
-        // None of them may be the folder of the identity kept
-        let folder = |route: &Route| {
-            routes::apply(&tried.config, route)
-                .configuration_path()
-                .clone()
-        };
-        let mut open = Routes::load(tried.config.configuration_path()).candidates();
-        open.retain(|route| !(kept && folder(route) == folder(&tried.route)));
         let left = new_identity::MOST.saturating_sub(tries.refused);
-        if open.is_empty() || left == 0 {
+        if open.is_empty() || left == 0 || tries.searches > SEARCHES {
             return Err(Error::StillRefused(REFUSED_IDENTITY, words));
         }
         let wanted = || details().map(drop);
@@ -332,7 +336,10 @@ impl Account {
     /// A new sign-in through the next route whose anisette server answers; without one, `why` ends it.
     async fn next_route(&self, why: Error) -> Result<Account, Error> {
         let tried = self.anisette.lock().await.clone();
-        match AnisetteData::first_answering(&tried.config, Some(&tried.route)).await {
+        // Refused through one server, a Mac or a request is refused through them all
+        let mac = matches!(&why, Error::SignInRefused(why) if *why == ENTERED_WRONG.to_string());
+        let but = mac.then_some(&tried.route.identity);
+        match AnisetteData::first_answering(&tried.config, Some(&tried.route), but).await {
             Ok(next) => Account::new_with_anisette(next),
             Err(_) => Err(why),
         }

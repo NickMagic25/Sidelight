@@ -159,6 +159,7 @@ async fn sign_in(args: SignInArgs) -> Result<()> {
                 Err(Error::StillRefused(_, words)) => {
                     (verdict, format!("{words} ({refused} tries{which})"))
                 }
+                Err(Error::SignInRefused(why)) => ("refused".into(), why),
                 Err(e @ Error::Anisette(_)) => ("server failed".into(), e.to_string()),
                 Err(e) => ("other".into(), e.to_string()),
             };

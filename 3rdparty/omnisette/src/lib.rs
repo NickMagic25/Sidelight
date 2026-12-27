@@ -130,19 +130,32 @@ impl AnisetteHeaders {
         configuration: AnisetteConfiguration,
     ) -> Result<AnisetteHeadersProviderRes, AnisetteError> {
         #[cfg(feature = "remote-anisette-v3")]
-        {
-            let mut provider = remote_anisette_v3::RemoteAnisetteProviderV3::new(
-                configuration.anisette_url_v3,
-                configuration.configuration_path,
-                configuration.macos_serial,
-                configuration.client_identity,
-            );
-            provider.set_up_serial = configuration.set_up_serial;
-            return Ok(AnisetteHeadersProviderRes {
-                provider: Box::new(provider),
-            });
-        }
+        return Ok(AnisetteHeadersProviderRes {
+            provider: Box::new(remote_v3(configuration)),
+        });
     }
+}
+
+#[cfg(feature = "remote-anisette-v3")]
+fn remote_v3(
+    configuration: AnisetteConfiguration,
+) -> remote_anisette_v3::RemoteAnisetteProviderV3 {
+    let mut provider = remote_anisette_v3::RemoteAnisetteProviderV3::new(
+        configuration.anisette_url_v3,
+        configuration.configuration_path,
+        configuration.macos_serial,
+        configuration.client_identity,
+    );
+    provider.set_up_serial = configuration.set_up_serial;
+    provider
+}
+
+#[cfg(all(test, feature = "remote-anisette-v3"))]
+#[test]
+fn the_provider_is_told_whether_to_send_the_set_up_serial() {
+    let sends = AnisetteConfiguration::new();
+    assert!(remote_v3(sends.clone()).set_up_serial);
+    assert!(!remote_v3(sends.without_set_up_serial()).set_up_serial);
 }
 
 #[cfg(test)]

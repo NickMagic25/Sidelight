@@ -148,7 +148,7 @@ asked for the Apple ID and password
   Content-Length: (the body's length)
   Content-Type: application/json
   Host: another-server
-  | {"identifier":"BwcHBwcHBwcHBwcHBwcHBw==","adi_pb":"AQID"}
+  | {"identifier":"CAgICAgICAgICAgICAgICA==","adi_pb":"AQID"}
 < 200
 asked for the Apple ID and password
 > POST https://gsa.apple.com/grandslam/GsService2
@@ -158,7 +158,7 @@ asked for the Apple ID and password
   Content-Type: text/x-xml-plist
   Host: gsa.apple.com
   User-Agent: akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
-  X-Mme-Client-Info: <MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>
+  X-Mme-Client-Info: <MacBookPro17,1> <Mac OS X;27.3;26D50> <com.apple.AuthKit/1 (com.apple.akd/1.0)>
   | <?xml version="1.0" encoding="UTF-8"?>
   | <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
   | <plist version="1.0">
@@ -179,7 +179,7 @@ asked for the Apple ID and password
   | 			<key>X-Apple-I-MD</key>
   | 			<string>b25jZQ==</string>
   | 			<key>X-Apple-I-MD-LU</key>
-  | 			<string>d761d406af2a4a5a15f67c924378ed88d1f85c13f1a37fc7366f59789b3bcd65</string>
+  | 			<string>07942d5f6ddd9f547de37fb792a8f81ac5a90ccfea094b17293b099996540879</string>
   | 			<key>X-Apple-I-MD-M</key>
   | 			<string>YW5vdGhlcg==</string>
   | 			<key>X-Apple-I-MD-RINFO</key>
@@ -191,7 +191,7 @@ asked for the Apple ID and password
   | 			<key>X-Apple-Locale</key>
   | 			<string>en_US</string>
   | 			<key>X-Mme-Device-Id</key>
-  | 			<string>07070707-0707-0707-0707-070707070707</string>
+  | 			<string>08080808-0808-0808-0808-080808080808</string>
   | 			<key>bootstrap</key>
   | 			<string>true</string>
   | 			<key>capp</key>
@@ -228,7 +228,7 @@ asked for the Apple ID and password
   Content-Type: text/x-xml-plist
   Host: gsa.apple.com
   User-Agent: akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
-  X-Mme-Client-Info: <MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>
+  X-Mme-Client-Info: <MacBookPro17,1> <Mac OS X;27.3;26D50> <com.apple.AuthKit/1 (com.apple.akd/1.0)>
   | <?xml version="1.0" encoding="UTF-8"?>
   | <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
   | <plist version="1.0">
@@ -249,7 +249,7 @@ asked for the Apple ID and password
   | 			<key>X-Apple-I-MD</key>
   | 			<string>b25jZQ==</string>
   | 			<key>X-Apple-I-MD-LU</key>
-  | 			<string>d761d406af2a4a5a15f67c924378ed88d1f85c13f1a37fc7366f59789b3bcd65</string>
+  | 			<string>07942d5f6ddd9f547de37fb792a8f81ac5a90ccfea094b17293b099996540879</string>
   | 			<key>X-Apple-I-MD-M</key>
   | 			<string>YW5vdGhlcg==</string>
   | 			<key>X-Apple-I-MD-RINFO</key>
@@ -261,7 +261,7 @@ asked for the Apple ID and password
   | 			<key>X-Apple-Locale</key>
   | 			<string>en_US</string>
   | 			<key>X-Mme-Device-Id</key>
-  | 			<string>07070707-0707-0707-0707-070707070707</string>
+  | 			<string>08080808-0808-0808-0808-080808080808</string>
   | 			<key>bootstrap</key>
   | 			<string>true</string>
   | 			<key>capp</key>
@@ -289,4 +289,4 @@ asked for the Apple ID and password
 < 200 (the proof matched the password)
 = signed in: data ["GsIdmsToken", "adsid", "appleId", "c", "fn", "ln", "sk"], appleId Some("name@example.com"), pet None, name ("Test", "Person")
 results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"refused, -20970","server":"127.0.0.1:9","step":"password step"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"signed in","server":"another-server","step":"password step"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.3;26D50","outcome":"signed in","server":"another-server","step":"password step"}

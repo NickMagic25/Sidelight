@@ -1125,7 +1125,7 @@ fn a_wrong_address_is_still_called_one() {
     });
 }
 
-/// Another route may be another Mac. (Not on Windows: a folder there can't be named after a server with a port.)
+/// Another Mac may get through, but not the same one through another server, which isn't asked. (Not on Windows: a folder there can't be named after a server with a port.)
 #[cfg(not(windows))]
 #[test]
 fn a_mac_turned_away_moves_on() {
@@ -1135,12 +1135,28 @@ fn a_mac_turned_away_moves_on() {
         password(code_status(&[])).into(),
     ]);
     scenario("mac-turned-away-next-route", HELD, steps, |dir| {
-        another_server(&dir);
+        let second = Route {
+            server: format!("https://{}", apple().address),
+            identity: Identity {
+                client_info: MAC.replace("27.2.1;26B131", "27.3;26D50"),
+                user_agent: USER_AGENT.into(),
+            },
+        };
+        let routes = Routes {
+            active: Some(route()),
+            servers: vec![second.server.clone()],
+            identities: vec![route().identity, second.identity.clone()],
+        };
+        let file = dir.join("sign-in-routes.json");
+        std::fs::write(file, serde_json::to_vec(&routes).unwrap()).unwrap();
+        let config = AnisetteConfiguration::new().set_configuration_path(dir.clone());
+        let state = sidelight_core::routes::apply(&config, &second);
+        set_up(state.configuration_path(), 8);
         sign_in(dir, vec![])
     });
 }
 
-/// -29004: Apple refuses about half of all new machine identities, each for good. (Not on Windows: no folder there can
+/// -29004: Apple refuses many new machine identities, each for good. (Not on Windows: no folder there can
 /// be named after a server with a port.)
 #[cfg(not(windows))]
 mod refused_identity {
@@ -1168,10 +1184,25 @@ mod refused_identity {
         answers: Vec<Result<TwoFactorAction, String>>,
         then: impl FnOnce(&[PathBuf]) -> Vec<Step>,
     ) {
+        refused_on(0, name, servers, accounts_saved, answers, then);
+    }
+
+    /// The same on server number `on`, reached after the first and active one; its own identity is 9.
+    fn refused_on(
+        on: usize,
+        name: &str,
+        servers: &'static [&'static str],
+        accounts_saved: bool,
+        answers: Vec<Result<TwoFactorAction, String>>,
+        then: impl FnOnce(&[PathBuf]) -> Vec<Step>,
+    ) {
         scenario(name, HELD, vec![], |dir| async move {
             let all: Vec<_> = servers.iter().map(|s| server(&dir, s)).collect();
             let (routes, states): (Vec<_>, Vec<_>) = all.into_iter().unzip();
             set_up(&states[0], 1);
+            if on > 0 {
+                set_up(&states[on], 9);
+            }
             let accounts_saved = accounts_saved.then(SystemTime::now);
             let list = Routes {
                 active: Some(routes[0].clone()),
@@ -1182,7 +1213,7 @@ mod refused_identity {
             std::fs::write(file, serde_json::to_vec(&list).unwrap()).unwrap();
             apple().now.lock().unwrap().as_mut().unwrap().steps = then(&states).into();
             let data = AnisetteData {
-                route: routes[0].clone(),
+                route: routes[on].clone(),
                 ..anisette(&dir)
             };
             sign_in_with(data, EMAIL.into(), answers, accounts_saved).await;
@@ -1240,38 +1271,43 @@ mod refused_identity {
     /// Two of the search's refused with the serial number, and the rest are set up without it, for good in this sign-in.
     #[test]
     fn two_refused_and_new_ones_are_set_up_without_the_serial() {
-        scenario("set-up-serial", HELD, vec![], |dir| async move {
-            let (route, state) = server(&dir, "127.0.0.1");
-            let list = Routes {
-                active: Some(route.clone()),
-                servers: vec![route.server.clone()],
-                identities: vec![route.identity.clone()],
-            };
-            let file = dir.join("sign-in-routes.json");
-            std::fs::write(file, serde_json::to_vec(&list).unwrap()).unwrap();
-            for refusals in [1, 2] {
-                set_up(&state, 1);
-                let refused = (1..=refusals).flat_map(|n| tried(&state, n, n as u8 + 1, false));
-                let accepted = tried(&state, refusals + 1, refusals as u8 + 2, true);
-                let then = [mismatch()].into_iter().chain(refused).chain(accepted);
-                let then = then.chain(password(code_status(&[]))).collect();
-                apple().now.lock().unwrap().as_mut().unwrap().steps = then;
-                let data = AnisetteData {
-                    route: route.clone(),
-                    ..anisette(&dir)
+        scenario(
+            "refused-identities-serial",
+            HELD,
+            vec![],
+            |dir| async move {
+                let (route, state) = server(&dir, "127.0.0.1");
+                let list = Routes {
+                    active: Some(route.clone()),
+                    servers: vec![route.server.clone()],
+                    identities: vec![route.identity.clone()],
                 };
-                let details = || Ok((EMAIL.into(), PASSWORD.into()));
-                let never = |_| Err("never asked".into());
-                let account =
-                    Account::login_with_anisette(details, never, data, None, |_| {}).await;
-                let account = account.map_err(|e| error(&e)).unwrap();
-                let sent = account.anisette.lock().await.config.sends_set_up_serial();
-                note(format!(
-                    "after {refusals} of the search refused, the serial is sent: {sent}"
-                ));
-                assert_eq!(sent, refusals < 2);
-            }
-        });
+                let file = dir.join("sign-in-routes.json");
+                std::fs::write(file, serde_json::to_vec(&list).unwrap()).unwrap();
+                for refusals in [1, 2] {
+                    set_up(&state, 1);
+                    let refused = (1..=refusals).flat_map(|n| tried(&state, n, n as u8 + 1, false));
+                    let accepted = tried(&state, refusals + 1, refusals as u8 + 2, true);
+                    let then = [mismatch()].into_iter().chain(refused).chain(accepted);
+                    let then = then.chain(password(code_status(&[]))).collect();
+                    apple().now.lock().unwrap().as_mut().unwrap().steps = then;
+                    let data = AnisetteData {
+                        route: route.clone(),
+                        ..anisette(&dir)
+                    };
+                    let details = || Ok((EMAIL.into(), PASSWORD.into()));
+                    let never = |_| Err("never asked".into());
+                    let account =
+                        Account::login_with_anisette(details, never, data, None, |_| {}).await;
+                    let account = account.map_err(|e| error(&e)).unwrap();
+                    let sent = account.anisette.lock().await.config.sends_set_up_serial();
+                    note(format!(
+                        "after {refusals} of the search refused, the serial is sent: {sent}"
+                    ));
+                    assert_eq!(sent, refusals < 2);
+                }
+            },
+        );
     }
 
     /// Ninety in all, then no more: nothing is left in the folder but what was there.
@@ -1350,6 +1386,21 @@ mod refused_identity {
             true,
             vec![],
             |_| vec![mismatch()],
+        );
+        // Refused on another server, which a sign-in goes on to when theirs fails: the new one isn't put in its place
+        refused_on(
+            1,
+            "refused-identity-after-the-saved-accounts-one",
+            &["127.0.0.1", "localhost"],
+            true,
+            vec![],
+            |state| {
+                steps([
+                    vec![mismatch()],
+                    tried(&state[0], 1, 2, true),
+                    password(code_status(&[])).into(),
+                ])
+            },
         );
     }
 

@@ -49,8 +49,9 @@ agent that goes with it (`Route` and `Identity` in `crates/sidelight_core/src/ro
    answer, or fails to set the computer up, is passed over and noted in the result log.
 3. The password step's first request (SRP init) goes to Apple. If Apple answers with any HTTP error status, or with
    something that isn't its usual plist (in practice a web page), `password_step` returns `Error::SignInRefused`, and
-   `login_with_anisette` starts the step again through the next candidate whose server answers. It does the same when
-   Apple turns the Mac or the request itself away, which looks like a wrong address: -20970, "Your account information
+   `login_with_anisette` starts the step again through the next candidate whose server answers. When Apple turns the Mac
+   or the request itself away, only a candidate with another Mac is tried, as the server makes no difference; the built-in
+   lists have none. That refusal looks like a wrong address: -20970, "Your account information
    was entered incorrectly", to every address there is. Macs on 26.2.2 and 26.6 got it on 26 December 2026, and since that
    evening so does every request that names no app. So after a -20970 the request is sent once more with no address. One
    Apple takes gets another answer (-80002), and the -20970 stands: no account has that address. One turned away gets
@@ -63,7 +64,7 @@ agent that goes with it (`Route` and `Identity` in `crates/sidelight_core/src/ro
    the sign-in at once; Cancel ends it before the next try.
 5. When no candidate is left after a refused first request, the user sees: "Apple refused the sign-in at its first step
    (HTTP 503), through every anisette server and Mac identity tried. Try again later, or update Sidelight." For a Mac
-   turned away it says -20970 in place of HTTP 503.
+   or a request turned away it says -20970 in place of HTTP 503.
 
 Apart from a failing anisette server, those two moves and one more take the sign-in to another route. A refused first request
 means Apple turned the computer away before looking at the account, the clearest sign that another route may help. A
@@ -129,7 +130,7 @@ without it, and so are identities it refuses at the sign-in, which takes many tr
   exist) means the identity got through.
 - The first one accepted ends the search. The rest are dropped at once, their folders go, and the accepted one becomes
   its route's identity. Only then does the sign-in go on with the person's own address and password.
-- It stops after 90 refused in one sign-in or two and a half minutes. At 1 in 20 accepted, 90 are all refused about 1
+- It stops after 90 refused in one sign-in, or two and a half minutes. At 1 in 20 accepted, 90 are all refused about 1
   time in 100. The sign-in then ends with Apple's words and a note that the anisette data was already reset.
 - A server that fails two set-ups in a row is left out; six answers in a row from Apple that say neither yes nor no
   end the search, so an outage isn't met with a burst.
@@ -140,9 +141,10 @@ goes the same way when Apple refuses it.
 
 Only one refused identity is kept. When an account is saved and its sign-in hasn't ended, the active route's identity is
 the one it signs in with, and the developer service may still take it: it is left alone, and the search uses the other
-servers. With no other server to use, the sign-in ends there. One made since the accounts were last saved, as after Reset
-Anisette Data, belongs to none of them and is thrown away like any other (`routes::in_use`). An identity the server asks
-to set up again (-45061) keeps its file's age, as it is still the accounts' own.
+servers, also when the refused identity was one of theirs. With no other server to use, the sign-in ends there. One made
+since the accounts were last saved, as after Reset Anisette Data, belongs to none of them and is thrown away like any
+other (`routes::in_use`). An identity the server asks to set up again (-45061) keeps its file's age, as it is still the
+accounts' own.
 
 A route's own identity is set up or replaced one at a time (`SET_UP` in `anisette_data.rs`), so a cancelled sign-in still making an identity can't
 replace the one the next sign-in is using.
@@ -249,7 +251,7 @@ Every sign-in step and developer-service call adds one JSON line to `results.log
 - `server` and `mac`: the route, on `anisette`, `anisette reset` (not the button's), `password step`, `app token` and
   `keep route` lines. `mac` is the identity presented to Apple, not the user's computer.
 - `outcome`: `ok`, `signed in`, `code needed`, `apple <code>` (Apple's error code), `apple <code> (http <status>)`
-  (developer service), `http <status>`, `refused, HTTP 503`, `refused, -20970` (the Mac turned away), `code refused`, `sign-in expired`, `stopped in Sidelight`
+  (developer service), `http <status>`, `refused, HTTP 503`, `refused, -20970` (the Mac or the request turned away), `code refused`, `sign-in expired`, `stopped in Sidelight`
   (cancelled by the user), `anisette server failed`, `no connection`, `not readable` (an answer, or the settings file, that isn't what it
   should be), `file error, <kind>`, or `error`.
 - `by`: present only when the environment variable `SIDELIGHT_RESULTS_BY` is set, so lines added by a maintainer's
