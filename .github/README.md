@@ -1,4 +1,4 @@
-> **Self-hosted Sidelight** · [Set up the Linux server](../docs/server-worker.md) · [Run just the IPA library](../docs/server-store.md) · [Kubernetes](../charts/sidelight/README.md) · [Compared with the desktop app](../docs/server-and-desktop.md) · [Architecture decisions](../docs/adr/README.md)
+> **Self-hosted Sidelight** · [Set up the Linux server](../docs/server-worker.md) · [Run just the IPA library](../docs/server-store.md) · [Compared with the desktop app](../docs/server-and-desktop.md) · [Architecture decisions](../docs/adr/README.md)
 >
 > This branch adds an optional Linux server that installs, updates and refreshes apps on several iPhones, iPads and Apple TVs. For each iPhone or iPad, use the desktop app from this branch and a USB cable once. For Apple TV, [sync an existing desktop pairing](../docs/server-worker.md#copy-the-pairing-from-the-desktop-app) or create a separate one on the web page or with `sidelight-cli`. After setup, the web page and API work with your computers off. The desktop app still works independently. Use one automatic refresher per app.
 >

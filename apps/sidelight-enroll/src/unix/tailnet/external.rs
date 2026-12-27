@@ -1,5 +1,5 @@
-//! The way to the device where the deployment runs Tailscale itself: a sidecar's SOCKS5 proxy or the Kubernetes
-//! operator's egress Services. Nothing here knows a Tailscale user or node. The network's rules say what the server
+//! The way to the device where the deployment runs Tailscale itself: a sidecar's SOCKS5 proxy, or a
+//! service of its own for each device. Nothing here knows a Tailscale user or node. The network's rules say what the server
 //! may reach, and the pairing and the device's own identity prove what answered, on every connection.
 use super::{
     ABSENT, Result,

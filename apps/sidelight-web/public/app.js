@@ -943,7 +943,7 @@ function askAdmin(now) {
 /** Pairing starts on this page, so while the server doesn't allow that, its own advice leads nowhere. */
 function setupOff(now) {
   if (!signsIn() || !now || now.ready || capabilities.webSetup !== false || !setup()?.unpaired()) return '';
-  return isAdmin() ? 'This device isn’t paired, and device setup is turned off. To turn it on, start the server with SIDELIGHT_ALLOW_WEB_SETUP=1, or set devices.allowWebSetup to true in the Helm chart.'
+  return isAdmin() ? 'This device isn’t paired, and device setup is turned off. To turn it on, start the server with SIDELIGHT_ALLOW_WEB_SETUP=1.'
     : 'This device isn’t paired, and device setup is turned off on this server. Ask an admin to turn it on.';
 }
 /** Why the device isn't ready. The server puts that as advice for whoever runs it. */

@@ -19,7 +19,7 @@ off**. It reaches each device over Tailscale, and you control it from a web page
 
 ## What you need
 
-- A Linux server that stays on, with Docker and Compose or Kubernetes. Docker Desktop on the computer you use for setup won't
+- A Linux server that stays on, with Docker and Compose. Docker Desktop on the computer you use for setup won't
   do, because it stops with that computer.
 - **A Tailscale network whose settings you can change.** It gives the server a private HTTPS address and a way to reach your devices.
   If you'd rather use your own gateway, see [Other ways to connect](#other-ways-to-connect).
@@ -34,9 +34,6 @@ off**. It reaches each device over Tailscale, and you control it from a web page
 [Upgrade from three images](#upgrade-from-three-images) if it still has a separate worker.
 
 ## Set up once
-
-**On Kubernetes,** use the [Helm chart](../charts/sidelight/README.md) for the server commands and settings, including Tailscale's
-operator. The access rules and the steps on the web page, computer and devices are the same as here.
 
 Run the server commands from the repository root on the server, in a private terminal that isn't being recorded.
 
@@ -59,9 +56,6 @@ One Tailscale container carries the web page in and the connections to your devi
      ]
    }
    ```
-
-   **On Kubernetes,** use two tags instead: `tag:sidelight-web` in the first rule and `tag:sidelight-egress` in the second. The operator has to
-   own both.
 
    The server needs every TCP port on a device, because the device picks some of them each time.
 
@@ -148,7 +142,7 @@ The server makes its own pairing. The computer's own trust record isn't copied.
 On the TV, the server is listed as **Sidelight Server**. Paired this way, it's separate from any pairing the desktop app has with the same TV.
 If the page loses the connection, open **Device setup** again. It shows whether the pairing was saved.
 
-**If no TV is found,** the server probably can't hear the TV's network. That is usual in Docker and Kubernetes.
+**If no TV is found,** the server probably can't hear the TV's network. That is usual in Docker.
 [Copy the pairing from the desktop app](#copy-the-pairing-from-the-desktop-app) or [use a pairing file](#if-the-server-cant-find-the-apple-tv) instead.
 
 #### Copy the pairing from the desktop app
@@ -192,7 +186,7 @@ lead to an app being installed on another device.
 #### If the server can't find the Apple TV
 
 A TV announces its pairing screen with Bonjour, also called mDNS. **These announcements stay on the TV's own network.** Tailscale doesn't carry them,
-and neither do the networks Docker and Kubernetes normally give a container. Only pairing needs them. Afterwards, the server
+and neither do the networks Docker normally gives a container. Only pairing needs them. Afterwards, the server
 reaches the TV through Tailscale.
 
 **The simplest way around it** is to [copy the pairing from the desktop app](#copy-the-pairing-from-the-desktop-app).
@@ -216,7 +210,7 @@ If sending is interrupted, open **Device setup** again to see whether the pairin
 your browser or the host to be there. An mDNS reflector alone isn't enough either: it passes the announcements on, but the server refuses a TV on
 a network it isn't directly connected to.
 
-If you already have a Docker or Kubernetes network attached to the TV's network, [connect the server to it](../deploy/APPLE-TV.md). Sidelight doesn't
+If you already have a Docker network attached to the TV's network, [connect the server to it](../deploy/APPLE-TV.md). Sidelight doesn't
 create one for you. For one or two TVs, the other ways are less work.
 
 ### 3. Sign in to Apple
@@ -403,7 +397,7 @@ Some things outside the server you remove yourself:
 - **On an Apple TV,** remove **Sidelight Server** under **Settings → Remotes and Devices → Remote App and Devices**. If you copied the pairing from the
   desktop app, the entry is **Sidelight** instead, and **removing it cuts off the desktop app too**.
 - **In Tailscale,** take the device's address out of the server's access rules. If the server [made its own connection](#other-ways-to-connect) for
-  this device, remove that from the admin console too. On Kubernetes, also remove the device's Service and its entry in the list.
+  this device, remove that from the admin console too.
 - **Old backups** still contain the pairing.
 
 **If you remove the first device a new server came with,** remove `SIDELIGHT_DEVICE_ADDRESS` from your settings too. It applies only to that device, never
@@ -544,7 +538,7 @@ each device. Apps that contain your signing key can't have it.
 ### Limit what followed apps keep
 
 Set these on the **api** service for either local storage or S3. Compose reads them from the environment
-or its `.env` file. In Kubernetes, add them to the `api` container's `env` with quoted string values.
+or its `.env` file.
 Recreate the API container with its existing volumes, then check the counters in **Sources**.
 
 | Setting | Default | What it controls |
@@ -652,8 +646,7 @@ renewal needs manual confirmation.
 Common reasons for needing attention:
 
 - **The device can't be reached.** Turn Tailscale on. An iPhone or iPad must also join a Wi-Fi network, because mobile data alone
-  [isn't enough](refresh-from-anywhere.md). Check that the access rules let the server's tag reach this device's current address. On
-  Kubernetes, the device also needs its own Service.
+  [isn't enough](refresh-from-anywhere.md). Check that the access rules let the server's tag reach this device's current address.
 - **Apple ended the sign-in.** Choose **Apple Account** on the page and sign in again with the account
   that signed the app, then start the action again.
 - **The Tailscale sign-in ran out.** This applies only if the server [makes its own connections](#other-ways-to-connect). Each lasts 180 days by
