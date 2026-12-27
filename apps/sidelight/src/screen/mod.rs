@@ -146,7 +146,7 @@ fn poll_ticks(secs: &u64) -> futures::channel::mpsc::UnboundedReceiver<Message> 
 }
 
 /// A test build's remote control (`SIDELIGHT_TEST_COMMANDS=<file>`): each new line of the file does what the
-/// button or menu item its word names does (`settings`, `on`, `off`, `check`, `sign-out`, `end`, `add-tv`,
+/// button or menu item it names does (`settings`, `on`, `off`, `check`, `sign-out`, `sign-in-update`, `end`, `add-tv`,
 /// `code <digits>`, `pair`, `open <app file>`, `auto-refresh`, `install`, `refresh <udid> <kept app>`,
 /// `choose-tv <udid>`, `choose <udid>`, `update`, `later`, `sign-in`, `email`, `password`, `next`, `github <link>`,
 /// `github-next`, `github-cancel`, `check-now`, `notice <words>`, `sidestore…`, `again` and `put-off` (the ended
@@ -250,6 +250,7 @@ fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Mes
                         Message::TestSignIn(Some(login_window::Message::Password(rest.into())))
                     }
                     "next" => Message::TestSignIn(Some(login_window::Message::Next)),
+                    "sign-in-update" => Message::TestSignIn(Some(login_window::Message::Update)),
                     _ => continue,
                 };
                 let shown = if word == "password" {
@@ -1728,6 +1729,14 @@ impl Sidelight {
         let Some(window) = self.login_windows.get_mut(&id) else {
             return Task::none();
         };
+        match message {
+            login_window::Message::TurnedAway => return self.turned_away(id),
+            login_window::Message::Update => {
+                let closed = self.sign_in(id, login_window::Message::Cancel);
+                return closed.chain(self.on_update(update::Message::Show));
+            }
+            _ => {}
+        }
         let cancelled = matches!(message, login_window::Message::Cancel);
         let next = window.update(message);
         let signed_in = window.saved();
@@ -1750,6 +1759,22 @@ impl Sidelight {
             self.let_go_of_package(); // the main window was closed during the sign-in
         }
         window::close(id)
+    }
+
+    /// Apple turns this version away: GitHub is asked for a newer one, if Sidelight looks for updates, and only then does
+    /// the sign-in window say which it is.
+    fn turned_away(&mut self, id: window::Id) -> Task<Message> {
+        let on = self.store.as_ref().is_some_and(|s| s.check_updates());
+        let told = on && crate::self_update::source().is_some();
+        let look = match told && self.update_found.is_none() {
+            true => crate::self_update::check(),
+            false => Task::none(),
+        };
+        let why = plain_error::Refusal::TurnedAway { told };
+        look.chain(Task::done(Message::SignIn(
+            id,
+            login_window::Message::Failed(why),
+        )))
     }
 
     /// How big a window draws: the main one grows with its size, the sign-in windows don't.
@@ -1888,7 +1913,7 @@ impl Sidelight {
     fn view_window(&self, window_id: window::Id) -> Element<'_, Message> {
         if let Some(login_window) = self.login_windows.get(&window_id) {
             return login_window
-                .view(self.look())
+                .view(self.look(), self.update_found.is_some())
                 .map(move |message| Message::SignIn(window_id, message));
         }
         let top = match self.screen {
@@ -2540,6 +2565,20 @@ mod tests {
             !answered(&mut [other], &mut None, &tv),
             "its number is another's"
         );
+    }
+
+    /// The update box opens and the sign-in ends; an install waiting for it doesn't go on without one.
+    #[test]
+    fn update_in_the_sign_in_window_opens_the_update_box() {
+        let mut window = Sidelight::at_rest(AccountStore::default());
+        window.main_window = Some(window::Id::unique());
+        let _ = window.open_login(None);
+        let id = *window.login_windows.keys().next().unwrap();
+        window.install_after_sign_in = Some(None);
+        window.update_found = Some(preview::made_up_release());
+        let _ = window.sign_in(id, login_window::Message::Update);
+        assert!(window.login_windows.is_empty() && window.install_after_sign_in.is_none());
+        assert!(window.update.is_some_and(|o| o.version == "9.9.9"));
     }
 
     #[test]

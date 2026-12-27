@@ -17,17 +17,15 @@ use super::two_factor_auth::SmsSent;
 use crate::auth::anisette_data::AnisetteData;
 use crate::auth::{
     Account, LoginState, Said, TrustedPhoneNumber, TwoFactorAction, TwoFactorMethod,
-    TwoFactorRequest, VerifyBody,
+    TwoFactorRequest, VerifyBody, tidied,
 };
 use crate::routes::{Route, Routes, SavedAccounts};
-use crate::{AnisetteConfiguration, Error, asked_again, results, routes};
+use crate::{AnisetteConfiguration, ENTERED_WRONG, Error, asked_again, results, routes};
 
 /// Apple's answers at the password step that mean stale anisette data: -22410 ("could not be completed"), -45061.
 const STALE_ANISETTE: [i64; 2] = [-22410, -45061];
 /// "Possible environment mismatch": a machine identity refused for good (docs/apple-changes.md).
 pub(super) const REFUSED_IDENTITY: i64 = -29004;
-/// "Entered incorrectly": an address nobody has, or any address at all from a Mac Apple turns away.
-pub(super) const ENTERED_WRONG: i64 = -20970;
 
 /// Searches for a new identity in one sign-in, at most.
 const SEARCHES: u32 = 4;
@@ -89,7 +87,8 @@ impl Account {
         searching: impl Fn(u32),
     ) -> Result<Account, Error> {
         let details = || {
-            appleid().map_err(|e| {
+            let typed = appleid().map(|(email, password)| (tidied(&email), password));
+            typed.map_err(|e| {
                 Error::AuthSrpWithMessage(0, format!("Failed to get Apple ID credentials: {e}"))
             })
         };
@@ -340,8 +339,7 @@ impl Account {
     async fn next_route(&self, why: Error) -> Result<Account, Error> {
         let tried = self.anisette.lock().await.clone();
         // Refused through one server, a Mac or a request is refused through them all
-        let mac = matches!(&why, Error::SignInRefused(why) if *why == ENTERED_WRONG.to_string());
-        let but = mac.then_some(&tried.route.identity);
+        let but = why.turned_away().then_some(&tried.route.identity);
         match AnisetteData::first_answering(&tried.config, Some(&tried.route), but).await {
             Ok(next) => Account::new_with_anisette(next),
             Err(_) => Err(why),
@@ -550,7 +548,7 @@ impl Account {
 }
 
 fn entered_wrong(reply: &Result<Dictionary, Error>) -> bool {
-    matches!(reply, Err(Error::AuthSrpWithMessage(ENTERED_WRONG, _)))
+    reply.as_ref().is_err_and(Error::entered_wrong)
 }
 
 /// Apple's server failed before judging the password (behind a dropped connection it may have).

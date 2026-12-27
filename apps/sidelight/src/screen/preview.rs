@@ -527,9 +527,16 @@ impl Sidelight {
                 let fill = if again {
                     Task::none()
                 } else if board == 18 {
-                    use super::plain_error::{self, after_sign_in_error, not_saved, sign_in_error};
+                    use super::plain_error::{
+                        self, Refusal, after_sign_in_error, not_saved, sign_in_error,
+                    };
                     use sidelight_core::{Error, auth::Said};
-                    let words = match std::env::var("SIDELIGHT_PREVIEW_SAID").as_deref() {
+                    // `SIDELIGHT_PREVIEW_NEWER`: with a newer Sidelight out
+                    if std::env::var_os("SIDELIGHT_PREVIEW_NEWER").is_some() {
+                        self.update_found = Some(made_up_release());
+                    }
+                    let which = std::env::var("SIDELIGHT_PREVIEW_SAID");
+                    let words = match which.as_deref() {
                         Ok("locked") => sign_in_error(&Error::AuthSrpWithMessage(
                             sidelight_core::ACCOUNT_LOCKED,
                             "This Apple Account has been locked for security reasons.".into(),
@@ -552,8 +559,14 @@ impl Sidelight {
                         }
                         _ => sign_in_error(&Error::SignInRefused("HTTP 503".into())),
                     };
+                    let why = match which.as_deref() {
+                        Ok("wrong") => Refusal::EnteredWrong,
+                        Ok("turned-away") => Refusal::TurnedAway { told: true },
+                        Ok("turned-away-untold") => Refusal::TurnedAway { told: false },
+                        _ => Refusal::Said(words),
+                    };
                     let failed = match said {
-                        true => login(Login::Failed(words)),
+                        true => login(Login::Failed(why)),
                         false => Task::none(),
                     };
                     login(Login::Email("name@example.com".into()))
@@ -591,6 +604,20 @@ impl Sidelight {
             }
             _ => Task::none(),
         }
+    }
+}
+
+/// A newer Sidelight that isn't there, for pictures and tests.
+pub(super) fn made_up_release() -> sidelight_utils::self_update::Release {
+    sidelight_utils::self_update::Release {
+        version: "9.9.9".into(),
+        file: sidelight_utils::self_update::Download {
+            url: String::new(),
+            size: 0,
+            sha256: None,
+            version: String::new(),
+        },
+        summary: Default::default(),
     }
 }
 

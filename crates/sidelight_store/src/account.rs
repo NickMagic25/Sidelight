@@ -1,7 +1,7 @@
 //! One saved Apple account: what a sign-in leaves to reach Apple's developer services without the password.
 
 use serde::{Deserialize, Serialize};
-use sidelight_core::auth::Account;
+use sidelight_core::auth::{Account, tidied};
 use sidelight_core::developer::DeveloperSession;
 use sidelight_core::routes::Route;
 use sidelight_core::{Error, asked_again};
@@ -30,7 +30,7 @@ impl GsaAccount {
         team_id: String,
     ) -> Self {
         Self {
-            email,
+            email: tidied(&email),
             first_name,
             adsid,
             xcode_gs_token,
@@ -78,4 +78,16 @@ pub async fn account_from_session(
         team_id.unwrap_or_default(),
     );
     Ok((account, session.route().await))
+}
+
+#[cfg(test)]
+mod tests {
+    /// Saved as Apple was asked, so signing in again finds the same account.
+    #[test]
+    fn an_account_is_saved_under_its_tidied_address() {
+        let pasted = "\u{202a}name@example.com ".to_string();
+        let [name, id, token, team] = ["", "", "", ""].map(String::from);
+        let saved = super::GsaAccount::new(pasted, name, id, token, team);
+        assert_eq!(saved.email(), "name@example.com");
+    }
 }

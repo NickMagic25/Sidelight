@@ -27,6 +27,9 @@ Newest first. Most entries link to the document that explains how the change wor
 - **A first sign-in keeps trying if Apple turns new computers away again** (-29004, "possible environment mismatch"). It
   tries up to 90 newly set-up computers rather than ten, several at once, says so while it does, and doesn't send your
   Apple ID again until one is accepted. ([apple-changes.md](docs/apple-changes.md#a-refused-machine-identity--29004))
+- **A failed sign-in says when it's Sidelight that needs updating.** If Apple stops taking sign-ins from your version, the
+  sign-in window tells you there's nothing wrong with your email or password, and gives you an Update button if a newer
+  one is out. If they really are wrong, it says so in plain words. ([troubleshooting.md](docs/troubleshooting.md))
 
 ### Removed
 - **Force Liquid Glass, Force iPad Fullscreen and Force Pro Motion**, which did little or nothing for most apps. An app
@@ -41,6 +44,9 @@ Newest first. Most entries link to the document that explains how the change wor
 - **A right Apple ID isn't called wrong when it's the computer Apple refuses.** Apple can answer "entered incorrectly"
   to everyone from a Mac version it no longer takes. Sidelight now checks which it is, and says so.
   ([apple-changes.md](docs/apple-changes.md#moving-on))
+- **An Apple ID pasted with a hidden character isn't called wrong any more.** Copied text can carry marks that don't show,
+  and Apple answered "entered incorrectly" (-20970) though the address looked right. Sidelight takes them out, and
+  `sidelight-cli` no longer cuts a space off the end of a password.
 - **On a Mac, Sidelight opens again after updating itself** when Launch on Startup had started it. The update to this
   version can still leave it closed, once: open it yourself.
 - **On Linux, Sidelight opens again after updating itself on older systems too**, such as Ubuntu 22.04, when Launch on
@@ -48,6 +54,7 @@ Newest first. Most entries link to the document that explains how the change wor
   there no longer closes with it.
 - **On KDE, the tray icon comes as soon as the desktop is ready after you log in**, not half a minute later.
 - **If Sidelight can't reach GitHub when it starts, it looks for its own update again within the hour**, not a day later.
+  Left open on a Mac or Linux laptop, it now looks once a day even if the laptop is asleep for most of it.
 - **On Linux, quitting Sidelight no longer leaves a dead folder in /tmp** ("Transport endpoint is not connected"),
   which happened mostly on older systems such as Ubuntu 22.04. Ones left by earlier versions are cleared.
 - **Logging out in the middle of saving an app no longer leaves a hidden, half-saved file** beside the place it was
@@ -110,6 +117,9 @@ Newest first. Most entries link to the document that explains how the change wor
 - **On a Linux with no file picker of its own, Add Certificate's Choose opens one.**
 - **A renamed device shows its new name** in the menu and Auto Refresh's notices, an app you took off Auto Refresh no
   longer gets a "Couldn't refresh", and "Add an Apple TV" says so when the computer can't search the network.
+- **Add an Apple TV lists each TV once.** A computer with two connections to the same network (a cable and Wi-Fi) could
+  list one TV twice, in two rows that looked the same. Sidelight now keeps one, and tries each of the TV's addresses
+  until one answers. ([#96](https://github.com/second-light/Sidelight/issues/96))
 - **Stop Auto Refresh holds while a refresh is waiting.** An app taken off Auto Refresh just before its turn is no
   longer refreshed once more.
 - **A double press no longer answers a question box.** Its Continue button can open right under the pointer; a yes now
