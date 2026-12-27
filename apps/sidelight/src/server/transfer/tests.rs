@@ -1740,6 +1740,8 @@ async fn a_refresh_that_still_runs_when_the_server_is_done_counts() {
                 if signs {
                     installing(&data, &udid, &installed(TINY)).unwrap();
                 }
+                // Let go of at once, the device might be free before the transfer tries it, and it needn't wait.
+                std::thread::sleep(std::time::Duration::from_millis(100));
                 drop(running);
             }
         });
