@@ -3,13 +3,13 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::channel::oneshot;
-use iced::widget::{column, container, opaque, scrollable};
-use iced::{Element, Fill, Task, padding};
+use iced::widget::column;
+use iced::{Element, Task};
 use rust_i18n::t;
 use sidelight_utils::{Device, on_cable};
 
 use super::parts;
-use crate::appearance::{self, INTER_SEMIBOLD, Look, Symbol, style};
+use crate::appearance::{self, INTER_SEMIBOLD, Look, Symbol};
 use crate::background::{self, Threads};
 use crate::enrollment::{self, Details, Error, Private, Target};
 
@@ -243,14 +243,9 @@ impl Setup {
         let title = parts::box_title(Symbol::Link, look.accent, t!("usb_setup").into());
         let cancel = (t!("cancel").into(), Some(Message::Close));
         let single = |label: String, enabled: bool| {
-            parts::main_button(
-                look,
-                Symbol::X,
-                label,
-                false,
-                enabled.then_some(Message::Close),
-            )
-            .into()
+            parts::choice(look, label, false)
+                .on_press_maybe(enabled.then_some(Message::Close))
+                .into()
         };
         let say = |text: String| parts::box_words(look, text);
         let (body, actions): (Element<'_, Message>, Element<'_, Message>) = match &self.step {
@@ -313,26 +308,11 @@ impl Setup {
                 )
             }
         };
-        let body = scrollable(container(body).padding(padding::right(12)))
-            .direction(scrollable::Direction::Vertical(style::scrollbar()));
         let error = match &self.step {
             Step::Entry(form) => form.error.map(|e| parts::help(reason(e), look.red)),
             _ => None,
         };
-        let content = column![title, container(body).max_height(310)]
-            .push(error)
-            .push(actions)
-            .spacing(12)
-            .width(Fill);
-        let dialog = container(content)
-            .width(500)
-            .padding(18)
-            .style(move |_| style::menu_box(look, 14.0));
-        opaque(
-            container(dialog)
-                .center(Fill)
-                .style(move |_| style::scrim(look)),
-        )
+        parts::tall_box(look, title, body, error, actions)
     }
 }
 

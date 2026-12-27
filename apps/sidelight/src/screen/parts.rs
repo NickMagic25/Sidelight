@@ -145,15 +145,46 @@ pub(super) fn over_window<'a, M: 'a>(
     look: Look,
     body: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
+    boxed(look, 400.0, Padding::new(18.0).bottom(16.0), body)
+}
+
+fn boxed<'a, M: 'a>(
+    look: Look,
+    width: f32,
+    padding: Padding,
+    body: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
     let dialog = container(body)
-        .width(400)
-        .padding(Padding::new(18.0).bottom(16.0))
+        .width(width)
+        .padding(padding)
         .style(move |_| style::menu_box(look, 14.0));
     iced::widget::opaque(
         container(dialog)
             .center(Fill)
             .style(move |_| style::scrim(look)),
     )
+}
+
+/// A wider box, whose words may be too tall for the window: they scroll between the title and the buttons,
+/// their handle in the box's own margin so every edge lines up. `error` stays in sight above the buttons.
+pub(super) fn tall_box<'a, M: Clone + 'a>(
+    look: Look,
+    title: Element<'a, M>,
+    body: Element<'a, M>,
+    error: Option<text::Text<'a>>,
+    actions: Element<'a, M>,
+) -> Element<'a, M> {
+    let edge = Padding::ZERO.right(12);
+    let body = scrollable(container(body).padding(edge))
+        .direction(scrollable::Direction::Vertical(style::scrollbar()));
+    let content = column![
+        container(title).padding(edge),
+        container(body).max_height(310)
+    ]
+    .push(error.map(|e| container(e).padding(edge)))
+    .push(container(actions).padding(edge))
+    .spacing(12);
+    boxed(look, 500.0, Padding::new(18.0).right(6), content)
 }
 
 /// A box's title: its mark, then the title, from where reading starts.

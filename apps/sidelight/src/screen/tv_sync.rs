@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures::channel::oneshot;
-use iced::widget::{Column, column, container, opaque, scrollable};
-use iced::{Element, Fill, Task, padding};
+use iced::widget::{Column, column};
+use iced::{Element, Task};
 use rust_i18n::t;
 use sidelight_utils::apple_tv::{self, PairedTv};
 
 use super::enrollment::shown;
 use super::parts;
-use crate::appearance::{self, INTER_SEMIBOLD, Look, Symbol, style};
+use crate::appearance::{self, INTER_SEMIBOLD, Look, Symbol};
 use crate::background::{self, Threads};
 use crate::defaults::get_data_path;
 use crate::enrollment::Private;
@@ -214,6 +214,11 @@ pub(super) fn update(dialog: &mut Option<Box<Sync>>, message: Message) -> Task<M
     Task::none()
 }
 
+/// The device menu's own words, without their "…", as they're named inside a sentence.
+fn pair_menu() -> String {
+    t!("tv_pair_menu").trim_end_matches('…').into()
+}
+
 fn reason(error: Error) -> String {
     match error {
         Error::Address => t!("usb_bad_address"),
@@ -223,7 +228,7 @@ fn reason(error: Error) -> String {
         Error::Missing => t!("tv_sync_missing"),
         Error::Occupied => t!("tv_sync_occupied", add = ADD),
         Error::Busy => t!("tv_sync_busy"),
-        Error::Pairing => t!("tv_sync_bad_pairing", button = t!("tv_pair_menu")),
+        Error::Pairing => t!("tv_sync_bad_pairing", button = pair_menu()),
         Error::Unknown => t!("usb_unknown"),
     }
     .into()
@@ -304,8 +309,9 @@ impl Sync {
             )
         };
         let single = |label: String, enabled: bool| -> Element<'_, Message> {
-            let press = enabled.then_some(Message::Close);
-            parts::main_button(look, Symbol::X, label, false, press).into()
+            parts::choice(look, label, false)
+                .on_press_maybe(enabled.then_some(Message::Close))
+                .into()
         };
         let list = |rows: Vec<(String, String)>, picked: Option<usize>| {
             Column::from_iter(rows.into_iter().enumerate().map(|(place, (name, about))| {
@@ -316,7 +322,7 @@ impl Sync {
         };
         let (body, actions): (Element<'_, Message>, _) = match &self.step {
             Step::Source(tvs, _) if tvs.is_empty() => (
-                say(t!("tv_sync_none", button = t!("tv_pair_menu")).into()).into(),
+                say(t!("tv_sync_none", button = pair_menu()).into()).into(),
                 single(t!("update_close").into(), true),
             ),
             Step::Source(tvs, picked) => (
@@ -407,26 +413,11 @@ impl Sync {
                 },
             ),
         };
-        let body = scrollable(container(body).padding(padding::right(12)))
-            .direction(scrollable::Direction::Vertical(style::scrollbar()));
         let error = match &self.step {
             Step::Server(_) => self.form.error.map(|e| parts::help(reason(e), look.red)),
             _ => None,
         };
-        let content = column![title, container(body).max_height(310)]
-            .push(error)
-            .push(actions)
-            .spacing(12)
-            .width(Fill);
-        let dialog = container(content)
-            .width(500)
-            .padding(18)
-            .style(move |_| style::menu_box(look, 14.0));
-        opaque(
-            container(dialog)
-                .center(Fill)
-                .style(move |_| style::scrim(look)),
-        )
+        parts::tall_box(look, title, body, error, actions)
     }
 }
 
