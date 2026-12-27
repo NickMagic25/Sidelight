@@ -2,6 +2,7 @@
 	admin off
 	persist_config off
 	auto_https off
+	grace_period 3s # a stop would wait for an upload until Docker killed this
 	servers {
 		protocols h1
 	}
