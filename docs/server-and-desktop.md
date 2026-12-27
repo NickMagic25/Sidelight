@@ -138,7 +138,7 @@ You can add a server at any time. The desktop app carries on as before, and neit
 
 ### How they help each other
 
-- **[Pair an iPhone or iPad with the server](server-worker.md#pair-an-iphone-or-ipad)** over USB, from **Settings → Self-hosted library** in the desktop app. The server gets
+- **[Pair an iPhone or iPad with the server](server-worker.md#pair-an-iphone-or-ipad)** over USB, from **Settings → Home server** in the desktop app. The server gets
   a pairing of its own.
 - **[Copy a saved Apple TV pairing to the server](server-worker.md#copy-the-pairing-from-the-desktop-app)** from the same place, with no code or terminal. The desktop
   app and the server then **share that pairing**.

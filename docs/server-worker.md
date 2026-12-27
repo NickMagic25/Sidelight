@@ -120,8 +120,7 @@ Keep the page open during each step, because reloading it cancels the step.
 
 Pairing can allow more than refreshing apps, so use only a server you control.
 
-1. On the computer, plug in only this device, unlock it and tap Trust if asked. In Sidelight, open **Settings → Self-hosted
-   library → Set up iOS device**.
+1. On the computer, plug in only this device, unlock it and tap Trust if asked. In Sidelight, open **Settings → Home server → Set up iOS device**.
 2. On the web page, choose **Get a code**.
 3. In Sidelight, enter the address shown on the page, the owner token and the code within three minutes. Press **Allow
    pairing**, then approve the prompt on the device.
@@ -151,7 +150,7 @@ Linux, with no code or terminal. The TV doesn't have to be on.
 to be able to remove them separately, use one of the other ways.
 
 1. On the web page, choose **Add device** and add an **Apple TV** if you haven't yet. Web setup has to be on.
-2. In Sidelight, open **Settings → Self-hosted library → Sync Apple TV pairing**. Choose the TV, then **Continue**.
+2. In Sidelight, open **Settings → Home server → Sync Apple TV pairing**. Choose the TV, then **Continue**.
 3. Enter the server's HTTPS address and the owner token, then choose **Find devices**. Sidelight doesn't save the token.
    **Make sure the server's web page opens on this computer.** For a Tailscale address, use the Tailscale app on this computer to
    connect to the server's network. Its access rules must let you open the page. Signing in to **Refresh from anywhere** alone won't work.

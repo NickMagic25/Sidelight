@@ -42,7 +42,7 @@ the TV and the computer on the same Wi-Fi.
 A self-hosted server can look after a TV with every computer off. It can get its pairing in three ways:
 
 - **On the server's web page,** if the server can [find the TV](server-worker.md#pair-an-apple-tv). The pairing is the server's own.
-- **From this app,** with **Settings → Self-hosted library → Sync Apple TV pairing**. It
+- **From this app,** with **Settings → Home server → Sync Apple TV pairing**. It
   [sends the server a copy](server-worker.md#copy-the-pairing-from-the-desktop-app) of the pairing made with the code. There's no new code, and the TV doesn't have to be on.
 - **With a file,** made by `sidelight-cli apple-tv pair --for-server TV.sltv` on macOS or Linux. The pairing is the server's own.
 

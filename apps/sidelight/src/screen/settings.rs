@@ -1,4 +1,4 @@
-//! Settings: the Apple IDs, General, Refresh from anywhere, Self-hosted library, This device, Pairing files
+//! Settings: the Apple IDs, General, Refresh from anywhere, Home server, This device, Pairing files
 //! and Troubleshooting, in one page that scrolls.
 use std::collections::{BTreeMap, HashMap};
 
@@ -104,7 +104,7 @@ pub enum Message {
     TvSync(tv_sync::Message),
 }
 
-/// A self-hosted library is optional. Opening Settings never contacts it.
+/// A home server is optional. Opening Settings never contacts it.
 fn library(look: Look) -> Element<'static, Message> {
     let show = small(
         look,
