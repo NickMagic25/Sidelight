@@ -173,7 +173,7 @@ export function installOptions({ el, icon, changed, assets }) {
     const extra = tweaks(saved);
     const strip = inputs.get('stripAddons');
     const single = inputs.get('singleProfile');
-    const files = assets.supported();
+    const files = assets.loaded();
     // Everything that changes the app. None of it can go with a signature that is kept.
     const changes = el('fieldset', { class: 'changes' }, el('legend', { class: 'sr' }, 'Changes to the app'),
       name.row, identifier.row, version.row, files ? art.row : null,

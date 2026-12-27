@@ -156,6 +156,23 @@ def check_compose(setup, external=False):
     print("PASS Compose", "+".join(files), "listeners, API egress and secret isolation")
 
 
+def check_settings_file():
+    """The guides keep settings in .env, so a later `up` in a new terminal can't lose them."""
+    settings = {"SIDELIGHT_ALLOW_DEVICE_WRITES": "1", "SIDELIGHT_TEAM_ID": "ABCDE12345"}
+    with tempfile.TemporaryDirectory() as folder:
+        for name in ("compose.yaml", "compose.tailscale.yaml"):
+            (Path(folder) / name).write_text((ROOT / name).read_text())
+        lines = {"COMPOSE_FILE": "compose.yaml:compose.tailscale.yaml",
+                 "SIDELIGHT_TAILSCALE_AUTHKEY_FILE": "/unused/auth-key", **settings}
+        (Path(folder) / ".env").write_text("".join(f"{k}={v}\n" for k, v in lines.items()))
+        model = json.loads(docker("compose", "config", "--format", "json", cwd=folder, env=compose_env()))
+    assert "tailscale" in model["services"]
+    assert settings.items() <= model["services"]["api"]["environment"].items()
+    for guide in ("docs/server-worker.md", "docs/server-store.md", "deploy/APPLE-TV.md"):
+        assert not re.search(r"^export (SIDELIGHT|COMPOSE)_", (ROOT / guide).read_text(), re.M), guide
+    print("PASS Settings file: read in a new terminal, and used by every guide")
+
+
 def wait_for(container, *command):
     for _ in range(30):
         try:
@@ -340,5 +357,6 @@ if __name__ == "__main__":
     for external in (False, True):
         for setup in (False, True):
             check_compose(setup, external)
+    check_settings_file()
     if args.docker:
         smoke_compose(args.tag)

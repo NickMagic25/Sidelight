@@ -25,17 +25,21 @@ multicast-capable Docker network attached to the TV’s LAN, such as an existing
 [macvlan network](https://docs.docker.com/engine/network/drivers/macvlan/). A regular Docker bridge is isolated from LAN
 Bonjour. Use a Compose release that supports [`gw_priority`](https://docs.docker.com/reference/compose-file/services/#gw_priority).
 
-From the repository root, keep the auth key file setting from the guide, replace the example network name and check the configuration.
+In the guide's `.env` file, replace the `COMPOSE_FILE` line with these two, using your own network's name.
+
+```dotenv
+COMPOSE_FILE=compose.yaml:compose.tailscale.yaml:compose.apple-tv.yaml
+SIDELIGHT_TV_LAN=sidelight-tv-lan
+```
+
+Then check the network and the configuration.
 
 ```sh
-export SIDELIGHT_TV_LAN=sidelight-tv-lan
-export COMPOSE_FILE=compose.yaml:compose.tailscale.yaml:compose.apple-tv.yaml
-docker network inspect "$SIDELIGHT_TV_LAN"
+docker network inspect sidelight-tv-lan
 docker compose config --quiet
 ```
 
-Check that the network exists and its subnet includes the TV. Compose only checks the configuration.
-Keep these settings for the
+Check that the network exists and its subnet includes the TV. Compose only checks the configuration. Then use the
 [startup commands](../docs/server-worker.md#1-start-the-server), with `SIDELIGHT_ALLOW_WEB_SETUP=1` during setup.
 [`compose.apple-tv.yaml`](../compose.apple-tv.yaml) attaches the LAN to **network**, which holds the shared network
 for **tailscale**, **api** and **web**. The storage network remains the default route. Tailscale Serve still handles HTTPS.
@@ -48,7 +52,7 @@ six digits and choose **Pair** within three minutes of starting the search. If i
 pairing was saved.
 
 [Check the connection](../docs/server-worker.md#check-the-connection) using the TV’s Tailscale address. After pairing all TVs, turn off web setup. You can remove the extra
-LAN by dropping the Compose file and starting the server again with the same storage. Check the connection
+LAN by taking `:compose.apple-tv.yaml` out of that line and starting the server again with the same storage. Check the connection
 again after removing it.
 
 If the list is empty, check whether the container can see `_remotepairing-manual-pairing._tcp.local.` while the TV is

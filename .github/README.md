@@ -324,7 +324,7 @@ it installs, updates and refreshes your apps with every computer in the house sw
 once, then the server reaches it through Tailscale. The app on your computer still works on its own just like before, so
 this is only if you want it.
 
-It's experimental, so try it with an app you wouldn't mind losing first. There's one access token and it controls every
+It's experimental, so try it with an app you wouldn't mind losing first. There's one owner token and it controls every
 device on the server, so keep the server private.
 
 <a href="../docs/server-worker.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>

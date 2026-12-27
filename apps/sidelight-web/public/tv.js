@@ -12,9 +12,8 @@ const WORDS = {
   time_limit: 'The Apple TV took too long to answer. Find it again to get a new code.',
   setup_disabled: 'Setup from this page is turned off on the server.',
   device_not_found: 'The server no longer has this device. Close this window and reload the library.',
-  unsupported: 'This server can’t look for Apple TVs. Use the desktop app or a pairing file.',
 };
-const OFFER_DESKTOP = ['no_devices', 'discovery_failed', 'unsupported'];
+const OFFER_DESKTOP = ['no_devices', 'discovery_failed'];
 const HOLD = 180_000;   // how long the server keeps one pairing going
 const ANSWER = 50_000;  // by when it has finished with a code, whether or not its reply got here
 
@@ -26,10 +25,6 @@ export function tvPairing({ el, button, session, deviceId, why, moved, fail, enr
   let timer;
 
   const words = (key) => WORDS[key] ?? why(key);
-  function codeOf(error) {
-    if ([404, 405, 501].includes(error.status) && error.code !== 'device_not_found') return 'unsupported';
-    return error.code;
-  }
   const active = (mine) => run === mine && Boolean(session());
 
   function go(stage) {
@@ -74,8 +69,8 @@ export function tvPairing({ el, button, session, deviceId, why, moved, fail, enr
       go('choose');
     } catch (error) {
       if (!active(mine)) return;
-      if (mayHaveHappened(error) && codeOf(error) !== 'unsupported') end({ problem: 'The server didn’t confirm the search. It may hold on to it for up to 3 minutes. Then try again.' });
-      else failed(codeOf(error));
+      if (mayHaveHappened(error)) end({ problem: 'The server didn’t confirm the search. It may hold on to it for up to 3 minutes. Then try again.' });
+      else failed(error.code);
     }
   }
 
@@ -93,7 +88,7 @@ export function tvPairing({ el, button, session, deviceId, why, moved, fail, enr
     } catch (error) {
       if (!active(mine) || mine.cancelling) return;
       if (mayHaveHappened(error)) await stop(mine, 'The server didn’t confirm your choice. Find the Apple TV again.');
-      else failed(codeOf(error));
+      else failed(error.code);
     }
   }
 
@@ -114,7 +109,7 @@ export function tvPairing({ el, button, session, deviceId, why, moved, fail, enr
       else await stop(mine, 'The server sent a reply this page doesn’t understand. Try again.');
     } catch (error) {
       if (!active(mine) || mine.cancelling) return;
-      if (!mayHaveHappened(error)) { failed(codeOf(error)); return; }
+      if (!mayHaveHappened(error)) { failed(error.code); return; }
       // It may be saving the pairing right now. Its own record decides, once it has had the time to finish.
       go('unsure');
       for (;;) {

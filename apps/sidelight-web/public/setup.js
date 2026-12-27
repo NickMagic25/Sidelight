@@ -146,7 +146,6 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
       return true;
     } catch (error) {
       if (current !== session() || mine !== turn || gone) return false;
-      if ([404, 405, 501].includes(error.status)) { state = { enabled: false, step: 'idle' }; return true; }
       if (dialog.open && !quiet) problem = whyError(error);
       return false;
     } finally {
@@ -170,7 +169,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
     const before = { receive: state?.enrolled, link: state?.linked }[request.action] === true;
     try {
       let reply = await current.setup({ ...request, deviceId });
-      // Reading the accounts holds the worker for a moment. Busy means nothing started, so asking again is safe.
+      // Reading the accounts holds the server for a moment. Busy means nothing started, so asking again is safe.
       for (let tries = 0; tries < 3 && reply.code === 'busy' && reply.status === 'error'; tries += 1) {
         await new Promise((resolve) => { setTimeout(resolve, 800); });
         if (current !== session() || gone) return;
@@ -461,7 +460,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
           el('div', { class: 'cmd' }, command, el('button', { class: 'iconbtn', type: 'button', 'data-key': 'copy', 'aria-label': 'Copy command', on: { click: () => copy(command.textContent, 'Command copied', command) } }, icon('copy')))),
         el('li', {}, 'Choose the file it made and send it.')),
       el('p', { class: 'fine' }, 'The file lets whoever has it control the Apple TV. Don’t share it, and delete it from the computer once it’s sent.'),
-      el('label', { class: 'field file', for: 'setup-tv' }, 'Pairing file', el('input', { id: 'setup-tv', type: 'file', accept: '.sltv', on: { change: (event) => { tvFile = event.target.files[0] ?? null; problem = ''; draw(); } } })),
+      el('label', { class: 'field file', for: 'setup-tv' }, 'Pairing file', el('input', { id: 'setup-tv', type: 'file', accept: '.sltv,application/octet-stream', on: { change: (event) => { tvFile = event.target.files[0] ?? null; problem = ''; draw(); } } })),
       tvFile ? el('p', { class: 'fine' }, 'Chosen: ', el('bdi', {}, tvFile.name)) : null,
       button('pair-tv', sending ? 'Sending…' : 'Send pairing file', sendTv));
     box.open = byFile;
@@ -543,7 +542,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
     if (!now && !done) return [];
     return [
       done ? el('p', { class: 'fine' }, 'The server may install, update and refresh apps.')
-        : el('p', {}, 'This is set where the server is deployed, not here. Set SIDELIGHT_ALLOW_DEVICE_WRITES=1 for the server (the api service), then start it again.'),
+        : el('p', {}, 'This is set where the server is deployed, not here. Add the line SIDELIGHT_ALLOW_DEVICE_WRITES=1 to the .env file beside Sidelight’s Compose file, then start the server again.'),
       state.newCertificate ? el('p', { class: 'fine' }, 'It may also create a signing certificate. After the first install works, turn SIDELIGHT_ALLOW_NEW_CERTIFICATE off again.')
         : el('p', { class: 'fine' }, 'The first install for an Apple team also needs SIDELIGHT_ALLOW_NEW_CERTIFICATE=1.'),
     ];

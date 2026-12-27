@@ -6,7 +6,7 @@ const BASE = `${location.origin}/api/v1`;
 const CLIENT = ['X-Sidelight-Client', 'web']; // on every request: the API expects it from this page
 const REPLY_TIMEOUT = 20_000;
 const UPLOAD_TIMEOUT = 930_000;
-const INVENTORY_TIMEOUT = 195_000; // the worker may have to reach the device first
+const INVENTORY_TIMEOUT = 195_000; // the server may have to reach the device first
 const APP_ID = /^[0-9a-f]{64}$/;
 
 /** status 0 means no usable reply arrived: offline, timed out or cut off. */
@@ -302,11 +302,7 @@ export class Session {
 
   /** What the server knows about its devices: each one, what it put there, and what it did lately (newest first). */
   async fleet() {
-    const [devices, work] = await Promise.all([this.#ask('/devices'), this.#ask('/operations').catch((error) => {
-      // An API from before device work has no such list.
-      if (error.status === 404 || error.status === 405) return { operations: [], installations: [] };
-      throw error;
-    })]);
+    const [devices, work] = await Promise.all([this.#ask('/devices'), this.#ask('/operations')]);
     if (![devices?.devices, work?.operations, work?.installations].every(Array.isArray)) throw unexpected();
     return {
       devices: devices.devices.map(readDevice),

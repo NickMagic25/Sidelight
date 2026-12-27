@@ -35,7 +35,12 @@ off**. It reaches each device over Tailscale, and you control it from a web page
 
 ## Set up once
 
-Run the server commands from the repository root on the server, in a private terminal that isn't being recorded.
+Get the code on the server, then run every server command from this folder, in a private terminal that isn't being recorded.
+
+```sh
+git clone https://github.com/second-light/sidelight.git
+cd sidelight
+```
 
 ### Connect the server to Tailscale
 
@@ -67,16 +72,17 @@ One Tailscale container carries the web page in and the connections to your devi
    repository. With ordinary Docker on Linux, the file should belong to `root` with mode `0600`. The key is needed for the first sign-in only.
    The server then stays connected, even after the key expires. Keep the file in place, because Compose looks for it on every `up`.
 
-Then tell Compose to use this connection, and where the key is:
+Then tell Compose to use this connection, and where the key is. Make a file named `.env` in this folder with these lines. The last one is
+optional: it's the server's name in Tailscale.
 
-```sh
-export COMPOSE_FILE=compose.yaml:compose.tailscale.yaml
-export SIDELIGHT_TAILSCALE_AUTHKEY_FILE=/etc/sidelight/tailscale-authkey
-export SIDELIGHT_TAILSCALE_HOSTNAME=sidelight    # optional: the server's name in Tailscale
+```dotenv
+COMPOSE_FILE=compose.yaml:compose.tailscale.yaml
+SIDELIGHT_TAILSCALE_AUTHKEY_FILE=/etc/sidelight/tailscale-authkey
+SIDELIGHT_TAILSCALE_HOSTNAME=sidelight
 ```
 
-**Set these again in every new terminal** before a `docker compose` command. Without the first one, `up` starts the server without this
-connection.
+Compose reads this [settings file](server-store.md#settings-file) for every command, in any terminal. Without the first line, `up` starts the server
+without this connection.
 
 With this connection, the page opens only at the server's Tailscale address. `http://127.0.0.1:8787` on the server itself no longer works.
 
@@ -233,21 +239,25 @@ install.
 
 These are set where the server runs, not on the page.
 
-```sh
-export SIDELIGHT_ALLOW_DEVICE_WRITES=1       # lets the server change apps on your devices and export signed files
-export SIDELIGHT_ALLOW_NEW_CERTIFICATE=1     # for the first install only
-docker compose up -d --no-build --wait
+Add this line to `.env`. It lets the server change apps on your devices and export signed files, and it has to stay there: without it, refreshes stop.
+
+```dotenv
+SIDELIGHT_ALLOW_DEVICE_WRITES=1
 ```
 
-This also turns web setup off, unless you set `SIDELIGHT_ALLOW_WEB_SETUP` in this terminal. Open the page. Each device should be shown
+Then allow a new certificate, for the first install only:
+
+```sh
+SIDELIGHT_ALLOW_NEW_CERTIFICATE=1 docker compose up -d --no-build --wait
+```
+
+This also turns web setup off. Open the page. Each device should be shown
 as ready. If not, the page gives the reason.
 
 Each Apple team needs a signing certificate for its first install. The first install also registers the device and the app's ID with
-your team. Once it has worked, run `unset SIDELIGHT_ALLOW_NEW_CERTIFICATE` and the same `up` command again.
+your team. Once it has worked, turn that off again with `docker compose up -d --no-build --wait`.
 
-**Set the others again before any later `up` command,** or the server stops changing apps.
-
-| Optional setting | What it does |
+| Optional setting, in `.env` | What it does |
 | --- | --- |
 | `SIDELIGHT_DEVICE_ADDRESS` | Fixes the Tailscale address of the **first** device, the one a new server comes with. The others always use the address saved during setup |
 | `SIDELIGHT_TEAM_ID` | Signs for one Apple team only, for every device. Apps already signed for another team can't be updated or refreshed until you remove it |
@@ -316,13 +326,12 @@ Your library, pairings, Apple sign-ins and managed apps stay as they are.
 2. Follow [Connect the server to Tailscale](#connect-the-server-to-tailscale), including the rules for each device and removing any that allow
    everything. The server's old connections need to reach your devices until you've finished, so add a rule for them if you want the option of
    going back.
-3. Run the `up` command from [step 4](#4-allow-device-changes), with your usual settings and `SIDELIGHT_ALLOW_WEB_SETUP=1`.
+3. Put any settings you used to export in `.env` too, then run `SIDELIGHT_ALLOW_WEB_SETUP=1 docker compose up -d --no-build --wait`.
 4. Open the page at its new address and run **Check connection** for every device.
 5. Turn web setup off. When everything works, remove the server's old connections from the Tailscale admin console. Keep the new one, and your
    devices.
 
-To go back before step 5, unset `COMPOSE_FILE` and run `docker compose up -d --no-build --wait --remove-orphans` with your usual
-settings.
+To go back before step 5, take the `COMPOSE_FILE` line out of `.env` and run `docker compose up -d --no-build --wait --remove-orphans`.
 
 ## Everyday use
 
@@ -531,9 +540,8 @@ each device. Apps that contain your signing key can't have it.
 
 ### Limit what followed apps keep
 
-Set these on the **api** service. Compose reads them from the environment
-or its `.env` file.
-Recreate the API container with its existing volumes, then check the counters in **Sources**.
+Put these in the [settings file](server-store.md#settings-file) and run `docker compose up -d --no-build --wait`. Then check the counters in
+**Sources**.
 
 | Setting | Default | What it controls |
 | --- | ---: | --- |
@@ -716,6 +724,19 @@ apart. Import apps and signing files only from sources you trust, and let only p
   devices stay paired.
 - **`docker compose down --volumes` deletes all of them.**
 
+### Update the server
+
+1. **Wait until nothing is queued or running** on the page, then [back up](#back-up).
+2. Get the new version, build it and start it:
+
+   ```sh
+   git pull
+   docker compose build
+   docker compose up -d --no-build --wait
+   ```
+
+Your settings, library and devices stay as they are.
+
 ### Upgrade from three images
 
 Earlier builds had separate `sidelight-api` and `sidelight-worker` images. The new server uses the same storage.
@@ -724,8 +745,9 @@ Earlier builds had separate `sidelight-api` and `sidelight-worker` images. The n
 2. Stop the old version with the same Compose files you started it with, and don't add `--volumes`.
 3. **Back up the `library`, `worker-state` and `jobs` volumes together.**
 4. Get the new version, then run `docker compose build`. Drop `-f compose.worker.yaml` from your commands, because that file is gone.
-5. Set `SIDELIGHT_TEAM_ID` and `SIDELIGHT_DEVICE_ADDRESS` **exactly as before,** leaving out any you didn't use. The server needs the
-   same team setting to recognize your device. Keep it until every app has been refreshed or updated once.
+5. Put `SIDELIGHT_TEAM_ID` and `SIDELIGHT_DEVICE_ADDRESS` in the `.env` file **exactly as they were before,** leaving out any you
+   didn't use. The server needs the same team setting to recognize your device. Keep it until every app has been refreshed or
+   updated once.
 6. Start with the `up` command from [step 4](#4-allow-device-changes). Check that your token, library, device and refresh dates are as before.
    The command that prints the token is now `docker compose exec api sidelight-server token`.
 

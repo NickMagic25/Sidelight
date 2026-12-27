@@ -490,13 +490,11 @@ const isActive = (op) => op.status === 'queued' || op.status === 'running';
 const activeOp = () => fleet.operations.find(isActive);
 /** The first one until the owner picks. None while the one they saw is gone, so a button never turns to another device unseen. */
 const device = () => (lost === null ? fleet.devices.find(({ id }) => id === picked) ?? fleet.devices[0] : undefined);
-/** The server's stand-in IDs, for a worker that is away or not set up yet, say nothing about what is on a device. */
-const isStandIn = ({ id }) => id === 'offline' || id === 'setup';
 /** The device's ID, '' when there is none, or null when the server can't say which. */
-const target = () => { const now = device(); return now ? (isStandIn(now) ? null : now.id) : fleet.known ? '' : null; };
+const target = () => { const now = device(); return now ? now.id : fleet.known ? '' : null; };
 const isOn = (thing, id) => id === null || thing.deviceId === id;
 /** True for work done for a device the server no longer has: nothing here can say what is on that one now. */
-const isElsewhere = (thing) => fleet.known && !fleet.devices.some(isStandIn) && !fleet.devices.some(({ id }) => id === thing.deviceId);
+const isElsewhere = (thing) => fleet.known && !fleet.devices.some(({ id }) => id === thing.deviceId);
 const several = () => fleet.devices.length > 1;
 const lastOp = (bundleId, id = target()) => fleet.operations.find((op) => op.bundleId === bundleId && op.action !== 'export' && isOn(op, id));
 const isUnsureUpdate = (op) => op?.status === 'uncertain' && op.action === 'update';
@@ -537,7 +535,7 @@ const PAIR_AGAIN = 'A saved pairing is never replaced: stop managing its apps he
 const ADVICE = {
   // Setup on the server
   not_configured: 'The server’s device setup isn’t finished. Use Device setup, or follow the server guide.',
-  writes_not_allowed: 'The server isn’t allowed to change apps yet. Set SIDELIGHT_ALLOW_DEVICE_WRITES=1 for the server (the api service), then start it again.',
+  writes_not_allowed: 'The server isn’t allowed to change apps yet. Add the line SIDELIGHT_ALLOW_DEVICE_WRITES=1 to the .env file beside Sidelight’s Compose file, then start the server again.',
   enrollment_invalid: `The server’s pairing with the device can’t be used. ${PAIR_AGAIN}`,
   device_identity_mismatch: 'A different device answered at that address. Check the device’s Tailscale address in the server’s settings.',
   pairing_refused: `The device refused the server’s pairing. ${PAIR_AGAIN}`,
@@ -623,7 +621,7 @@ let drawnFleet = '';
 let accountsRead = false;
 const setupRead = new Map(); // what each device said when its setup was last read
 let endedBefore = '';
-let eagerUntil = 0;       // after a sign-in the worker takes a moment to say it's ready
+let eagerUntil = 0;       // after a sign-in the server takes a moment to say it's ready
 
 async function checkFleet(current = session) {
   clearTimeout(fleetTimer);
@@ -657,7 +655,7 @@ async function checkFleet(current = session) {
     const shown = device() ?? (picked && !fleet.known ? { id: picked, name: '' } : null);
     const first = !fleet.devices.length && next.devices.length > 0;
     fleet = { ...next, known: true, error: '' };
-    if (shown && !isStandIn(shown) && !next.devices.some((one) => one.id === shown.id || isStandIn(one))) deviceGone(shown);
+    if (shown && !next.devices.some((one) => one.id === shown.id)) deviceGone(shown);
     const over = next.operations.find((op) => watched.has(op.id) && !isActive(op));
     const ended = JSON.stringify([next.operations.filter((op) => op.code === 'sign_in_required').map((op) => op.id), next.installations.filter((item) => item.attention === 'sign_in_required').map((item) => item.appId)]);
     if (!next.operations.some(isActive) && (!accountsRead || first || ended !== endedBefore)) { // the sign-in may have changed
@@ -719,10 +717,9 @@ function askRemove({ id, name, platform }) {
           fleetEdits += 1;
           const looked = await checkFleet(current);
           if (current !== session) return null;
-          if (!(looked && !fleet.devices.some((one) => one.id === id || isStandIn(one)))) {
+          if (!(looked && !fleet.devices.some((one) => one.id === id))) {
             throw mayHaveHappened(error) ? new Error(`The server didn’t confirm this${looked ? ', and still lists the device' : ', so the device may already be gone'}. It’s safe to try again.`)
-              : error.code === 'busy' ? new Error('The server is busy with a device right now. Wait until it’s done, then try again.')
-              : [404, 405].includes(error.status) ? new Error('This server can’t remove devices. It may need an update.') : error;
+              : error.code === 'busy' ? new Error('The server is busy with a device right now. Wait until it’s done, then try again.') : error;
           }
         }
       } finally { if (removing === id) removing = ''; }
@@ -793,7 +790,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && ca
 function showFleet() {
   reminders.update(fleet);
   // Most looks find nothing new. Then nothing is redrawn, so focus, selection and open menus stay put.
-  const key = JSON.stringify([fleet, device()?.id, lost, starting && { ...starting, known: 0, looks: 0 }, refused, switching, capabilities, accounts.need(), setup()?.need(), setup()?.enabled(), assets.supported(), assets.list('certificate').length, Math.floor(Date.now() / 3.6e6)]);
+  const key = JSON.stringify([fleet, device()?.id, lost, starting && { ...starting, known: 0, looks: 0 }, refused, switching, capabilities, accounts.need(), setup()?.need(), setup()?.enabled(), assets.loaded(), assets.list('certificate').length, Math.floor(Date.now() / 3.6e6)]);
   if (key === drawnFleet) return;
   drawnFleet = key;
   accounts.showButton();
@@ -817,7 +814,7 @@ const bar = (label) => el('progress', { 'aria-label': label });
 
 function stateOf(one) {
   if (fleet.error) return ['Unknown', false];
-  if (activeOp() && isOn(activeOp(), one && !isStandIn(one) ? one.id : null)) return ['Busy', false];
+  if (activeOp() && isOn(activeOp(), one ? one.id : null)) return ['Busy', false];
   return one?.ready ? ['Ready', true] : ['Not ready', false];
 }
 
@@ -881,7 +878,7 @@ function renderFleet() {
       : el('p', {}, text)))) : null,
     target() ? el('button', { class: 'link see', type: 'button', 'data-key': 'inventory', on: { click: () => inventory.open() } }, 'Apps and profiles on the device', icon('chev')) : null,
     setup()?.enabled() && !next ? el('button', { class: 'link see', type: 'button', 'data-key': 'setup', on: { click: () => setup()?.open() } }, 'Device setup', icon('chev')) : null,
-    assets.supported() ? el('button', { class: 'link see', type: 'button', 'data-key': 'assets', on: { click: () => assets.open() } }, 'Signing files', icon('chev')) : null,
+    assets.loaded() ? el('button', { class: 'link see', type: 'button', 'data-key': 'assets', on: { click: () => assets.open() } }, 'Signing files', icon('chev')) : null,
     at !== null ? el('button', { class: now || lost !== null ? 'link see' : 'btn primary', type: 'button', 'data-key': 'add-device', on: { click: () => adding.open() } }, 'Add device', now || lost !== null ? icon('chev') : null) : null,
     at ? el('button', { class: 'link see bad', type: 'button', 'data-key': 'remove-device', 'aria-haspopup': 'dialog', 'aria-disabled': waits && 'true', on: { click: () => { if (!waits) askRemove(now); } } }, 'Remove device', icon('trash')) : null,
     recent.length ? el('details', { open: open === true }, el('summary', { 'data-key': 'recent' }, 'Recent activity', icon('chev')),
@@ -972,7 +969,7 @@ function fillDevice() {
 /** Why this copy can't go on the chosen device, or ''. The server would only turn it down after signing. */
 function otherPlatform(app) {
   const now = device();
-  if (!now || isStandIn(now) || !app.platform || app.platform === now.platform) return '';
+  if (!now || !app.platform || app.platform === now.platform) return '';
   const fit = groupOf(app).apps.some((copy) => copy.platform === now.platform);
   return `This copy is for ${app.platform === 'tvos' ? 'Apple TV' : 'iPhone and iPad'}, so it doesn’t fit ${deviceName()}.${fit ? ` Choose a copy for ${PLATFORMS[now.platform]} below, or another device.` : ''}`;
 }
@@ -1100,7 +1097,7 @@ function request(action, app, { doubtful, other, sent, taken }) {
   if (!questions.length) { send(); return; }
   const lead = questions[0];
   confirmThen({ title: lead.title, body: [lead.body, ...questions.slice(1).flatMap((next) => [next.title, next.body])].join('\n\n'),
-    yes: questions.length > 1 ? 'Go ahead with both' : lead.yes, deletes: questions.some((one) => one.deletes), deviceId: now.id, run: async () => send });
+    yes: questions.length > 1 ? `Go ahead with ${questions.length > 2 ? 'all' : 'both'}` : lead.yes, deletes: questions.some((one) => one.deletes), deviceId: now.id, run: async () => send });
 }
 
 /** `more` holds the options of a first install or an export, and what the owner just agreed to. */
@@ -1117,7 +1114,7 @@ async function start(action, app, deviceId, more = {}) {
     starting = null;
   } catch (error) {
     if (current !== session) return;
-    if (mayHaveHappened(error) && error.status !== 501) {
+    if (mayHaveHappened(error)) {
       // It may be queued. Asking again now could do it twice, so look for it in the server's list first.
       Object.assign(starting, { phase: 'unsure', why: isUnanswered(error) ? '' : error.message });
     } else {
@@ -1774,7 +1771,7 @@ history.replaceState(null, '', here()); // a reload starts at the library, not a
 document.title = 'Library · Sidelight';
 session = new Session((from, method) => { if (from === session) signedOut(method); });
 const sources = appSources({ $, el, icon, when, session, refresh: async () => { await refreshCatalog(session); if (session) checkFleet(); }, openApp, toast,
-  devices: () => fleet.devices.filter((one) => !isStandIn(one)) });
+  devices: () => fleet.devices });
 const options = installOptions({ el, icon, assets, changed: fillDevice });
 const reminders = expiryReminders({ $, el, icon, when, appById, isElsewhere, recheck: () => checkFleet(),
   whereIs: (item) => (several() ? ` on ${deviceName(item.deviceId)}` : ''),

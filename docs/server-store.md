@@ -18,10 +18,16 @@ Open [the library](http://127.0.0.1:8787/). In the browser's sign-in dialog, ent
 
 The token grants full access, including deletion, and control of every device you add. Keep it out of messages, URLs, logs and source control. Browsers can retain a Basic sign-in across tabs. Use a private browsing session on a shared computer and close all its private windows afterwards.
 
-- To change the local port, set `SIDELIGHT_PORT` in your environment before starting Compose. Only the web port is published, on loopback.
+- To change the local port, put `SIDELIGHT_PORT=` and the port in the [settings file](#settings-file), then start Compose. Only the web port is published, on loopback.
 - Check health with `docker compose ps` and storage problems with `docker compose logs api`.
 - Stop with `docker compose down` to keep the volume. **Adding `--volumes` deletes both named volumes: the token, any local archives, device pairings, Apple sign-ins and signing keys.**
-- Use the same Compose project name, storage settings and file arguments for subsequent commands. Rebuild the local images with `docker compose build` after updating the code. No registry or public image is required.
+- To update, see [Update the server](server-worker.md#update-the-server). The images are built on your server: no registry or public image is required.
+
+### Settings file
+
+Compose reads settings from a file named `.env` beside `compose.yaml`, one `NAME=value` on each line. **Keep every setting there.** One set
+with `export` lasts only until that terminal closes, and the next `docker compose up` in a new one goes back to the default. Git ignores the file. Keep it
+private, and keep passwords and keys out of it.
 
 ## Install, update and refresh on your devices
 
@@ -44,11 +50,11 @@ Run **one server per library**. Many clients can use that process. A private dir
 
 ### Docker volume or local path
 
-Compose creates the named volume `library` by default. For a bind mount, create a dedicated private directory writable by UID and GID 65532 and set `SIDELIGHT_LIBRARY` to its absolute path before starting. These commands prepare a new empty directory on Linux.
+Compose creates the named volume `library` by default. For a bind mount, create a dedicated private directory writable by UID and GID 65532 and put its absolute path in the [settings file](#settings-file) as `SIDELIGHT_LIBRARY` before starting. These commands prepare a new empty directory on Linux.
 
 ```sh
 sudo install -d -m 0700 -o 65532 -g 65532 /srv/sidelight-library
-export SIDELIGHT_LIBRARY=/srv/sidelight-library
+echo SIDELIGHT_LIBRARY=/srv/sidelight-library >> .env
 docker compose up -d --no-build --pull never --wait
 ```
 
@@ -78,7 +84,7 @@ This mounts the working disk at `/staging` for the API container only. At startu
 `/staging/.sidelight-jobs` and clears interrupted signing jobs. Without a separate mount, the helper works
 under the job's private directory in `/state/tmp` and shares that disk's free space. Keep either location private.
 
-### Managed access token
+### Managed owner token
 
 Supply a file containing 64 random hexadecimal characters via a read-only secret mount and set `SIDELIGHT_TOKEN_FILE` to its path inside the API container. Missing or invalid managed secrets prevent startup. To rotate the token, replace the file and recreate the API with the same setting. Keep the setting in place to avoid reverting to a generated token.
 

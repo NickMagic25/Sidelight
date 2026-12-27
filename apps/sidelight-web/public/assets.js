@@ -30,7 +30,6 @@ export const ASSET_WORDS = {
   icon_invalid: 'The icon can’t be used. Choose a square PNG.',
   asset_invalid: 'The file can’t be used.',
   asset_missing: 'A signing file chosen for this app is no longer on the server.',
-  secure_origin_required: INSECURE,
 };
 const why = (error) => ASSET_WORDS[error.code] ?? error.message;
 
@@ -38,14 +37,13 @@ export function signingFiles({ $, el, icon, plain, when, confirmThen, toast, ses
   const dialog = el('dialog', { class: 'sheet extra assets', 'aria-labelledby': 'assets-title' });
   document.body.append(dialog);
   let files = null;      // once the server has said
-  let supported = true;
   let sending = null;    // { controller } while a file is on its way
   let turn = 0;
   let gone = false;
 
   async function load() {
     const current = session();
-    if (!current || !supported || gone) return false;
+    if (!current || gone) return false;
     const mine = ++turn;
     try {
       const list = await current.assets();
@@ -53,14 +51,12 @@ export function signingFiles({ $, el, icon, plain, when, confirmThen, toast, ses
       files = list;
       changed();
       return true;
-    } catch (error) {
-      if (current !== session() || mine !== turn || gone) return false;
-      if ([404, 405, 501].includes(error.status)) { supported = false; changed(); }
-      return false;
-    }
+    } catch { return false; }
   }
 
   const close = () => dialog.close();
+  // On an iPhone or iPad a file whose ending the system doesn't know can only be chosen as any kind of data.
+  const kinds = (endings) => `${endings},application/octet-stream`;
   const isPast = (iso) => Date.parse(iso) < Date.now();
 
   function show(title, ...nodes) {
@@ -94,10 +90,10 @@ export function signingFiles({ $, el, icon, plain, when, confirmThen, toast, ses
     const words = KINDS[kind];
     if (!isSecureContext) { home('', INSECURE); return; }
     const pick = (label, props) => el('label', { class: 'field file' }, label, el('input', { type: 'file', ...props }));
-    const file = pick(words.file, { name: 'file', accept: words.accept });
+    const file = pick(words.file, { name: 'file', accept: kinds(words.accept) });
     const certificate = kind === 'certificate';
     const password = certificate ? el('label', { class: 'field' }, 'Certificate password', el('input', { type: 'password', name: 'password', autocomplete: 'off', maxlength: '1024', 'aria-describedby': 'asset-password-help' })) : null;
-    const profiles = certificate ? pick('Provisioning profiles (.mobileprovision)', { name: 'profile', accept: '.mobileprovision', multiple: true }) : null;
+    const profiles = certificate ? pick('Provisioning profiles (.mobileprovision)', { name: 'profile', accept: kinds('.mobileprovision'), multiple: true }) : null;
     const status = el('div', { role: 'status' });
     const error = el('p', { class: 'error', role: 'alert', hidden: true });
     const submit = el('button', { type: 'submit', class: 'btn primary wide' }, 'Add');
@@ -179,7 +175,7 @@ export function signingFiles({ $, el, icon, plain, when, confirmThen, toast, ses
   const list = (kind) => (files ?? []).filter((file) => file.kind === kind);
   dialog.addEventListener('close', () => { if (!dialog.open) dialog.replaceChildren(); }); // and with it any password typed
   addEventListener('pagehide', close);
-  return { open, close, load, list, supported: () => supported && files !== null,
+  return { open, close, load, list, loaded: () => files !== null,
     nameOf: (id) => files?.find((file) => file.id === id)?.name ?? '',
     clear() {
       gone = true;

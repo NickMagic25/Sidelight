@@ -38,7 +38,6 @@ const WORDS = {
   certificate_not_found: 'Apple no longer lists that certificate.',
   revoke_unconfirmed: 'Apple didn’t confirm this, so the certificate may be revoked. Cancel, then open the account’s details again to check.',
   // The server
-  secure_origin_required: INSECURE,
   account_not_found: 'The server no longer has that account.',
   team_unavailable: 'This account has no team the server can sign with.',
   team_pinned: 'The server’s SIDELIGHT_TEAM_ID setting fixes the team, and this account or team doesn’t match it. To use it, change or remove that setting for the server (the api service), then start it again.',
@@ -69,7 +68,6 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
   const dialog = $('account');
   const body = $('account-body');
   let list = null;         // the accounts, once the server has said
-  let supported = true;    // false for an API that has no accounts
   let view = 'list';       // list, form, code or about
   let email = '';          // kept between tries; it isn't a secret, but goes when this closes
   let challenge = null;    // { challengeId, method, phones } while Apple waits for a code
@@ -88,7 +86,7 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
 
   /** Why the server can't sign apps yet, or '' if as far as this page knows it can. */
   function need() {
-    if (!list || !supported) return null;
+    if (!list) return null;
     if (!list.length && hasCertificate()) return null; // the owner's own certificate signs without Apple
     if (!list.length) return { text: 'Sign in with an Apple ID so the server can sign and install apps.', label: 'Sign in' };
     const account = inUse();
@@ -102,7 +100,7 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
 
   function showButton() {
     const button = $('account-open');
-    button.hidden = !supported || !(device() || list);
+    button.hidden = !(device() || list);
     const wanted = Boolean(need());
     button.classList.toggle('wanted', wanted);
     $('account-need').textContent = wanted ? ', needs attention' : '';
@@ -124,7 +122,7 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
 
   async function read() {
     const current = session();
-    if (!current || !supported || !isSecureContext) return false; // the server refuses it over plain HTTP
+    if (!current || !isSecureContext) return false; // the server refuses it over plain HTTP
     const mine = ++turn;
     try {
       const reply = await current.account({ action: 'accounts' });
@@ -134,7 +132,7 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
       return true;
     } catch (error) {
       if (current !== session() || mine !== turn) return overtaken(mine);
-      if ([404, 405, 501].includes(error.status)) { supported = false; if (dialog.open) problem = 'This server has no Apple ID sign-in. It may only be keeping your library.'; } else if (dialog.open) problem = said(error);
+      if (dialog.open) problem = said(error);
       return false;
     } finally {
       if (current === session()) changed(false);
@@ -186,7 +184,6 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
 
   function reset() {
     list = null;
-    supported = true;
     turn += 1;
     challenge = null;
     close();
@@ -217,7 +214,7 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
     try { reply = await current.account(request, { signal: mine.signal, timeout: PATIENCE }); } catch (error) { failed = error; }
     request = null;
     if (job !== mine || current !== session()) return;
-    if (failed && mayHaveHappened(failed) && failed.status !== 501) {
+    if (failed && mayHaveHappened(failed)) {
       // No clear answer. Never send a password or code twice: look at the accounts instead.
       dropChallenge();
       await load();
