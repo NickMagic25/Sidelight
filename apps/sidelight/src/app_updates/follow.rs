@@ -159,9 +159,29 @@ pub(crate) fn apply(
     failed.map_or(Ok(()), Err)
 }
 
+/// Tells what's there from now on from what was there before.
+fn renew(app: &mut FollowedApp) {
+    app.generation = uuid::Uuid::new_v4().simple().to_string();
+}
+
+/// The device `udid` has a new copy of the app it knows as `installed_id`, whoever put it there.
+pub(crate) fn replaced(list: &Path, udid: &str, installed_id: &str) {
+    let ours = |a: &FollowedApp| a.udid == udid && a.installed_id == installed_id;
+    if !AppUpdates::load(list).apps.iter().any(ours) {
+        return;
+    }
+    let saved = AppUpdates::change(list, |l| {
+        l.apps.iter_mut().filter(|a| ours(a)).for_each(renew);
+    });
+    if let Err(e) = saved {
+        log::warn!("A new copy of an app wasn't noted: {e}");
+    }
+}
+
 /// The copy on the device: its version, bundle ID, team and signer. A waiting update no newer than it is dropped,
 /// its download returned to be let go.
 fn noted(app: &mut FollowedApp, install: &Install) -> Option<PathBuf> {
+    renew(app);
     app.installed = install.version.clone();
     app.typed_version = install.options.custom_version.clone();
     app.installed_id = install.installed_id.clone();
@@ -296,6 +316,30 @@ pub(crate) mod tests {
         let list = dir.join("app_updates.json");
         apply(Following::Start(setup()), &install, &list, &dir).unwrap();
         assert_eq!(AppUpdates::load(&list).apps[0].shown_device(), "iPad");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Every install and choice to follow makes it another copy, whatever it says of itself.
+    #[test]
+    fn each_install_has_a_generation() {
+        let dir = scratch("generation");
+        let options = SignerOptions::default();
+        let list = dir.join("app_updates.json");
+        let now = || AppUpdates::load(&list).apps[0].generation.clone();
+        let mut seen = std::collections::HashSet::new();
+        let mut changed = || assert!(seen.insert(now()) && !now().is_empty());
+        apply(Following::Start(setup()), &install(&options), &list, &dir).unwrap();
+        changed();
+        apply(Following::Start(setup()), &install(&options), &list, &dir).unwrap();
+        changed();
+        apply(Following::Keep, &install(&options), &list, &dir).unwrap();
+        changed();
+        replaced(&list, "U1", "com.example.tiny.ABCDE12345");
+        changed();
+        let before = now();
+        replaced(&list, "U2", "com.example.tiny.ABCDE12345");
+        replaced(&list, "U1", "com.example.tiny");
+        assert_eq!(now(), before);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -1,10 +1,10 @@
 //! The apps kept for Auto Refresh, from the tray's menu: Refresh Now, Forget, and the menu's list kept current.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use iced::Task;
 use rust_i18n::t;
-use sidelight_store::{RefreshApp, RefreshDevice};
+use sidelight_store::{AccountStore, RefreshApp, RefreshDevice};
 use sidelight_utils::Device;
 
 use super::{CONNECTED, Message, Sidelight, device_view, saved_settings};
@@ -35,33 +35,79 @@ fn away(phone: &RefreshDevice, kept: &RefreshApp, paired: bool, remote_on: bool)
     format!("{said}{advice}")
 }
 
-fn remove_folder(folder: &Path) {
+/// `false` if it's still there.
+fn remove_folder(folder: &Path) -> bool {
     if !folder.exists() {
-        return;
+        return true;
     }
     match std::fs::remove_dir_all(folder) {
         Ok(()) => log::info!("Deleted app at {folder:?}"),
-        Err(e) => log::error!("Failed to delete app at {folder:?}: {e}"),
+        Err(e) => {
+            log::error!("Failed to delete app at {folder:?}: {e}");
+            return false;
+        }
     }
+    true
+}
+
+/// Removes the kept copies of the apps in `gone` from the device called `phone`, and their reminders with `remind`, which
+/// says whether that worked. Gives back what still needs doing. An app that's `listed` again since then keeps what it has.
+async fn cleared(
+    phone: &str,
+    gone: Vec<RefreshApp>,
+    listed: &[RefreshDevice],
+    remind: impl AsyncFn(&RefreshApp) -> bool,
+) -> Vec<RefreshApp> {
+    let name = crate::refresh::app_name;
+    let mut left = Vec::new();
+    for mut app in gone {
+        let mut kept = listed.iter().flat_map(|device| &device.apps);
+        if kept.any(|kept| kept.path == app.path) || remove_folder(&app.path) {
+            // A later install may get this very folder.
+            app.path = PathBuf::new();
+        }
+        let mut ours = listed.iter().filter(|device| device.shown_name() == phone);
+        let again = ours.any(|device| device.apps.iter().any(|kept| name(kept) == name(&app)));
+        let reminded = again || remind(&app).await;
+        if app.path != Path::new("") || !reminded {
+            left.push(app);
+        }
+    }
+    left
 }
 
 /// The kept copies and reminders of apps taken off the list of the device called `phone`, removed.
 pub(super) fn clear(phone: &str, gone: Vec<RefreshApp>) {
-    clear_then(phone, gone, || {});
+    clear_then(phone, gone, |_| {});
 }
 
-/// The same, and `then` once they're gone.
-pub(super) fn clear_then(phone: &str, gone: Vec<RefreshApp>, then: impl FnOnce() + Send + 'static) {
+/// The same, and then `then` with those that couldn't be removed.
+pub(super) fn clear_then(
+    phone: &str,
+    gone: Vec<RefreshApp>,
+    then: impl FnOnce(Vec<RefreshApp>) + Send + 'static,
+) {
     let phone = phone.to_owned();
     let _ = crate::background::run(Threads::One, move || async move {
-        for kept in &gone {
-            remove_folder(&kept.path);
-        }
+        let saved = Some(crate::defaults::get_data_path().join("accounts.json"));
+        let store = match AccountStore::load_sync(&saved) {
+            Ok(store) => store,
+            Err(error) => {
+                log::error!("Kept apps not removed, as the list can't be read: {error}");
+                return then(gone);
+            }
+        };
+        let listed: Vec<RefreshDevice> = store.refreshes().values().cloned().collect();
         #[cfg(target_os = "macos")]
-        crate::reminders::remove_reminders(&phone, &gone).await;
+        let remind = async |app: &RefreshApp| {
+            crate::reminders::remove_reminders(&phone, std::slice::from_ref(app)).await
+                // Without access there are none to look for, unless they're still wanted.
+                || !store.remind_on_phone()
+                    && crate::reminders::access() != crate::reminders::Access::Granted
+        };
         #[cfg(not(target_os = "macos"))]
-        let _ = phone;
-        then();
+        let remind = async |_: &RefreshApp| true;
+        then(cleared(&phone, gone, &listed, remind).await);
     });
 }
 
@@ -212,5 +258,52 @@ mod tests {
         phone.apple_tv = true;
         let said = away(&phone, &kept, true, false);
         assert!(said.starts_with(&format!("{start}Keep")), "{said}");
+    }
+
+    /// What couldn't be removed is given back, and nothing a later install of the app has is touched.
+    #[tokio::test]
+    async fn what_stays_is_said() {
+        let root = std::env::temp_dir().join(format!("sidelight-cleared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = |name: &str| {
+            let path = root.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            RefreshApp {
+                path,
+                name: Some(name.into()),
+                bundle_id: None,
+                scheduled_refresh: chrono::Utc::now(),
+                resign_owed: false,
+                original_bundle_id: None,
+            }
+        };
+        let (one, two) = (app("One"), app("Two"));
+        // Its folder can't be removed: it's a file.
+        let three = app("Three");
+        std::fs::remove_dir(&three.path).unwrap();
+        std::fs::write(&three.path, "").unwrap();
+        let gone = vec![one.clone(), two.clone(), three.clone()];
+        let left = cleared("Phone", gone, &[], async |app| app_name(app) != "Two").await;
+        let names: Vec<_> = left.iter().map(app_name).collect();
+        assert_eq!(names, ["Two", "Three"]);
+        assert!(!one.path.exists() && !two.path.exists());
+        assert!(left[0].path == PathBuf::new() && left[1].path == three.path);
+
+        // On the list again, in the very folder: both stay, and the reminder is the new one's.
+        std::fs::create_dir_all(&two.path).unwrap();
+        let phone = RefreshDevice {
+            apps: vec![two.clone()],
+            udid: "U1".into(),
+            name: "Phone".into(),
+            account: String::new(),
+            is_mac: false,
+            remote: Default::default(),
+            apple_tv: false,
+            tablet: false,
+        };
+        let again = async |_: &RefreshApp| panic!("its reminder is asked for");
+        let left = cleared("Phone", vec![two.clone()], &[phone], again).await;
+        assert!(left.is_empty() && two.path.exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

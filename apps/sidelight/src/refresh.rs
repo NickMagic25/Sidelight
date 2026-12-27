@@ -651,6 +651,11 @@ impl Refresher {
                 .await
                 .map_err(|e| format!("Failed to install app on Mac: {}", e));
         }
+        // From here on the device may have this computer's copy, whatever the server put there.
+        let data = self.store_path.parent().unwrap_or(&self.store_path);
+        let id = sidelight_utils::PlistInfoTrait::get_bundle_identifier(&bundle);
+        let id = id.unwrap_or_default();
+        crate::server::transfer::installing(data, &device.udid, &id).map_err(|e| e.to_string())?;
         // Sends only what the new signature changed, when this computer installed it last.
         let records = crate::defaults::get_update_records_path();
         device

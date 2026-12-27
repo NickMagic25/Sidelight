@@ -102,9 +102,23 @@ impl Vault {
         Ok(self.secrets.read(&self.folder, origin)?.filter(valid_token))
     }
 
-    /// Saves the token first, so a record never names a link without one.
+    #[cfg(test)]
     pub fn save(&self, record: &Record, token: &Private) -> io::Result<()> {
+        self.save_if(record, token, || true).map(|_| ())
+    }
+
+    /// Saves the link if it's still `wanted`, which is asked with every other change kept out. The token goes first, so a
+    /// record never names a link without one.
+    pub fn save_if(
+        &self,
+        record: &Record,
+        token: &Private,
+        wanted: impl FnOnce() -> bool,
+    ) -> io::Result<bool> {
         let _held = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
+        if !wanted() {
+            return Ok(false);
+        }
         let before = self.record();
         self.secrets.save(&self.folder, &record.origin, token)?;
         let saved = Saved {
@@ -123,7 +137,7 @@ impl Vault {
         if let Some(before) = before.filter(|before| before.origin != record.origin) {
             let _ = self.secrets.forget(&self.folder, &before.origin);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Forgets this link here, and leaves one made since alone. The token goes first: if it can't, the record still says

@@ -190,6 +190,19 @@ impl Ledger {
             .iter()
             .any(|i| i.device_id == device && i.installed_bundle_id.eq_ignore_ascii_case(id))
     }
+    /// Whether the handover `op` was of `app`. The job forgets what it was given once it ends, and what it installed
+    /// still has the identifier.
+    fn took_over(&self, op: &Job, app: &TakeOver) -> bool {
+        let id = &app.installed_bundle_id;
+        if let Some(given) = &op.take_over {
+            return given.installed_bundle_id == *id
+                && given.team_id == app.team_id
+                && given.udid == app.udid;
+        }
+        let mut put = self.installations.iter();
+        put.find(|held| held.transfer_id.is_some() && held.transfer_id == op.transfer_id)
+            .is_none_or(|held| held.installed_bundle_id == *id)
+    }
     fn queue(&mut self, job: Job) {
         self.operations.insert(0, job);
         self.operations.truncate(100);
@@ -471,6 +484,11 @@ impl Submit {
             .any(|key| self.options.get(key).is_some())
     }
 }
+/// None at all are the same as an empty list of them.
+fn same_options(one: &Value, other: &Value) -> bool {
+    let none = |options: &Value| options.as_object().is_none_or(|o| o.is_empty());
+    one == other || none(one) && none(other)
+}
 fn already_managed() -> Response {
     problem(
         409,
@@ -526,8 +544,20 @@ async fn submit(State(s): State<Shared>, who: Caller, Json(mut req): Json<Submit
             .iter()
             .find(|op| op.transfer_id == transfer_id)
     {
-        if op.device_id != d.id || op.app_id != req.app_id {
-            return invalid();
+        // That answer would say the wrong thing about any other request.
+        let same = req.take_over.as_ref().is_some_and(|app| {
+            op.device_id == d.id
+                && op.app_id == req.app_id
+                && same_options(&op.options, &req.options)
+                && req.auto_refresh.unwrap_or(by_account(&req.options)) == op.auto_refresh
+                && ledger.took_over(op, app)
+        });
+        if !same {
+            return problem(
+                409,
+                "transfer_conflict",
+                "That transfer ID belongs to a different request.",
+            );
         }
         return accepted(op);
     }

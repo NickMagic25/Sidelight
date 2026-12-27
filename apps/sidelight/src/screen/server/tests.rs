@@ -320,6 +320,24 @@ fn a_cancelled_wait_ignores_its_answer() {
     assert!(page.busy.is_none() && page.linked.as_ref().unwrap().management().is_none());
 }
 
+/// A link that comes after its Cancel isn't taken, whether or not another try is under way.
+#[test]
+fn a_cancelled_link_isnt_taken() {
+    let mut page = page();
+    let late = page.linked.clone().unwrap();
+    page.forget();
+    let attempt = page.new_attempt();
+    press(&mut page, Message::Cancel);
+    press(&mut page, Message::Linked(attempt, Ok(late.clone())));
+    assert!(!page.has_link());
+    page.busy = Some(Busy::Linking);
+    let second = page.new_attempt();
+    press(&mut page, Message::Linked(attempt, Ok(late.clone())));
+    assert!(!page.has_link() && matches!(page.busy, Some(Busy::Linking)));
+    let _ = page.update(Message::Linked(second, Ok(late)));
+    assert!(page.has_link());
+}
+
 #[test]
 fn an_import_the_server_may_have_isnt_called_failed() {
     let import = |imported: Imported| {

@@ -519,7 +519,8 @@ impl Server {
 
     /// Locks here at once, then tells the server, which ends the token everywhere.
     pub(super) fn lock(&mut self) -> Tasks {
-        let Some(linked) = self.linked.clone().filter(|_| self.unlocked()) else {
+        let linked = self.linked.as_ref().filter(|_| self.unlocked());
+        let Some(linked) = linked.map(Linked::apart) else {
             self.lock_here();
             return Task::none();
         };
