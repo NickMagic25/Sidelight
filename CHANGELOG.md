@@ -14,6 +14,8 @@ Newest first. Most entries link to the document that explains how the change wor
   SideStore button is now Install SideStore or LiveContainer: pick one, and Sidelight gets it from GitHub, checks it,
   installs it and gives it its pairing file, then shows the steps left on the phone. LiveContainer comes with SideStore
   inside, and App Updates keeps it on the newest build. ([sidestore.md](docs/sidestore.md))
+- **An optional server that installs and refreshes apps with your computers off** (experimental). It runs in Docker,
+  looks after all your Apple devices, and is controlled from a web page. ([server-worker.md](docs/server-worker.md))
 
 ### Changed
 - **A tidier More options.** "Support older versions" is now "Install on older iOS (may not open)", "Only Register Main

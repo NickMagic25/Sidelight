@@ -1,0 +1,48 @@
+{
+	admin off
+	persist_config off
+	auto_https off
+	servers {
+		protocols h1
+	}
+}
+
+:{$SIDELIGHT_WEB_PORT:8080} {
+	bind "{$SIDELIGHT_WEB_BIND}"
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		Cross-Origin-Resource-Policy same-origin
+		Content-Security-Policy "default-src 'none'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	}
+
+	@api path /healthz /api/*
+	handle @api {
+		reverse_proxy {$SIDELIGHT_API_UPSTREAM:api:8080}
+	}
+
+	# The sign-in page and the three files it loads. They are the same for everyone and hold nothing about this server.
+	# Name each one here: anything not listed needs a sign-in.
+	@signin {
+		method GET HEAD
+		path /signin /signin.js /app.css /icon.png
+	}
+	handle @signin {
+		root * /srv
+		rewrite /signin /signin.html
+		header >Cache-Control "no-store"
+		file_server
+	}
+
+	# The API answers 204 when signed in. Any other reply goes to the browser as it is: a Basic challenge with the owner
+	# token, or a redirect to /signin when people sign in with an identity provider.
+	handle {
+		forward_auth {$SIDELIGHT_API_UPSTREAM:api:8080} {
+			uri /api/v1/session
+		}
+		root * /srv
+		header >Cache-Control "no-store"
+		file_server
+	}
+}

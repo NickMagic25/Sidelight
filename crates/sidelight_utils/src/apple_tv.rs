@@ -19,6 +19,12 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::remote::{TunnelLink, open_tunnel};
 use crate::{Device, Error};
 
+mod package;
+#[cfg(unix)]
+pub mod server;
+
+pub use package::saved_package;
+
 /// What a TV on its pairing page offers on the network.
 const PAIRING_PAGE: &str = "_remotepairing-manual-pairing._tcp.local.";
 /// What a TV offers to the computers paired with it (iPhones and iPads offer it too).
@@ -26,8 +32,14 @@ const PAIRED: &str = "_remotepairing._tcp.local.";
 /// The TVs paired with this computer, in the data folder. Each one's pairing is beside it as `plume_<udid>.plist`,
 /// named as a phone's is.
 const LIST: &str = "apple-tvs.json";
-/// The name Sidelight pairs under.
-const HOST: &str = "Sidelight";
+/// Each server pairing is independent of the desktop and uses a distinct host name.
+enum PairAs {
+    Desktop,
+    #[cfg(unix)]
+    ServerFile,
+    #[cfg(unix)]
+    Web,
+}
 
 /// How long a search of the network waits for answers.
 pub const SEARCH: Duration = Duration::from_secs(4);
@@ -128,10 +140,28 @@ fn rows(found: &[ResolvedService]) -> Vec<Waiting> {
         .collect()
 }
 
-/// Pairs with `tv`, which then shows a code: `code` is asked for it. The pairing is saved in `dir` and the TV added
-/// to the list; it's then reached once through its paired door (which also gives its UDID), and comes back ready
-/// to use.
+/// Pair the desktop with `tv`, saving the new pairing and device list only after the tunnel opens.
 pub async fn pair<F, Fut>(tv: &Waiting, dir: &Path, code: F) -> Result<Device, Error>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = String>,
+{
+    let (tv, pairing, tunnel) = pair_fresh(tv, PairAs::Desktop, code).await?;
+    replace_file(&pairing_path(dir, &tv.udid), &pairing.to_bytes())?;
+    let mut list = to_change(dir)?;
+    list.retain(|old| old.udid != tv.udid);
+    list.push(tv.clone());
+    save_paired(dir, &list)?;
+    Ok(Device::apple_tv(tv.name, tv.udid, Some(tunnel)))
+}
+
+/// Create an independent pairing using the code displayed by the selected TV.
+/// The caller owns the new credentials. No existing desktop state is read or written.
+async fn pair_fresh<F, Fut>(
+    tv: &Waiting,
+    purpose: PairAs,
+    code: F,
+) -> Result<(PairedTv, RpPairingFile, TunnelLink), Error>
 where
     F: Fn() -> Fut,
     Fut: Future<Output = String>,
@@ -145,7 +175,12 @@ where
             _ => e.into(),
         })?;
     let ip = stream.peer_addr()?.ip();
-    let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), HOST, &mut pairing);
+    let host = match purpose {
+        PairAs::Desktop => "Sidelight",
+        #[cfg(unix)]
+        PairAs::ServerFile | PairAs::Web => "Sidelight Server",
+    };
+    let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), host, &mut pairing);
     client.connect(|()| code(), ()).await?;
     let peer = client.paired_peer_device()?.clone();
     drop(client);
@@ -155,18 +190,17 @@ where
     }
 
     let doors = find(&pairing, ip).await?;
+    #[cfg(unix)]
+    if matches!(purpose, PairAs::Web) && doors.iter().any(|door| door.port() < 1024) {
+        return Err(Error::Other("invalid TV service port".into()));
+    }
     let (tunnel, udid) = open(doors, &mut pairing).await?;
-    replace_file(&pairing_path(dir, &udid), &pairing.to_bytes())?;
     let tv = PairedTv {
-        udid: udid.clone(),
+        udid,
         name: peer.name.into(),
         model: peer.model,
     };
-    let mut list = to_change(dir)?;
-    list.retain(|old| old.udid != udid);
-    list.push(tv.clone());
-    save_paired(dir, &list)?;
-    Ok(Device::apple_tv(tv.name, udid, Some(tunnel)))
+    Ok((tv, pairing, tunnel))
 }
 
 /// Reaches a paired TV on this network: finds its door by the tag only its pairing can read, opens the tunnel, and

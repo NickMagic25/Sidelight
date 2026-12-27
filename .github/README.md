@@ -1,3 +1,9 @@
+> **Self-hosted Sidelight** · [Set up the Linux server](../docs/server-worker.md) · [Run just the IPA library](../docs/server-store.md) · [Kubernetes](../charts/sidelight/README.md) · [Compared with the desktop app](../docs/server-and-desktop.md) · [Architecture decisions](../docs/adr/README.md)
+>
+> This branch adds an optional Linux server that installs, updates and refreshes apps on several iPhones, iPads and Apple TVs. For each iPhone or iPad, use the desktop app from this branch and a USB cable once. For Apple TV, [sync an existing desktop pairing](../docs/server-worker.md#copy-the-pairing-from-the-desktop-app) or create a separate one on the web page or with `sidelight-cli`. After setup, the web page and API work with your computers off. The desktop app still works independently. Use one automatic refresher per app.
+>
+> Build the two images locally. **This is experimental and has only been tested with simulated devices.** By default, one owner token controls every device, so keep the server private. For several people, [connect an identity provider](../docs/users.md), so that each sees only their own devices. The desktop downloads below are upstream releases.
+
 <div align="center">
 
 <img src="images/icon.png" width="112" alt="Sidelight's icon">
@@ -498,6 +504,10 @@ just for that.
 > needs is your computer on with Sidelight running, Tailscale set up once, and your phone on Wi-Fi.
 
 ## Privacy
+
+If you use the optional server setup, the desktop app contacts the HTTPS server you enter. Sending an Apple TV pairing gives the
+server a copy of the computer’s access to that TV. Only do this with a server you control. The desktop app does not save the owner token or
+[desktop token](../docs/users.md#add-your-own-device) you enter.
 
 Sidelight talks to Apple, the anisette server it signs in through, and your own devices. If you switch them on, it also
 talks to your own Tailscale account (Refresh from anywhere) and, on a Mac, Reminders. Install from your phone's page

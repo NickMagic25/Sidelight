@@ -1,0 +1,33 @@
+[package]
+name = "sidelight-enroll"
+description = "Device enrollment, signing and wireless delivery for Sidelight Server"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[target.'cfg(unix)'.dependencies]
+sidelight_core = { path = "../../crates/sidelight_core" }
+sidelight_store = { path = "../../crates/sidelight_store" }
+sidelight_utils = { path = "../../crates/sidelight_utils" }
+idevice.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "signal", "time"] }
+tokio-socks = "0.5"
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+plist.workspace = true
+rand.workspace = true
+dialoguer = "0.12"
+libc = "0.2"
+tempfile = "3"
+sha2.workspace = true
+x509-certificate = "0.24"
+zip.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+sidelight_core = { path = "../../crates/sidelight_core", features = ["test-helpers"] }
+tokio = { workspace = true, features = ["test-util"] }

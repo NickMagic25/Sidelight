@@ -1,0 +1,11 @@
+# Use a private directory on a quota-limited disk, separate from the library and state.
+services:
+  api:
+    environment:
+      SIDELIGHT_STAGING_DIR: /staging
+    volumes:
+      - type: bind
+        source: ${SIDELIGHT_STAGING_DIR:?Set SIDELIGHT_STAGING_DIR to a quota-limited host directory}
+        target: /staging
+        bind:
+          create_host_path: false

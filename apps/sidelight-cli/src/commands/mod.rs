@@ -27,6 +27,12 @@ pub struct Cli {
     command: Command,
 }
 
+impl Cli {
+    pub fn pairing_for_server(&self) -> bool {
+        matches!(&self.command, Command::AppleTv(args) if args.for_server())
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Sign an iOS app bundle with certificate and provisioning profile
