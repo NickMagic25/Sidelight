@@ -42,9 +42,8 @@ enum AccountCommand {
 }
 
 #[derive(Args)]
-#[command(arg_required_else_help = true)]
 struct LoginArgs {
-    /// Apple ID email
+    /// Apple ID email (will prompt if not provided)
     #[arg(short = 'u', long = "username", value_name = "EMAIL")]
     username: Option<String>,
     /// Password (will prompt if not provided)
@@ -199,13 +198,13 @@ fn read_password() -> Result<String> {
     if io::stdin().is_terminal() {
         return hidden("Enter password", false).context("Couldn't ask for the password");
     }
-    given(read_line(io::stdin().lock())?)
+    given(read_line(io::stdin().lock())?, "password")
 }
 
-/// A piped password; none stops here, before Apple counts an empty one as a wrong one.
-fn given(line: Option<String>) -> Result<String> {
-    line.filter(|password| !password.is_empty())
-        .ok_or_else(|| anyhow!("No password was given"))
+/// A line that was asked for; none stops here, before Apple counts an empty password as a wrong one.
+fn given(line: Option<String>, what: &str) -> Result<String> {
+    line.filter(|line| !line.is_empty())
+        .ok_or_else(|| anyhow!("No {what} was given"))
 }
 
 /// Settings the sign-in couldn't be saved to are found before anything is asked: a damaged file is kept aside.
@@ -232,7 +231,7 @@ async fn login(args: LoginArgs) -> Result<()> {
         Some(email) => email,
         None => {
             log::info!("Enter Apple ID email: ");
-            read_line(io::stdin().lock())?.unwrap_or_default()
+            given(read_line(io::stdin().lock())?, "email")?
         }
     };
     let password = match args.password {
@@ -393,9 +392,9 @@ mod tests {
 
     #[test]
     fn a_missing_piped_password_never_reaches_apple() {
-        assert!(given(None).is_err());
-        assert!(given(Some(String::new())).is_err());
-        assert_eq!(given(Some("a b".into())).unwrap(), "a b");
+        assert!(given(None, "password").is_err());
+        assert!(given(Some(String::new()), "email").is_err());
+        assert_eq!(given(Some("a b".into()), "password").unwrap(), "a b");
     }
 
     #[test]

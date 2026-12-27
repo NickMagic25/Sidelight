@@ -242,7 +242,7 @@ out|
 out| Usage: sidelight-cli account login [OPTIONS]
 out| 
 out| Options:
-out|   -u, --username <EMAIL>     Apple ID email
+out|   -u, --username <EMAIL>     Apple ID email (will prompt if not provided)
 out|   -p, --password <PASSWORD>  Password (will prompt if not provided)
 out|   -h, --help                 Print help
 $ sidelight-cli account logout --help
@@ -345,15 +345,9 @@ out|       --team <TEAM>  The team the profile belongs to
 out|       --udid <UDID>  The device, by UDID, reached by cable or Wi-Fi
 out|   -h, --help         Print help
 $ sidelight-cli account login
-exit 2
-err| Login to Apple Developer account
-err| 
-err| Usage: sidelight-cli account login [OPTIONS]
-err| 
-err| Options:
-err|   -u, --username <EMAIL>     Apple ID email
-err|   -p, --password <PASSWORD>  Password (will prompt if not provided)
-err|   -h, --help                 Print help
+exit 1
+err| [INFO] Enter Apple ID email: 
+err| Error: No email was given
 $ sidelight-cli account switch
 exit 2
 err| error: the following required arguments were not provided:

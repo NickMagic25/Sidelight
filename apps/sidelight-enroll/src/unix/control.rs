@@ -50,6 +50,8 @@ pub enum Why {
     SignInExpired,
     SignInRequired,
     ComputerRefused,
+    /// Apple refused the Anisette data, which the saved sign-ins use too.
+    NotReset,
     /// Whatever the Apple ID: only a newer Sidelight gets through.
     VersionRefused,
     AccountUnknown,
@@ -246,10 +248,10 @@ fn fault(error: &Error) -> Why {
         Error::ExtraStep(_) => Why::ExtraStepRequired,
         Error::SignInExpired => Why::SignInExpired,
         refused if refused.turned_away() => Why::VersionRefused,
-        Error::SignInRefused(_)
-        | Error::RefusedAfterCode(_)
-        | Error::StillRefused(..)
-        | Error::NotReset(_) => Why::ComputerRefused,
+        Error::NotReset(_) => Why::NotReset,
+        Error::SignInRefused(_) | Error::RefusedAfterCode(_) | Error::StillRefused(..) => {
+            Why::ComputerRefused
+        }
         Error::TwoFactor(why) => said(why, true),
         Error::Anisette(_) => match Said::of(error) {
             Said::Unreachable => Why::AppleUnavailable,
@@ -638,6 +640,8 @@ mod tests {
     const ONE: &str = "TEAM000001";
     const TWO: &str = "TEAM000002";
     const PASSWORD: &str = "made-up-password";
+    const SERVER: &str = include_str!("../../../sidelight-server/src/control/accounts.rs");
+    const PAGE: &str = include_str!("../../../sidelight-web/public/account.js");
 
     /// Apple as told: the prompts it makes, and what it says in the end.
     struct Fake {
@@ -1041,7 +1045,7 @@ mod tests {
             (Error::SignInExpired, Why::SignInExpired),
             (Error::SignInRefused("".into()), Why::ComputerRefused),
             (Error::SignInRefused("-20970".into()), Why::VersionRefused),
-            (Error::NotReset("-22410".into()), Why::ComputerRefused),
+            (Error::NotReset("-22410".into()), Why::NotReset),
             (Error::TwoFactor(Said::KeepsAsking), Why::ComputerRefused),
             (Error::TwoFactor(Said::CodesPaused), Why::CodesPaused),
             (api(1100, 200), Why::SignInRequired),
@@ -1050,6 +1054,11 @@ mod tests {
             (Error::Parse, Why::InternalError),
         ] {
             assert_eq!(fault(&error), code, "{error}");
+            // The server passes it on, and the page has words for it.
+            let code = json!(code);
+            assert!(SERVER.contains(&code.to_string()), "{code}");
+            let words = format!("\n  {}: '", code.as_str().unwrap());
+            assert!(PAGE.contains(&words), "{code}");
         }
         let words = Said::Apple("Apple's own words".into());
         assert_eq!(said(&words, true), Why::CodeRefused);

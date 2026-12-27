@@ -14,6 +14,7 @@ const WORDS = {
   sign_in_required: 'Apple ended this sign-in. Sign in again.',
   extra_step_required: 'Apple wants something else from this account first. Sign in at account.apple.com, finish what it asks, then try again.',
   computer_refused: 'Apple keeps asking for codes because it doesn’t recognise the server. Wait a while, then try again.',
+  not_reset: 'Apple didn’t accept the server’s Anisette data. It wasn’t reset, because your saved sign-ins use it. Try again later.',
   version_refused: 'Apple is turning this version of Sidelight away, whatever email and password you type. Yours may be fine. Try again later, or update the server.',
   developer_refused: 'Apple accepted the sign-in but refused developer access. Sign in at developer.apple.com, accept any agreement, then try again.',
   apple_refused: 'Apple turned down the sign-in. Wait a while, then try again.',

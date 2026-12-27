@@ -66,6 +66,17 @@ pub mod tests {
         assert_eq!((of(""), of("config"), folder(|_| None)), (None, None, None));
     }
 
+    #[tokio::test]
+    async fn an_account_isnt_used_when_its_route_cant_be_read() {
+        let dir = scratch().unwrap();
+        let mut store = AccountStore::empty_at(&file(dir.path()));
+        store.accounts_add_sync(saved("a@example.com", "")).unwrap();
+        std::fs::create_dir(dir.path().join("sign-in-routes.json")).unwrap();
+        let said = async |email| session(dir.path(), email).await.err().unwrap();
+        assert!(matches!(said("a@example.com").await, Error::Io(_)));
+        assert!(matches!(said("b@example.com").await, Error::Parse));
+    }
+
     #[test]
     fn a_team_is_signed_for_by_its_own_account() {
         let dir = scratch().unwrap();

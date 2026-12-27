@@ -145,6 +145,7 @@ fn safe_code(code: &str) -> bool {
             | "sign_in_expired"
             | "sign_in_required"
             | "computer_refused"
+            | "not_reset"
             | "version_refused"
             | "apple_refused"
             | "developer_refused"
