@@ -21,6 +21,7 @@ fn job(device: &str, action: &str) -> Job {
         confirm_share_key: false,
         take_over: None,
         transfer_id: None,
+        transfer_request: None,
         export_until: None,
     }
 }
@@ -529,6 +530,7 @@ async fn a_handover_keeps_its_id_and_later_work_has_none() {
     let mut l = Ledger::default();
     let mut asked = job("default", "install");
     asked.transfer_id = Some(id.clone());
+    asked.transfer_request = Some("private".into());
     l.queue(asked);
     l.finish(success("installed", now), now);
     l.queue(job("default", "refresh"));
@@ -538,6 +540,19 @@ async fn a_handover_keeps_its_id_and_later_work_has_none() {
     let l = load(&s).unwrap();
     assert_eq!(public_record(&l.installations[0])["transferId"], json!(id));
     assert_eq!(public_record(&l.operations[1])["transferId"], json!(id));
+    // What it asked for goes along, and only with it.
+    let asked = [
+        &l.operations[1].transfer_request,
+        &l.installations[0].transfer_request,
+    ];
+    assert_eq!(asked, [&Some("private".to_string()); 2]);
+    assert!(l.operations[0].transfer_request.is_none());
+    for record in [
+        public_record(&l.operations[1]),
+        public_record(&l.installations[0]),
+    ] {
+        assert!(!record.to_string().contains("private\""), "{record}");
+    }
     assert!(public_record(&l.operations[0]).get("transferId").is_none());
     let mut d = devices::resolve(&s, &crate::auth::SYSTEM, "").unwrap();
     d.id = "default".into();
@@ -556,4 +571,41 @@ async fn a_handover_keeps_its_id_and_later_work_has_none() {
     l.finish(Receipt::uncertain("worker_interrupted"), now);
     assert!(l.installations.is_empty());
     assert_eq!(l.operations[0].transfer_id, Some(id));
+}
+
+/// The history keeps 100, and the handovers of the apps that are still here: their answer may be asked for again.
+#[test]
+fn a_handover_stays_in_the_history_as_long_as_its_app() {
+    let now = Utc::now();
+    let mut l = Ledger::default();
+    let mut asked = job("default", "install");
+    asked.transfer_id = Some("ab".repeat(32));
+    let id = asked.id.clone();
+    l.queue(asked);
+    l.finish(success("installed", now), now);
+    let more = |l: &mut Ledger| (0..120).for_each(|_| l.queue(job("other", "install")));
+    more(&mut l);
+    assert_eq!(l.operations.len(), 101);
+    assert_eq!(l.operations[100].id, id);
+    l.installations.clear();
+    l.queue(job("other", "install"));
+    assert_eq!(l.operations.len(), 100);
+    assert!(l.operations.iter().all(|op| op.id != id));
+}
+
+/// A file of a version that had no fingerprints yet, or no handovers.
+#[test]
+fn an_older_ledger_still_loads() {
+    let old = json!({
+        "operations": [{"id": "one", "action": "install", "deviceId": "phone", "appId": "a", "bundleId": "org.example.test",
+            "status": "succeeded", "createdAt": Utc::now(), "automatic": false, "autoRefresh": true,
+            "transferId": "ab".repeat(32)}],
+        "installations": [{"deviceId": "phone", "appId": "a", "bundleId": "org.example.test",
+            "installedBundleId": "org.example.test", "autoRefresh": true, "transferId": "ab".repeat(32)},
+            {"deviceId": "phone", "appId": "b", "bundleId": "org.example.more",
+            "installedBundleId": "org.example.more", "autoRefresh": true}]
+    });
+    let l: Ledger = serde_json::from_value(old).unwrap();
+    assert!(l.operations[0].transfer_request.is_none());
+    assert!(l.installations.iter().all(|i| i.transfer_request.is_none()));
 }

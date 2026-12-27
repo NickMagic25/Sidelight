@@ -14,9 +14,10 @@ use super::super::request::{Outgoing, Sent};
 use super::super::{Access, Error, Linked, Record};
 use super::subject::{self, Stop, Subject, Unfit};
 use super::{
-    Pending, Settled, Stage, advance, downloads, end, heard, its_turn, keep_holding, save, settle,
-    start,
+    Pending, Settled, Stage, advance, downloads, end, heard, its_turn, keep_holding, put_back,
+    save, settle, settled_before, start,
 };
+use crate::busy::{self, Holder};
 
 const fn pace(seconds: u64) -> Duration {
     match cfg!(test) {
@@ -207,10 +208,7 @@ impl Uploads {
     async fn clear(&self, linked: &Linked) -> bool {
         let mut gone = true;
         for (_, id) in &self.sent {
-            if let Err(error) = api::remove_asset(linked, id).await {
-                log::warn!("An unused signing file stays on the server: {error:?}");
-                gone = false;
-            }
+            gone &= remove(linked, id).await;
         }
         let Some(kind) = self.unsure else {
             return gone;
@@ -229,6 +227,59 @@ impl Uploads {
                 false
             }
         }
+    }
+}
+
+/// Removes a signing file nothing uses. `false` if it may still be there. One that something does use isn't left over:
+/// the server says so, and keeps it.
+async fn remove(linked: &Linked, id: &str) -> bool {
+    match api::remove_asset(linked, id).await {
+        Ok(()) => true,
+        Err(error) if matches!(error.code(), Some("asset_missing" | "asset_in_use")) => true,
+        Err(error) => {
+            log::warn!("An unused signing file stays on the server: {error:?}");
+            false
+        }
+    }
+}
+
+/// The order went out and has ended: what becomes of the signing files sent for it. Refused, it uses none of them. If
+/// something may still use them, none is touched, and the person is told.
+async fn clear_up(
+    data: &Path,
+    linked: Option<&Linked>,
+    transfer: &mut Pending,
+    end: &End,
+    tell: &impl Fn(Step),
+) {
+    if !transfer.files {
+        return;
+    }
+    match end {
+        End::Failed(_) => {
+            let mut left = Vec::new();
+            for id in &transfer.assets {
+                let gone = match linked {
+                    Some(linked) => remove(linked, id).await,
+                    None => false,
+                };
+                if !gone {
+                    left.push(id.clone());
+                }
+            }
+            // An older record doesn't say which they were.
+            transfer.files = transfer.assets.is_empty() || !left.is_empty();
+            transfer.assets = left;
+            if transfer.files {
+                tell(Step::FilesLeft);
+            }
+            // If the person isn't told before a quit, the next run looks again.
+            if let Err(error) = save(data, transfer) {
+                log::warn!("What became of the signing files couldn't be noted: {error}");
+            }
+        }
+        End::Uncertain(_) | End::Unconfirmed | End::NotRefreshed(_) => tell(Step::FilesLeft),
+        _ => {}
     }
 }
 
@@ -294,7 +345,13 @@ async fn prepare(
         if !matches!(id, Err(Error::Unknown)) {
             files.unsure = None;
         }
-        files.sent.push((*kind, id.map_err(refused)?));
+        let id = id.map_err(refused)?;
+        files.sent.push((*kind, id.clone()));
+        transfer.assets.push(id);
+        save(data, transfer).map_err(|error| {
+            log::error!("A signing file couldn't be noted: {error}");
+            End::NotNoted
+        })?;
     }
     let work = api::work(linked).await.map_err(refused)?;
     let (device, _) = &plan.device;
@@ -455,9 +512,11 @@ pub async fn while_linked(
             let_go(data, &left);
             ended(false)
         }
-        // The server isn't needed any more.
-        Stage::Done => Some(finish(data, &mut left, &tell).await),
-        Stage::Sent | Stage::Working { .. } | Stage::Tidying => ended(true),
+        // With the lists saved, the server isn't needed any more. Before that, only it could say that it still has the app.
+        _ => match settled_before(data, &mut left) {
+            Some(gone) => Some(End::Done(gone)),
+            None => ended(true),
+        },
     }
 }
 
@@ -478,50 +537,55 @@ pub async fn resume(
             let_go(data, &transfer);
             return None;
         }
-        Stage::Done => return Some(finish(data, &mut transfer, &tell).await),
         Stage::Tidying => return None, // `untidy`
-        Stage::Sent | Stage::Working { .. } => {}
+        Stage::Sent | Stage::Working { .. } | Stage::Done | Stage::Saved => {}
+    }
+    if let Some(gone) = settled_before(data, &mut transfer) {
+        return Some(End::Done(gone));
     }
     // Another server knows nothing of it.
     let linked = linked.filter(|linked| linked.record.origin.text() == transfer.origin);
     Some(match linked {
         Some(linked) => watch(data, linked, transfer, tell).await,
-        None if transfer.over(Utc::now()) => End::Unconfirmed,
+        None if transfer.over(Utc::now()) => {
+            clear_up(data, None, &mut transfer, &End::Unconfirmed, &tell).await;
+            End::Unconfirmed
+        }
         None => End::NoLink {
             told: transfer.told,
         },
     })
 }
 
-/// The server has the app. That's saved here however long it takes, and until then nothing here touches the app.
-async fn finish(data: &Path, transfer: &mut Pending, tell: &impl Fn(Step)) -> End {
-    let mut pause = AGAIN;
-    loop {
-        // The hold comes first, so nothing new begins on the device. What had begun may still change the lists.
-        let saved = match transfer.stage {
-            Stage::Done => Ok(()),
-            _ => advance(data, transfer, Stage::Done, false).map_err(|error| {
-                log::error!("A finished transfer couldn't be noted: {error}");
-                error.to_string()
-            }),
-        };
-        let settled = match saved {
-            Ok(()) => {
-                while !its_turn(&transfer.udid, TURN).await {
-                    log::warn!("A finished transfer waits for the device");
-                }
-                settle(data, transfer)
-            }
-            Err(why) => Err(why),
-        };
-        match settled {
-            Ok(Some(settled)) => return End::Done(settled),
-            Ok(None) => return End::BothHave,
-            Err(why) => tell(Step::Unsaved(why)),
-        }
-        tokio::time::sleep(pause).await;
-        pause = (pause * 2).min(LATE);
+/// What came of a try to settle a transfer here.
+enum Turn {
+    Over(End),
+    /// Something else had the device. It may have signed the app, and the server's answer is old by now.
+    Waited,
+    /// The lists here couldn't be saved.
+    Unsaved(String),
+}
+
+/// The server has just said that it has the app and refreshes it: that's saved here, unless something has the device.
+async fn finish(data: &Path, transfer: &mut Pending) -> Turn {
+    if transfer.stage != Stage::Done
+        && let Err(error) = advance(data, transfer, Stage::Done, false)
+    {
+        log::error!("A finished transfer couldn't be noted: {error}");
+        return Turn::Unsaved(error.to_string());
     }
+    // Held until both lists are saved. Nothing waits meanwhile, so it's only for a moment.
+    if let Ok(device) = busy::hold(&transfer.udid, Holder::Transfer) {
+        return match settle(data, transfer, &device) {
+            Ok(Some(settled)) => Turn::Over(End::Done(settled)),
+            Ok(None) => Turn::Over(End::BothHave),
+            Err(why) => Turn::Unsaved(why),
+        };
+    }
+    if !its_turn(&transfer.udid, TURN).await {
+        log::warn!("A finished transfer waits for the device");
+    }
+    Turn::Waited
 }
 
 /// What one look at the server's list says of the transfer.
@@ -537,19 +601,29 @@ enum Found {
 
 /// Follows the order in the server's list to its end.
 async fn watch(data: &Path, linked: &Linked, mut transfer: Pending, tell: impl Fn(Step)) -> End {
+    let end = follow(data, linked, &mut transfer, &tell).await;
+    if !matches!(end, End::Done(_)) {
+        put_back(data, &mut transfer);
+    }
+    clear_up(data, Some(linked), &mut transfer, &end, &tell).await;
+    end
+}
+
+async fn follow(data: &Path, linked: &Linked, transfer: &mut Pending, tell: &impl Fn(Step)) -> End {
     let (mut looks, mut misses) = (0, 0);
+    let mut again = AGAIN;
     if transfer.stage == Stage::Sent {
         tell(Step::Unsure);
     }
     // What an earlier run couldn't ask may be known in a moment.
-    heard(data, &mut transfer, false);
+    heard(data, transfer, false);
     loop {
         let mut pause = EAGER;
         match api::work(linked).await {
             Err(Error::Ended(_)) => return link_ended(linked, true),
             Err(_) => {
                 misses += 1;
-                heard(data, &mut transfer, true);
+                heard(data, transfer, true);
                 // Only the server knows, so however old this is, it has been asked.
                 let old = transfer.over(Utc::now());
                 if old && misses >= TRIES {
@@ -566,13 +640,24 @@ async fn watch(data: &Path, linked: &Linked, mut transfer: Pending, tell: impl F
             }
             Ok(work) => {
                 misses = 0;
-                heard(data, &mut transfer, false);
-                match judge(&transfer, &work) {
+                heard(data, transfer, false);
+                match judge(transfer, &work) {
                     Found::Active(step) => {
-                        keep_holding(data, &mut transfer);
+                        keep_holding(data, transfer);
                         tell(step);
                     }
-                    Found::Has => return finish(data, &mut transfer, &tell).await,
+                    Found::Has => {
+                        keep_holding(data, transfer);
+                        match finish(data, transfer).await {
+                            Turn::Over(end) => return end,
+                            Turn::Waited => continue,
+                            Turn::Unsaved(why) => {
+                                tell(Step::Unsaved(why));
+                                pause = again;
+                                again = (again * 2).min(LATE);
+                            }
+                        }
+                    }
                     Found::Ended(end) => return end,
                     Found::Nothing => {
                         looks += 1;
@@ -616,7 +701,11 @@ fn judge(transfer: &Pending, work: &Work) -> Found {
     };
     let Some(job) = job else {
         // The server's list is only so long. What it installed says whose work that was.
-        return there.map_or(Found::Nothing, has);
+        let none = match transfer.stage {
+            Stage::Done => Found::Ended(End::NotRefreshed(Idle::Replaced)), // it was there
+            _ => Found::Nothing,
+        };
+        return there.map_or(none, has);
     };
     match (job.status, job.code.clone()) {
         (Status::Queued, _) => Found::Active(Step::Queued),
