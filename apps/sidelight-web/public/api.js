@@ -1,8 +1,9 @@
-// Everything that talks to the Sidelight API. The browser holds the sign-in (HTTP Basic, or a session cookie when the
-// server uses an identity provider) and adds it to same-origin requests itself, so this page never sees it.
+// Everything that talks to the Sidelight API. The browser holds the sign-in (HTTP Basic) and adds it to same-origin
+// requests itself, so this page never sees the password.
 
 // Absolute, because browsers refuse relative requests from a page opened as https://name:password@host/.
 const BASE = `${location.origin}/api/v1`;
+const CLIENT = ['X-Sidelight-Client', 'web']; // on every request: the API expects it from this page
 const REPLY_TIMEOUT = 20_000;
 const UPLOAD_TIMEOUT = 930_000;
 const INVENTORY_TIMEOUT = 195_000; // the worker may have to reach the device first
@@ -102,12 +103,8 @@ function readInstallation(value) {
 function readDevice(value) {
   if (!value || typeof value.id !== 'string' || !value.id) throw unexpected();
   return { id: value.id, name: words(value.name) || 'Your device', platform: value.platform === 'tvos' ? 'tvos' : 'ios',
-    ready: value.ready === true, reason: words(value.reason), signingTeam: words(value.signingTeam),
-    unowned: value.unowned === true }; // only admins see these, and only where people sign in
+    ready: value.ready === true, reason: words(value.reason), signingTeam: words(value.signingTeam) };
 }
-
-const readUser = (value) => ({ id: identified(value.id), name: words(value.name), email: words(value.email) });
-const readRole = (value) => { if (value !== 'admin' && value !== 'user') throw unexpected(); return value; };
 
 const ASSETS = ['certificate', 'tweak', 'entitlements', 'icon'];
 function readAsset(value) {
@@ -199,13 +196,10 @@ function readTvSetup(value) {
 /** One signed-in visit. After end(), everything in flight is cancelled. */
 export class Session {
   #life = new AbortController();
-  #headers = [['X-Sidelight-Client', 'web']]; // on every request: the API expects them from this page
   #onUnauthorized;
-  #onPersonChanged;
 
-  constructor(onUnauthorized, onPersonChanged) {
+  constructor(onUnauthorized) {
     this.#onUnauthorized = onUnauthorized;
-    this.#onPersonChanged = onPersonChanged;
   }
 
   end() {
@@ -213,10 +207,8 @@ export class Session {
   }
 
   #fail(status, text, method) {
-    const error = errorFrom(status, text);
     if (status === 401) this.#onUnauthorized(this, method);
-    if (error.code === 'person_changed') this.#onPersonChanged(this);
-    return error;
+    return errorFrom(status, text);
   }
 
   /** A controller that also stops when the session or the caller does. Release it once the request settles, or the
@@ -238,7 +230,7 @@ export class Session {
       reply = await fetch(BASE + path, {
         method,
         // The browser writes a form's own content type, with its boundary.
-        headers: !body || body instanceof FormData ? this.#headers : [...this.#headers, ['Content-Type', body instanceof Blob ? 'application/octet-stream' : 'application/json']],
+        headers: !body || body instanceof FormData ? [CLIENT] : [CLIENT, ['Content-Type', body instanceof Blob ? 'application/octet-stream' : 'application/json']],
         body: body instanceof Blob || body instanceof FormData ? body : body && JSON.stringify(body),
         credentials: 'same-origin',
         cache: 'no-store',
@@ -272,53 +264,6 @@ export class Session {
     }
   }
 
-  /** Who is signed in, and how: with the owner token, or as a person from an identity provider. The first person it names
-      is who this visit is for. Every later request says so, and the server refuses it if the browser's cookie is by then
-      someone else's, from another tab. */
-  async me() {
-    let value;
-    try { value = await this.#ask('/me'); } catch (error) {
-      // An API from before people could sign in knows only the owner.
-      if (error.status === 404 || error.status === 405) return { mode: 'token', role: 'admin', user: null };
-      throw error;
-    }
-    if (value?.mode !== 'token' && value?.mode !== 'oidc') throw unexpected();
-    const said = { mode: value.mode, role: readRole(value.role), user: value.user ? readUser(value.user) : null };
-    if (said.user && this.#headers.length === 1) this.#headers.push(['X-Sidelight-User', said.user.id]);
-    return said;
-  }
-
-  async logout() {
-    await this.#ask('/auth/logout', 'POST');
-  }
-
-  /** A short-lived stand-in for the owner token, for the desktop app. The server can't show it again: never store it. */
-  async desktopToken() {
-    const value = await this.#ask('/auth/desktop-token', 'POST');
-    if (!APP_ID.test(value?.token) || Number.isNaN(Date.parse(value.expiresAt))) throw unexpected();
-    return { token: value.token, expiresAt: value.expiresAt };
-  }
-
-  async users() {
-    const value = await this.#ask('/users');
-    return list(value?.users, (item) => ({ ...readUser(item), role: readRole(item.role), lastSignInAt: words(item.lastSignInAt),
-      deviceCount: Number.isInteger(item.deviceCount) ? item.deviceCount : 0, signedIn: item.signedIn === true }));
-  }
-
-  async endSessions(userId) {
-    await this.#ask(`/users/${encodeURIComponent(userId)}/sessions`, 'DELETE');
-  }
-
-  /** Signs someone out everywhere, then removes their devices and what is known about them. Safe to repeat. */
-  async removeUser(userId) {
-    await this.#ask(`/users/${encodeURIComponent(userId)}`, 'DELETE');
-  }
-
-  /** Gives a device to someone who has signed in before. Only they see it from then on. */
-  async setOwner(deviceId, userId) {
-    await this.#ask(`/devices/${encodeURIComponent(deviceId)}/owner`, 'PUT', { userId });
-  }
-
   async capabilities() {
     const value = await this.#ask('/capabilities');
     if (!value || typeof value !== 'object') throw unexpected();
@@ -328,7 +273,6 @@ export class Session {
       refresh: value.refresh === true,
       update: value.update === true,
       export: value.export === true,
-      webSetup: typeof value.webSetup === 'boolean' ? value.webSetup : undefined, // an older server doesn't say
       reason: typeof value.reason === 'string' ? value.reason : '',
     };
   }
@@ -447,7 +391,7 @@ export class Session {
       if (controller.signal.aborted) { reject(aborted()); return; }
       const xhr = new XMLHttpRequest();
       xhr.open('POST', `${BASE}/apps`);
-      for (const header of this.#headers) xhr.setRequestHeader(...header);
+      xhr.setRequestHeader(...CLIENT);
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
       xhr.upload.onprogress = (event) => { if (event.lengthComputable) onProgress(event.loaded); };
       xhr.upload.onload = () => onSent();

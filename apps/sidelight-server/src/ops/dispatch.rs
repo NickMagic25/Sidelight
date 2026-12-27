@@ -150,12 +150,8 @@ pub(super) fn clean(state: &Path, l: &Ledger, startup: bool) -> Result<()> {
     }
     Ok(())
 }
-pub(super) async fn download(
-    State(s): State<Shared>,
-    who: Caller,
-    Param(id): Param<String>,
-) -> Response {
-    let Ok(l) = view(&s, &who) else {
+pub(super) async fn download(State(s): State<Shared>, Param(id): Param<String>) -> Response {
+    let Ok(l) = load(&s) else {
         return storage_error();
     };
     if !valid_id(&id)
@@ -274,7 +270,7 @@ async fn execute(
     prior: Option<&Installation>,
     reserved: &[String],
 ) -> Receipt {
-    let Ok(d) = devices::resolve(s, &auth::SYSTEM, &job.device_id) else {
+    let Ok(d) = devices::resolve(s, &job.device_id) else {
         return Receipt::refused("target_changed");
     };
     if !valid_id(&job.id)

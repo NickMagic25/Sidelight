@@ -179,16 +179,12 @@ impl Ledger {
 
 pub async fn source_device(
     s: &AppState,
-    who: &Caller,
     generation: &str,
     app_id: &str,
 ) -> Result<Option<String>, ()> {
     let l = load(s).map_err(|_| ())?;
-    let reach = devices::reach(s, who).map_err(|_| ())?;
     let mut eligible = l.installations.iter().filter(|i| {
-        if !reach.has(&i.device_id) {
-            false
-        } else if generation.is_empty() {
+        if generation.is_empty() {
             i.app_id == app_id
         } else {
             i.generation == generation
@@ -204,27 +200,18 @@ pub async fn source_device(
     Ok(eligible.next().is_none().then(|| first.device_id.clone()))
 }
 
-pub async fn enable(
-    s: &AppState,
-    who: &Caller,
-    device_id: &str,
-    app_id: &str,
-) -> Result<String, String> {
+pub async fn enable(s: &AppState, device_id: &str, app_id: &str) -> Result<String, String> {
     let _guard = s.gate.lock().await;
-    if !who.current(s) {
-        return Err("signed_out".into());
-    }
     let mut l = load(s).map_err(|_| "storage_unavailable")?;
-    let busy = l.active();
-    let d = devices::resolve(s, who, device_id).map_err(|_| "device_unavailable")?;
+    if l.active() {
+        return Err("busy".into());
+    }
+    let d = devices::resolve(s, device_id).map_err(|_| "device_unavailable")?;
     let item = l
         .installations
         .iter_mut()
         .find(|i| i.app_id == app_id && i.device_id == device_id)
         .ok_or("app_missing")?;
-    if busy {
-        return Err("busy".into());
-    }
     if !item.matches(&d)
         || !d.reason().is_empty()
         || item.attention.is_some()
@@ -265,7 +252,7 @@ pub async fn upgrade(
                         .is_some_and(|p| p.app_id == current_id))
         })
         .ok_or("app_missing")?;
-    let d = devices::resolve(s, &auth::SYSTEM, device_id).map_err(|_| "device_unavailable")?;
+    let d = devices::resolve(s, device_id).map_err(|_| "device_unavailable")?;
     if !item.matches(&d)
         || item.attention.is_some() && item.next_refresh_at.is_none()
         || item.options["shareKey"] == true
@@ -343,7 +330,7 @@ pub(super) async fn schedule(s: &AppState) -> Result<()> {
         if !refresh && update.is_none() {
             continue;
         }
-        let device = devices::resolve(s, &auth::SYSTEM, &i.device_id);
+        let device = devices::resolve(s, &i.device_id);
         let Some(d) = device.ok().filter(|d| i.matches(d)) else {
             if i.attention.as_deref() != Some("target_changed") {
                 i.attention = Some("target_changed".into());

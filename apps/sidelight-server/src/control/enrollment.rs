@@ -1,10 +1,6 @@
 //! Three desktop connections (control and two data streams) per single-use
 //! receiver. Upgrade after the local socket accepts, never before.
-use crate::{
-    Shared,
-    auth::{Caller, signed_out},
-    problem,
-};
+use crate::{Shared, problem};
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, Version, header};
 use axum::response::{IntoResponse, Response};
@@ -65,13 +61,13 @@ async fn relay(
     }
 }
 
-pub(super) async fn handle(State(s): State<Shared>, who: Caller, req: Request) -> Response {
+pub(super) async fn handle(State(s): State<Shared>, req: Request) -> Response {
     if let Some(response) = reject(&req) {
         return response;
     }
     #[cfg(not(unix))]
     {
-        let _ = (s, who);
+        let _ = s;
         problem(
             501,
             "receiver_unavailable",
@@ -92,18 +88,6 @@ pub(super) async fn handle(State(s): State<Shared>, who: Caller, req: Request) -
                 "Start a new enrollment on the server.",
             )
         };
-        // Even one connection uses up a receiver, so never someone else's.
-        let _receiver = if who.everything() {
-            None
-        } else {
-            let Some(held) = s.control.setup.receiver_of(&s, &who).await else {
-                return unavailable();
-            };
-            Some(held)
-        };
-        if !who.current(&s) {
-            return signed_out();
-        }
         let Ok(permit) = s.control.relays.clone().try_acquire_owned() else {
             return unavailable();
         };
@@ -113,26 +97,15 @@ pub(super) async fn handle(State(s): State<Shared>, who: Caller, req: Request) -
             return unavailable();
         };
         let upgrade = hyper::upgrade::on(req);
-        let state = s.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let relayed = timeout(Duration::from_secs(180), async move {
+            let _ = timeout(Duration::from_secs(180), async move {
                 if let Ok(connection) = upgrade.await {
                     // Hyper retains any protocol bytes it buffered along with the HTTP headers.
                     relay(TokioIo::new(connection), receiver).await;
                 }
-            });
-            // Nothing else looks at the credential once the upgrade is through.
-            let signed_out = async {
-                match &state.identity {
-                    Some(people) => people.ended(&who).await,
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::select! {
-                _ = relayed => {}
-                _ = signed_out => {}
-            }
+            })
+            .await;
         });
         (
             StatusCode::SWITCHING_PROTOCOLS,

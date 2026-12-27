@@ -1,9 +1,7 @@
 # 0002: Private application routes and public health and schema reads
 
-- Status: Accepted. Partly superseded by 0016 when an identity provider is set up
+- Status: Accepted
 - Date: 2026-12-24
-- Changed by [0016](0016-sign-in-through-an-identity-provider.md), which adds users, sessions and a public sign-in page. Without an identity provider,
-  everything here still applies, except that the static sign-in page is public
 
 ## Context
 
@@ -52,9 +50,8 @@ HTTPS or an equally private, encrypted connection in front.
 ## Alternatives considered
 
 - **Authenticating the probes.** This would distribute the full owner credential to monitoring infrastructure.
-- **A sign-in page with session cookies.** Better sign-out, but it adds session storage, expiry and a public page. **Now optional** with
-  [0016](0016-sign-in-through-an-identity-provider.md).
-- **User accounts or an outside identity provider.** Right for several people, too much for one owner. An identity provider is **now optional** too.
+- **A sign-in page with session cookies.** Better sign-out, but it adds session storage, expiry and a public page.
+- **User accounts or an outside identity provider.** Right for several people, too much for one owner.
 - **Trusting the private network alone.** Any other device or program on that network would then have full access.
 
 ## Tradeoffs
@@ -70,6 +67,6 @@ HTTPS or an equally private, encrypted connection in front.
 
 ## Revisit when
 
-- ~~A second person needs access~~ (done in [0016](0016-sign-in-through-an-identity-provider.md)), or a client should be able to download but not delete.
+- A second person needs access, or a client should be able to download but not delete.
 - One lost device must be cut off without signing out the others.
 - The service will be reachable from the public internet.

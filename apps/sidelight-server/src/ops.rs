@@ -5,9 +5,8 @@ mod schedule;
 #[cfg(test)]
 mod tests;
 use crate::{
-    AppState, Shared, assets,
-    auth::{self, Caller},
-    busy, catalog, devices, enabled, invalid, problem, storage_error, valid_id, write_json,
+    AppState, Shared, assets, busy, catalog, devices, enabled, invalid, problem, storage_error,
+    valid_id, write_json,
 };
 use anyhow::Result;
 use axum::{
@@ -100,25 +99,6 @@ fn read(data: &Path) -> Result<Ledger> {
 }
 fn load(s: &AppState) -> Result<Ledger> {
     read(&s.data)
-}
-/// The part of the ledger that is the caller's to read. It isn't a Ledger, as
-/// saving it would drop everyone else's records.
-struct View {
-    operations: Vec<Job>,
-    installations: Vec<Installation>,
-}
-fn view(s: &AppState, who: &Caller) -> Result<View> {
-    let reach = devices::reach(s, who)?;
-    let Ledger {
-        mut operations,
-        mut installations,
-    } = load(s)?;
-    operations.retain(|op| reach.has(&op.device_id));
-    installations.retain(|i| reach.has(&i.device_id));
-    Ok(View {
-        operations,
-        installations,
-    })
 }
 impl Ledger {
     fn active(&self) -> bool {
@@ -273,22 +253,6 @@ pub(crate) fn remove_device(s: &AppState, id: &str) -> Result<()> {
     }
     Ok(())
 }
-/// Drops the updates that sources queued for the device. It keeps its apps.
-pub(crate) fn drop_update(s: &AppState, id: &str) -> Result<()> {
-    let mut ledger = load(s)?;
-    let mut dropped = false;
-    for item in ledger
-        .installations
-        .iter_mut()
-        .filter(|i| i.device_id == id)
-    {
-        dropped |= item.pending_update.take().is_some();
-    }
-    if dropped {
-        ledger.save(s)?;
-    }
-    Ok(())
-}
 /// Whether an app on this device has the generation an old subscription names.
 pub(crate) fn has_generation(s: &AppState, id: &str, generation: &str) -> Result<bool> {
     let ledger = load(s)?;
@@ -376,8 +340,8 @@ fn public_record(record: &impl Serialize) -> Value {
     }
     value
 }
-async fn history(State(s): State<Shared>, who: Caller) -> Response {
-    match view(&s, &who) {
+async fn history(State(s): State<Shared>) -> Response {
+    match load(&s) {
         Ok(l) => Json(json!({
             "operations": l.operations.iter().map(public_record).collect::<Vec<_>>(),
             "installations":l.installations.iter().map(public_record).collect::<Vec<_>>()
@@ -389,8 +353,8 @@ async fn history(State(s): State<Shared>, who: Caller) -> Response {
 fn missing() -> Response {
     problem(404, "not_found", "No matching operation or installation.")
 }
-async fn job(State(s): State<Shared>, who: Caller, Param(id): Param<String>) -> Response {
-    let Ok(ledger) = view(&s, &who) else {
+async fn job(State(s): State<Shared>, Param(id): Param<String>) -> Response {
+    let Ok(ledger) = load(&s) else {
         return storage_error();
     };
     ledger
@@ -414,23 +378,7 @@ struct Submit {
     #[serde(default)]
     confirm_share_key: bool,
 }
-impl Submit {
-    // Signing files, the shared key and signed copies belong to the admins.
-    fn for_admins(&self) -> bool {
-        self.action == "export"
-            || self.confirm_share_key
-            || [
-                "certificateId",
-                "entitlementsId",
-                "iconId",
-                "tweaks",
-                "shareKey",
-            ]
-            .iter()
-            .any(|key| self.options.get(key).is_some())
-    }
-}
-async fn submit(State(s): State<Shared>, who: Caller, Json(req): Json<Submit>) -> Response {
+async fn submit(State(s): State<Shared>, Json(req): Json<Submit>) -> Response {
     let export = req.action == "export";
     let first = export || req.action == "install";
     if !valid_id(&req.app_id)
@@ -443,23 +391,16 @@ async fn submit(State(s): State<Shared>, who: Caller, Json(req): Json<Submit>) -
     {
         return invalid();
     }
-    if !who.admin() && req.for_admins() {
-        return auth::forbidden();
-    }
     let _gate = s.gate.lock().await;
     let Ok(mut ledger) = load(&s) else {
         return storage_error();
     };
-    if !who.current(&s) {
-        return auth::signed_out();
-    }
-    // First, as a missing device must not be a way to ask what others do.
-    let Ok(d) = devices::resolve(&s, &who, &req.device_id) else {
-        return problem(404, "device_not_found", "Choose an enrolled device.");
-    };
     if ledger.active() || s.worker.available_permits() == 0 {
         return busy();
     }
+    let Ok(d) = devices::resolve(&s, &req.device_id) else {
+        return problem(404, "device_not_found", "Choose an enrolled device.");
+    };
     if !enabled("SIDELIGHT_ALLOW_DEVICE_WRITES") || !export && !d.reason().is_empty() {
         return problem(
             409,
@@ -470,10 +411,6 @@ async fn submit(State(s): State<Shared>, who: Caller, Json(req): Json<Submit>) -
     let Ok(app) = s.catalog.get(&req.app_id).await else {
         return problem(404, "not_found", "Choose an app in the library.");
     };
-    // The library may have had to ask its storage first.
-    if !who.current(&s) {
-        return auth::signed_out();
-    }
     let previous = ledger
         .index(&d.id, &app.bundle_id)
         .map(|n| &ledger.installations[n]);
@@ -590,54 +527,40 @@ struct Change {
 }
 async fn change(
     State(s): State<Shared>,
-    who: Caller,
     Param(id): Param<String>,
     Query(target): Query<Target>,
     Json(req): Json<Change>,
 ) -> Response {
-    manage(&s, &who, target, id, Some(req.auto_refresh)).await
+    manage(&s, target, id, Some(req.auto_refresh)).await
 }
 async fn forget(
     State(s): State<Shared>,
-    who: Caller,
     Param(id): Param<String>,
     Query(target): Query<Target>,
 ) -> Response {
-    manage(&s, &who, target, id, None).await
+    manage(&s, target, id, None).await
 }
-async fn manage(
-    s: &AppState,
-    who: &Caller,
-    target: Target,
-    id: String,
-    auto: Option<bool>,
-) -> Response {
+async fn manage(s: &AppState, target: Target, id: String, auto: Option<bool>) -> Response {
     let _guard = s.gate.lock().await;
     let Ok(mut ledger) = load(s) else {
         return storage_error();
     };
-    let Ok(reach) = devices::reach(s, who) else {
-        return storage_error();
-    };
-    if !who.current(s) {
-        return auth::signed_out();
+    if ledger.active() {
+        return busy();
     }
     let Some(pos) = ledger
         .installations
         .iter()
-        .position(|i| i.app_id == id && i.device_id == target.device_id && reach.has(&i.device_id))
+        .position(|i| i.app_id == id && i.device_id == target.device_id)
     else {
         return missing();
     };
-    if ledger.active() {
-        return busy();
-    }
     let result = if let Some(on) = auto {
         let item = &mut ledger.installations[pos];
         if on
             && (!by_account(&item.options)
                 || item.attention.is_some()
-                || !devices::resolve(s, who, &target.device_id).is_ok_and(|d| item.matches(&d)))
+                || !devices::resolve(s, &target.device_id).is_ok_and(|d| item.matches(&d)))
         {
             return problem(
                 409,

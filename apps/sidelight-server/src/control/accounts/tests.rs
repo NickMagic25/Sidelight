@@ -32,7 +32,7 @@ fn login() -> Value {
 async fn ask(c: &Accounts, worker: &Arc<Semaphore>, value: Value) -> Result<Value> {
     let ask: Ask = serde_json::from_value(value).unwrap();
     assert!(ask.valid());
-    let reply = c.run(worker, ask, || true, |_| Ok(fixture(FLOW))).await?;
+    let reply = c.run(worker, ask, |_| Ok(fixture(FLOW))).await?;
     assert!(!reply.to_string().contains("fake-password"));
     Ok(reply)
 }
@@ -116,7 +116,7 @@ async fn unexpected_helper_data_and_failures_stay_private() {
     ] {
         let ask = serde_json::from_value(login()).unwrap();
         assert_eq!(
-            c.run(&w, ask, || true, |_| Ok(fixture(program))).await,
+            c.run(&w, ask, |_| Ok(fixture(program))).await,
             Err(INTERNAL)
         );
         assert_eq!(w.available_permits(), 1);
@@ -178,12 +178,7 @@ async fn strict_http_body_and_explicit_revoke_consent() {
     }
     let worker = Arc::new(Semaphore::new(1));
     let lost = Accounts::default()
-        .run(
-            &worker,
-            ask,
-            || true,
-            |_| Ok(fixture("read -r line; exit 2")),
-        )
+        .run(&worker, ask, |_| Ok(fixture("read -r line; exit 2")))
         .await;
     assert_eq!(lost, Err("revoke_unconfirmed"));
 }
@@ -201,7 +196,7 @@ async fn inventory_requires_an_unambiguous_device_and_uses_its_own_directory() {
             .map(std::path::PathBuf::from)
             .collect::<Vec<_>>()
     };
-    let first = command(&state, &crate::auth::SYSTEM, &ask("")).unwrap();
+    let first = command(&state, &ask("")).unwrap();
     assert_eq!(
         args(&first),
         ["inventory".into(), state.state.join("enrollment")]
@@ -215,18 +210,15 @@ async fn inventory_requires_an_unambiguous_device_and_uses_its_own_directory() {
         ]),
     )
     .unwrap();
-    let device = devices::resolve(&state, &crate::auth::SYSTEM, &tv).unwrap();
+    let device = devices::resolve(&state, &tv).unwrap();
     crate::private_dir(&device.dir).unwrap();
     devices::set_address(&device, "100.64.1.12").unwrap();
+    assert!(matches!(command(&state, &ask("")), Err("device_not_found")));
     assert!(matches!(
-        command(&state, &crate::auth::SYSTEM, &ask("")),
+        command(&state, &ask("../default")),
         Err("device_not_found")
     ));
-    assert!(matches!(
-        command(&state, &crate::auth::SYSTEM, &ask("../default")),
-        Err("device_not_found")
-    ));
-    let cmd = command(&state, &crate::auth::SYSTEM, &ask(&tv)).unwrap();
+    let cmd = command(&state, &ask(&tv)).unwrap();
     assert_eq!(args(&cmd), ["inventory".into(), device.dir]);
     let get = |name: &str| {
         cmd.as_std()
@@ -248,23 +240,4 @@ async fn inventory_requires_an_unambiguous_device_and_uses_its_own_directory() {
         &inventory,
         &json!({"status":"ok","model":"Fixture TV","system":"tvOS","developerMode":false,"apps":[],"profiles":[]})
     ));
-}
-
-#[tokio::test]
-async fn an_open_sign_in_is_not_answered_or_dropped_after_the_session_ended() {
-    let c = Accounts::default();
-    let w = Arc::new(Semaphore::new(1));
-    let id = ask(&c, &w, login()).await.unwrap()["challengeId"].clone();
-    let sms = json!({"action":"sms","phoneId":"3","challengeId":id});
-    for late in [
-        sms.clone(),
-        json!({"action":"cancel","challengeId":id}),
-        login(),
-    ] {
-        let late = serde_json::from_value(late).unwrap();
-        let reply = c.run(&w, late, || false, |_| Ok(fixture(FLOW))).await;
-        assert_eq!(reply, Err(SIGNED_OUT));
-    }
-    // Still open, and its helper heard nothing.
-    assert_eq!(ask(&c, &w, sms).await.unwrap()["method"], "sms");
 }

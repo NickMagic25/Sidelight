@@ -36,8 +36,8 @@ async fn state(tmp: &tempfile::TempDir) -> (Shared, Device, Device) {
         ]),
     )
     .unwrap();
-    let first = devices::resolve(&s, &crate::auth::SYSTEM, &first).unwrap();
-    let second = devices::resolve(&s, &crate::auth::SYSTEM, &second).unwrap();
+    let first = devices::resolve(&s, &first).unwrap();
+    let second = devices::resolve(&s, &second).unwrap();
     for device in [&first, &second] {
         crate::private_dir(&device.dir).unwrap();
     }
@@ -55,7 +55,6 @@ async fn send(s: &Shared, device: &Device, v: Value) -> Result<Value> {
         .tv
         .run(
             s,
-            &crate::auth::SYSTEM,
             device,
             action(v),
             || fixture(FLOW),
@@ -223,7 +222,6 @@ async fn discover(s: &Shared, tv: &Device, script: &'static str) -> Result<Value
         .tv
         .run(
             s,
-            &crate::auth::SYSTEM,
             tv,
             Ask::Discover {},
             || fixture(script),
@@ -344,7 +342,6 @@ async fn no_input_and_no_reply_have_separate_deadlines_and_both_release_the_work
         .tv
         .run(
             &s,
-            &crate::auth::SYSTEM,
             &tv,
             Ask::Discover {},
             || fixture("exec /bin/sleep 10"),
@@ -355,7 +352,6 @@ async fn no_input_and_no_reply_have_separate_deadlines_and_both_release_the_work
     assert_eq!(s.worker.available_permits(), 1);
     let idle = Session::start(
         &s,
-        &crate::auth::SYSTEM,
         &tv,
         fixture(FLOW),
         Instant::now() + Duration::from_millis(400),
@@ -374,47 +370,4 @@ async fn no_input_and_no_reply_have_separate_deadlines_and_both_release_the_work
             .await,
         Err(EXPIRED)
     );
-}
-
-#[tokio::test]
-async fn an_open_pairing_is_not_answered_or_stopped_after_the_session_ended() {
-    use crate::identity::{
-        Role,
-        tests::{ended_while, signed_in},
-    };
-    for (then, body) in [
-        ("select", json!({"action":"select","id":"3"})),
-        ("code", json!({"action":"code","code":"001234"})),
-        ("cancel", json!({"action":"cancel"})),
-    ] {
-        let tmp = tempfile::tempdir().unwrap();
-        let (s, who) = signed_in(tmp.path(), Role::User).await;
-        let id = ticket();
-        crate::write_json(
-            &s.state.join("devices.json"),
-            &json!([{"id":id,"platform":"tvos","name":"Den","owner":who.id()}]),
-        )
-        .unwrap();
-        let tv = devices::resolve(&s, &who, &id).unwrap();
-        crate::private_dir(&tv.dir).unwrap();
-        let found = send(&s, &tv, json!({"action":"discover"})).await.unwrap();
-        let with = |mut body: Value| {
-            body["setupId"] = found["setupId"].clone();
-            body
-        };
-        if then == "code" {
-            let select = with(json!({"action":"select","id":"3"}));
-            send(&s, &tv, select).await.unwrap();
-        }
-        let until = Instant::now() + Duration::from_secs(2);
-        let command = || fixture(FLOW);
-        let held = s.control.tv.active.lock().await;
-        let ask = action(with(body.clone()));
-        let late = s.control.tv.run(&s, &who, &tv, ask, command, until);
-        assert_eq!(ended_while(&s, late, held).await, Err(SIGNED_OUT), "{then}");
-        // The helper heard nothing: whoever may still answer can go on.
-        assert_eq!(s.worker.available_permits(), 0, "{then}");
-        assert!(!saved(&tv));
-        assert!(send(&s, &tv, with(body)).await.is_ok(), "{then}");
-    }
 }

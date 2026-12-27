@@ -33,9 +33,7 @@ use tokio::{
 
 use crate::{
     AppState, Shared,
-    auth::{Caller, SYSTEM},
     catalog::{self, App, Full, Limits, MAX_IPA, Platform},
-    devices::{self, Reach},
     ops, problem, valid_id as id,
 };
 use feed::Choice;
@@ -88,7 +86,6 @@ enum Error {
     AlreadyFollowed,
     NotFound,
     NotManaged,
-    SignedOut,
     Limit,
     AppFull,
     LibraryFull,
@@ -173,7 +170,6 @@ impl Error {
                 "not_managed",
                 "Choose a device and install this exact version on it before enabling updates.",
             ),
-            SignedOut => (401, "unauthorized", "Sign in to continue."),
             Limit => (
                 409,
                 "limit",
@@ -249,11 +245,6 @@ struct Subscription {
     generation: String,
     #[serde(default)]
     bindings: BTreeMap<String, String>,
-    // What became of the last release on each device that was to get it.
-    // Info's code speaks only of the source and its imports. Older records
-    // kept both there.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    updates: BTreeMap<String, String>,
     // A release already found not to fit. Checks don't download it again until
     // there is room for it. Older records have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -275,37 +266,10 @@ fn device(value: &str) -> bool {
 }
 
 impl Subscription {
-    /// Speaks only of the devices within reach.
-    fn public(&self, reach: &Reach) -> Value {
+    fn public(&self) -> Value {
         let mut out = json!(&self.info);
-        let devices: Vec<_> = self.bindings.keys().filter(|id| reach.has(id)).collect();
-        let updates = self.updates.iter().filter(|(id, _)| reach.has(id));
-        // The one that most needs attention.
-        let update = updates.map(|(_, code)| code).max_by_key(|code| {
-            let order = [
-                "current",
-                "update_queued",
-                "update_waiting",
-                "update_paused",
-            ];
-            order
-                .iter()
-                .position(|known| known == code)
-                .unwrap_or(order.len())
-        });
-        if let Some(code) = update {
-            out["code"] = json!(code);
-        } else if !reach.unlimited()
-            && matches!(
-                self.info.code.as_str(),
-                "update_queued" | "update_waiting" | "update_paused" | "unverified_release"
-            )
-        {
-            // An older record, which doesn't say whose device it means.
-            out["code"] = json!("imported");
-        }
-        out["autoUpdate"] = json!(!devices.is_empty());
-        out["autoUpdateDevices"] = json!(devices);
+        out["autoUpdate"] = json!(!self.bindings.is_empty());
+        out["autoUpdateDevices"] = json!(self.bindings.keys().collect::<Vec<_>>());
         out
     }
 
@@ -318,13 +282,6 @@ impl Subscription {
                 .is_some_and(|v| v == generation)
     }
 
-    /// Ends the consents after an offer that can't be installed.
-    fn refuse(&mut self, code: &str) {
-        let devices = self.bindings.keys();
-        self.updates = devices.map(|id| (id.clone(), code.into())).collect();
-        self.disable();
-    }
-
     fn disable(&mut self) {
         self.bindings.clear();
         self.auto_update = false;
@@ -333,44 +290,37 @@ impl Subscription {
     async fn set_device(
         &mut self,
         s: &AppState,
-        who: &Caller,
         requested: Option<&str>,
         enabled: bool,
     ) -> Result<()> {
-        let reach = devices::reach(s, who).map_err(|_| Error::Storage)?;
-        let mut bound = self.bindings.keys().filter(|id| reach.has(id));
         let target = match requested {
             Some(value) if device(value) => value.to_owned(),
             Some(_) => return Err(Error::InvalidSource),
-            None if !enabled => match (bound.next(), bound.next()) {
-                (Some(only), None) => only.clone(),
-                (None, _) => return Ok(()),
-                _ => return Err(Error::NotManaged),
-            },
-            None => ops::source_device(s, who, "", &self.info.app_id)
+            None if !enabled && self.bindings.len() == 1 => {
+                self.bindings.keys().next().unwrap().clone()
+            }
+            None if !enabled && self.bindings.is_empty() => return Ok(()),
+            None if !enabled => return Err(Error::NotManaged),
+            None => ops::source_device(s, "", &self.info.app_id)
                 .await
                 .map_err(|_| Error::Storage)?
                 .ok_or(Error::NotManaged)?,
         };
         if enabled {
-            let generation = ops::enable(s, who, &target, &self.info.app_id)
+            let generation = ops::enable(s, &target, &self.info.app_id)
                 .await
                 .map_err(|code| match code.as_str() {
                     "busy" => Error::Busy,
-                    "signed_out" => Error::SignedOut,
                     "storage_unavailable" | "storage_error" => Error::Storage,
                     _ => Error::NotManaged,
                 })?;
             if generation.is_empty() {
                 return Err(Error::NotManaged);
             }
-            self.updates.retain(|id, _| !reach.has(id));
-            self.updates.insert(target.clone(), "current".into());
             self.bindings.insert(target, generation);
-        } else if reach.has(&target) {
-            // Anyone else's is answered like one that was never on.
+            self.info.code = "current".into();
+        } else {
             self.bindings.remove(&target);
-            self.updates.remove(&target);
         }
         self.auto_update = !self.bindings.is_empty();
         Ok(())
@@ -428,7 +378,7 @@ async fn load(s: &AppState) -> Result<Vec<Subscription>> {
     for row in &mut rows {
         if !row.generation.is_empty() {
             let previous = std::mem::take(&mut row.generation);
-            if let Some(target) = ops::source_device(s, &SYSTEM, &previous, &row.info.app_id)
+            if let Some(target) = ops::source_device(s, &previous, &row.info.app_id)
                 .await
                 .map_err(|_| Error::Storage)?
             {
@@ -475,15 +425,14 @@ pub(crate) fn check_removal(s: &AppState) -> anyhow::Result<()> {
     read_for_removal(s).map(drop)
 }
 
-/// Ends the device's automatic updates and keeps every subscription, when it
-/// is removed or changes hands. Safe to repeat. Call it before `ops::remove_device`: a legacy subscription names no
+/// Ends the device's automatic updates and keeps every subscription. Safe to
+/// repeat. Call it before `ops::remove_device`: a legacy subscription names no
 /// device, only an installation that the ledger still has to hold. Those of
 /// other devices stay as they are, for `load` to resolve.
 pub(crate) fn remove_device(s: &AppState, device_id: &str) -> anyhow::Result<()> {
     let mut rows = read_for_removal(s)?;
     let mut changed = false;
     for row in &mut rows {
-        changed |= row.updates.remove(device_id).is_some();
         if row.bindings.remove(device_id).is_some() {
             row.auto_update = !row.bindings.is_empty();
             changed = true;
@@ -556,11 +505,11 @@ pub fn routes() -> Router<Shared> {
     Router::new().route("/api/v1/sources", get(list).post(submit))
 }
 
-async fn list(State(s): State<Shared>, who: Caller) -> Result<Json<Value>> {
+async fn list(State(s): State<Shared>) -> Result<Json<Value>> {
     let _lock = s.sources.mutations.lock().await;
     let mut sources = Vec::new();
     for row in load(&s).await? {
-        sources.push(view(&s, &who, &row).await?);
+        sources.push(view(&s, &row).await);
     }
     Ok(Json(json!({"sources":sources})))
 }
@@ -575,16 +524,15 @@ async fn platform(s: &AppState, info: &Info) -> Option<Platform> {
 }
 
 /// The subscription as every response shows it, with its use of the limits.
-async fn view(s: &AppState, who: &Caller, row: &Subscription) -> Result<Value> {
-    let reach = devices::reach(s, who).map_err(|_| Error::Storage)?;
-    let mut out = row.public(&reach);
+async fn view(s: &AppState, row: &Subscription) -> Value {
+    let mut out = row.public();
     let platform = platform(s, &row.info).await;
     let used = s.catalog.usage(&row.info.bundle_id, platform).await;
     out["retention"] = retention::view(s.sources.limits, used);
-    Ok(out)
+    out
 }
 
-async fn submit(State(s): State<Shared>, who: Caller, req: Request) -> Result<Response> {
+async fn submit(State(s): State<Shared>, req: Request) -> Result<Response> {
     let mime = req
         .headers()
         .get(header::CONTENT_TYPE)
@@ -635,7 +583,7 @@ async fn submit(State(s): State<Shared>, who: Caller, req: Request) -> Result<Re
                 return Err(Error::InvalidSource);
             }
             let candidate = download(&s.catalog.incoming(), &choice, None, MAX_IPA).await?;
-            let (app, duplicate) = publish(&s, &who, &candidate, follow, auto_update).await?;
+            let (app, duplicate) = publish(&s, &candidate, follow, auto_update).await?;
             let mut data = json!({"app":app,"duplicate":duplicate});
             if follow {
                 let mut row = Subscription {
@@ -658,27 +606,23 @@ async fn submit(State(s): State<Shared>, who: Caller, req: Request) -> Result<Re
                     generation: String::new(),
                     auto_update: false,
                     bindings: BTreeMap::new(),
-                    updates: BTreeMap::new(),
                     held: None,
                 };
                 let _lock = s.sources.mutations.lock().await;
                 let mut rows = load(&s).await?;
                 can_follow(s.sources.max_apps, &rows, &row.info.bundle_id)?;
                 if auto_update {
-                    row.set_device(&s, &who, device_id.as_deref(), true).await?
+                    row.set_device(&s, device_id.as_deref(), true).await?
                 }
-                data["source"] = view(&s, &who, &row).await?;
+                data["source"] = view(&s, &row).await;
                 rows.push(row);
-                if !who.current(&s) {
-                    return Err(Error::SignedOut);
-                }
                 save(&s, &rows)?;
             }
             data
         }
-        Action::Check { id } => json!({"source":check(&s,&who,&id,false).await?}),
+        Action::Check { id } => json!({"source":check(&s,&id,false).await?}),
         Action::Remove { id } => {
-            change(&s, &who, &id, None).await?;
+            change(&s, &id, None).await?;
             return Ok(StatusCode::NO_CONTENT.into_response());
         }
         Action::AutoUpdate {
@@ -686,18 +630,13 @@ async fn submit(State(s): State<Shared>, who: Caller, req: Request) -> Result<Re
             auto_update,
             device_id,
         } => {
-            json!({"source":change(&s,&who,&id,Some((device_id.as_deref(),auto_update))).await?})
+            json!({"source":change(&s,&id,Some((device_id.as_deref(),auto_update))).await?})
         }
     };
     Ok(Json(answer).into_response())
 }
 
-async fn change(
-    s: &AppState,
-    who: &Caller,
-    key: &str,
-    setting: Option<(Option<&str>, bool)>,
-) -> Result<Value> {
+async fn change(s: &AppState, key: &str, setting: Option<(Option<&str>, bool)>) -> Result<Value> {
     if !id(key) {
         return Err(Error::InvalidSource);
     }
@@ -716,15 +655,12 @@ async fn change(
         .position(|r| r.info.id == key)
         .ok_or(Error::NotFound)?;
     let result = if let Some((target, enabled)) = setting {
-        rows[index].set_device(s, who, target, enabled).await?;
-        view(s, who, &rows[index]).await?
+        rows[index].set_device(s, target, enabled).await?;
+        view(s, &rows[index]).await
     } else {
         rows.remove(index);
         Value::Null
     };
-    if !who.current(s) {
-        return Err(Error::SignedOut);
-    }
     save(s, &rows)?;
     Ok(result)
 }
@@ -779,17 +715,8 @@ async fn download(dir: &Path, c: &Choice, prior: Option<&Info>, max: u64) -> Res
     Ok(candidate)
 }
 
-fn storage(error: &anyhow::Error) -> Error {
-    if catalog::signed_out(error) {
-        Error::SignedOut
-    } else {
-        Error::Storage
-    }
-}
-
 async fn publish(
-    s: &Shared,
-    who: &Caller,
+    s: &AppState,
     candidate: &Candidate,
     follow: bool,
     automatic: bool,
@@ -810,9 +737,9 @@ async fn publish(
     }
     let app = s
         .catalog
-        .add(&candidate.file, who.still(s))
+        .add(&candidate.file)
         .await
-        .map_err(|e| storage(&e))?;
+        .map_err(|_| Error::Storage)?;
     if app.id != candidate.app.id {
         return Err(Error::DigestMismatch);
     }
@@ -888,15 +815,15 @@ async fn refused(s: &AppState, old: &Subscription, size: u64) -> Option<Error> {
 }
 
 /// The final check happens inside the catalog, together with the write.
-async fn retain(s: &Shared, who: &Caller, candidate: &Candidate) -> Result<App> {
+async fn retain(s: &Shared, candidate: &Candidate) -> Result<App> {
     let limits = s.sources.limits.ok_or(Error::RetentionInvalid)?;
     let app = s
         .catalog
-        .add_automatic(&candidate.file, limits, s, who.still(s))
+        .add_automatic(&candidate.file, limits, s)
         .await
         .map_err(|e| {
             e.downcast_ref::<Full>()
-                .map_or_else(|| storage(&e), |full| (*full).into())
+                .map_or(Error::Storage, |full| (*full).into())
         })?;
     if app.id != candidate.app.id {
         return Err(Error::DigestMismatch);
@@ -904,7 +831,7 @@ async fn retain(s: &Shared, who: &Caller, candidate: &Candidate) -> Result<App> 
     Ok(app)
 }
 
-async fn latest(s: &Shared, who: &Caller, old: &Subscription) -> Result<Latest> {
+async fn latest(s: &Shared, old: &Subscription) -> Result<Latest> {
     let prior = &old.info;
     let (kind, choices) = feed::preview(&prior.url, prior.include_prereleases).await?;
     let mut matched = choices
@@ -939,7 +866,7 @@ async fn latest(s: &Shared, who: &Caller, old: &Subscription) -> Result<Latest> 
                 }
                 other => other?,
             };
-            match retain(s, who, &candidate).await {
+            match retain(s, &candidate).await {
                 Err(error @ (Error::AppFull | Error::LibraryFull)) => {
                     return hold(error, candidate.app.size_bytes);
                 }
@@ -974,7 +901,7 @@ fn automatic_block(choice: &Choice, app: &App, apps: &[App]) -> Option<&'static 
     None
 }
 
-async fn check(s: &Shared, who: &Caller, key: &str, scheduled: bool) -> Result<Value> {
+async fn check(s: &Shared, key: &str, scheduled: bool) -> Result<Value> {
     if !id(key) {
         return Err(Error::InvalidSource);
     }
@@ -1001,16 +928,11 @@ async fn check(s: &Shared, who: &Caller, key: &str, scheduled: bool) -> Result<V
         selected
     };
     let _claim = Claim(&s.sources, key);
-    let outcome = latest(s, who, &prior).await;
-    finish(s, who, &prior, outcome).await
+    let outcome = latest(s, &prior).await;
+    finish(s, &prior, outcome).await
 }
 
-async fn finish(
-    s: &AppState,
-    who: &Caller,
-    prior: &Subscription,
-    outcome: Result<Latest>,
-) -> Result<Value> {
+async fn finish(s: &AppState, prior: &Subscription, outcome: Result<Latest>) -> Result<Value> {
     // The catalog may need to contact object storage. Never do that under
     // the subscription lock. Always recheck the same record before saving.
     let blocked = if prior.auto_update
@@ -1026,13 +948,8 @@ async fn finish(
     let _lock = s.sources.mutations.lock().await;
     let mut rows = load(s).await?;
     let index = rows.iter().position(|r| r == prior).ok_or(Error::Busy)?;
-    // Once the result starts to be saved, it goes on to the queued updates.
-    if !who.current(s) {
-        return Err(Error::SignedOut);
-    }
     let row = &mut rows[index];
     row.info.checked_at = Utc::now();
-    row.updates.clear();
     match outcome {
         Err(err) => {
             row.info.code = err.details().1.into();
@@ -1054,7 +971,8 @@ async fn finish(
             row.info.prerelease = offer.prerelease;
             row.info.code = "current".into();
             if row.auto_update && row.info.key != offer.key && offer.digest.is_empty() {
-                row.refuse("unverified_release");
+                row.disable();
+                row.info.code = "unverified_release".into()
             }
             row.info.key = offer.key;
         }
@@ -1068,30 +986,40 @@ async fn finish(
             row.info.platform = app.platform.or(row.info.platform);
             row.info.code = "imported".into();
             if prior.auto_update {
+                row.disable();
                 if let Some(reason) = blocked {
-                    row.refuse(reason);
+                    row.info.code = reason.into();
                 } else {
                     // Persist the new release with consent off before the
                     // first queue write. Never replay a partially queued batch.
-                    row.refuse("update_paused");
+                    row.info.code = "update_paused".into();
                     save(s, &rows)?;
                     let row = &mut rows[index];
+                    let mut waiting = false;
                     for (target, generation) in &prior.bindings {
                         if let Ok(status) =
                             ops::upgrade(s, target, generation, &prior.info.app_id, &app.id).await
                             && matches!(status.as_str(), "update_queued" | "update_waiting")
                         {
                             row.bindings.insert(target.clone(), generation.clone());
-                            row.updates.insert(target.clone(), status);
+                            waiting |= status == "update_waiting";
                         }
                     }
                     row.auto_update = !row.bindings.is_empty();
+                    if row.bindings.len() == prior.bindings.len() {
+                        row.info.code = if waiting {
+                            "update_waiting"
+                        } else {
+                            "update_queued"
+                        }
+                        .into();
+                    }
                 }
             }
         }
     }
     save(s, &rows)?;
-    view(s, who, &rows[index]).await
+    Ok(view(s, &rows[index]).await)
 }
 
 pub async fn run(s: Shared) {
@@ -1109,10 +1037,7 @@ pub async fn run(s: Shared) {
         };
         for row in rows {
             if Utc::now() - row.info.checked_at >= AGE
-                && matches!(
-                    check(&s, &SYSTEM, &row.info.id, true).await,
-                    Err(Error::Storage)
-                )
+                && matches!(check(&s, &row.info.id, true).await, Err(Error::Storage))
             {
                 eprintln!("Cannot save source check.")
             }

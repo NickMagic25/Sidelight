@@ -14,7 +14,7 @@ docker compose up -d --no-build --pull never --wait
 docker compose exec api sidelight-server token
 ```
 
-Open [the library](http://127.0.0.1:8787/). In the browser's sign-in dialog, enter **sidelight** as the username and the printed token as the password. To let several people sign in with their own accounts, [connect an identity provider](users.md). Select **Import IPA** or drop a trusted `.ipa` or `.tipa` file on the page. Other formats aren't accepted.
+Open [the library](http://127.0.0.1:8787/). In the browser's sign-in dialog, enter **sidelight** as the username and the printed token as the password. No separate login page is served. Select **Import IPA** or drop a trusted `.ipa` or `.tipa` file on the page. Other formats aren't accepted.
 
 The token grants full access, including deletion, and control of every device you add. Keep it out of messages, URLs, logs and source control. Browsers can retain a Basic sign-in across tabs. Use a private browsing session on a shared computer and close all its private windows afterwards.
 
@@ -171,8 +171,6 @@ Put a trusted HTTPS gateway in front of the web proxy. Route both `/` and `/api/
 Only the web service needs to be reachable. The default HTTP listener is for local use.
 
 - Preserve the original `Host` including any port, `Origin`, `Sec-Fetch-Site`, `Authorization` and `X-Sidelight-Client` headers.
-  With [an identity provider](users.md), also preserve `X-Sidelight-User`, `Cookie`, `Set-Cookie`, `Accept` and `Sec-Fetch-Mode`, and don't log the query of
-  `/api/v1/auth/callback`, which holds a sign-in code.
   A different host can cause the API to reject Apple sign-in and setup with HTTP 403.
 - Preserve the API path, upload size and transfer timeouts. [Pairing an iPhone or iPad](server-worker.md#pair-an-iphone-or-ipad)
   needs HTTP/1.1 upgrades for `/api/v1/enrollment`.
@@ -182,23 +180,13 @@ Only the web service needs to be reachable. The default HTTP listener is for loc
 
 ## Contract for web and native clients
 
-[OpenAPI 3.0.3](../apps/sidelight-server/openapi.json) is embedded in the server image and available at [`/api/v1/openapi.json`](http://127.0.0.1:8787/api/v1/openapi.json). Only `GET` and `HEAD` on this schema and [`/healthz`](http://127.0.0.1:8787/healthz) and the static sign-in page (`/signin`, `/signin.js`, `/app.css` and `/icon.png`) are public, plus `GET` on the two sign-in routes below. Both containers and external monitors can check library readiness without a token. An HTTP 200 means ready and HTTP 503 means temporarily unavailable. Use authenticated `/api/v1/devices` for device status.
+[OpenAPI 3.0.3](../apps/sidelight-server/openapi.json) is embedded in the server image and available at [`/api/v1/openapi.json`](http://127.0.0.1:8787/api/v1/openapi.json). Only `GET` and `HEAD` on this schema and [`/healthz`](http://127.0.0.1:8787/healthz) are public. Both containers and external monitors can check library readiness without a token. An HTTP 200 means ready and HTTP 503 means temporarily unavailable. Use authenticated `/api/v1/devices` for device status.
 
 All other requests, including the web assets, require authentication. A native client sends `Authorization: Bearer <token>` to private endpoints. The web client uses the browser's Basic sign-in. The API checks [browser origin](https://pkg.go.dev/net/http#CrossOriginProtection.Check) on writes and requires `X-Sidelight-Client: web` for Basic writes. Caddy [checks access](https://caddyserver.com/docs/caddyfile/directives/forward_auth) via `GET /api/v1/session` before serving files.
 
-**With [an identity provider](users.md),** the web client uses a session cookie instead, with the same rules for writes, and Basic is refused. It also sends the `id` of the `user` it got from `GET /me` as `X-Sidelight-User`. The API answers 409 `person_changed` if someone else is signed in by now, or if a write leaves it out. Bearer clients don't need it. The owner token still works as
-a Bearer token, with admin rights, but sees only devices without an owner. A user gets 403 for anything only admins can do, and the same answer for someone else's device as for one that doesn't exist.
-
 | Under `/api/v1` | Response |
 | --- | --- |
-| `GET /capabilities` | Read the upload limit and check `install`, `refresh`, `update` and `export` before offering each action. `webSetup` says whether devices can be paired through this server. |
-| `GET /me` | `mode` (`token` or `oidc`), `role` (`admin` or `user`) and `user`, which is `null` for the owner token. |
-| `GET /auth/login`, `GET /auth/callback` | Public. The browser's way to the identity provider and back. 404 without one. `/auth/login?switch=1` asks the provider to sign in again, for someone who wants another account. |
-| `POST /auth/logout` | End this browser session and its desktop token. Returns 204. |
-| `POST /auth/desktop-token` | Browser sessions only. Returns `token` and `expiresAt` for [setting up a device](users.md#add-your-own-device). **Never log the reply.** |
-| `GET /users` | Admins only. A `users` array of everyone who has signed in, with `role`, `lastSignInAt`, `deviceCount` and `signedIn`. |
-| `DELETE /users/{id}/sessions` | Admins only. Sign that person out everywhere. Returns 204. |
-| `DELETE /users/{id}` | Admins only. [Remove that person](users.md#when-someone-leaves) and all their devices. Returns 204, or 409 `busy` while any work is running. They are already signed out then, so send it again later. It can't be undone, so ask first. |
+| `GET /capabilities` | Read the upload limit and check `install`, `refresh`, `update` and `export` before offering each action. |
 | `GET /apps` | An `apps` array with a row for each immutable archive, newest first. `platform` is `ios` or `tvos`, and is missing if the server can't tell. `hasIcon` says whether the next route has a picture. Older servers send neither. |
 | `GET /apps/{id}/icon` | The app's icon as a PNG, at most 1024 pixels wide. 404 `no_icon` if there is none. |
 | `POST /apps` | Send the raw IPA as `application/octet-stream`. Returns 201 with metadata. An identical upload returns 409. |
@@ -212,10 +200,9 @@ a Bearer token, with admin rights, but sees only devices without an owner. A use
 | `POST /sources` | Preview, import, follow or check a [public link](server-worker.md#get-apps-from-a-link), stop following it, or turn its updates on or off for one device. Send JSON with an `action`. With several devices, include `deviceId` when changing device updates. |
 | `POST /setup` | Read or run the [setup steps](server-worker.md#2-set-up-a-device) for a device. Send its `deviceId`. Steps run only if the server allows web setup. When `network` is `external`, skip `link`. **The reply can hold a one-time code or sign-in link, so never log it.** |
 | `POST /accounts` | Manage the server's Apple sign-ins, look up teams, certificates, App IDs and what's on a device, or revoke a certificate, which needs `"confirm": true`. Send JSON with an `action`. Allow over 3 minutes for a reply. **The request can hold an Apple password or code, so never log it.** |
-| `GET /devices` | A `devices` array, which can be empty, with `id`, `name`, `platform` (`ios` or `tvos`), `ready` and `reason`. With an identity provider, everyone gets only their own. Admins also get devices without an owner, with `unowned` set to `true`. |
+| `GET /devices` | A `devices` array, which can be empty, with `id`, `name`, `platform` (`ios` or `tvos`), `ready` and `reason`. |
 | `POST /devices` | Add a place for a device. Send JSON with `name` and `platform`. Returns 201. Pair it next. |
 | `DELETE /devices/{deviceId}` | [Remove a device](server-worker.md#remove-a-device) and everything the server keeps about it. Returns 204, 404 if it's already gone, or 409 while any work is queued or running. It can't be undone, so ask first. After a 503 or a lost reply, send the same request again. It finishes an interrupted removal, and 404 means the device is gone. |
-| `PUT /devices/{deviceId}/owner` | Admins only, with an identity provider. Give a device to someone with `{"userId":"…"}`. Only for your own devices and ones without an owner. Returns 204, 404 for an unknown device or person, or 409 while any work is running. A name the person already uses gets a number. Giving it to someone else ends its automatic updates from sources, but not its refreshes. |
 | `POST /devices/{deviceId}/tv-setup` | [Pair an Apple TV](server-worker.md#pair-an-apple-tv) that the server can find on its network. See [the steps](#pair-an-apple-tv-through-the-api). Needs web setup. **A request can hold the TV's code, so never log it.** |
 | `POST /devices/{deviceId}/tv-pairing` | Send an Apple TV's [pairing file](server-worker.md#pair-an-apple-tv), up to 16384 bytes. Needs web setup. A saved pairing is never replaced. **The file gives access to the TV, so never log it.** |
 | `POST /enrollment` | Used by the desktop app to [pair an iPhone or iPad](server-worker.md#pair-an-iphone-or-ipad). An HTTP/1.1 upgrade to `sidelight-enrollment-v1` that works only while the server is waiting for a device. Otherwise it returns 409. |

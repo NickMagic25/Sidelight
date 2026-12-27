@@ -1,11 +1,7 @@
 //! One Apple conversation per server. Only the helper holds Apple's sign-in
 //! state. Browser challenge IDs are single use and never sent to the helper.
-use super::{Helper, INTERNAL, Result, SIGNED_OUT, failed, invalid, request, ticket, valid_ticket};
-use crate::{
-    Shared,
-    auth::{self, Caller},
-    devices,
-};
+use super::{Helper, INTERNAL, Result, failed, invalid, request, ticket, valid_ticket};
+use crate::{Shared, devices};
 use axum::Json;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
@@ -296,16 +292,11 @@ impl Accounts {
         &self,
         worker: &Arc<Semaphore>,
         mut ask: Ask,
-        still: impl Fn() -> bool,
         command: impl FnOnce(&Ask) -> Result<Command>,
     ) -> Result<Value> {
         let mut slot = self.pending.try_lock().map_err(|_| "busy")?;
         if slot.as_ref().is_some_and(|p| Instant::now() >= p.expires) {
             discard(&mut slot).await;
-        }
-        // Before an open sign-in is answered or given up. `command` asks again.
-        if !still() {
-            return Err(SIGNED_OUT);
         }
         if let Some(id) = ask.challenge() {
             if slot.as_ref().is_none_or(|p| p.id != id) {
@@ -382,13 +373,10 @@ impl Accounts {
     }
 }
 
-fn command(s: &Shared, who: &Caller, ask: &Ask) -> Result<Command> {
-    if !who.current(s) {
-        return Err(SIGNED_OUT);
-    }
+fn command(s: &Shared, ask: &Ask) -> Result<Command> {
     let mut cmd = crate::helper();
     if let Ask::Inventory { device_id } = ask {
-        let device = devices::resolve(s, who, device_id).map_err(|_| "device_not_found")?;
+        let device = devices::resolve(s, device_id).map_err(|_| "device_not_found")?;
         cmd.arg("inventory")
             .arg(device.dir)
             .env("SIDELIGHT_DEVICE_ADDRESS", device.address)
@@ -399,25 +387,14 @@ fn command(s: &Shared, who: &Caller, ask: &Ask) -> Result<Command> {
     Ok(cmd)
 }
 
-pub(super) async fn handle(State(s): State<Shared>, who: Caller, req: Request) -> Response {
+pub(super) async fn handle(State(s): State<Shared>, req: Request) -> Response {
     let Some(ask) = request::<Ask>(req).await.filter(Ask::valid) else {
         return invalid();
     };
-    // The Apple accounts are the server's, not each person's.
-    if !who.admin() && !matches!(ask, Ask::Inventory { .. }) {
-        return auth::forbidden();
-    }
-    // First, as a missing device must not be a way to ask what others do. The
-    // command looks again once it holds the worker.
-    if let Ask::Inventory { device_id } = &ask
-        && devices::resolve(&s, &who, device_id).is_err()
-    {
-        return failed("device_not_found");
-    }
     let response = s
         .control
         .accounts
-        .run(&s.worker, ask, who.still(&s), |ask| command(&s, &who, ask))
+        .run(&s.worker, ask, |ask| command(&s, ask))
         .await;
     match response {
         Ok(answer) => Json(answer).into_response(),

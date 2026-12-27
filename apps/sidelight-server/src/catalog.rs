@@ -195,7 +195,6 @@ enum Rejected {
     Pinned,
     Unavailable,
     Interrupted,
-    SignedOut,
 }
 impl std::fmt::Display for Rejected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -214,9 +213,6 @@ impl std::fmt::Display for Damaged {
     }
 }
 impl std::error::Error for Damaged {}
-pub fn signed_out(error: &anyhow::Error) -> bool {
-    matches!(error.downcast_ref(), Some(Rejected::SignedOut))
-}
 
 struct Index {
     records: Records,
@@ -329,12 +325,6 @@ impl Catalog {
     #[cfg(test)]
     pub async fn open_local(root: &Path) -> Result<Self> {
         Self::load(disk::prepare(root, false)?, None).await
-    }
-
-    /// Whoever reads the index, as every change does, waits until this is dropped.
-    #[cfg(test)]
-    pub async fn hold(&self) -> impl Sized {
-        self.0.index.write().await
     }
 
     pub async fn open(root: &Path) -> Result<Self> {
@@ -602,14 +592,8 @@ impl Catalog {
 
     /// Source downloads use private scratch files. Never rename or remove the
     /// caller's file. Importing an identical release again is idempotent here.
-    /// `still` is asked last, here and below: whether whoever wants the change
-    /// may still make it.
-    pub async fn add(
-        &self,
-        path: &Path,
-        still: impl Fn() -> bool + Send + Sync + 'static,
-    ) -> Result<App> {
-        self.import(path, None, still).await
+    pub async fn add(&self, path: &Path) -> Result<App> {
+        self.import(path, None).await
     }
 
     /// Like `add`, for a release that no person chose. Fails with `Full`
@@ -619,18 +603,11 @@ impl Catalog {
         path: &Path,
         limits: Limits,
         state: &crate::Shared,
-        still: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<App> {
-        self.import(path, Some((limits, state.clone())), still)
-            .await
+        self.import(path, Some((limits, state.clone()))).await
     }
 
-    async fn import(
-        &self,
-        path: &Path,
-        automatic: Option<(Limits, crate::Shared)>,
-        still: impl Fn() -> bool + Send + Sync + 'static,
-    ) -> Result<App> {
+    async fn import(&self, path: &Path, automatic: Option<(Limits, crate::Shared)>) -> Result<App> {
         let permit = self.0.uploads.clone().acquire_owned().await?;
         let stage = self.stage()?;
         let mut src = File::open(path).await?.take(MAX_IPA + 1);
@@ -640,7 +617,7 @@ impl Catalog {
         file.flush().await?;
         file.sync_all().await?;
         drop(file);
-        self.commit(stage, true, permit, automatic, still).await
+        self.commit(stage, true, permit, automatic).await
     }
 
     async fn publish(
@@ -648,10 +625,8 @@ impl Catalog {
         stage: TempDir,
         allow_existing: bool,
         permit: OwnedSemaphorePermit,
-        still: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<App> {
-        self.commit(stage, allow_existing, permit, None, still)
-            .await
+        self.commit(stage, allow_existing, permit, None).await
     }
 
     async fn commit(
@@ -660,7 +635,6 @@ impl Catalog {
         allow_existing: bool,
         permit: OwnedSemaphorePermit,
         automatic: Option<(Limits, crate::Shared)>,
-        still: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<App> {
         let (stage, mut app, icon, permit) = tokio::task::spawn_blocking(move || {
             let (app, icon) = manifest::read(&stage.path().join("app.ipa"))?;
@@ -701,7 +675,6 @@ impl Catalog {
                     Vec::new()
                 }
             };
-            ensure!(still(), Rejected::SignedOut);
             let added_at = Utc::now();
             app.uploaded_at = added_at.to_rfc3339_opts(SecondsFormat::Secs, true);
             let rec = Record {
@@ -713,7 +686,7 @@ impl Catalog {
             };
             let bytes = serde_json::to_vec(&rec)?;
             let saved = match &store.0.bucket {
-                Some(b) => b.publish(stage.path(), &app, bytes, &still).await,
+                Some(b) => b.publish(stage.path(), &app, bytes).await,
                 None => disk::publish(&store.0.dir, stage, &app.id, &bytes),
             };
             if let Err(error) = saved {
@@ -760,7 +733,7 @@ impl Catalog {
             .map_err(|_| anyhow!(Rejected::Unavailable))
     }
 
-    async fn choose(&self, id: &str, clear: bool, still: impl Fn() -> bool + Send) -> Result<()> {
+    async fn choose(&self, id: &str, clear: bool) -> Result<()> {
         let _guard = self.0.changes.lock().await;
         self.ensure_known().await?;
         let next = {
@@ -780,7 +753,6 @@ impl Catalog {
             bytes.len() as u64 <= MAX_DOCUMENT,
             "too many distribution settings"
         );
-        ensure!(still(), Rejected::SignedOut);
         let saved = match &self.0.bucket {
             Some(b) => b.put("defaults.json", bytes).await,
             None => disk::replace(&self.0.dir, "defaults.json", &bytes),
@@ -794,13 +766,12 @@ impl Catalog {
         Ok(())
     }
 
-    async fn remove(&self, id: &str, pinned: bool, still: impl Fn() -> bool + Send) -> Result<()> {
+    async fn remove(&self, id: &str, pinned: bool) -> Result<()> {
         let _guard = self.0.changes.lock().await;
         self.ensure_known().await?;
         let app = self.0.index.read().await.app(id)?;
         ensure!(!app.is_default, Rejected::InUse);
         ensure!(!pinned, Rejected::Pinned);
-        ensure!(still(), Rejected::SignedOut);
         self.erase(id).await
     }
 
@@ -977,10 +948,10 @@ mod automatic_limits {
         let other = ipa(dir, "org.example.b", "1");
 
         // The owner's copy is free, and so is finding it again from a source.
-        let manual = store.add(&one, || true).await.unwrap();
+        let manual = store.add(&one).await.unwrap();
         assert_eq!(
             store
-                .add_automatic(&one, limits(0, 0), &state, || true)
+                .add_automatic(&one, limits(0, 0), &state)
                 .await
                 .unwrap(),
             manual
@@ -988,10 +959,10 @@ mod automatic_limits {
         assert_eq!(store.usage("org.example.a", None).await, Default::default());
 
         let kept = store
-            .add_automatic(&two, limits(1, 2), &state, || true)
+            .add_automatic(&two, limits(1, 2), &state)
             .await
             .unwrap();
-        store.choose(&kept.id, false, || true).await.unwrap();
+        store.choose(&kept.id, false).await.unwrap();
         let held = usage(1, kept.size_bytes);
         assert_eq!(store.usage("org.example.a", None).await, (held, held));
         assert_eq!(
@@ -999,25 +970,17 @@ mod automatic_limits {
             (Usage::default(), held)
         );
         assert_eq!(
-            full(
-                store
-                    .add_automatic(&three, limits(1, 2), &state, || true)
-                    .await
-            ),
+            full(store.add_automatic(&three, limits(1, 2), &state).await),
             Full::App
         );
         assert_eq!(
-            full(
-                store
-                    .add_automatic(&other, limits(1, 1), &state, || true)
-                    .await
-            ),
+            full(store.add_automatic(&other, limits(1, 1), &state).await),
             Full::Total
         );
         // An identical release is not a second one, even with nothing left.
         assert_eq!(
             store
-                .add_automatic(&two, limits(1, 1), &state, || true)
+                .add_automatic(&two, limits(1, 1), &state)
                 .await
                 .unwrap()
                 .id,
@@ -1030,33 +993,25 @@ mod automatic_limits {
         let store = open(dir, objects.as_ref()).await;
         assert_eq!(store.usage("org.example.a", None).await, (held, held));
         assert_eq!(
-            full(
-                store
-                    .add_automatic(&three, limits(1, 2), &state, || true)
-                    .await
-            ),
+            full(store.add_automatic(&three, limits(1, 2), &state).await),
             Full::App
         );
         // The owner can always add a copy. Only deleting an automatic one
         // makes room, and that also survives a restart.
-        let by_hand = store.add(&three, || true).await.unwrap();
-        store.remove(&by_hand.id, false, || true).await.unwrap();
+        let by_hand = store.add(&three).await.unwrap();
+        store.remove(&by_hand.id, false).await.unwrap();
         assert_eq!(
-            full(
-                store
-                    .add_automatic(&three, limits(1, 2), &state, || true)
-                    .await
-            ),
+            full(store.add_automatic(&three, limits(1, 2), &state).await),
             Full::App
         );
-        store.choose(&kept.id, true, || true).await.unwrap();
-        store.remove(&kept.id, false, || true).await.unwrap();
+        store.choose(&kept.id, true).await.unwrap();
+        store.remove(&kept.id, false).await.unwrap();
         store.close().await.unwrap();
         drop(store);
         let store = open(dir, objects.as_ref()).await;
         assert_eq!(store.usage("org.example.a", None).await, Default::default());
         store
-            .add_automatic(&three, limits(1, 1), &state, || true)
+            .add_automatic(&three, limits(1, 1), &state)
             .await
             .unwrap();
         assert!(store.get(&manual.id).await.is_ok());
@@ -1072,37 +1027,25 @@ mod automatic_limits {
             let [one, two, three, four, five] =
                 ["1", "2", "3", "4", "5"].map(|v| ipa(dir, "org.example.a", v));
             let other = ipa(dir, "org.example.b", "1");
-            let manual = store.add(&one, || true).await.unwrap();
+            let manual = store.add(&one).await.unwrap();
             let cap = limits(2, 3);
-            let unrelated = store
-                .add_automatic(&other, cap, &state, || true)
-                .await
-                .unwrap();
-            let oldest = store
-                .add_automatic(&two, cap, &state, || true)
-                .await
-                .unwrap();
-            let next = store
-                .add_automatic(&three, cap, &state, || true)
-                .await
-                .unwrap();
-            let newest = store
-                .add_automatic(&four, cap, &state, || true)
-                .await
-                .unwrap();
+            let unrelated = store.add_automatic(&other, cap, &state).await.unwrap();
+            let oldest = store.add_automatic(&two, cap, &state).await.unwrap();
+            let next = store.add_automatic(&three, cap, &state).await.unwrap();
+            let newest = store.add_automatic(&four, cap, &state).await.unwrap();
             assert!(store.get(&oldest.id).await.is_err());
             assert!(store.get(&next.id).await.is_ok());
             assert_eq!(store.list().await.unwrap().len(), 4);
             // A stale release cannot displace either newer release.
             assert_eq!(
-                full(store.add_automatic(&two, cap, &state, || true).await),
+                full(store.add_automatic(&two, cap, &state).await),
                 Full::App
             );
             let size = inspect(&five).unwrap().size_bytes;
             let mut bytes = limits(u64::MAX, u64::MAX);
             bytes.app.bytes = size - 1;
             assert_eq!(
-                full(store.add_automatic(&five, bytes, &state, || true).await),
+                full(store.add_automatic(&five, bytes, &state).await),
                 Full::App
             );
             assert_eq!(store.list().await.unwrap().len(), 4);
@@ -1110,10 +1053,7 @@ mod automatic_limits {
             // another app even if it was added first.
             bytes.app.bytes = u64::MAX;
             bytes.total.bytes = size + unrelated.size_bytes;
-            let last = store
-                .add_automatic(&five, bytes, &state, || true)
-                .await
-                .unwrap();
+            let last = store.add_automatic(&five, bytes, &state).await.unwrap();
             store.close().await.unwrap();
             drop(store);
             let store = open(dir, objects.as_ref()).await;
@@ -1139,7 +1079,7 @@ mod automatic_limits {
         let store = open(dir, None).await;
         let add = async |version: &str, platform: &str, cap: Limits| {
             let path = ipa_for(dir, "org.example.a", version, platform);
-            store.add_automatic(&path, cap, &state, || true).await
+            store.add_automatic(&path, cap, &state).await
         };
         let (ios, tvos) = (Some(Platform::Ios), Some(Platform::Tvos));
         let cap = limits(1, 9);
@@ -1201,19 +1141,11 @@ mod automatic_limits {
         let store = open(dir, None).await;
         let [one, two] = ["1", "2"].map(|v| ipa(dir, "org.example.a", v));
         let cap = limits(1, 1);
-        let old = store
-            .add_automatic(&one, cap, &state, || true)
-            .await
-            .unwrap();
+        let old = store.add_automatic(&one, cap, &state).await.unwrap();
         // Simulate an unavailable destination at the final rename.
         let apps = store.0.dir.join("apps");
         std::fs::rename(&apps, dir.join("saved")).unwrap();
-        assert!(
-            store
-                .add_automatic(&two, cap, &state, || true)
-                .await
-                .is_err()
-        );
+        assert!(store.add_automatic(&two, cap, &state).await.is_err());
         std::fs::rename(dir.join("saved"), &apps).unwrap();
         assert_eq!(store.get(&old.id).await.unwrap(), old);
     }
@@ -1227,10 +1159,10 @@ mod automatic_limits {
         let first = ipa(dir.path(), "example.app", "1");
         let second = ipa(dir.path(), "example.app", "2");
         let added = store
-            .add_automatic(&first, limits(1, 1), &state, || true)
+            .add_automatic(&first, limits(1, 1), &state)
             .await
             .unwrap();
-        store.choose(&added.id, false, || true).await.unwrap();
+        store.choose(&added.id, false).await.unwrap();
         // Simulate a committed record whose acknowledgement never arrived.
         {
             let mut index = store.0.index.write().await;
@@ -1238,11 +1170,7 @@ mod automatic_limits {
             index.uncertain = true;
         }
         assert_eq!(
-            full(
-                store
-                    .add_automatic(&second, limits(1, 1), &state, || true)
-                    .await
-            ),
+            full(store.add_automatic(&second, limits(1, 1), &state).await),
             Full::App
         );
         assert!(store.get(&added.id).await.is_ok());
@@ -1265,8 +1193,8 @@ mod automatic_limits {
         let store = open(root.path(), None).await;
         let [a, b] = ["org.example.a", "org.example.b"].map(|id| ipa(root.path(), id, "1"));
         let (a, b) = tokio::join!(
-            store.add_automatic(&a, limits(1, 1), &state, || true),
-            store.add_automatic(&b, limits(1, 1), &state, || true)
+            store.add_automatic(&a, limits(1, 1), &state),
+            store.add_automatic(&b, limits(1, 1), &state)
         );
         assert_ne!(a.is_ok(), b.is_ok());
         assert_eq!(full(if a.is_ok() { b } else { a }), Full::Total);

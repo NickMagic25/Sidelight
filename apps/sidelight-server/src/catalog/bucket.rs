@@ -1,6 +1,6 @@
 //! S3 and S3-compatible endpoints. A marker protects each two-object change.
 //! app.json is its commit point, so startup can finish a crashed operation.
-use super::{App, MAX_DOCUMENT, Records, Rejected, Stream, disk, is_id, record};
+use super::{App, MAX_DOCUMENT, Records, Stream, disk, is_id, record};
 use anyhow::{Result, anyhow, bail, ensure};
 use futures::{StreamExt, TryStreamExt, stream};
 use object_store::{
@@ -310,18 +310,11 @@ impl Bucket {
         result
     }
 
-    pub(super) async fn publish(
-        &self,
-        dir: &Path,
-        app: &App,
-        record: Vec<u8>,
-        still: impl Fn() -> bool,
-    ) -> Result<()> {
+    pub(super) async fn publish(&self, dir: &Path, app: &App, record: Vec<u8>) -> Result<()> {
         let id = &app.id;
         self.put(&format!("incoming/{id}"), Vec::new()).await?;
         let result = async {
             self.upload(&dir.join("app.ipa"), app).await?;
-            ensure!(still(), Rejected::SignedOut);
             self.put(&format!("apps/{id}/app.json"), record).await
         }
         .await;

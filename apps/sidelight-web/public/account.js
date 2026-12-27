@@ -65,7 +65,7 @@ const PATIENCE = 195_000;
 const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /** `page` lends what the rest of the page already has: its helpers, the session, and the device it is showing. */
-export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, session, isAdmin, signsIn, device, changed, hasCertificate }) {
+export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, session, device, changed, hasCertificate }) {
   const dialog = $('account');
   const body = $('account-body');
   let list = null;         // the accounts, once the server has said
@@ -102,7 +102,7 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
 
   function showButton() {
     const button = $('account-open');
-    button.hidden = !isAdmin() || !supported || !(device() || list);
+    button.hidden = !supported || !(device() || list);
     const wanted = Boolean(need());
     button.classList.toggle('wanted', wanted);
     $('account-need').textContent = wanted ? ', needs attention' : '';
@@ -124,7 +124,6 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
 
   async function read() {
     const current = session();
-    if (current && !isAdmin()) return true; // the accounts are the admins' business, so there is nothing to ask
     if (!current || !supported || !isSecureContext) return false; // the server refuses it over plain HTTP
     const mine = ++turn;
     try {
@@ -283,7 +282,7 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
 
   function signOut(account) {
     confirmThen({ title: `Sign out ${plain(account.email)}?`,
-      body: `The server forgets this sign-in. Apps signed with this account stay on the device and open until they expire, but the server can’t refresh them until you sign in again.${signsIn() ? ' That includes apps on other people’s devices, which you don’t see here.' : ''}${account.selected ? ' To install apps, choose or add another account.' : ''} You stay signed in to Apple everywhere else.`,
+      body: `The server forgets this sign-in. Apps signed with this account stay on the device and open until they expire, but the server can’t refresh them until you sign in again.${account.selected ? ' To install apps, choose or add another account.' : ''} You stay signed in to Apple everywhere else.`,
       yes: 'Sign out', waiting: 'Signing out…', deletes: true,
       run: async () => {
         const why = await change('logout', account, (now) => !now);

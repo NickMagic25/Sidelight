@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Sidelight Server",
-    "version": "1.8.0",
-    "description": "A private IPA library and device manager shared by web and native clients. It has either one owner with a token or, with OpenID Connect set up, people with the role admin or user. A user can call only the operations that say so. Admins and users alike see and manage only the devices they registered: anyone else's is answered like one that doesn't exist. Admins, and the owner token, also see devices that nobody owns. An app ID identifies one immutable archive. A server can manage several iPhones, iPads and Apple TVs. Every device action names its device. Use trusted HTTPS only."
+    "version": "1.6.0",
+    "description": "A private IPA library and device manager for one owner, shared by web and native clients. An app ID identifies one immutable archive. A server can manage several iPhones, iPads and Apple TVs. Every device action names its device. Use trusted HTTPS only."
   },
   "servers": [
     {
@@ -16,9 +16,6 @@
     },
     {
       "browserAuth": []
-    },
-    {
-      "sessionAuth": []
     }
   ],
   "paths": {
@@ -26,7 +23,7 @@
       "post": {
         "operationId": "manageAccounts",
         "summary": "Manage Apple accounts and certificates, and inspect a device",
-        "description": "Login may require a trusted-device code or SMS. Use the latest challengeId within three minutes for code, sms or cancel. An account expiry flag reflects last use. The inventory action reads installed apps and profiles from one device. Revoke is permanent. Apps signed with that certificate can stop opening on every device, including apps installed by the desktop app, and the server cannot list them all. After revoke_unconfirmed, list the certificates before retrying. Open to users. For them, only the action inventory.",
+        "description": "Login may require a trusted-device code or SMS. Use the latest challengeId within three minutes for code, sms or cancel. An account expiry flag reflects last use. The inventory action reads installed apps and profiles from one device. Revoke is permanent. Apps signed with that certificate can stop opening on every device, including apps installed by the desktop app, and the server cannot list them all. After revoke_unconfirmed, list the certificates before retrying.",
         "requestBody": {
           "required": true,
           "content": {
@@ -63,23 +60,15 @@
           },
           "403": {
             "$ref": "#/components/responses/Error403"
-          },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
           }
         }
-      },
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/PageUser"
-        }
-      ]
+      }
     },
     "/setup": {
       "post": {
         "operationId": "manageSetup",
         "summary": "Check and configure a device's first-run setup",
-        "description": "Requires deployment opt-in to make changes. Use status with the returned setupId to read the one-time pairing code or login link and check completion. Only a successful probe saves an address. Each device has its own pairing and address. When network is embedded, each also has its own Tailscale sign-in. When it is external, link is refused. Only one step can run at a time across all devices. An Apple TV uses tv-setup or the tv-pairing upload instead of receive. Open to users.",
+        "description": "Requires deployment opt-in to make changes. Use status with the returned setupId to read the one-time pairing code or login link and check completion. Only a successful probe saves an address. Each device has its own pairing and address. When network is embedded, each also has its own Tailscale sign-in. When it is external, link is refused. Only one step can run at a time across all devices. An Apple TV uses tv-setup or the tv-pairing upload instead of receive.",
         "requestBody": {
           "required": true,
           "content": {
@@ -116,17 +105,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Error403"
-          },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
           }
         }
-      },
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/PageUser"
-        }
-      ]
+      }
     },
     "/sources": {
       "get": {
@@ -164,9 +145,6 @@
               }
             }
           },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
-          },
           "500": {
             "description": "Cannot read subscriptions",
             "content": {
@@ -177,13 +155,12 @@
               }
             }
           }
-        },
-        "description": "With OpenID Connect set up, automatic updates cover only the devices the caller can see."
+        }
       },
       "post": {
         "operationId": "manageSources",
         "summary": "Preview, import or follow an app, check a source, stop following or change automatic device updates",
-        "description": "Preview a public HTTPS GitHub repository, AltStore-compatible feed or direct IPA URL. Import with the chosen key. Follow only feed or GitHub releases for 6-hour library checks. Device updates require explicit opt-in on each device for an exact managed release and a publisher checksum for future releases. A check returns the new source code, including any errors, in source.code. Removing a source keeps existing releases and does not cancel queued operations. At a retention limit, a newer release replaces the oldest eligible automatic imports of the same app. If too little space can be reclaimed, source.code reports the pause. Manual imports are exempt. With OpenID Connect set up, automatic updates can be changed and are shown only for the devices the caller can see. Removing a source ends them for everyone.",
+        "description": "Preview a public HTTPS GitHub repository, AltStore-compatible feed or direct IPA URL. Import with the chosen key. Follow only feed or GitHub releases for 6-hour library checks. Device updates require explicit opt-in on each device for an exact managed release and a publisher checksum for future releases. A check returns the new source code, including any errors, in source.code. Removing a source keeps existing releases and does not cancel queued operations. At a retention limit, a newer release replaces the oldest eligible automatic imports of the same app. If too little space can be reclaimed, source.code reports the pause. Manual imports are exempt.",
         "requestBody": {
           "required": true,
           "content": {
@@ -312,12 +289,7 @@
             }
           }
         }
-      },
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/PageUser"
-        }
-      ]
+      }
     },
     "/healthz": {
       "servers": [
@@ -418,28 +390,16 @@
     "/session": {
       "get": {
         "operationId": "checkSession",
-        "summary": "Authenticate before serving the web client",
+        "summary": "Authenticate before serving the web client. No session cookie is issued.",
         "responses": {
           "204": {
             "description": "Authenticated"
           },
-          "302": {
-            "description": "Not signed in, with OpenID Connect set up, and a page is being opened. Leads to /signin."
-          },
           "401": {
             "$ref": "#/components/responses/Error401"
-          },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
           }
-        },
-        "description": "Open to users."
-      },
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/PageUser"
         }
-      ]
+      }
     },
     "/capabilities": {
       "get": {
@@ -458,18 +418,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Error401"
-          },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
           }
-        },
-        "description": "Open to users."
-      },
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/PageUser"
         }
-      ]
+      }
     },
     "/apps": {
       "get": {
@@ -513,17 +464,13 @@
           "401": {
             "$ref": "#/components/responses/Error401"
           },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
+          "503": {
+            "$ref": "#/components/responses/Error503"
           },
           "500": {
             "$ref": "#/components/responses/Error500"
-          },
-          "503": {
-            "$ref": "#/components/responses/Error503"
           }
-        },
-        "description": "Open to users."
+        }
       },
       "post": {
         "operationId": "uploadApp",
@@ -593,12 +540,7 @@
             }
           }
         }
-      },
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/PageUser"
-        }
-      ]
+      }
     },
     "/apps/{id}": {
       "parameters": [
@@ -609,9 +551,6 @@
           "schema": {
             "$ref": "#/components/schemas/AppId"
           }
-        },
-        {
-          "$ref": "#/components/parameters/PageUser"
         }
       ],
       "get": {
@@ -634,17 +573,13 @@
           "404": {
             "$ref": "#/components/responses/Error404"
           },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
+          "503": {
+            "$ref": "#/components/responses/Error503"
           },
           "500": {
             "$ref": "#/components/responses/Error500"
-          },
-          "503": {
-            "$ref": "#/components/responses/Error503"
           }
-        },
-        "description": "Open to users."
+        }
       },
       "delete": {
         "operationId": "deleteApp",
@@ -738,9 +673,6 @@
           "schema": {
             "$ref": "#/components/schemas/AppId"
           }
-        },
-        {
-          "$ref": "#/components/parameters/PageUser"
         }
       ],
       "get": {
@@ -779,29 +711,26 @@
               }
             }
           },
-          "304": {
-            "description": "If-None-Match matched the archive"
-          },
           "401": {
             "$ref": "#/components/responses/Error401"
           },
           "404": {
             "$ref": "#/components/responses/Error404"
           },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
-          },
-          "412": {
-            "description": "If-Match did not match the archive"
+          "429": {
+            "$ref": "#/components/responses/Error429"
           },
           "416": {
             "description": "Invalid, multiple or unsatisfiable byte ranges. The body is empty."
           },
-          "429": {
-            "$ref": "#/components/responses/Error429"
-          },
           "500": {
             "$ref": "#/components/responses/Error500"
+          },
+          "304": {
+            "description": "If-None-Match matched the archive"
+          },
+          "412": {
+            "description": "If-Match did not match the archive"
           }
         }
       }
@@ -815,9 +744,6 @@
           "schema": {
             "$ref": "#/components/schemas/AppId"
           }
-        },
-        {
-          "$ref": "#/components/parameters/PageUser"
         }
       ],
       "put": {
@@ -830,20 +756,17 @@
           "401": {
             "$ref": "#/components/responses/Error401"
           },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
           "404": {
             "$ref": "#/components/responses/Error404"
           },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
+          "503": {
+            "$ref": "#/components/responses/Error503"
           },
           "500": {
             "$ref": "#/components/responses/Error500"
           },
-          "503": {
-            "$ref": "#/components/responses/Error503"
+          "403": {
+            "$ref": "#/components/responses/Error403"
           }
         }
       },
@@ -891,9 +814,6 @@
           "schema": {
             "type": "string"
           }
-        },
-        {
-          "$ref": "#/components/parameters/PageUser"
         }
       ],
       "get": {
@@ -931,9 +851,6 @@
               }
             }
           },
-          "304": {
-            "description": "If-None-Match matched the archive"
-          },
           "401": {
             "$ref": "#/components/responses/Error401"
           },
@@ -947,12 +864,6 @@
               }
             }
           },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
-          },
-          "412": {
-            "description": "If-Match did not match the archive"
-          },
           "416": {
             "description": "Invalid, multiple or unsatisfiable byte ranges. The body is empty."
           },
@@ -964,6 +875,12 @@
           },
           "503": {
             "$ref": "#/components/responses/Error503"
+          },
+          "304": {
+            "description": "If-None-Match matched the archive"
+          },
+          "412": {
+            "description": "If-Match did not match the archive"
           }
         }
       }
@@ -997,19 +914,16 @@
           "401": {
             "$ref": "#/components/responses/Error401"
           },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
-          },
           "503": {
             "$ref": "#/components/responses/StateUnavailable"
           }
         },
-        "description": "A new server starts with one, not yet paired. The list is empty after every device has been removed. Open to users. With OpenID Connect set up, only the caller's own and, for admins, those nobody owns."
+        "description": "A new server starts with one, not yet paired. The list is empty after every device has been removed."
       },
       "post": {
         "operationId": "addDevice",
         "summary": "Add a device to set up",
-        "description": "Pair it afterwards. A device can be removed but not renamed. Open to users. The device belongs to the person who adds it.",
+        "description": "Pair it afterwards. A device can be removed but not renamed.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1026,7 +940,7 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 60,
-                    "description": "Unique for its owner, ignoring case"
+                    "description": "Unique, ignoring case"
                   },
                   "platform": {
                     "$ref": "#/components/schemas/Platform"
@@ -1064,7 +978,7 @@
             "$ref": "#/components/responses/Error403"
           },
           "409": {
-            "description": "Another device of yours has this name",
+            "description": "Another device has this name",
             "content": {
               "application/json": {
                 "schema": {
@@ -1107,12 +1021,7 @@
             }
           }
         }
-      },
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/PageUser"
-        }
-      ]
+      }
     },
     "/devices/{deviceId}": {
       "parameters": [
@@ -1123,15 +1032,12 @@
           "schema": {
             "type": "string"
           }
-        },
-        {
-          "$ref": "#/components/parameters/PageUser"
         }
       ],
       "delete": {
         "operationId": "removeDevice",
         "summary": "Remove a device from the server",
-        "description": "Any device can be removed, including the first and the last, whether or not it is paired. This deletes the server's pairing with it, its saved address, its managed app records, refresh schedules, operation history, exports and automatic update choices. It contacts nothing: apps stay on the device until they expire. Library files, sources, signing files and Apple accounts are kept. It can't be undone. Adding the device again needs a new setup, and the server no longer recognizes the apps it installed there. Ask for confirmation by name first. Open to users.",
+        "description": "Any device can be removed, including the first and the last, whether or not it is paired. This deletes the server's pairing with it, its saved address, its managed app records, refresh schedules, operation history, exports and automatic update choices. It contacts nothing: apps stay on the device until they expire. Library files, sources, signing files and Apple accounts are kept. It can't be undone. Adding the device again needs a new setup, and the server no longer recognizes the apps it installed there. Ask for confirmation by name first.",
         "responses": {
           "204": {
             "description": "Removed from the server. The device itself is unchanged."
@@ -1184,7 +1090,7 @@
           }
         ],
         "summary": "One stream of an operator-started USB enrollment",
-        "description": "Desktop only. Send HTTP/1.1 Connection Upgrade and Upgrade sidelight-enrollment-v1 over HTTPS with no body. One control and two matching relay streams close within three minutes. Open to users. With OpenID Connect set up, a receiver started on the web page takes only connections from the person whose device it is for, and one started in a terminal only those from an admin. Ending the session behind a desktop token closes its streams.",
+        "description": "Desktop only. Send HTTP/1.1 Connection Upgrade and Upgrade sidelight-enrollment-v1 over HTTPS with no body. One control and two matching relay streams close within three minutes.",
         "responses": {
           "101": {
             "description": "Switch to the USB handoff protocol"
@@ -1223,12 +1129,7 @@
             }
           }
         }
-      },
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/PageUser"
-        }
-      ]
+      }
     },
     "/operations/{id}": {
       "get": {
@@ -1267,20 +1168,11 @@
               }
             }
           },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
-          },
           "503": {
             "$ref": "#/components/responses/StateUnavailable"
           }
-        },
-        "description": "Open to users."
-      },
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/PageUser"
         }
-      ]
+      }
     },
     "/installations/{id}": {
       "parameters": [
@@ -1301,9 +1193,6 @@
             "minLength": 1
           },
           "description": "The same app can be managed on several devices."
-        },
-        {
-          "$ref": "#/components/parameters/PageUser"
         }
       ],
       "put": {
@@ -1408,8 +1297,7 @@
               }
             }
           }
-        },
-        "description": "Open to users."
+        }
       },
       "delete": {
         "operationId": "forgetInstallation",
@@ -1457,8 +1345,7 @@
           "503": {
             "$ref": "#/components/responses/StateUnavailable"
           }
-        },
-        "description": "Open to users."
+        }
       }
     },
     "/operations": {
@@ -1497,19 +1384,15 @@
           "401": {
             "$ref": "#/components/responses/Error401"
           },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
-          },
           "503": {
             "$ref": "#/components/responses/StateUnavailable"
           }
-        },
-        "description": "Open to users."
+        }
       },
       "post": {
         "operationId": "requestOperation",
         "summary": "Queue an install, update, refresh or export for one device",
-        "description": "Install unmanaged bundles. Refresh requires the managed archive, update requires another version of the same bundle. Export signs a copy for download and changes nothing on the device. An adhoc or keep export needs no Apple team and no paired device, but still names a device. Only one operation can run at a time across all devices. Automatic work never replaces an unknown app or shares the signing key. After an interrupted request, check recent operations before retrying. Open to users. Not with the action export, a signing file or the shared key.",
+        "description": "Install unmanaged bundles. Refresh requires the managed archive, update requires another version of the same bundle. Export signs a copy for download and changes nothing on the device. An adhoc or keep export needs no Apple team and no paired device, but still names a device. Only one operation can run at a time across all devices. Automatic work never replaces an unknown app or shares the signing key. After an interrupted request, check recent operations before retrying.",
         "responses": {
           "202": {
             "description": "Queued. Poll the Location URL for the verified result.",
@@ -1608,12 +1491,7 @@
             }
           }
         }
-      },
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/PageUser"
-        }
-      ]
+      }
     },
     "/devices/{deviceId}/tv-setup": {
       "parameters": [
@@ -1624,15 +1502,12 @@
           "schema": {
             "type": "string"
           }
-        },
-        {
-          "$ref": "#/components/parameters/PageUser"
         }
       ],
       "post": {
         "operationId": "setUpAppleTv",
         "summary": "Pair an Apple TV on the server's own network",
-        "description": "Send discover, then select with one of the listed TVs, then code with the six digits the TV shows. The TV must be on its Remote App and Devices screen, on a network the server is directly connected to and receives Bonjour announcements from. Always let a person choose, even when one TV is listed. Requires web setup to be enabled, and a device with platform tvos that isn't paired yet. Each request answers within 45 seconds, so wait for 60. The whole exchange has 180 seconds, and no other device work runs meanwhile. Send cancel if the person gives up. Except for busy, an error to a request with this setupId ends the attempt, so start again with discover. After ok, an error or a lost reply, read enrolled from the setup status to see whether the pairing was saved. When the server can't find the TV, use the tv-pairing upload. Open to users.",
+        "description": "Send discover, then select with one of the listed TVs, then code with the six digits the TV shows. The TV must be on its Remote App and Devices screen, on a network the server is directly connected to and receives Bonjour announcements from. Always let a person choose, even when one TV is listed. Requires web setup to be enabled, and a device with platform tvos that isn't paired yet. Each request answers within 45 seconds, so wait for 60. The whole exchange has 180 seconds, and no other device work runs meanwhile. Send cancel if the person gives up. Except for busy, an error to a request with this setupId ends the attempt, so start again with discover. After ok, an error or a lost reply, read enrolled from the setup status to see whether the pairing was saved. When the server can't find the TV, use the tv-pairing upload.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1686,9 +1561,6 @@
                 }
               }
             }
-          },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
           }
         }
       }
@@ -1702,15 +1574,12 @@
           "schema": {
             "type": "string"
           }
-        },
-        {
-          "$ref": "#/components/parameters/PageUser"
         }
       ],
       "post": {
         "operationId": "pairAppleTv",
         "summary": "Import an Apple TV pairing",
-        "description": "Send a raw SLTV package for an unpaired tvOS device over authenticated HTTPS. The desktop app can copy an existing pairing in memory. Revoking that pairing on the TV affects both clients. For an independent pairing, use the .sltv file from sidelight-cli apple-tv pair --for-server and delete that file after success. Requires web setup to be enabled. A saved pairing is never replaced. If the reply is lost, check enrolled using POST /setup with action status before retrying. Open to users.",
+        "description": "Send a raw SLTV package for an unpaired tvOS device over authenticated HTTPS. The desktop app can copy an existing pairing in memory. Revoking that pairing on the TV affects both clients. For an independent pairing, use the .sltv file from sidelight-cli apple-tv pair --for-server and delete that file after success. Requires web setup to be enabled. A saved pairing is never replaced. If the reply is lost, check enrolled using POST /setup with action status before retrying.",
         "requestBody": {
           "required": true,
           "description": "At most 16384 bytes",
@@ -1831,9 +1700,6 @@
           "401": {
             "$ref": "#/components/responses/Error401"
           },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
-          },
           "503": {
             "$ref": "#/components/responses/StateUnavailable"
           }
@@ -1916,9 +1782,6 @@
           "403": {
             "$ref": "#/components/responses/Error403"
           },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
-          },
           "413": {
             "description": "A file is too large",
             "content": {
@@ -1943,12 +1806,7 @@
             "$ref": "#/components/responses/StateUnavailable"
           }
         }
-      },
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/PageUser"
-        }
-      ]
+      }
     },
     "/assets/{id}": {
       "parameters": [
@@ -1959,9 +1817,6 @@
           "schema": {
             "$ref": "#/components/schemas/AssetId"
           }
-        },
-        {
-          "$ref": "#/components/parameters/PageUser"
         }
       ],
       "delete": {
@@ -2022,9 +1877,6 @@
           "schema": {
             "type": "string"
           }
-        },
-        {
-          "$ref": "#/components/parameters/PageUser"
         }
       ],
       "get": {
@@ -2055,526 +1907,8 @@
                 }
               }
             }
-          },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
           }
         }
-      }
-    },
-    "/me": {
-      "get": {
-        "operationId": "whoAmI",
-        "summary": "Who is signed in, and what they may do",
-        "description": "Open to users.",
-        "responses": {
-          "200": {
-            "description": "The caller. The owner token is an admin without a user.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "mode",
-                    "role",
-                    "user"
-                  ],
-                  "properties": {
-                    "mode": {
-                      "type": "string",
-                      "enum": [
-                        "token",
-                        "oidc"
-                      ]
-                    },
-                    "role": {
-                      "$ref": "#/components/schemas/Role"
-                    },
-                    "user": {
-                      "nullable": true,
-                      "allOf": [
-                        {
-                          "$ref": "#/components/schemas/Person"
-                        }
-                      ]
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          }
-        }
-      },
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/PageUser"
-        }
-      ]
-    },
-    "/auth/login": {
-      "get": {
-        "operationId": "startSignIn",
-        "summary": "Go to the identity provider",
-        "security": [],
-        "responses": {
-          "302": {
-            "description": "To the provider, or to /signin?error=unavailable"
-          },
-          "404": {
-            "description": "OpenID Connect is not set up",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Any other query",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "switch",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "enum": [
-                "1"
-              ]
-            },
-            "description": "Ask the provider to sign in again (prompt=login), so that someone it remembers can use another account."
-          }
-        ]
-      }
-    },
-    "/auth/callback": {
-      "get": {
-        "operationId": "finishSignIn",
-        "summary": "Where the identity provider sends the browser back",
-        "security": [],
-        "responses": {
-          "302": {
-            "description": "To / with a new session cookie, or to /signin with error set to denied, not_allowed, expired, unavailable or failed"
-          },
-          "404": {
-            "description": "OpenID Connect is not set up",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/auth/logout": {
-      "post": {
-        "operationId": "signOut",
-        "summary": "End this session and its desktop token",
-        "description": "Open to users.",
-        "security": [
-          {
-            "sessionAuth": []
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Signed out"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "description": "Untrusted origin, or not a browser session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "OpenID Connect is not set up",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
-          },
-          "503": {
-            "description": "This session ended, but storage failed, so it could work again after a restart",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      },
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/PageUser"
-        }
-      ]
-    },
-    "/auth/desktop-token": {
-      "post": {
-        "operationId": "createDesktopToken",
-        "summary": "Create a token for pairing with the desktop app",
-        "description": "Open to users. Works as the person who made it, for one hour at most and never longer than their session. A new one replaces the last.",
-        "security": [
-          {
-            "sessionAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Shown once",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "token",
-                    "expiresAt"
-                  ],
-                  "properties": {
-                    "token": {
-                      "type": "string",
-                      "pattern": "^[0-9a-f]{64}$"
-                    },
-                    "expiresAt": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "description": "Untrusted origin, or not a browser session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "OpenID Connect is not set up",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
-          },
-          "503": {
-            "$ref": "#/components/responses/StateUnavailable"
-          }
-        }
-      },
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/PageUser"
-        }
-      ]
-    },
-    "/users": {
-      "get": {
-        "operationId": "listUsers",
-        "summary": "List the people who have signed in",
-        "description": "Empty unless OpenID Connect is set up. The device count is all it says about anyone's devices.",
-        "responses": {
-          "200": {
-            "description": "People",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "users"
-                  ],
-                  "properties": {
-                    "users": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/User"
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
-          },
-          "503": {
-            "$ref": "#/components/responses/StateUnavailable"
-          }
-        }
-      },
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/PageUser"
-        }
-      ]
-    },
-    "/users/{id}": {
-      "parameters": [
-        {
-          "name": "id",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "$ref": "#/components/schemas/PersonId"
-          }
-        },
-        {
-          "$ref": "#/components/parameters/PageUser"
-        }
-      ],
-      "delete": {
-        "operationId": "removeUser",
-        "summary": "Remove a person and their devices",
-        "description": "Ends their sessions first, then removes each of their devices with its pairing, history, exports and refreshes, then the record. The reply never describes the devices. Safe to repeat after busy or a failure: it goes on with what is left. They can sign in again as someone without devices unless the identity provider stops them.",
-        "responses": {
-          "204": {
-            "description": "Removed"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "404": {
-            "description": "Nobody with this ID is on record (user_not_found)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "An operation or setup step is still in progress (busy). Their sessions have ended, and some of their devices may be gone. Or this is the caller's own account (own_account), and nothing changed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Storage failed. Try again to finish.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/users/{id}/sessions": {
-      "parameters": [
-        {
-          "name": "id",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "$ref": "#/components/schemas/PersonId"
-          }
-        },
-        {
-          "$ref": "#/components/parameters/PageUser"
-        }
-      ],
-      "delete": {
-        "operationId": "signOutEverywhere",
-        "summary": "End all of a person's sessions and desktop tokens",
-        "description": "They can sign in again unless the identity provider stops them.",
-        "responses": {
-          "204": {
-            "description": "Signed out everywhere"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "404": {
-            "description": "Nobody with this ID has signed in",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "$ref": "#/components/responses/PersonChanged"
-          },
-          "503": {
-            "description": "The sessions ended, but storage failed, so they could work again after a restart. Try again.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/devices/{deviceId}/owner": {
-      "parameters": [
-        {
-          "name": "deviceId",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "$ref": "#/components/parameters/PageUser"
-        }
-      ],
-      "put": {
-        "operationId": "assignDevice",
-        "summary": "Give a device to a person",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": [
-                  "userId"
-                ],
-                "properties": {
-                  "userId": {
-                    "$ref": "#/components/schemas/PersonId"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "204": {
-            "description": "Assigned"
-          },
-          "400": {
-            "description": "Invalid JSON",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "404": {
-            "description": "No such device among those the caller can see (device_not_found), or nobody with this ID has signed in (user_not_found)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "An operation or setup step is still in progress (busy)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "415": {
-            "description": "Expected JSON",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Missing, unknown or mistyped fields",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "503": {
-            "$ref": "#/components/responses/StateUnavailable"
-          }
-        },
-        "description": "Only one's own device or one that nobody owns. After assigning it to someone else, it is gone for the caller. If the person already uses its name, it gets a number, as in TV (2). Giving it to someone else also ends its automatic updates from followed sources. Its automatic refreshes go on."
       }
     }
   },
@@ -2583,18 +1917,12 @@
       "browserAuth": {
         "type": "http",
         "scheme": "basic",
-        "description": "Browser sign-in with username sidelight and token as password. Basic writes must include X-Sidelight-Client: web and be same-origin. Refused when OpenID Connect is set up."
+        "description": "Browser sign-in with username sidelight and token as password. Basic writes must include X-Sidelight-Client: web and be same-origin."
       },
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Private server access token, always with admin rights. With OpenID Connect set up, also a desktop token, which works for one hour and only for listing devices, capabilities, /me, setup, enrollment and an Apple TV pairing file."
-      },
-      "sessionAuth": {
-        "type": "apiKey",
-        "in": "cookie",
-        "name": "__Host-sidelight",
-        "description": "Session from /auth/login. Named sidelight when the page is plain HTTP on this machine. Writes must include X-Sidelight-Client: web and X-Sidelight-User, and be same-origin."
+        "description": "Private server access token"
       }
     },
     "responses": {
@@ -2696,7 +2024,7 @@
         }
       },
       "Error403": {
-        "description": "Untrusted origin, or an operation for admins only. Use the same-origin web client over HTTPS or loopback, or a bearer token.",
+        "description": "Untrusted origin. Use the same-origin web client over HTTPS or loopback, or a bearer token.",
         "content": {
           "application/json": {
             "schema": {
@@ -2707,16 +2035,6 @@
       },
       "StateUnavailable": {
         "description": "Server storage could not be read or saved. Check it before trying again.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/Error"
-            }
-          }
-        }
-      },
-      "PersonChanged": {
-        "description": "person_changed: with a session cookie, X-Sidelight-User is missing from a write, repeated, or not the person signed in now. Nothing was done. Reload the page.",
         "content": {
           "application/json": {
             "schema": {
@@ -3713,7 +3031,7 @@
           },
           "autoUpdate": {
             "type": "boolean",
-            "description": "Whether any device the caller can see updates automatically"
+            "description": "Whether any device updates automatically"
           },
           "checkedAt": {
             "type": "string",
@@ -3721,7 +3039,7 @@
           },
           "code": {
             "type": "string",
-            "description": "current, imported, update_queued, update_waiting, update_paused, or an error code. A queued device operation must be checked separately. app_import_limit, total_import_limit and import_limit_invalid mean imports are paused. Device consents stay, and a later check continues once there is room. With OpenID Connect set up, the update codes speak only of devices the caller can see."
+            "description": "current, imported, update_queued, update_waiting, update_paused, or an error code. A queued device operation must be checked separately. app_import_limit, total_import_limit and import_limit_invalid mean imports are paused. Device consents stay, and a later check continues once there is room."
           },
           "prerelease": {
             "type": "boolean",
@@ -3737,7 +3055,7 @@
             "items": {
               "type": "string"
             },
-            "description": "IDs of the devices that update automatically, among those the caller can see"
+            "description": "IDs of the devices that update automatically"
           },
           "retention": {
             "$ref": "#/components/schemas/SourceRetention"
@@ -4071,8 +3389,7 @@
           "refresh",
           "update",
           "reason",
-          "export",
-          "webSetup"
+          "export"
         ],
         "properties": {
           "version": {
@@ -4096,10 +3413,6 @@
           },
           "export": {
             "type": "boolean"
-          },
-          "webSetup": {
-            "type": "boolean",
-            "description": "Whether devices can be paired and connected through this server. Otherwise only an admin with access to the server can do it."
           }
         }
       },
@@ -4133,13 +3446,6 @@
           },
           "platform": {
             "$ref": "#/components/schemas/Platform"
-          },
-          "unowned": {
-            "type": "boolean",
-            "enum": [
-              true
-            ],
-            "description": "Only in the list, with OpenID Connect set up: nobody registered it, so every admin sees it until one takes or assigns it."
           }
         }
       },
@@ -4589,87 +3895,6 @@
             }
           }
         ]
-      },
-      "Role": {
-        "type": "string",
-        "enum": [
-          "admin",
-          "user"
-        ]
-      },
-      "PersonId": {
-        "type": "string",
-        "pattern": "^[0-9a-f]{64}$",
-        "description": "Made from the issuer and its own ID for the person"
-      },
-      "Person": {
-        "type": "object",
-        "required": [
-          "id",
-          "name",
-          "email"
-        ],
-        "properties": {
-          "id": {
-            "$ref": "#/components/schemas/PersonId"
-          },
-          "name": {
-            "type": "string"
-          },
-          "email": {
-            "type": "string",
-            "description": "Empty if the provider gave none. For display only."
-          }
-        }
-      },
-      "User": {
-        "type": "object",
-        "required": [
-          "id",
-          "name",
-          "email",
-          "role",
-          "lastSignInAt",
-          "deviceCount",
-          "signedIn"
-        ],
-        "properties": {
-          "id": {
-            "$ref": "#/components/schemas/PersonId"
-          },
-          "name": {
-            "type": "string"
-          },
-          "email": {
-            "type": "string",
-            "description": "Empty if the provider gave none. For display only."
-          },
-          "role": {
-            "$ref": "#/components/schemas/Role"
-          },
-          "lastSignInAt": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "deviceCount": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "signedIn": {
-            "type": "boolean"
-          }
-        }
-      }
-    },
-    "parameters": {
-      "PageUser": {
-        "name": "X-Sidelight-User",
-        "in": "header",
-        "required": false,
-        "schema": {
-          "type": "string"
-        },
-        "description": "The user.id that /me gave when the page was loaded. Another tab may have signed in someone else since. With a session cookie, every request but a GET or HEAD must send it, and one that names anyone but the person signed in now, or is repeated, gets 409 person_changed and does nothing. Only GET /me still answers. Ignored with a bearer token and when OpenID Connect is not set up."
       }
     }
   }

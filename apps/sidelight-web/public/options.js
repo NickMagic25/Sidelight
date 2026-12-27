@@ -30,7 +30,7 @@ const quoted = (words) => `\u2068${seen(words)}\u2069`;
 export const renewable = (options) => !text(options, 'certificateId') && options?.signing !== 'keep' && options?.signing !== 'adhoc';
 
 /** A draft belongs to one archive on one device. A retry after an uncertain install must use exactly the options sent. */
-export function installOptions({ el, icon, changed, assets, isAdmin }) {
+export function installOptions({ el, icon, changed, assets }) {
   const drafts = new Map();
   const dialog = el('dialog', { class: 'sheet extra options', 'aria-labelledby': 'options-title' });
   document.body.append(dialog);
@@ -38,7 +38,7 @@ export function installOptions({ el, icon, changed, assets, isAdmin }) {
   const keyOf = (app, device) => `${device?.id ?? ''}/${app.id}`;
   const previous = (app, last) => last?.appId === app.id && last.action === 'install' && last.status !== 'succeeded';
   const recovering = (app, last) => previous(app, last) && last.status === 'uncertain';
-  const file = (id) => (isAdmin() ? quoted(assets.nameOf(id) || 'a file no longer on the server') : 'a file an admin chose');
+  const file = (id) => quoted(assets.nameOf(id) || 'a file no longer on the server');
 
   function summary(options) {
     const said = [];
@@ -163,7 +163,7 @@ export function installOptions({ el, icon, changed, assets, isAdmin }) {
     };
     const picks = addons(app, saved);
     const choices = new Map(flags.filter(([key]) => device?.platform !== 'tvos' || !NOT_ON_TV.includes(key)).map(([key, ...words]) => [key, toggle(key, ...words)]));
-    const share = isAdmin() && signsApps(app) ? toggle('shareKey', SHARE, 'Puts the server’s signing certificate and its private key inside this app, so it can sign apps itself. Anyone who gets the app’s file can sign as you. You’re asked again before it’s sent.') : null;
+    const share = signsApps(app) ? toggle('shareKey', SHARE, 'Puts the server’s signing certificate and its private key inside this app, so it can sign apps itself. Anyone who gets the app’s file can sign as you. You’re asked again before it’s sent.') : null;
     const certificate = chooser('Signed with', 'certificateId', 'certificate', text(saved, 'certificateId') || (['keep', 'adhoc'].includes(saved?.signing) ? saved.signing : ''), 'The server’s Apple Account',
       [...(exporting ? [['adhoc', 'No identity (ad hoc)']] : []), ['keep', 'Keep the signature it came with']]);
     const effect = el('p', { class: 'fine', role: 'status' });

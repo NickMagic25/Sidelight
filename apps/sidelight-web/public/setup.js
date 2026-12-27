@@ -45,19 +45,6 @@ const WORDS = {
 /** Linking again puts these right. */
 const RELINK = ['sign_in_required', 'approval_required', 'not_linked'];
 const UNCONNECTED = 'The server isn’t connected to Tailscale. That connection is set up where the server is deployed, so check it there, then try again.';
-/** What only whoever runs the server can put right, for someone who doesn't. */
-const ASK_CONNECTION = 'The server has trouble with its own Tailscale connection. Ask an admin to check it.';
-const ASK_ADMIN = {
-  address_pinned: 'The server’s settings fix this device’s address. Ask an admin for the right one.',
-  tailscale_unavailable: ASK_CONNECTION,
-  save_failed: 'The device answered, but the server couldn’t save its address. Tell an admin.',
-};
-const ASK_ADMIN_EXTERNAL = {
-  device_not_found: 'The server has no route to that address. Copy the address from the Tailscale app on the device. If it’s right, ask an admin to add the device to the server’s connection.',
-  device_unreachable: 'The device didn’t answer. Check that it’s on, on Wi-Fi and connected to Tailscale. If it still doesn’t, ask an admin whether the server is allowed to reach it.',
-  owner_mismatch: 'Tailscale says that address isn’t a device this server may use. Check that it’s the device’s address, then ask an admin.',
-  ...Object.fromEntries(['not_configured', 'server_changed', 'approval_required', 'sign_in_required', 'not_linked'].map((code) => [code, ASK_CONNECTION])),
-};
 /** The same troubles when the deployment runs Tailscale: nothing on this page can sign the server in. */
 const EXTERNAL = {
   device_not_found: 'The server’s deployment has no route to that address. Copy the address from the Tailscale app on the device. If it’s right, add the device where the server is deployed.',
@@ -92,7 +79,7 @@ export function isTailscaleAddress(text) {
 }
 
 /** `device` answers with the device this one is for, as the server last described it. */
-export function serverSetup({ $, el, icon, copy, toast, session, me, accounts, changed, deviceId, device }) {
+export function serverSetup({ $, el, icon, copy, toast, session, accounts, changed, deviceId, device }) {
   const live = el('p', { class: 'sr', role: 'status' });
   const body = el('div', {});
   const dialog = el('dialog', { class: 'sheet setup', 'aria-labelledby': 'setup-title' }, body, live);
@@ -116,19 +103,12 @@ export function serverSetup({ $, el, icon, copy, toast, session, me, accounts, c
   let byFile = false;    // the pairing file's instructions are unfolded
   let byDesktop = false;
   let checkingPairing = false;
-  let desktop = null;    // { token, expiresAt } for the desktop app, until this window closes
-  let asking = false;    // for that token
-  let desktopProblem = '';
-  let desktopTimer;
-  const isAdmin = () => me()?.role === 'admin';
-  const signsIn = () => me()?.mode === 'oidc'; // then nobody here has the owner token to type into the desktop app
   const isTv = () => device()?.platform === 'tvos';
   const label = () => `\u2068${device()?.name ?? 'your device'}\u2069`;
 
   const external = () => state?.network === 'external';
-  const special = (code) => (isAdmin() ? undefined : (external() && ASK_ADMIN_EXTERNAL[code]) || ASK_ADMIN[code]) ?? (external() ? EXTERNAL[code] : undefined);
-  const why = (code) => special(code) ?? WORDS[code] ?? wordsFor(code);
-  const whyError = (error) => special(error.code) ?? WORDS[error.code] ?? said(error);
+  const why = (code) => (external() && EXTERNAL[code]) || (WORDS[code] ?? wordsFor(code));
+  const whyError = (error) => (external() && EXTERNAL[error.code]) || (WORDS[error.code] ?? said(error));
   const off = () => sending || checkingPairing || Boolean(run) || tv.active() || elsewhere();
   const elsewhere = () => !run && Boolean(state) && state.step !== 'idle';
 
@@ -338,7 +318,6 @@ export function serverSetup({ $, el, icon, copy, toast, session, me, accounts, c
 
   function close() {
     tvFile = null;
-    forgetDesktop();
     body.replaceChildren();
     drawn = '';
     if (dialog.open) dialog.close();
@@ -348,9 +327,8 @@ export function serverSetup({ $, el, icon, copy, toast, session, me, accounts, c
 
   function draw() {
     if (!dialog.open) return;
-    // Someone who can't see the accounts still learns from the device whether there is a team to sign with.
-    const signedIn = isAdmin() ? accounts.ready() : Boolean(device()?.signingTeam);
-    const key = JSON.stringify([state, device()?.name, tvFile?.name, byFile, byDesktop, checkingPairing, tv.key(), run, sending, lost, relink, problem, notice, signedIn, accounts.need()?.text, desktop, asking, desktopProblem]);
+    const signedIn = accounts.ready();
+    const key = JSON.stringify([state, device()?.name, tvFile?.name, byFile, byDesktop, checkingPairing, tv.key(), run, sending, lost, relink, problem, notice, signedIn, accounts.need()?.text]);
     if (key === drawn) return;
     drawn = key;
     const moved = tv.stage() !== stage;
@@ -360,7 +338,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, me, accounts, c
       isTv() ? ['receive', 'Pair the Apple TV', state.enrolled, pairingTv] : ['receive', 'Pair over USB', state.enrolled, pairing],
       ...(external() ? [] : [['link', 'Connect to Tailscale', state.linked, linking]]),
       ['probe', external() ? 'Check the device connection' : 'Check the connection', checked, checking],
-      ['account', isAdmin() ? 'Sign in with an Apple Account' : 'An Apple Account on the server', signedIn, signing],
+      ['account', 'Sign in with an Apple Account', signedIn, signing],
       ['allow', 'Allow device changes', state.deviceWrites, allowing],
     ] : [];
     const now = run ? steps.findIndex(([id]) => id === run.step) : steps.findIndex(([id, , done]) => !done && !(id === 'probe' && state.address && state.deviceWrites));
@@ -368,7 +346,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, me, accounts, c
       el('div', { class: 'account-head' }, el('h2', { id: 'setup-title', tabindex: '-1' }, `Set up ${label()}`),
         el('button', { class: 'iconbtn', type: 'button', 'data-key': 'close', 'aria-label': 'Close', on: { click: close } }, icon('close'))),
       !state && !problem ? el('p', { class: 'fine' }, 'Asking the server…') : null,
-      state && !state.enabled ? el('p', {}, isAdmin() ? 'Setup from this page is turned off. Follow the server guide instead.' : 'Setting up devices is turned off on this server. Ask an admin to turn it on.') : null,
+      state && !state.enabled ? el('p', {}, 'Setup from this page is turned off. Follow the server guide instead.') : null,
       notice ? el('p', { class: 'said' }, icon('check'), el('span', {}, notice)) : null,
       problem ? el('p', { class: 'error', role: 'alert' }, problem) : null,
       elsewhere() || lost ? el('p', { class: 'doubt' }, `${elsewhere() ? 'A setup step is running that this page didn’t start or lost track of.' : 'The step may have started.'} It ends by itself within 4 minutes.`) : null,
@@ -386,41 +364,6 @@ export function serverSetup({ $, el, icon, copy, toast, session, me, accounts, c
     button('cancel', run.cancelling ? 'Cancelling…' : 'Cancel', cancel, 'btn', Boolean(run.cancelling)),
   ];
 
-  /* The desktop app asks for the owner token. Someone who signed in as themselves gets a short-lived one of their own. */
-
-  function forgetDesktop() {
-    clearTimeout(desktopTimer);
-    desktop = null;
-    desktopProblem = '';
-  }
-
-  async function getDesktop() {
-    if (asking) return;
-    const current = session();
-    asking = true;
-    forgetDesktop();
-    draw();
-    let got = null;
-    let failed = '';
-    try { got = await current.desktopToken(); } catch (error) { failed = `Couldn’t get a token. ${error.message}`; }
-    asking = false;
-    if (gone || current !== session() || !dialog.open) return;
-    desktop = got;
-    desktopProblem = failed;
-    if (got) desktopTimer = setTimeout(() => { forgetDesktop(); desktopProblem = 'That desktop token has ended. Get a new one.'; draw(); }, Math.max(0, Math.min(Date.parse(got.expiresAt) - Date.now(), 2 ** 31 - 1)));
-    live.textContent = got ? 'Desktop token ready to copy' : failed;
-    draw();
-  }
-
-  function desktopToken() {
-    const code = desktop && el('code', { class: 'mono', tabindex: '0' }, desktop.token);
-    return el('div', { class: 'token' },
-      code ? el('div', { class: 'cmd' }, code, el('button', { class: 'iconbtn', type: 'button', 'data-key': 'copy-token', 'aria-label': 'Copy desktop token', on: { click: () => copy(desktop.token, 'Desktop token copied', code) } }, icon('copy'))) : null,
-      code ? el('p', { class: 'fine' }, `Works until ${new Date(desktop.expiresAt).toLocaleTimeString([], { timeStyle: 'short' })}, or until you sign out. It’s shown only while this window is open. Keep it private: it can pair ${isAdmin() ? 'your devices, and ones without an owner' : 'your devices'}.`) : null,
-      desktopProblem ? el('p', { class: 'error', role: 'alert' }, desktopProblem) : null,
-      button('desktop-token', asking ? 'Getting a token…' : code ? 'Get a new one' : 'Get a desktop token', getDesktop, code ? 'link' : 'btn', asking));
-  }
-
   function pairing(now, done) {
     if (run?.step === 'receive') {
       const { pairingCode } = run;
@@ -430,8 +373,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, me, accounts, c
         el('p', {}, 'In Sidelight on the computer, enter these in the setup window. The address has to match exactly:'),
         el('dl', { class: 'enter' },
           el('div', {}, el('dt', {}, 'Address'), el('dd', {}, el('bdi', { class: 'mono' }, secure ? location.origin : site.trim().toLowerCase()))),
-          signsIn() ? el('div', {}, el('dt', {}, 'Owner token'), el('dd', {}, desktop ? 'Your desktop token:' : 'Use a desktop token instead.'), desktopToken())
-            : el('div', {}, el('dt', {}, 'Owner token'), el('dd', {}, 'The password you use for this page')),
+          el('div', {}, el('dt', {}, 'Owner token'), el('dd', {}, 'The password you use for this page')),
           el('div', {}, el('dt', {}, 'One-time code'), el('dd', {}, digits || 'Waiting for the server…',
             digits ? el('button', { class: 'iconbtn', type: 'button', 'data-key': 'copy', 'aria-label': 'Copy one-time code', on: { click: () => copy(pairingCode, 'Code copied', digits) } }, icon('copy')) : null))),
         el('p', {}, 'Check the device shown there, choose Allow pairing, then approve the prompt on the device.'),
@@ -445,9 +387,8 @@ export function serverSetup({ $, el, icon, copy, toast, session, me, accounts, c
       el('ol', { class: 'todo' },
         el('li', {}, 'Plug in only the iPhone or iPad you want to use, unlock it and tap Trust if asked.'),
         el('li', {}, 'In Sidelight on that computer, open Settings, find Self-hosted library and choose Set up iOS device.'),
-        signsIn() ? el('li', {}, 'Get a desktop token and paste it where Sidelight asks for the owner token.', desktopToken()) : null,
         el('li', {}, 'Come back here and get a code.')),
-      el('p', { class: 'fine' }, `Pairing lets the server do more than refresh apps, so only use a server ${isAdmin() ? 'you control' : 'run by someone you trust'}.`),
+      el('p', { class: 'fine' }, 'Pairing lets the server do more than refresh apps, so only use a server you control.'),
       location.protocol === 'https:' ? null : text('setup-site', 'This server’s HTTPS address', site, { inputmode: 'url', placeholder: 'https://' }, (value) => { site = value; }),
       button('receive', 'Get a code', () => {
         const host = hostOf(location.protocol === 'https:' ? location.origin : site);
@@ -464,7 +405,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, me, accounts, c
     if (tv.active()) return tv.view();
     return [
       el('p', {}, 'If the server is on the TV’s network, open Settings → Remotes and Devices → Remote App and Devices on the TV. Stay on that screen.'),
-      el('p', { class: 'fine' }, `If the server can’t see the TV, use the desktop app below. Only pair with a server ${isAdmin() ? 'you control' : 'run by someone you trust'}.`),
+      el('p', { class: 'fine' }, 'If the server can’t see the TV, use the desktop app below. Only pair with a server you control.'),
       button('tv-find', 'Find Apple TVs', tv.find, 'btn primary'),
       desktopPairing(),
       byFileInstead(),
@@ -477,10 +418,10 @@ export function serverSetup({ $, el, icon, copy, toast, session, me, accounts, c
       el('summary', { 'data-key': 'by-desktop' }, 'Use the desktop app', icon('chev')),
       el('ol', { class: 'todo' },
         el('li', {}, 'On the computer paired with the TV, open Sidelight → Settings → Self-hosted library → Sync Apple TV pairing. If needed, choose Add an Apple TV in the device menu first.'),
-        el('li', {}, signsIn() ? 'Choose the TV. Enter the server’s HTTPS address, and a desktop token where it asks for the owner token.' : 'Choose the TV. Enter the server’s HTTPS address and owner token.',
+        el('li', {}, 'Choose the TV. Enter the server’s HTTPS address and owner token.',
           origin ? el('div', { class: 'cmd' }, el('code', { class: 'mono' }, origin),
             el('button', { class: 'iconbtn', type: 'button', 'data-key': 'copy-server', 'aria-label': 'Copy server address',
-              on: { click: (event) => copy(origin, 'Server address copied', event.currentTarget) } }, icon('copy'))) : null, signsIn() ? desktopToken() : null),
+              on: { click: (event) => copy(origin, 'Server address copied', event.currentTarget) } }, icon('copy'))) : null),
         el('li', {}, 'Choose ', el('bdi', {}, device()?.name), ' on that server. Confirm the names and send the pairing.')),
       el('p', { class: 'fine' }, 'Both will use the same pairing. Removing Sidelight on the TV revokes access for both.'),
       button('check-pairing', checkingPairing ? 'Checking…' : 'Check for pairing', checkPairing));
@@ -591,7 +532,6 @@ export function serverSetup({ $, el, icon, copy, toast, session, me, accounts, c
   }
 
   function signing(now, done) {
-    if (!isAdmin()) return done || now ? [el('p', { class: done ? 'fine' : '' }, done ? 'The server can sign apps.' : 'The server signs apps with an Apple Account, and has none it can use. Ask an admin to sign in with one.')] : [];
     if (done) return [el('p', { class: 'fine' }, accounts.need() ? 'The server can sign apps with your own certificate.' : 'The server can sign apps.')];
     if (!now) return [];
     const wanted = accounts.need();
@@ -601,7 +541,6 @@ export function serverSetup({ $, el, icon, copy, toast, session, me, accounts, c
 
   function allowing(now, done) {
     if (!now && !done) return [];
-    if (!isAdmin()) return [el('p', { class: done ? 'fine' : '' }, done ? 'The server may install, update and refresh apps.' : 'Installing apps is turned off on this server. Ask an admin to turn it on.')];
     return [
       done ? el('p', { class: 'fine' }, 'The server may install, update and refresh apps.')
         : el('p', {}, 'This is set where the server is deployed, not here. Set SIDELIGHT_ALLOW_DEVICE_WRITES=1 for the server (the api service), then start it again.'),
@@ -635,7 +574,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, me, accounts, c
   });
   addEventListener('pageshow', (event) => { if (event.persisted) load(); });
 
-  return { open, close, load, need, redraw: draw, isOpen: () => dialog.open, enabled: () => state?.enabled === true, unpaired: () => state?.enrolled === false, clear() {
+  return { open, close, load, need, redraw: draw, isOpen: () => dialog.open, enabled: () => state?.enabled === true, clear() {
     gone = true;
     clearTimeout(timer);
     tv.clear();

@@ -44,7 +44,7 @@ h1, h2, h3, p { text-wrap: pretty; }
 
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 18px;
   border-radius: 22px; font-weight: 600; font-size: 15.5px; white-space: nowrap; background: var(--rs2);
-  text-decoration: none; transition: filter .15s, opacity .15s, background .15s; }
+  transition: filter .15s, opacity .15s, background .15s; }
 .btn.primary { background: var(--acc); color: var(--acctx); }
 .btn.danger { background: var(--bad); color: var(--sf); }
 .btn.danger-quiet { background: var(--badwell); color: var(--bad); }
@@ -119,7 +119,6 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 .find input { width: 100%; height: 46px; border: 1px solid transparent; border-radius: 14px; background: var(--sf);
   padding-inline: 44px 12px; font-size: 16px; appearance: none; }
 .find input::placeholder { color: var(--dim); opacity: 1; }
-#shelf-notice { margin: 0 0 16px; }
 .banner { margin-bottom: 16px; padding: 12px 14px; border-radius: 14px; background: var(--badwell); }
 
 .imports { background: var(--sf); border-radius: 20px; padding: 6px 8px 8px 16px; margin-bottom: 16px; }

@@ -1,9 +1,8 @@
 //! Steps continue while the owner switches to the desktop or Tailscale.
 //! The initiating tab's random setup ID is also bound to its selected device.
-use super::{Helper, INTERNAL, Result, SIGNED_OUT, failed, invalid, request, ticket, valid_ticket};
+use super::{Helper, INTERNAL, Result, failed, invalid, request, ticket, valid_ticket};
 use crate::{
     Shared,
-    auth::Caller,
     devices::{self, Device},
     enabled,
 };
@@ -17,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
-use tokio::sync::{Mutex, MutexGuard, OwnedSemaphorePermit, oneshot};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, oneshot};
 use tokio::time::timeout;
 
 #[derive(Deserialize, Serialize)]
@@ -201,7 +200,7 @@ pub(super) struct Setup {
 }
 
 #[derive(Default)]
-pub(super) struct Sessions {
+struct Sessions {
     // Keep a separate result per enrollment directory. Selecting a second
     // device must never reveal the first one's pairing code or sign-in URL.
     attempts: HashMap<PathBuf, Arc<Mutex<Attempt>>>,
@@ -213,29 +212,6 @@ impl Setup {
     // Removal holds the worker permit, so only a finished attempt can remain.
     pub(super) async fn forget(&self, dir: &std::path::Path) {
         self.sessions.lock().await.attempts.remove(dir);
-    }
-
-    // The enrollment socket is shared. While a step on the web page receives,
-    // it belongs to that step's device. The helper listens before it sends the
-    // pairing code, so until then something else could be listening, which only
-    // an admin may reach. So is a receiver started in a terminal. No other step
-    // can start until the guard is dropped.
-    #[cfg(unix)]
-    pub(super) async fn receiver_of(
-        &self,
-        s: &Shared,
-        who: &Caller,
-    ) -> Option<MutexGuard<'_, Sessions>> {
-        let sessions = self.sessions.lock().await;
-        let mut allowed = who.admin();
-        for (dir, attempt) in &sessions.attempts {
-            let attempt = attempt.lock().await;
-            if attempt.step == "receive" && attempt.outcome == "working" {
-                let theirs = devices::usable(s, who).ok()?.iter().any(|d| d.dir == *dir);
-                allowed = theirs && (who.admin() || attempt.pairing_code.is_some());
-            }
-        }
-        allowed.then_some(sessions)
     }
 
     pub(super) async fn shutdown(&self) {
@@ -271,26 +247,23 @@ fn status(device: &Device) -> Value {
     })
 }
 
-pub(super) async fn handle(State(s): State<Shared>, who: Caller, req: Request) -> Response {
+pub(super) async fn handle(State(s): State<Shared>, req: Request) -> Response {
     let Some(ask) = request::<Ask>(req).await.filter(Ask::valid) else {
         return invalid();
     };
-    match begin(&s, &who, ask).await {
+    match begin(&s, ask).await {
         Ok(out) => Json(out).into_response(),
         Err(code) => failed(code),
     }
 }
 
-async fn begin(s: &Shared, who: &Caller, ask: Ask) -> Result<Value> {
+async fn begin(s: &Shared, ask: Ask) -> Result<Value> {
     let mut sessions = s.control.setup.sessions.lock().await;
-    let resolve = || devices::resolve(s, who, &ask.device_id).map_err(|_| "device_not_found");
+    let resolve = || devices::resolve(s, &ask.device_id).map_err(|_| "device_not_found");
     if matches!(ask.action.as_str(), "status" | "cancel") {
         let device = resolve()?;
         if let Some(current) = sessions.attempts.get(&device.dir) {
             let mut current = current.lock().await;
-            if ask.action == "cancel" && !who.current(s) {
-                return Err(SIGNED_OUT);
-            }
             let mut out = status(&resolve()?);
             current.describe(&ask.setup_id, &mut out)?;
             if ask.action == "cancel"
@@ -307,19 +280,14 @@ async fn begin(s: &Shared, who: &Caller, ask: Ask) -> Result<Value> {
     if !enabled("SIDELIGHT_ALLOW_WEB_SETUP") {
         return Err("not_configured");
     }
-    // First, as a missing device must not be a way to ask what others do.
-    resolve()?;
     let permit = s.worker.clone().try_acquire_owned().map_err(|_| "busy")?;
     let device = resolve()?;
-    if !who.current(s) {
-        return Err(SIGNED_OUT);
-    }
     if ask.action == "probe" && !s.routes_device(&ask.address) {
         return Err("device_not_found");
     }
     let mut command = crate::helper();
     command.env("SIDELIGHT_ENROLL_SOCKET_PATH", s.state.join("enroll.sock"));
-    sessions.start(device, ask, command, permit, who.still(s))
+    sessions.start(device, ask, command, permit)
 }
 
 impl Sessions {
@@ -329,7 +297,6 @@ impl Sessions {
         ask: Ask,
         mut command: Command,
         permit: OwnedSemaphorePermit,
-        still: impl Fn() -> bool + Send + 'static,
     ) -> Result<Value> {
         let mut out = status(&device);
         let receiving = ask.action == "receive";
@@ -355,12 +322,12 @@ impl Sessions {
         self.task = Some(tokio::spawn(async move {
             let mut result = run(helper, &ask, &step, cancel).await;
             let mut attempt = step.lock().await;
-            if matches!(result, Ok(None)) && ask.action == "probe" && !device.address_pinned {
-                if !still() {
-                    result = Err("cancelled");
-                } else if devices::set_address(&device, &ask.address).is_err() {
-                    result = Err("save_failed");
-                }
+            if matches!(result, Ok(None))
+                && ask.action == "probe"
+                && !device.address_pinned
+                && devices::set_address(&device, &ask.address).is_err()
+            {
+                result = Err("save_failed");
             }
             attempt.complete(result);
             drop(permit);
