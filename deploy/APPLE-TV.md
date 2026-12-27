@@ -23,7 +23,7 @@ subnet or an mDNS reflector alone won't give the container a directly connected 
 Start with [Connect the server to Tailscale](../docs/server-worker.md#connect-the-server-to-tailscale). On Linux, choose a
 multicast-capable Docker network attached to the TV’s LAN, such as an existing
 [macvlan network](https://docs.docker.com/engine/network/drivers/macvlan/). A regular Docker bridge is isolated from LAN
-Bonjour. Use Compose 2.33.1 or later, which supports [`gw_priority`](https://docs.docker.com/reference/compose-file/services/#gw_priority).
+Bonjour. Use Docker 28 and Compose 2.33.1, or later, which support [`gw_priority`](https://docs.docker.com/reference/compose-file/services/#gw_priority).
 
 In the guide's `.env` file, replace the `COMPOSE_FILE` line with these two, using your own network's name.
 
