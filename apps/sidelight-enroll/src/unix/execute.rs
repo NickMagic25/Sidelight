@@ -371,6 +371,9 @@ impl Config {
 struct NeverRevoke;
 
 impl AtTheLimit for NeverRevoke {
+    /// The server sees that the key was replaced, and has the team's other apps signed again (its `sign_again`).
+    fn made_new(&mut self, _: &str) {}
+
     fn revoke_own(&mut self, _: &Cert) -> bool {
         false
     }

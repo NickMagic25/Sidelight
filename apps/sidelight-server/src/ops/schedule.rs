@@ -177,6 +177,25 @@ impl Ledger {
     }
 }
 
+impl Ledger {
+    /// The last job had a new certificate made, so the team's apps signed with the one before are due.
+    pub(super) fn sign_again(&mut self, now: DateTime<Utc>) {
+        let job = &self.operations[0];
+        let signed = job.status == "succeeded" && job.action != "export";
+        for i in &mut self.installations {
+            let just_signed =
+                signed && i.device_id == job.device_id && i.bundle_id == job.bundle_id;
+            if i.signing_team == job.signing_team
+                && by_account(&i.options)
+                && !just_signed
+                && let Some(at) = &mut i.next_refresh_at
+            {
+                *at = now.min(*at);
+            }
+        }
+    }
+}
+
 pub async fn source_device(
     s: &AppState,
     generation: &str,

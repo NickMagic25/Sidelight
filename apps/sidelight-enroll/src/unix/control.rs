@@ -310,6 +310,8 @@ impl Apple for Live {
             account::anisette(&self.0),
             None,
             AccountStore::accounts_saved(&account::file(&self.0)),
+            // The page says from the start that it can take a minute.
+            |_| (),
         )
         .await
         .map_err(|e| fault(&e))?;

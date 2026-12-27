@@ -33,6 +33,64 @@ fn success(code: &str, now: DateTime<Utc>) -> Receipt {
 }
 
 #[test]
+fn a_new_certificate_has_the_teams_other_apps_signed_again() {
+    let now = Utc::now();
+    let mut l = Ledger::default();
+    for (device, change) in [
+        ("phone", json!({})),
+        ("tablet", json!({})),
+        ("other-team", json!({"signingTeam":"ZYXWV98765"})),
+        ("own-certificate", json!({"options":{"certificateId":"c"}})),
+        ("by-hand", json!({"autoRefresh":false})),
+    ] {
+        let mut asked = serde_json::to_value(job(device, "install")).unwrap();
+        let change = change.as_object().unwrap().clone();
+        asked.as_object_mut().unwrap().extend(change);
+        l.queue(serde_json::from_value(asked).unwrap());
+        l.finish(success("installed", now), now);
+    }
+    let usual = Some(now + TimeDelta::days(5));
+    let due = |l: &Ledger| {
+        l.installations
+            .iter()
+            .map(|i| i.next_refresh_at)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(due(&l), [usual, usual, usual, usual, None]);
+    l.queue(job("tv", "install"));
+    l.finish(success("installed", now), now);
+    l.sign_again(now);
+    assert_eq!(due(&l), [Some(now), Some(now), usual, usual, None, usual]);
+    // A failed job may have had it made too, and an export leaves the installed copy as it was.
+    for (action, receipt) in [
+        ("export", success("exported", now)),
+        ("install", Receipt::failure("retry", "device_unreachable")),
+    ] {
+        l.queue(job("tv", action));
+        l.finish(receipt, now);
+        l.installations[5].next_refresh_at = usual;
+        l.sign_again(now);
+        assert_eq!(due(&l)[5], Some(now), "{action}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_saved_during_a_job_is_a_new_certificate() {
+    let root = tempfile::tempdir().unwrap();
+    let state = test_state(root.path()).await;
+    let mut asked = job("phone", "install");
+    let made = |job: &Job| dispatch::made_certificate(&state, job);
+    assert!(!made(&asked));
+    let keys = state.state.join("config/Sidelight/keys/ABCDE12345");
+    std::fs::create_dir_all(&keys).unwrap();
+    std::fs::write(keys.join("key.pem"), "made up").unwrap();
+    asked.created_at = Utc::now() - TimeDelta::minutes(1);
+    assert!(made(&asked));
+    asked.created_at = Utc::now() + TimeDelta::minutes(1);
+    assert!(!made(&asked));
+}
+
+#[test]
 fn a_shared_archive_has_separate_installations_and_renewals() {
     let now = Utc::now();
     let mut l = Ledger::default();

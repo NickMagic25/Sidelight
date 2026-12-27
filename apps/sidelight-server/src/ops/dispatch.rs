@@ -207,7 +207,11 @@ pub(super) async fn step(s: &AppState) -> Result<()> {
             return Ok(());
         }
         if l.operations[0].status == "running" {
+            let made = made_certificate(s, &l.operations[0]);
             l.finish(Receipt::uncertain("worker_interrupted"), Utc::now());
+            if made {
+                l.sign_again(Utc::now());
+            }
             return l.save(s);
         }
         l.operations[0].status = "running".into();
@@ -233,7 +237,20 @@ pub(super) async fn step(s: &AppState) -> Result<()> {
         "operation record changed"
     );
     l.finish(result, Utc::now());
+    if made_certificate(s, &job) {
+        l.sign_again(Utc::now());
+    }
     l.save(s)
+}
+
+/// Whether Apple made the team a new certificate for this job: its key was saved since the job was asked for.
+pub(super) fn made_certificate(s: &AppState, job: &Job) -> bool {
+    let keys = s.state.join("config/Sidelight/keys");
+    by_account(&job.options)
+        && devices::valid_team(&job.signing_team)
+        && fs::metadata(keys.join(&job.signing_team).join("key.pem"))
+            .and_then(|key| key.modified())
+            .is_ok_and(|saved| DateTime::<Utc>::from(saved) >= job.created_at)
 }
 fn stage(
     dir: &Path,

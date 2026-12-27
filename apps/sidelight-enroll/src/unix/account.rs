@@ -35,6 +35,7 @@ pub async fn session(folder: &Path, account: &GsaAccount) -> Result<DeveloperSes
         account.adsid().clone(),
         account.xcode_gs_token().clone(),
         anisette(folder),
+        account.route().cloned(),
     )
     .await;
     let ended = matches!(&session, Err(e) if sidelight_core::sign_in_ended(&e.to_string()));

@@ -1929,7 +1929,11 @@ impl Sidelight {
             })
             .right(appearance::MARGIN - appearance::GUTTER);
         let base = container(column(page).spacing(appearance::GAP)).padding(margins);
+        // Tab and pastes stay out of the device-name fields behind the server's secrets.
+        let secrets = matches!(&self.screen, Screen::Settings(page)
+            if page.enrollment.is_some() || page.tv_sync.is_some());
         match over {
+            Some(over) if secrets => stack![appearance::standby(false, base), over].into(),
             Some(over) => stack![base, over].into(),
             None => base.into(),
         }
@@ -1976,22 +1980,12 @@ impl Sidelight {
             _ => match &self.screen {
                 Screen::Settings(page) if let Some(setup) = &page.enrollment => {
                     let dialog = setup.view(self.look(), &self.devices);
-                    // Keep Tab and pastes out of device-name fields behind the secrets.
-                    stack![
-                        appearance::standby(false, base),
-                        dialog
-                            .map(settings::Message::Enrollment)
-                            .map(Message::Settings)
-                    ]
-                    .into()
+                    let dialog = dialog.map(settings::Message::Enrollment);
+                    Some(dialog.map(Message::Settings))
                 }
                 Screen::Settings(page) if let Some(sync) = &page.tv_sync => {
                     let dialog = sync.view(self.look()).map(settings::Message::TvSync);
-                    stack![
-                        appearance::standby(false, base),
-                        dialog.map(Message::Settings)
-                    ]
-                    .into()
+                    Some(dialog.map(Message::Settings))
                 }
                 Screen::Settings(page) if let Some(guide) = page.guide => {
                     Some(guide::view(self.look(), guide).map(Message::Settings))
