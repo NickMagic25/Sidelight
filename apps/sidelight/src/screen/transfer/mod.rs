@@ -10,11 +10,12 @@ use std::path::PathBuf;
 use futures::channel::{mpsc, oneshot};
 use iced::Task;
 use rust_i18n::t;
+use sidelight_store::RefreshApp;
 
 use super::server::{advice, trouble};
 use crate::background::{self, Threads};
 use crate::server::api::{self, App, Capabilities, Device, Platform, Role, Work};
-use crate::server::transfer::run::{self, End, Original, Plan, Step};
+use crate::server::transfer::run::{self, End, Idle, Original, Plan, Step};
 use crate::server::transfer::subject::{Kind, Stop, Subject, Unfit};
 use crate::server::transfer::{self, Pending, Settled};
 use crate::server::vault::Vault;
@@ -78,10 +79,27 @@ pub enum Message {
 /// What the rest of the app does about an end.
 pub enum After {
     Nothing,
-    /// The app is off the lists: its kept copy and its reminder go too. Once they have, the function ends the record.
-    Settled(Settled, Box<dyn FnOnce() + Send>),
+    /// The app is off the lists: its kept copy and its reminder go too.
+    Settled(Tidy),
     /// The server doesn't know this link any more.
     LinkEnded(Box<Record>),
+}
+
+/// What a finished transfer still has to remove. The function is told what couldn't be, and ends the record if that's
+/// nothing.
+pub struct Tidy {
+    pub gone: Settled,
+    pub then: Box<dyn FnOnce(Vec<RefreshApp>) + Send>,
+}
+
+fn tidy(data: Option<PathBuf>, id: String, gone: Settled) -> Tidy {
+    let then = move |left| {
+        if let Some(data) = data {
+            transfer::tidied(&data, &id, left);
+        }
+    };
+    let then = Box::new(then);
+    Tidy { gone, then }
 }
 
 /// The choice before a transfer.
@@ -116,8 +134,12 @@ struct Run {
     name: String,
     device: String,
     step: Step,
+    /// A signing file of its may still be on the server.
+    files_left: bool,
     /// Until the order goes out.
     cancel: Option<oneshot::Sender<()>>,
+    /// The link it asks through, and what stops it once that's given up here.
+    link: Option<(Record, oneshot::Sender<()>)>,
     /// To choose again, should its file turn out to be missing or the wrong one.
     choice: Option<Box<Choice>>,
 }
@@ -244,6 +266,10 @@ impl Transfer {
             Message::Go => self.go(),
             Message::Stepped(no, step) => {
                 if let Some(run) = self.runs.iter_mut().find(|run| run.no == no) {
+                    if matches!(step, Step::FilesLeft) {
+                        run.files_left = true;
+                        return (Task::none(), After::Nothing);
+                    }
                     if matches!(step, Step::Ordering) {
                         run.cancel = None;
                     }
@@ -291,6 +317,7 @@ impl Transfer {
         };
         let linked = choice.found.linked.clone();
         let (cancel, cancelled) = oneshot::channel();
+        let (unlink, unlinked) = oneshot::channel();
         self.shown = Some(Shown::Running(no));
         self.runs.push(Run {
             no,
@@ -300,7 +327,9 @@ impl Transfer {
             name: plain(&plan.subject.name, 60),
             device: plan.device.1.clone(),
             step: Step::Checking,
+            files_left: false,
             cancel: Some(cancel),
+            link: Some((linked.record.clone(), unlink)),
             choice: Some(choice),
         });
         let (tell, told) = mpsc::unbounded();
@@ -308,8 +337,10 @@ impl Transfer {
             let step = |step| {
                 let _ = tell.unbounded_send(Message::Stepped(no, step));
             };
-            let end = run::begin(&data, &linked, plan, cancelled, step).await;
-            let _ = tell.unbounded_send(Message::Ended(no, end));
+            let (id, link) = (plan.id.clone(), &linked.record);
+            let work = async { Some(run::begin(&data, &linked, plan, cancelled, step).await) };
+            let end = run::while_linked(&data, link, &id, unlinked, work, step).await;
+            let _ = tell.unbounded_send(Message::Ended(no, end.unwrap_or(End::Cancelled)));
         }));
         Task::run(told, |message| message)
     }
@@ -322,14 +353,47 @@ impl Transfer {
         };
         let mut all = transfer::pending(&data);
         all.retain(|left| {
-            !self.over.contains(&left.id) && self.runs.iter().all(|run| run.id != left.id)
+            left.stage != transfer::Stage::Tidying
+                && !self.over.contains(&left.id)
+                && self.runs.iter().all(|run| run.id != left.id)
         });
         let resumed = all.into_iter().map(|left| self.take_up(&data, left, &link));
         Task::batch(resumed.collect::<Vec<_>>())
     }
 
+    /// What finished transfers couldn't remove when they ended.
+    pub fn untidy(&self) -> Vec<Tidy> {
+        let Some(data) = &self.data else {
+            return Vec::new();
+        };
+        let all = transfer::untidy(data).into_iter();
+        all.map(|(id, gone)| tidy(Some(data.clone()), id, gone))
+            .collect()
+    }
+
+    /// `link` was given up here: nothing is asked through it any more. What the server may have done waits for a new link.
+    pub fn unlinked(&mut self, link: &Record) {
+        for run in &mut self.runs {
+            if let Some((_, stop)) = run.link.take_if(|(through, _)| through.is(link)) {
+                let _ = stop.send(());
+            }
+        }
+        // A box about to start one has the old link too.
+        let old = match &self.shown {
+            Some(Shown::Asking(..)) => true,
+            Some(Shown::Choosing(_, choice)) => choice.found.linked.record.is(link),
+            _ => false,
+        };
+        if old {
+            self.say(t!("transfer_link_ended"), true);
+        }
+    }
+
     fn take_up(&mut self, data: &std::path::Path, left: Pending, link: &Link) -> Task<Message> {
         let no = self.next();
+        let record = link.linked.as_ref().map(|linked| linked.record.clone());
+        let record = record.or_else(|| link.vault.record());
+        let (unlink, unlinked) = oneshot::channel();
         self.runs.push(Run {
             no,
             id: left.id.clone(),
@@ -338,7 +402,9 @@ impl Transfer {
             name: plain(&left.name, 60),
             device: plain(&left.device, 60),
             step: Step::Unsure,
+            files_left: false,
             cancel: None,
+            link: record.clone().map(|record| (record, unlink)),
             choice: None,
         });
         let (data, link) = (data.to_owned(), link.clone());
@@ -347,12 +413,19 @@ impl Transfer {
             let step = |step| {
                 let _ = tell.unbounded_send(Message::Stepped(no, step));
             };
-            // Only one that asked something of the server needs the link.
-            let linked = match left.stage {
-                transfer::Stage::Sent | transfer::Stage::Working { .. } => link.read(),
-                _ => None,
+            let id = left.id.clone();
+            let work = async {
+                // Only one that asked something of the server needs the link.
+                let linked = match left.stage {
+                    transfer::Stage::Sent | transfer::Stage::Working { .. } => link.read(),
+                    _ => None,
+                };
+                run::resume(&data, linked.as_ref(), left, step).await
             };
-            let end = run::resume(&data, linked.as_ref(), left, step).await;
+            let end = match &record {
+                Some(link) => run::while_linked(&data, link, &id, unlinked, work, step).await,
+                None => work.await,
+            };
             let _ = tell.unbounded_send(Message::Ended(no, end.unwrap_or(End::Cancelled)));
         }));
         Task::run(told, |message| message)
@@ -365,10 +438,15 @@ impl Transfer {
         let mut run = self.runs.remove(at);
         let here = matches!(self.shown, Some(Shown::Running(shown)) if shown == no);
         let admin = run.choice.as_ref().is_none_or(|c| c.found.admin);
-        let said = outcome(&end, &run.name, &run.device, admin);
+        let mut said = outcome(&end, &run.name, &run.device, admin);
+        if run.files_left {
+            let left = t!("transfer_files_left", app = run.name);
+            let words =
+                said.map_or_else(|| left.to_string(), |(words, _)| format!("{words} {left}"));
+            said = Some((words, true));
+        }
         match (&end, run.choice.take()) {
-            (End::Cancelled, _) if here => self.shown = None,
-            (End::Cancelled, _) => {}
+            (End::Cancelled, _) if here && said.is_none() => self.shown = None,
             // The box asks for the file, as nothing has happened yet.
             (End::NeedsFile(_), Some(mut choice)) if here => {
                 (choice.original, choice.why) = (None, said.map(|(words, _)| words));
@@ -391,16 +469,7 @@ impl Transfer {
             self.over.push(run.id.clone());
         }
         match end {
-            End::Done(settled) => {
-                let (data, id) = (self.data.clone(), run.id);
-                let ended = move || {
-                    let ended = data.map(|data| transfer::end(&data, &id));
-                    if let Some(Err(error)) = ended {
-                        log::error!("A finished transfer couldn't be removed: {error}");
-                    }
-                };
-                After::Settled(settled, Box::new(ended))
-            }
+            End::Done(settled) => After::Settled(tidy(self.data.clone(), run.id, settled)),
             End::LinkEnded { record, .. } => After::LinkEnded(record),
             _ => After::Nothing,
         }
@@ -633,7 +702,17 @@ fn outcome(end: &End, app: &str, device: &str, admin: bool) -> Option<(String, b
             t!("transfer_unconfirmed", app = app, device = device).into(),
             true,
         ),
-        End::NotRefreshed => (t!("transfer_not_refreshed", app = app).into(), true),
+        End::NotRefreshed(why) => {
+            let words = match why {
+                Idle::Off => t!("transfer_not_refreshed", app = app).into(),
+                Idle::Paused(None) => t!("transfer_paused", app = app).into(),
+                Idle::Paused(code) => {
+                    format!("{} {}", t!("transfer_paused", app = app), advice(code))
+                }
+                Idle::Replaced => t!("transfer_replaced", app = app, device = device).into(),
+            };
+            (words, true)
+        }
         End::LinkEnded { sent: false, .. } => still(t!("transfer_link_ended").into()),
     })
 }

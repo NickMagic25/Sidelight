@@ -202,6 +202,14 @@ pub(crate) async fn run_installation(
         SignerInstallMode::Install => {
             let device = device.ok_or_else(|| t!("error_no_device").to_string())?;
             waking.ready().await?;
+            // Only now is its identifier known for sure. The device is held, and a transfer to the server saves its hold
+            // before it waits for the device.
+            let id = app.get_bundle_identifier().unwrap_or_default();
+            if crate::server::transfer::holds_install(&get_data_path(), &device.udid, &id) {
+                return Err(t!("transfer_holds_install").into());
+            }
+            crate::server::transfer::installing(&get_data_path(), &device.udid, &id)
+                .map_err(|e| e.to_string())?;
             if !install(&app, device, &options, steps).await? {
                 notes.push(t!("progress_no_pairing", device = device.shown_name()).to_string());
             }
@@ -228,6 +236,13 @@ pub(crate) async fn run_installation(
         if let Err(e) = sidelight_utils::installs::remember(&data, &device.udid, id, app) {
             log::warn!("Which app was installed wasn't kept: {e}");
         }
+    }
+    if let (Some(device), Some(id)) = (
+        device.filter(|_| options.install_mode == SignerInstallMode::Install),
+        app.get_bundle_identifier(),
+    ) {
+        let list = crate::app_updates::list_path();
+        crate::app_updates::follow::replaced(&list, &device.udid, &id);
     }
 
     if let (Some(cert), Some(until), Some(device), Some(store)) = (

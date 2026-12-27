@@ -79,6 +79,9 @@ pub struct App {
     /// The version other clients get.
     #[serde(default)]
     pub is_default: bool,
+    /// What it's for. `None` if the server doesn't say.
+    #[serde(default)]
+    pub platform: Option<Platform>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
