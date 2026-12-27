@@ -271,6 +271,10 @@ pub(crate) async fn install_waiting_with<R: Reach>(
     let Some(_held) = reach.hold(&app.udid) else {
         return Ok(Done::NotYet(Why::Turn));
     };
+    // Asked with the device held: a transfer to the server saves its hold first, then waits for the device.
+    if super::left_to_server(list, app) {
+        return Ok(Done::NotYet(Why::Turn));
+    }
     // Once: a try that fails again the same way has no notice of its own to follow this one.
     if reach.once(format!("{}:updating:{version}", app.id)) {
         reach.notice(&t!(
@@ -839,6 +843,18 @@ mod tests {
 
     fn go(fake: &Fake, app: &FollowedApp, now_marked: bool, list: &Path) -> Result<Done, String> {
         run(install_waiting_with(fake, app, now_marked, list))
+    }
+
+    /// Its update stays waiting, for after a transfer that doesn't work.
+    #[test]
+    fn an_app_being_transferred_isnt_updated() {
+        let (app, list, _) = waiting("transferred");
+        let data = list.parent().unwrap();
+        crate::server::transfer::tests::hold(data, &app.udid, &app.installed_id);
+        let fake = Fake::default();
+        assert_eq!(go(&fake, &app, true, &list), Ok(Done::NotYet(Why::Turn)));
+        assert_eq!(fake.puts.get(), 0);
+        assert!(AppUpdates::load(&list).apps[0].waiting.is_some());
     }
 
     #[test]

@@ -197,7 +197,7 @@ Only the web service needs to be reachable. The default HTTP listener is for loc
 
 ## Contract for web and native clients
 
-[OpenAPI 3.0.3](../apps/sidelight-server/openapi.json) is embedded in the server image and available at [`/api/v1/openapi.json`](http://127.0.0.1:8787/api/v1/openapi.json). Only `GET` and `HEAD` on this schema and [`/healthz`](http://127.0.0.1:8787/healthz) and the static sign-in page (`/signin`, `/signin.js`, `/app.css` and `/icon.png`) are public, plus `GET` on the two sign-in routes below. Both containers and external monitors can check library readiness without a token. An HTTP 200 means ready and HTTP 503 means temporarily unavailable. Use authenticated `/api/v1/devices` for device status.
+[OpenAPI 3.0.3](../apps/sidelight-server/openapi.json) is embedded in the server image and available at [`/api/v1/openapi.json`](http://127.0.0.1:8787/api/v1/openapi.json). Only `GET` and `HEAD` on this schema and [`/healthz`](http://127.0.0.1:8787/healthz) and the static sign-in page (`/signin`, `/signin.js`, `/handoff.js`, `/app.css` and `/icon.png`) are public, plus the sign-in and link routes marked so below. Both containers and external monitors can check library readiness without a token. An HTTP 200 means ready and HTTP 503 means temporarily unavailable. Use authenticated `/api/v1/devices` for device status.
 
 All other requests, including the web assets, require authentication. A native client sends `Authorization: Bearer <token>` to private endpoints. The web client uses the browser's Basic sign-in. The API checks [browser origin](https://pkg.go.dev/net/http#CrossOriginProtection.Check) on writes and requires `X-Sidelight-Client: web` for Basic writes. Caddy [checks access](https://caddyserver.com/docs/caddyfile/directives/forward_auth) via `GET /api/v1/session` before serving files.
 
@@ -206,13 +206,20 @@ a Bearer token, with admin rights, but sees only devices without an owner. A use
 
 | Under `/api/v1` | Response |
 | --- | --- |
-| `GET /capabilities` | Read the upload limit and check `install`, `refresh`, `update` and `export` before offering each action. `webSetup` says whether devices can be paired through this server. |
+| `GET /capabilities` | Read the upload limit and check `install`, `refresh`, `update` and `export` before offering each action. `webSetup` says whether devices can be paired through this server, and `takeOver` whether it can [take over an app](#take-over-an-app-from-the-desktop). |
 | `GET /me` | `mode` (`token` or `oidc`), `role` (`admin` or `user`) and `user`, which is `null` for the owner token. |
 | `GET /auth/login`, `GET /auth/callback` | Public. The browser's way to the identity provider and back. 404 without one. `/auth/login?switch=1` asks the provider to sign in again, for someone who wants another account. |
-| `POST /auth/logout` | End this browser session and its desktop token. Returns 204. |
+| `POST /auth/logout` | End this browser session, its desktop token and the management it approved. Linked computers stay linked. Returns 204. |
 | `POST /auth/desktop-token` | Browser sessions only. Returns `token` and `expiresAt` for [setting up a device](users.md#add-your-own-device). **Never log the reply.** |
-| `GET /users` | Admins only. A `users` array of everyone who has signed in, with `role`, `lastSignInAt`, `deviceCount` and `signedIn`. |
-| `DELETE /users/{id}/sessions` | Admins only. Sign that person out everywhere. Returns 204. |
+| `GET /auth/link` | Public. `version` and `mode`, which says [how an app links](#link-an-app). |
+| `POST /auth/link/approve` | Browser sessions only. The page's answer after a person approved a computer. Returns a one-time `code`. |
+| `POST /auth/link/token`, `POST /auth/manage/token` | Exchange a `code` and its `verifier` for a token. The first is public. The second needs the link token. **Never log the request or reply.** |
+| `DELETE /auth/manage` | With the link token. Ends that computer's management at once. |
+| `POST /auth/link/owner`, `POST /auth/manage/owner` | The same with the owner token, on a server without an identity provider. **Never log the reply.** |
+| `GET /links` | Your own linked computers, with `id`, `name`, `createdAt`, `expiresAt` and `lastUsedAt`, which is right to the day. `current` marks the one that asks. |
+| `DELETE /links/{id}` | End a link and its management at once. Returns 204, or 404 if it isn't yours. A link token can end only its own. |
+| `GET /users` | Admins only. A `users` array of everyone who has signed in, with `role`, `lastSignInAt`, `deviceCount` and `signedIn`, which counts linked computers too. |
+| `DELETE /users/{id}/sessions` | Admins only. Sign that person out everywhere, linked computers included. Returns 204. |
 | `DELETE /users/{id}` | Admins only. [Remove that person](users.md#when-someone-leaves) and all their devices. Returns 204, or 409 `busy` while any work is running. They are already signed out then, so send it again later. It can't be undone, so ask first. |
 | `GET /apps` | An `apps` array with a row for each immutable archive, newest first. `platform` is `ios` or `tvos`, and is missing if the server can't tell. `hasIcon` says whether the next route has a picture. Older servers send neither. |
 | `GET /apps/{id}/icon` | The app's icon as a PNG, at most 1024 pixels wide. 404 `no_icon` if there is none. |
@@ -244,6 +251,52 @@ a Bearer token, with admin rights, but sees only devices without an owner. A use
 | `PUT /installations/{appId}?deviceId=` | Send `{"autoRefresh": true}` or `{"autoRefresh": false}`. Returns the installation. |
 | `DELETE /installations/{appId}?deviceId=` | Stop managing the app on that device. Returns 204. The app stays on the device. |
 
+### Link an app
+
+A linked app has a **link token** for 30 days of everyday work. For anything sensitive it also needs a **management token**, for an hour at most. Send either as
+`Authorization: Bearer <token>`. [ADR 0017](adr/0017-link-the-desktop-app.md) says why there are two.
+
+| Answer | Meaning |
+| --- | --- |
+| 401 | The token has ended. Forget it. If it was the link, offer to link again |
+| 403 `manage_required` | The person may do this, but the app has to unlock management first |
+| 403 `forbidden` | Their role doesn't allow it, or no linked app may do it. Unlocking won't help |
+
+**With an identity provider** (`"mode":"oidc"`):
+
+1. Listen on a random port of `127.0.0.1`. Make a `state` and a `verifier` of 64 lowercase hex characters each. The `challenge` is the SHA-256 of the verifier's
+   text, as base64url without padding.
+2. Open `https://server/#link?port=…&state=…&challenge=…&name=…`, or `#manage?port=…&state=…&challenge=…&link=…` with the link's `id`. A name has up to 60 characters.
+3. The browser comes back to `/callback` with `code` and `state`, or `error=denied` and `state`. Ignore anything with another state.
+4. Send `{"code":"…","verifier":"…"}` to `/auth/link/token` within two minutes, or to `/auth/manage/token` with the link token. Any attempt uses the code up, and a bad one gets 400 `code_invalid`.
+
+**With the owner token** (`"mode":"token"`), ask for it, send it once as the bearer token with `{"name":"…"}` to `/auth/link/owner` or `{"linkId":"…"}` to
+`/auth/manage/owner`, and don't save it.
+
+A person can link 10 computers. After that, linking gets 409 `too_many_links`.
+
+### Take over an app from the desktop
+
+An install can name the copy that a desktop put on the device:
+
+```json
+{"action":"install","deviceId":"…","appId":"…","takeOver":{"installedBundleId":"org.example.app.ABCDE12345","teamId":"ABCDE12345","udid":"…","transferId":"…"}}
+```
+
+It counts as `confirmReplace`, for this one run. The server checks all of it before it changes anything, and otherwise ends the operation with
+[one of four codes](server-worker.md#if-something-needs-you). If it already manages the app on that device, it answers 409 `already_managed`. **Never log the request,** because it holds the device's ID.
+
+**Send a `transferId`,** which is optional: 64 random lowercase hex characters that you save before you send the request. It isn't secret.
+
+- The operation returns it, and so does the installation it creates, also after later refreshes and updates. The operations for those don't have it.
+- **If the reply is lost,** look for it in `GET /operations`. The history keeps the last 100 operations, and the transfer of every app the server still manages.
+  Look in `installations` too.
+- The same request with an ID the server still has in its history gets that operation back, and nothing is installed twice. The same ID with another device, app, `takeOver`, `options` or `autoRefresh` gets
+  409 `transfer_conflict`, also after the operation has ended. For that, `operations.json` keeps a SHA-256 of the request, and drops the device's ID when the operation ends.
+- If an older server dropped the operation and still manages the app, the same request gets 409 `already_managed`.
+- **Don't send an old request again.** Once its operation has left the history and the app isn't managed any more, the server takes the ID for a new one. The desktop sends each
+  request once and then only looks.
+
 ### Options and confirmations
 
 `autoRefresh` defaults to true for an install signed with an Apple Account. Apps signed another way can't be refreshed. An update or refresh keeps the current choice unless you send one.
@@ -259,7 +312,7 @@ Use web and server images from the same build.
 **Three choices need a person's answer each time.** Never save the answer or send it automatically.
 
 - `"confirmReplace": true` lets one install replace [an app the server didn't install](server-worker.md#replace-an-app-the-server-didnt-install).
-  Without it, the operation stops with `replace_confirmation_required`.
+  Without it, the operation stops with `replace_confirmation_required`. `takeOver` stands in for it, but only for the app it names.
 - `"confirmShareKey": true` lets one operation [write the signing key into the app](server-worker.md#give-an-app-your-signing-key). With the
   `shareKey` option, **send it with every install, export and update**, or the operation stops with `share_key_confirmation_required`.
   A refresh needs it only after stopping with that code.

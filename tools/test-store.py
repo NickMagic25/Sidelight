@@ -127,7 +127,7 @@ def smoke():
     browser = {"Authorization": basic}
     assets = ROOT / "apps/sidelight-web/public"
     # The sign-in page has to open before anyone is signed in. Nothing else may.
-    public = {"signin.js", "app.css", "icon.png"}
+    public = {"signin.js", "handoff.js", "app.css", "icon.png"}
     for asset in assets.iterdir():
         url = "/" + asset.name
         if asset.name in public:

@@ -1,8 +1,11 @@
 // Invoked by test-worker.py --browser with its ephemeral loopback project.
+// Linking alone needs only Chrome and Playwright: echo '{"linking":true}' | node tools/test-web.cjs
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
 
 const operation = page => page.waitForResponse(r =>
   new URL(r.url()).pathname === '/api/v1/operations' && r.request().method() === 'POST');
@@ -463,8 +466,215 @@ async function manage(page, first, second) {
   await page.setViewportSize({ width: 1100, height: 850 });
 }
 
+// Approving a computer, on a stub of the API: it needs people who sign in, and an app that listens. The files, the
+// public ones among them and the page's policy are the real ones, from the Caddyfile. Nothing leaves this computer.
+async function linking(browser) {
+  const web = path.join(__dirname, '../apps/sidelight-web');
+  const caddy = fs.readFileSync(path.join(web, 'Caddyfile'), 'utf8');
+  const open = caddy.match(/path (\/signin .*)/)[1].split(' ');
+  const policy = caddy.match(/Content-Security-Policy "([^"]+)"/)[1];
+  const types = { js: 'text/javascript', css: 'text/css', html: 'text/html', png: 'image/png' };
+  const code = 'c'.repeat(64), state = 'a'.repeat(64), id = 'd'.repeat(64), challenge = 'B'.repeat(43);
+  const person = { id: 'e'.repeat(64), name: 'Ada', email: 'ada@example.invalid' };
+  const stub = { mode: 'oidc', role: 'admin', links: [], approved: [], removed: [], refuse: null };
+  const read = async request => { let body = ''; for await (const part of request) body += part; return body && JSON.parse(body); };
+  const answers = {
+    'GET /me': () => ({ mode: stub.mode, role: stub.role, user: stub.mode === 'oidc' ? person : null }),
+    'GET /capabilities': () => ({ uploadLimitBytes: 1000, install: false, refresh: false, update: false, export: false, webSetup: false }),
+    'GET /apps': () => ({ apps: [] }), 'GET /devices': () => ({ devices: [] }),
+    'GET /operations': () => ({ operations: [], installations: [] }), 'GET /assets': () => ({ assets: [] }),
+    'GET /links': () => ({ links: stub.links }),
+  };
+  const server = http.createServer(async (request, response) => {
+    const { pathname } = new URL(request.url, 'http://stub');
+    const go = (to, cookie) => response.writeHead(302, { Location: to, ...(cookie && { 'Set-Cookie': 'session=1; Path=/; HttpOnly' }) }).end();
+    const json = (status, value) => response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
+    const signedIn = stub.mode === 'token' || /session=1/.test(request.headers.cookie ?? '');
+    if (pathname === '/api/v1/auth/login') return go('/provider');
+    if (pathname === '/provider') return response.writeHead(200, { 'Content-Type': 'text/html' }).end('<a href="/api/v1/auth/callback">Continue</a>');
+    if (pathname === '/api/v1/auth/callback') return go('/', true);
+    if (!signedIn && !open.includes(pathname)) return pathname.startsWith('/api/') ? json(401, { error: { code: 'unauthorized', message: 'Sign in' } }) : go('/signin');
+    if (pathname.startsWith('/api/v1/')) {
+      const route = request.method + ' ' + pathname.slice(7);
+      if (route === 'POST /auth/link/approve') {
+        assert.equal(request.headers['x-sidelight-user'], person.id);
+        const body = await read(request);
+        if (stub.refuse) return json(stub.refuse.status, { error: stub.refuse });
+        stub.approved.push(body);
+        return json(200, { code, expiresAt: new Date(Date.now() + 120000).toISOString() });
+      }
+      if (route === 'DELETE /links/' + id) { stub.removed.push(id); stub.links = []; return response.writeHead(204).end(); }
+      return answers[route] ? json(200, answers[route]()) : json(404, { error: { code: 'not_found', message: 'Not found' } });
+    }
+    const name = pathname === '/' ? 'index.html' : pathname === '/signin' ? 'signin.html' : path.basename(pathname);
+    const file = path.join(web, 'public', name);
+    if (!fs.existsSync(file)) return response.writeHead(404).end();
+    return response.writeHead(200, { 'Content-Type': types[name.split('.').pop()], 'Content-Security-Policy': policy, 'Cache-Control': 'no-store' }).end(fs.readFileSync(file));
+  });
+  const heard = [];
+  const app = http.createServer((request, response) => {
+    if (request.url.startsWith('/callback')) heard.push(request.url);
+    response.writeHead(200, { 'Content-Type': 'text/html' }).end('<p>Return to Sidelight</p>');
+  });
+  const listen = one => new Promise(done => one.listen(0, '127.0.0.1', () => done(one.address().port)));
+  const contexts = [];
+  try {
+    const origin = 'http://127.0.0.1:' + await listen(server);
+    const port = await listen(app);
+    const callback = 'http://127.0.0.1:' + port + '/callback**';
+    const link = (name = 'Ada’s MacBook') => '/#link?' + new URLSearchParams({ port, state, challenge, name });
+    const manage = '/#manage?' + new URLSearchParams({ port, state, challenge, link: id });
+    const errors = [];
+    const visit = async (at, signedIn = true) => {
+      const context = await browser.newContext({ viewport: { width: 390, height: 850 } });
+      contexts.push(context);
+      if (signedIn) await context.addCookies([{ name: 'session', value: '1', url: origin }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(15000);
+      page.on('pageerror', error => errors.push(error.message));
+      page.on('console', message => { if (/Content Security Policy/.test(message.text())) errors.push(message.text()); });
+      await page.goto(origin + at);
+      return page;
+    };
+    const dialog = page => page.locator('dialog.linked[open]');
+    const button = (page, name) => dialog(page).getByRole('button', { name, exact: true });
+    const kept = page => page.evaluate(() => sessionStorage.getItem('handoff'));
+
+    // Through the sign-in page and the provider, then an answer only after Approve.
+    let page = await visit(link(), false);
+    await page.waitForURL(origin + '/signin');
+    assert(await kept(page));
+    await page.locator('a.primary').click();
+    await page.getByText('Continue').click();
+    await button(page, 'Approve').waitFor();
+    assert.equal(page.url(), origin + '/');
+    await dialog(page).getByText('Ada’s MacBook', { exact: true }).waitFor();
+    await dialog(page).getByText('ada@example.invalid').waitFor();
+    await dialog(page).getByText(/30 days/).waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'linked-title');
+    await page.keyboard.press('Enter');
+    assert.deepEqual([stub.approved, heard], [[], []], 'nothing is approved without a press on Approve');
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await button(page, 'Approve').click();
+    await page.waitForURL(callback);
+    assert.deepEqual(stub.approved.splice(0), [{ purpose: 'link', name: 'Ada’s MacBook', challenge }]);
+    assert.deepEqual(heard.splice(0), ['/callback?code=' + code + '&state=' + state]);
+    await page.goto(origin);
+    await page.locator('#empty').waitFor();
+    assert.equal(await kept(page), null);
+    assert.equal(await dialog(page).count(), 0, 'asked once');
+
+    // Refusing, and closing without an answer.
+    page = await visit(link());
+    await button(page, 'Don’t allow').click();
+    await page.waitForURL(callback);
+    assert.deepEqual(heard.splice(0), ['/callback?error=denied&state=' + state]);
+    page = await visit(link());
+    await button(page, 'Approve').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('#toast').getByText(/Nothing was approved/).waitFor();
+    assert.equal(await kept(page), null);
+
+    // A newer request in the same tab, while the first one's answer is on its way.
+    page = await visit(link());
+    let release;
+    const held = new Promise(done => { release = done; });
+    await page.route('**/api/v1/auth/link/approve', async route => { await held; await route.continue(); }, { times: 1 });
+    const slow = page.waitForRequest('**/api/v1/auth/link/approve');
+    await button(page, 'Approve').click();
+    await slow;
+    await page.evaluate(next => { location.hash = next; }, link().slice(1).replace(state, 'f'.repeat(64)));
+    await button(page, 'Approve').waitFor();
+    const late = page.waitForResponse('**/api/v1/auth/link/approve');
+    release();
+    await (await late).finished();
+    await page.waitForTimeout(100);
+    assert.deepEqual(heard, [], 'the older answer goes nowhere');
+    await button(page, 'Approve').click();
+    await page.waitForURL(/callback/);
+    assert.deepEqual(heard.splice(0), ['/callback?code=' + code + '&state=' + 'f'.repeat(64)]);
+    stub.approved.length = 0;
+
+    // Management: the server's name for the computer, and only for one's own.
+    page = await visit(manage);
+    await dialog(page).getByText(/isn’t linked to your account/).waitFor();
+    assert.equal(await button(page, 'Approve').count(), 0);
+    const soon = new Date(Date.now() + 86400000).toISOString();
+    stub.links = [{ id, name: 'Name on the server', createdAt: new Date().toISOString(), expiresAt: soon }];
+    page = await visit(manage);
+    await dialog(page).getByText('Name on the server', { exact: true }).waitFor();
+    await dialog(page).getByText(/up to 1 hour/).waitFor();
+    await button(page, 'Approve').click();
+    await page.waitForURL(callback);
+    assert.deepEqual(stub.approved.splice(0), [{ purpose: 'manage', linkId: id, challenge }]);
+    heard.length = 0;
+
+    // The server's refusal stays on the page, and so does a request that waited too long.
+    stub.refuse = { status: 409, code: 'too_many_links', message: 'Too many' };
+    page = await visit(link());
+    await button(page, 'Approve').click();
+    await dialog(page).getByRole('alert').filter({ hasText: /already have 10/ }).waitFor();
+    stub.refuse = null;
+    // Another tab may have signed them in with another role. What was shown no longer holds.
+    page = await visit(link());
+    await button(page, 'Approve').waitFor();
+    stub.role = 'user';
+    await button(page, 'Approve').click();
+    await dialog(page).getByRole('alert').filter({ hasText: /has changed/ }).waitFor();
+    assert.deepEqual(stub.approved, []);
+    stub.role = 'admin';
+    page = await visit(link());
+    await button(page, 'Approve').waitFor();
+    await page.evaluate(() => {
+      const now = Date.now();
+      Date.now = () => now + 11 * 60000;
+    });
+    await button(page, 'Approve').click();
+    await dialog(page).getByRole('alert').filter({ hasText: /took too long/ }).waitFor();
+    assert.deepEqual([stub.approved, heard], [[], []]);
+
+    // Nothing malformed is asked about, and the address never picks the host.
+    const fields = { port, state, challenge, name: 'Mac' };
+    const wrong = [{ port: 80 }, { port: 65536 }, { port: port + '@example.invalid' }, { state: 'short' }, { challenge: challenge + '=' },
+      { name: '' }, { name: 'x'.repeat(61) }, { name: 'Mac\u202egnp' }, { name: 'a\nb' }, { host: 'example.invalid' }]
+      .map(change => '/#link?' + new URLSearchParams({ ...fields, ...change }));
+    wrong.push(link() + '&port=' + port, '/#link?port=' + port, manage.replace(id, 'nobody'));
+    await Promise.all(wrong.map(async at => {
+      const page = await visit(at);
+      await page.locator('#empty').waitFor();
+      assert.equal(await dialog(page).count(), 0, at);
+      assert.equal(await kept(page), null, at);
+      assert.equal(page.url(), origin + '/', at);
+    }));
+
+    // The list, from the account window and, with the owner token, from the library.
+    page = await visit('/');
+    await page.locator('#you-open').click();
+    await page.getByRole('button', { name: 'Linked computers', exact: true }).click();
+    await dialog(page).getByText('Name on the server').waitFor();
+    await dialog(page).getByRole('button', { name: /^Remove .*Name on the server/ }).click();
+    await page.locator('#confirm-yes').click();
+    await dialog(page).getByText('No computers are linked.').waitFor();
+    assert.deepEqual(stub.removed, [id]);
+    stub.mode = 'token';
+    page = await visit(link());
+    await page.locator('#linked-open').click();
+    await dialog(page).getByText('No computers are linked.').waitFor();
+    assert.equal(await kept(page), null, 'the owner token is asked for in the app');
+    assert.deepEqual([stub.approved, heard, errors], [[], [], []]);
+    console.log('PASS  Mobile Chrome, linking a computer through sign-in, refusal, management, bad requests and removal');
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+    for (const one of [server, app]) { one.closeAllConnections(); one.close(); }
+  }
+}
+
 async function exercise() {
-  const { port, basic, first, second, last, tvApp, pairing } = JSON.parse(fs.readFileSync(0, 'utf8'));
+  const { port, basic, first, second, last, tvApp, pairing, linking: alone } = JSON.parse(fs.readFileSync(0, 'utf8'));
+  if (alone) {
+    const browser = await chromium.launch({ headless: true, channel: 'chrome' });
+    try { return await linking(browser); } finally { await browser.close(); }
+  }
   assert(/^\d+$/.test(port));
   const origin = 'http://127.0.0.1:' + port;
   const password = Buffer.from(basic.slice(6), 'base64').toString().split(':')[1];

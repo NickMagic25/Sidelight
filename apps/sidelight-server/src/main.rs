@@ -44,6 +44,8 @@ struct AppState {
     control: control::Control,
     // Who can sign in, through OIDC. None: only the owner token.
     identity: Option<identity::Identity>,
+    // The computers whose desktop app may call this server, in either mode.
+    links: identity::Links,
     // The gate serializes durable metadata changes, never a device transfer.
     gate: Mutex<()>,
     // The desktop signer and sign-in helper share account and key state.
@@ -433,6 +435,7 @@ async fn main() -> Result<()> {
     let identity = sign_in
         .map(|settings| identity::Identity::open(&state, settings))
         .transpose()?;
+    let links = identity::Links::open(&state, identity.as_ref(), &token)?;
     let listener = tokio::net::TcpListener::bind(address).await?;
     let catalog = catalog::Catalog::open(&data).await?;
     let s = Arc::new(AppState {
@@ -444,6 +447,7 @@ async fn main() -> Result<()> {
         worker: Arc::new(Semaphore::new(1)),
         control: Default::default(),
         identity,
+        links,
         sources: Default::default(),
         stop: tokio::sync::watch::channel(false).0,
     });
@@ -495,6 +499,7 @@ async fn test_state_with(root: &Path, sign_in: Option<identity::Settings>) -> Sh
     devices::init(&state).unwrap();
     ops::init(&data, &state).unwrap();
     let identity = sign_in.map(|settings| identity::Identity::open(&state, settings).unwrap());
+    let links = identity::Links::open(&state, identity.as_ref(), "fixture").unwrap();
     let catalog = catalog::Catalog::open_local(&data).await.unwrap();
     Arc::new(AppState {
         data,
@@ -505,6 +510,7 @@ async fn test_state_with(root: &Path, sign_in: Option<identity::Settings>) -> Sh
         worker: Arc::new(Semaphore::new(1)),
         control: Default::default(),
         identity,
+        links,
         sources: Default::default(),
         stop: tokio::sync::watch::channel(false).0,
     })

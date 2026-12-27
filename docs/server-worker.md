@@ -207,8 +207,9 @@ reaches the TV through Tailscale.
    target/release/sidelight-cli apple-tv pair --for-server TV.sltv
    ```
 
-2. On the web page, open **Use a pairing file instead**, choose `TV.sltv`, then **Send pairing file**.
-3. **When the page says the pairing is saved, delete the file from the computer.** Anyone who has it can access the TV.
+2. On the web page, open **Use a pairing file instead**, choose `TV.sltv`, then **Send pairing file**. In a [linked desktop
+   app](link-to-a-server.md#set-up-a-device), choose **Use a Pairing File** on the TV's page.
+3. **When it says the pairing is saved, delete the file from the computer.** Anyone who has it can access the TV.
 
 If sending is interrupted, open **Device setup** again to see whether the pairing was saved before you send the file again.
 
@@ -490,6 +491,9 @@ yours in its place, where it opens with the other app's saved data and may damag
 If the server already manages that identifier on this device, it refuses the replacement even if you confirm it.
 Choose another identifier or use **Update** on the managed app. You can use the same identifier on a different device.
 
+A [linked desktop app](users.md#linked-computers) can hand over an app it installed. That replaces the desktop's copy too, but the server first checks that it's the same app, signed
+by the same Apple team, on the same device. [How to transfer an app](link-to-a-server.md#transfer-an-app-to-the-server).
+
 ### Give an app your signing key
 
 SideStore, AltStore and LiveContainer with SideStore can sign apps themselves if they have your certificate and its private key.
@@ -599,8 +603,9 @@ alongside existing copies, including up to two 1 GiB temporary files on `/data`.
 ## Using the desktop app as well
 
 Setting up a server doesn't change anything in the desktop app, even if you [copy an Apple TV pairing](#copy-the-pairing-from-the-desktop-app) from it. Its devices, Apple sign-ins, Auto Refresh list and buttons
-stay as they are, and it never waits for the server. The server doesn't know about apps installed from the desktop, and the
-desktop doesn't know about apps installed by the server.
+stay as they are, and it never waits for the server. The server doesn't know about apps installed from the desktop. Once you
+[link the desktop app](link-to-a-server.md), it can show the server's apps and transfer its own to the server. Its Auto Refresh takes only those transfers into
+account.
 
 **Let only one of them refresh each app.** If both do, each can replace the other's signature, and neither knows what the
 other did. The same goes for the desktop's automatic [App Updates](app-updates.md).
@@ -609,9 +614,11 @@ The server has only a partial safeguard. If a desktop with the same Apple team p
 copy, the server leaves it alone. If it puts the **same version** there, automatic refreshes stop, but choosing **Refresh** or
 **Update** yourself replaces that copy.
 
-- **An app installed from the desktop is best left there.** With the same Apple team, the server replaces the desktop's
-  copy only if you [confirm it](#replace-an-app-the-server-didnt-install). With a different team, it installs a second, separate copy that starts empty. For that one, turn on refreshing on the
-  server only.
+- **To move an app to the server,** [transfer it](link-to-a-server.md#transfer-an-app-to-the-server) from the linked desktop app. It keeps its data, and the desktop stops
+  refreshing it once the server has it. Both need the same Apple team.
+- **Don't install it from the server's page instead.** With the same Apple team, the server replaces the desktop's
+  copy only if you [confirm it](#replace-an-app-the-server-didnt-install), and the desktop goes on refreshing it too. With a different team, it installs a second, separate copy that starts
+  empty. For that one, turn on refreshing on the server only.
 - **To move an app to the desktop,** choose **Stop managing** on the server, then install it from the desktop with Auto
   Refresh on. With a different team, this also makes a second copy.
 
@@ -675,6 +682,11 @@ Common reasons for needing attention:
   - **Something else installed or updated it:** choose **Stop managing** if it's offered, and keep using whatever installed it.
 - **Another app has the same identifier** (`replace_confirmation_required`). See
   [Replace an app the server didn't install](#replace-an-app-the-server-didnt-install).
+- **An app couldn't be taken over from the desktop.** Nothing was changed, so the desktop can go on looking after it.
+  - `takeover_device`: another device was chosen on the server than the one the app is on.
+  - `takeover_team`: the server would sign with another Apple team. Sign it in to the same Apple Account and choose the same team.
+  - `takeover_identifier`: the server would install it under another identifier, for example because an install option differs.
+  - `takeover_missing`: the app isn't on the device any more. Install it as usual.
 - **The signing key would have to be shared again** (`share_key_confirmation_required`). Use the button on the app's page to
   [approve it](#give-an-app-your-signing-key).
 - **The app can't be installed on this device** (`ipa_invalid` or `platform_mismatch`). The file may be damaged or made for another kind of device, such as
@@ -701,7 +713,7 @@ through a relay, which can be slow, and the server can't tell. Allowing the conn
 | `tailscale-state` | The Tailscale container's sign-in | They can join your Tailscale network as the server and reach whatever its tag can |
 
 **The owner token is the key to everything.** Whoever has it can install apps on every device, download signed files and your signing key,
-and revoke certificates. The confirmations prevent mistakes. They don't stop someone who has the token. If other people
+and revoke certificates. The confirmations prevent mistakes. They don't stop someone who has the token. Unless people sign in with an identity provider, changing it also ends every linked computer. If other people
 need access, [give them their own sign-in](users.md) instead of the token. Either way, add another person's device only if they trust you with it.
 
 **The part that accepts uploads runs in the same container, as the same user, as the part that holds your keys.** The earlier version kept them
@@ -749,7 +761,7 @@ changed since then is lost.
 
 ## Limits
 
-- **One owner token, with full access.** Separate users need [an identity provider](users.md), and still share one library and the Apple sign-ins.
+- **One owner token, with full access.** [Linked computers](users.md#linked-computers) don't keep it. Separate users need [an identity provider](users.md), and still share one library and the Apple sign-ins.
 - **One job at a time** across all devices. A long install makes the others wait.
 - **A device can't be renamed.** You can [remove it](#remove-a-device) and add it again, which means setting it up from the start.
 - One copy of each library app on a device. The same app can be on several devices.
@@ -775,6 +787,7 @@ of them, with their own temporary storage. Those without a note need the images 
 | `python3 tools/test-store.py` | The library, access rules and storage across restarts |
 | `python3 tools/test-worker.py` | Setup steps, sign-in replies, and installs, updates and refreshes with a stand-in for signing and devices. Add `--browser` to include the web page. That needs Chrome, Node.js and `playwright` |
 | `node --test tools/test-library.mjs` | Which versions the library page shows as one app, and which is the latest. It needs no images |
+| `echo '{"linking":true}' \| node tools/test-web.cjs` | Approving, refusing and removing a linked computer on the web page, with a stand-in for the server. Needs Chrome and `playwright`, but not the images |
 | `python3 tools/test-store-migration.py` | An upgrade from the three old images, which must still be on the computer |
 | `python3 tools/test-compose.py --docker` | The Compose files, and switching between the two ways to connect, with a stand-in for Tailscale |
 | `python3 tools/test-tv-discovery.py` | Finding, choosing and cancelling a stand-in Apple TV on a Docker network, and a refused pairing |

@@ -86,11 +86,11 @@
 .people > .btn { margin-top: 18px; }
 .people > .btn + .btn { margin-top: 10px; }
 .people > .btn + .fine { margin-top: 14px; }
-.people .lines li > div { flex-wrap: wrap; }
+.people .lines li > div, .linked .lines li > div { flex-wrap: wrap; }
 .people .lines .badge { margin-inline-start: 0; }
 .fleet .two { flex-wrap: wrap; margin-top: 0; }
 .fleet .two .btn { flex-basis: 130px; }
-.people .lines .acts { display: flex; flex-wrap: wrap; column-gap: 20px; }
+.people .lines .acts, .linked .lines .acts { display: flex; flex-wrap: wrap; column-gap: 20px; }
 .steps .token { margin-top: 10px; }
 .steps .token .cmd { margin-top: 6px; }
 .steps .token .link { padding: 0; }
@@ -147,3 +147,8 @@
 @media (forced-colors: active) {
   .edit-options { border: 1px solid ButtonText; }
 }
+.asks { margin: 14px 0; }
+.asks dt { font-size: 13.5px; color: var(--dim); }
+.asks dd { margin: 0 0 10px; font-weight: 600; overflow-wrap: anywhere; }
+.asks small { display: block; font-weight: 400; color: var(--dim); }
+.may { margin: 6px 0 12px; padding-inline-start: 20px; list-style: disc; }

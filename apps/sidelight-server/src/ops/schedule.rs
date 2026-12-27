@@ -21,7 +21,12 @@ impl Installation {
             self.next_refresh_at = Some((end - advance).max(now + TimeDelta::minutes(5)));
         }
     }
-    fn automatic_job(&self, d: &Device, update: Option<String>, now: DateTime<Utc>) -> Job {
+    pub(super) fn automatic_job(
+        &self,
+        d: &Device,
+        update: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Job {
         Job {
             id: crate::random_id(),
             action: if update.is_some() {
@@ -43,6 +48,9 @@ impl Installation {
             automatic: true,
             confirm_replace: false,
             confirm_share_key: false,
+            take_over: None,
+            transfer_id: None,
+            transfer_request: None,
             export_until: None,
         }
     }
@@ -57,6 +65,7 @@ impl Ledger {
         let job = &mut self.operations[0];
         job.confirm_share_key = false;
         job.confirm_replace = false;
+        job.take_over = None;
         if r.status == "succeeded" && job.action != "export" {
             if let Some(i) = idx {
                 let prior = &self.installations[i];
@@ -117,6 +126,11 @@ impl Ledger {
                 auto_refresh: job.auto_refresh,
                 attention: None,
                 next_refresh_at: None,
+                // Still the copy that handover put there after a refresh or an update.
+                transfer_id: (job.transfer_id.clone())
+                    .or_else(|| prior.and_then(|i| i.transfer_id.clone())),
+                transfer_request: (job.transfer_request.clone())
+                    .or_else(|| prior.and_then(|i| i.transfer_request.clone())),
             };
             item.schedule(now);
             if let Some(i) = idx {

@@ -1,5 +1,5 @@
 //! Durable, single-writer scheduler. Consent to share a signing key or replace
-//! an app is consumed by one attempt and never copied into an installation.
+//! an app, or to take one over, is consumed by one attempt and never copied into an installation.
 mod dispatch;
 mod schedule;
 #[cfg(test)]
@@ -21,6 +21,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 pub use schedule::{enable, source_device, upgrade};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{fs, path::Path, time::Duration};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -55,6 +56,38 @@ struct Installation {
     attention: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pending_update: Option<Pending>,
+    /// The handover that put it there, for the desktop that asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer_id: Option<String>,
+    /// What that handover asked for (`fingerprint`), kept private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer_request: Option<String>,
+}
+/// The app a desktop hands over, as that desktop knows it. The worker holds
+/// all of it against the device before it changes anything.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TakeOver {
+    installed_bundle_id: String,
+    team_id: String,
+    /// Private: it stays out of logs, errors and what anyone can read.
+    udid: String,
+    /// The desktop's own ID for this handover. Submitting moves it to the job,
+    /// which outlives this and is public.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer_id: Option<String>,
+}
+impl TakeOver {
+    fn valid(&self) -> bool {
+        dispatch::bundle(&self.installed_bundle_id)
+            && devices::valid_team(&self.team_id)
+            && (8..=64).contains(&self.udid.len())
+            && self
+                .udid
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && self.transfer_id.as_deref().is_none_or(valid_id)
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +113,13 @@ struct Job {
     confirm_replace: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     confirm_share_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    take_over: Option<TakeOver>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer_id: Option<String>,
+    /// What the handover asked for (`fingerprint`), as `take_over` goes when the job ends. Kept private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer_request: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     export_until: Option<DateTime<Utc>>,
 }
@@ -149,13 +189,37 @@ impl Ledger {
         } else {
             bundle.to_owned()
         };
+        self.has_id(device, &chosen)
+    }
+    /// Whether a managed app on the device goes by this identifier.
+    fn has_id(&self, device: &str, id: &str) -> bool {
         self.installations
             .iter()
-            .any(|i| i.device_id == device && i.installed_bundle_id.eq_ignore_ascii_case(&chosen))
+            .any(|i| i.device_id == device && i.installed_bundle_id.eq_ignore_ascii_case(id))
+    }
+    /// Whether the handover `op`, saved before requests had a fingerprint, was of `app`. The job forgets what it was
+    /// given once it ends, and what it installed still has the identifier.
+    fn took_over(&self, op: &Job, app: &TakeOver) -> bool {
+        let id = &app.installed_bundle_id;
+        if let Some(given) = &op.take_over {
+            return given.installed_bundle_id == *id
+                && given.team_id == app.team_id
+                && given.udid == app.udid;
+        }
+        let mut put = self.installations.iter();
+        put.find(|held| held.transfer_id.is_some() && held.transfer_id == op.transfer_id)
+            .is_none_or(|held| held.installed_bundle_id == *id)
     }
     fn queue(&mut self, job: Job) {
         self.operations.insert(0, job);
-        self.operations.truncate(100);
+        // The handover of an app that's still here stays beyond that: it's the answer to the same request sent again.
+        let (mut kept, installations) = (0, &self.installations);
+        self.operations.retain(|op| {
+            kept += 1;
+            let id = op.transfer_id.as_ref();
+            kept <= 100
+                || id.is_some() && installations.iter().any(|i| i.transfer_id.as_ref() == id)
+        });
     }
     fn save(&self, s: &AppState) -> Result<()> {
         write_json(&s.data.join("operations.json"), self)
@@ -372,6 +436,8 @@ fn public_record(record: &impl Serialize) -> Value {
             "pendingUpdate",
             "confirmShareKey",
             "confirmReplace",
+            "takeOver",
+            "transferRequest",
         ] {
             row.remove(key);
         }
@@ -415,6 +481,7 @@ struct Submit {
     confirm_replace: bool,
     #[serde(default)]
     confirm_share_key: bool,
+    take_over: Option<TakeOver>,
 }
 impl Submit {
     // Signing files, the shared key and signed copies belong to the admins.
@@ -432,7 +499,46 @@ impl Submit {
             .any(|key| self.options.get(key).is_some())
     }
 }
-async fn submit(State(s): State<Shared>, who: Caller, Json(req): Json<Submit>) -> Response {
+/// None at all are the same as an empty list of them.
+fn same_options(one: &Value, other: &Value) -> bool {
+    let none = |options: &Value| options.as_object().is_none_or(|o| o.is_empty());
+    one == other || none(one) && none(other)
+}
+/// What a handover asks for, to tell the same request sent again from another one under its ID. The device's UDID can't
+/// be read from it, and it's another one for every transfer.
+fn fingerprint(id: &str, device: &str, req: &Submit) -> Option<String> {
+    let app = req.take_over.as_ref()?;
+    let options = req.options.as_object().filter(|o| !o.is_empty());
+    let asked = json!([
+        id,
+        device,
+        req.app_id,
+        options,
+        req.auto_refresh.unwrap_or(by_account(&req.options)),
+        app.installed_bundle_id,
+        app.team_id,
+        app.udid,
+    ]);
+    // The keys of an object are always in order.
+    Some(hex::encode(Sha256::digest(asked.to_string())))
+}
+fn already_managed() -> Response {
+    problem(
+        409,
+        "already_managed",
+        "This server already manages that app on this device.",
+    )
+}
+fn accepted(op: &Job) -> Response {
+    let location = format!("/api/v1/operations/{}", op.id);
+    (
+        StatusCode::ACCEPTED,
+        [(header::LOCATION, location)],
+        Json(public_record(op)),
+    )
+        .into_response()
+}
+async fn submit(State(s): State<Shared>, who: Caller, Json(mut req): Json<Submit>) -> Response {
     let export = req.action == "export";
     let first = export || req.action == "install";
     if !valid_id(&req.app_id)
@@ -442,11 +548,15 @@ async fn submit(State(s): State<Shared>, who: Caller, Json(req): Json<Submit>) -
             "install" | "refresh" | "update" | "export"
         )
         || !first && (req.confirm_replace || !req.options.is_null())
+        || req.action != "install" && req.take_over.is_some()
+        || req.take_over.as_ref().is_some_and(|app| !app.valid())
     {
         return invalid();
     }
-    if !who.admin() && req.for_admins() {
-        return auth::forbidden();
+    if req.for_admins()
+        && let Some(refused) = who.sensitive()
+    {
+        return refused;
     }
     let _gate = s.gate.lock().await;
     let Ok(mut ledger) = load(&s) else {
@@ -459,6 +569,46 @@ async fn submit(State(s): State<Shared>, who: Caller, Json(req): Json<Submit>) -
     let Ok(d) = devices::resolve(&s, &who, &req.device_id) else {
         return problem(404, "device_not_found", "Choose an enrolled device.");
     };
+    // The same handover again, after an answer that got lost: it's never done twice.
+    let transfer_id = req.take_over.as_mut().and_then(|t| t.transfer_id.take());
+    let transfer_request = transfer_id
+        .as_ref()
+        .and_then(|id| fingerprint(id, &d.id, &req));
+    if let (Some(_), Some(app)) = (&transfer_id, &req.take_over) {
+        // That answer would say the wrong thing about any other request.
+        let conflict = || {
+            problem(
+                409,
+                "transfer_conflict",
+                "That transfer ID belongs to a different request.",
+            )
+        };
+        let mut operations = ledger.operations.iter();
+        if let Some(op) = operations.find(|op| op.transfer_id == transfer_id) {
+            let same = match &op.transfer_request {
+                Some(_) => op.transfer_request == transfer_request,
+                None => {
+                    op.device_id == d.id
+                        && op.app_id == req.app_id
+                        && same_options(&op.options, &req.options)
+                        && req.auto_refresh.unwrap_or(by_account(&req.options)) == op.auto_refresh
+                        && ledger.took_over(op, app)
+                }
+            };
+            return if same { accepted(op) } else { conflict() };
+        }
+        // An older server dropped the operation, so there's no answer to give again. But what it did is here.
+        let mut installations = ledger.installations.iter();
+        if let Some(held) = installations.find(|held| held.transfer_id == transfer_id) {
+            let same = match &held.transfer_request {
+                Some(_) => held.transfer_request == transfer_request,
+                None => {
+                    held.device_id == d.id && held.installed_bundle_id == app.installed_bundle_id
+                }
+            };
+            return if same { already_managed() } else { conflict() };
+        }
+    }
     if ledger.active() || s.worker.available_permits() == 0 {
         return busy();
     }
@@ -480,6 +630,11 @@ async fn submit(State(s): State<Shared>, who: Caller, Json(req): Json<Submit>) -
         .index(&d.id, &app.bundle_id)
         .map(|n| &ledger.installations[n]);
     let (options, team, automatic) = if first {
+        if let Some(app) = &req.take_over
+            && (previous.is_some() || ledger.has_id(&d.id, &app.installed_bundle_id))
+        {
+            return already_managed();
+        }
         if !export && previous.is_some() {
             return problem(
                 409,
@@ -542,6 +697,9 @@ async fn submit(State(s): State<Shared>, who: Caller, Json(req): Json<Submit>) -
         );
     }
     if req.action == "install" && ledger.collides(&d.id, &app.bundle_id, &options, &team) {
+        if req.take_over.is_some() {
+            return already_managed();
+        }
         return problem(
             409,
             "app_conflict",
@@ -564,15 +722,12 @@ async fn submit(State(s): State<Shared>, who: Caller, Json(req): Json<Submit>) -
         identity: d.identity().unwrap_or_default(),
         confirm_replace: req.confirm_replace,
         confirm_share_key: req.confirm_share_key,
+        take_over: req.take_over,
+        transfer_id,
+        transfer_request,
         export_until: None,
     };
-    let location = format!("/api/v1/operations/{}", op.id);
-    let response = (
-        StatusCode::ACCEPTED,
-        [(header::LOCATION, location)],
-        Json(public_record(&op)),
-    )
-        .into_response();
+    let response = accepted(&op);
     ledger.queue(op);
     if ledger.save(&s).is_err() {
         return storage_error();
@@ -675,6 +830,7 @@ pub async fn run(s: Shared) {
             _=stop.changed()=>break,
             _=sweep.tick()=>{
                 if load(&s).and_then(|l|dispatch::clean(&s.state,&l,false)).is_err(){eprintln!("Unable to remove expired exports.")}
+                if s.links.settle().is_err(){eprintln!("Unable to store that a linked computer was removed. Check storage.")}
             }
             _=ticks.tick()=>{
                 if dispatch::step(&s).await.is_err(){eprintln!("Unable to persist server job state. Check storage.")}

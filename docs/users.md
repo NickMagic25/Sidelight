@@ -188,6 +188,28 @@ install apps. Admins need one too, because a device added or paired with the own
 The server also has to be able to reach the device. Depending on [how it connects](server-worker.md#connect-the-server-to-tailscale), an admin may have to
 allow the device's address in Tailscale or in the deployment first.
 
+## Linked computers
+
+The Sidelight app can sign in to the server too, and then use it as you. This works the same with [only an owner token](server-worker.md#1-start-the-server), except that the app asks for
+that token instead of opening the browser. It doesn't save it.
+
+Linking starts in the app, which opens the server's page. Check the name of the computer, then choose **Approve**. **Only approve what you have just started yourself.**
+
+| | For everyday work | Unlocked |
+| --- | --- | --- |
+| Lasts | 30 days, then link again | An hour at most, or until you sign out in that browser, or the server restarts |
+| Can | See the library, your devices and their apps. Install, update and refresh. Admins can add apps to the library | Everything your role allows, such as devices, and for admins Apple Accounts, signing files, users and sources |
+
+The app asks for a new approval whenever it needs more. No linked computer can approve another one.
+
+**To see or end them,** open your account and choose **Linked computers**. With the owner token, the button is at the bottom of the library. **Remove** ends the computer's access at once. Apps on
+your devices stay and keep refreshing.
+
+- **If a computer is lost or sold, remove it here.** Until then, whoever can use the app on it can install apps from the library on your devices, or stop managing them.
+- **Signing out in the browser doesn't end a link.** **Sign out everywhere** does. So does changing the client ID, the groups claim or the group names, turning this sign-in on or off, or, without it, changing the owner token.
+- A link has the lower of the role you had when you approved it and the one from your latest sign-in.
+- You can link 10 computers.
+
 ## Claim existing devices
 
 Devices added before you turned this on, or added with the owner token, have no owner. **Every admin sees them,** marked **No owner**, and users don't.
@@ -206,14 +228,14 @@ them off. If the new owner is an admin, they can turn them on again. Making a de
 ## When someone leaves
 
 **Changes at the provider count from the next sign-in.** Someone who is already signed in keeps their access and role until that sign-in ends, up to
-12 hours by default. **Their devices keep refreshing even after that,** because automatic refreshes and updates don't need anyone to be signed in.
+12 hours by default. **A [linked computer](#linked-computers) keeps its access for up to 30 days,** so don't skip step 2. **Their devices keep refreshing even after that,** because automatic refreshes and updates don't need anyone to be signed in.
 
 **An admin who becomes a user keeps the automatic updates they had turned on.** They can no longer open **Sources** to turn them off, but **Stop managing** on the app
 ends both its updates and its refreshes.
 
 1. **At the provider,** disable the person or take them out of the groups. Otherwise they can sign straight back in.
 2. **In Sidelight,** open your account, then **Users**, and choose one:
-   - **Sign out everywhere** ends their access on the server at once, including their desktop token. An upload or change that the server hasn't saved by
+   - **Sign out everywhere** ends their access on the server at once, including their desktop token and linked computers. An upload or change that the server hasn't saved by
      then is refused, but a job it has already started finishes. A page they left open can keep showing what it already had for up to about a minute, but
      can't load or change anything. Their devices stay and keep refreshing.
    - **Remove** also removes all their devices. The server deletes the pairings, history and signed files, and stops refreshing the apps. This can't
@@ -240,7 +262,7 @@ before.
 **To see every device, turn OIDC off.** Start the server without the OIDC settings and sign in with the owner token. Ownership is then ignored, so whoever
 has the token sees and controls everything. The owners are kept for when you turn OIDC back on. Tell people before you do this.
 
-**If you change the client ID, groups claim or group names,** everyone has to sign in again and keeps their devices.
+**If you change the client ID, groups claim or group names,** everyone has to sign in again and keeps their devices. Linked computers have to be linked again.
 
 ### Change the provider
 
@@ -271,6 +293,7 @@ that one back to them too. Until you finish, every admin can see these devices.
 
 - Two roles, and one shared library. There are no private apps or Apple Accounts for each user.
 - No record of who did what.
+- An admin can't see or remove one linked computer of someone else, only all of them with **Sign out everywhere**.
 - An admin can't take a device back from its owner, only remove the person with all their devices.
 - Roles don't change during a sign-in, and signing out at the provider doesn't sign you out here.
 - One job runs at a time across all devices, so one person's install can make another wait.

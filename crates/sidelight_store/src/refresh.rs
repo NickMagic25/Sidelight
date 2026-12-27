@@ -73,7 +73,7 @@ pub struct RemoteLink {
     pub typed_name: Option<String>, // for a phone not found
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RefreshApp {
     pub path: PathBuf,
     pub name: Option<String>,

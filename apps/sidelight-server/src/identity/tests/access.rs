@@ -2,18 +2,18 @@ use super::*;
 
 /// Two users and two admins with a device each, and one that nobody owns. Each
 /// has an app, a finished operation and automatic updates from one source.
-struct House {
-    r: Rig,
-    people: HashMap<&'static str, As>,
-    devices: HashMap<&'static str, String>,
+pub(super) struct House {
+    pub r: Rig,
+    pub people: HashMap<&'static str, As>,
+    pub devices: HashMap<&'static str, String>,
     operations: HashMap<&'static str, String>,
-    app: String,
+    pub app: String,
     source: String,
 }
 const EVERYONE: [&str; 5] = ["ada", "bob", "boss", "chief", "token"];
 const DEVICES: [&str; 5] = ["ada", "bob", "boss", "chief", "nobody"];
 
-async fn house() -> House {
+pub(super) async fn house() -> House {
     let r = rig().await;
     let mut people = HashMap::from([("token", As::Bearer(OWNER.into()))]);
     for (name, group) in [
@@ -75,7 +75,7 @@ async fn house() -> House {
     }
 }
 impl House {
-    fn files(&self) -> [Value; 3] {
+    pub fn files(&self) -> [Value; 3] {
         let s = &self.r.s;
         [
             s.state.join("devices.json"),
@@ -108,7 +108,12 @@ pub(super) fn contract() -> Vec<(String, String)> {
             if matches!(method.as_str(), "get" | "post" | "put" | "delete" | "patch")
                 && !matches!(
                     path.as_str(),
-                    "/healthz" | "/openapi.json" | "/auth/login" | "/auth/callback"
+                    "/healthz"
+                        | "/openapi.json"
+                        | "/auth/login"
+                        | "/auth/callback"
+                        | "/auth/link"
+                        | "/auth/link/token"
                 )
             {
                 all.push((method.to_uppercase(), path.replace("{deviceId}", "{id}")));
@@ -124,6 +129,11 @@ const OPEN: &[&str] = &[
     "GET /me",
     "POST /auth/logout",
     "POST /auth/desktop-token",
+    "POST /auth/link/approve",
+    "POST /auth/manage/token",
+    "DELETE /auth/manage",
+    "GET /links",
+    "DELETE /links/{id}",
     "GET /capabilities",
     "GET /apps",
     "GET /apps/{id}",

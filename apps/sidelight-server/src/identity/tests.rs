@@ -18,6 +18,7 @@ use tower::ServiceExt;
 mod access;
 mod flow;
 mod late;
+mod linked;
 
 const OWNER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const HOST: &str = "store.example";

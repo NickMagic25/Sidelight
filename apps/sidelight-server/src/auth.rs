@@ -1,9 +1,10 @@
 //! Authenticate even unknown paths, before route handlers parse user input.
 //! What a signed-in user may call is decided here too: anything not listed is
-//! for admins. Whose device it is gets checked where the device is looked up.
+//! for admins. A linked computer has a list of its own, and what is on neither
+//! needs management. Whose device it is gets checked where it is looked up.
 use crate::{
     AppState, Shared,
-    identity::{Identity, Person, Role},
+    identity::{Person, Role},
     problem, random_id,
 };
 use anyhow::{Result, ensure};
@@ -18,6 +19,22 @@ use chrono::{DateTime, Utc};
 use std::{env, fs, io::Write, path::Path, sync::Arc};
 use subtle::ConstantTimeEq;
 
+/// How a caller proved who they are, which limits them whatever their role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Via {
+    /// Nobody asked: the server's own work.
+    Server,
+    /// The owner token, as a bearer token.
+    OwnerToken,
+    /// The web page, with its session or the owner token as Basic.
+    Page,
+    DesktopToken,
+    /// A linked computer's everyday token.
+    Link,
+    /// The same computer, for the short time it may do more.
+    Management,
+}
+
 /// Who a request, or the server itself, is acting for. Every way to a device
 /// takes one, so no caller can forget to say whose devices it means.
 #[derive(Clone, Debug)]
@@ -30,11 +47,13 @@ pub struct Caller {
     /// The session behind the request, also for a desktop token. None if it
     /// came with neither, which no sign-out can end.
     pub login: Option<String>,
-    /// The desktop token it came with, by its stored hash.
+    /// The desktop, link or management token it came with, by its stored hash.
     pub token: Option<String>,
     /// When the credential runs out by itself.
     pub until: Option<DateTime<Utc>>,
-    desktop: bool,
+    /// The linked computer it came from, by its ID.
+    pub link: Option<String>,
+    pub via: Via,
     /// Whose a device is doesn't matter. Never so for a request in OIDC mode.
     everything: bool,
 }
@@ -48,7 +67,8 @@ pub static SYSTEM: Caller = Caller {
     login: None,
     token: None,
     until: None,
-    desktop: false,
+    link: None,
+    via: Via::Server,
     everything: true,
 };
 /// The owner token beside an identity provider: an admin, but nobody whose
@@ -60,7 +80,8 @@ static TOKEN: Caller = Caller {
     login: None,
     token: None,
     until: None,
-    desktop: false,
+    link: None,
+    via: Via::OwnerToken,
     everything: false,
 };
 impl Caller {
@@ -72,7 +93,8 @@ impl Caller {
             login: Some(session),
             token: None,
             until: Some(until),
-            desktop: false,
+            link: None,
+            via: Via::Page,
             everything: false,
         }
     }
@@ -90,8 +112,31 @@ impl Caller {
             login: Some(login),
             token: Some(token),
             until: Some(until),
-            desktop: true,
+            link: None,
+            via: Via::DesktopToken,
             everything: false,
+        }
+    }
+    /// A linked computer, by its link or management token. Without a person
+    /// it acts for the one owner.
+    pub fn linked(
+        via: Via,
+        user: Option<Person>,
+        role: Role,
+        link: String,
+        token: String,
+        until: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            role,
+            everything: user.is_none(),
+            user,
+            session: None,
+            login: None,
+            token: Some(token),
+            until: Some(until),
+            link: Some(link),
+            via,
         }
     }
     pub fn admin(&self) -> bool {
@@ -103,6 +148,9 @@ impl Caller {
     /// Whether the request would still be let in. A handler that waited, for a
     /// lock or an upload, asks again right before it changes anything.
     pub fn current(&self, s: &AppState) -> bool {
+        if matches!(self.via, Via::Link | Via::Management) {
+            return s.links.current(s.identity.as_ref(), self);
+        }
         s.identity
             .as_ref()
             .is_none_or(|people| people.current(self))
@@ -111,6 +159,25 @@ impl Caller {
     pub fn still(&self, s: &Shared) -> impl Fn() -> bool + Send + Sync + 'static {
         let (who, s) = (self.clone(), s.clone());
         move || who.current(&s)
+    }
+    /// Waits until the credential ends, for what goes on after its request.
+    pub async fn ended(&self, s: &AppState) {
+        match &s.identity {
+            identity if matches!(self.via, Via::Link | Via::Management) => {
+                s.links.ended(identity.as_ref(), self).await;
+            }
+            Some(people) => people.ended(self).await,
+            None => std::future::pending().await,
+        }
+    }
+    /// Why the caller may not touch what belongs to the admins, if they may
+    /// not. A handler asks this, never just for the role: a link to an admin
+    /// must not reach it either.
+    pub fn sensitive(&self) -> Option<Response> {
+        if !self.admin() {
+            return Some(forbidden());
+        }
+        (self.via == Via::Link).then(manage_required)
     }
     pub fn everything(&self) -> bool {
         self.everything
@@ -124,7 +191,8 @@ impl Caller {
                 Some(owner) => self.id() == Some(owner),
             }
     }
-    fn may(&self, method: &Method, route: Option<&str>) -> bool {
+    /// Why this route is closed to the caller, if it is.
+    fn refused(&self, method: &Method, route: Option<&str>) -> Option<Response> {
         let method = if method == Method::HEAD {
             "GET"
         } else {
@@ -132,7 +200,24 @@ impl Caller {
         };
         let listed =
             |list: &[(&str, &str)]| route.is_some_and(|route| list.contains(&(method, route)));
-        (!self.desktop || listed(DESKTOP)) && (self.admin() || listed(USER))
+        if !self.admin() && !listed(USER) {
+            return Some(forbidden());
+        }
+        match self.via {
+            Via::DesktopToken if !listed(DESKTOP) => Some(forbidden()),
+            Via::Link | Via::Management if listed(CREDENTIALS) => Some(problem(
+                403,
+                "forbidden",
+                "A linked computer can't do this.",
+            )),
+            Via::Management if listed(UNLOCK) => Some(problem(
+                403,
+                "forbidden",
+                "Use the computer's own link for this.",
+            )),
+            Via::Link if !listed(LINK) && !listed(UNLOCK) => Some(manage_required()),
+            _ => None,
+        }
     }
 }
 // Only `protect` puts it there. A route it didn't cover must not run.
@@ -153,6 +238,11 @@ const USER: &[(&str, &str)] = &[
     ("GET", "/api/v1/me"),
     ("POST", "/api/v1/auth/logout"),
     ("POST", "/api/v1/auth/desktop-token"),
+    ("POST", "/api/v1/auth/link/approve"),
+    ("POST", "/api/v1/auth/manage/token"),
+    ("DELETE", "/api/v1/auth/manage"),
+    ("GET", "/api/v1/links"),
+    ("DELETE", "/api/v1/links/{id}"),
     ("GET", "/api/v1/capabilities"),
     ("GET", "/api/v1/apps"),
     ("GET", "/api/v1/apps/{id}"),
@@ -182,6 +272,44 @@ const DESKTOP: &[(&str, &str)] = &[
     ("POST", "/api/v1/enrollment"),
     ("POST", "/api/v1/devices/{id}/tv-pairing"),
 ];
+/// All a link token is for, as far as its owner's role allows it. Anything
+/// else needs management, so a new route is closed to it until listed here.
+const LINK: &[(&str, &str)] = &[
+    ("GET", "/api/v1/me"),
+    ("GET", "/api/v1/capabilities"),
+    ("GET", "/api/v1/apps"),
+    ("POST", "/api/v1/apps"),
+    ("GET", "/api/v1/apps/{id}"),
+    ("GET", "/api/v1/apps/{id}/icon"),
+    ("GET", "/api/v1/apps/{id}/ipa"),
+    ("GET", "/api/v1/devices"),
+    // The handler allows only `inventory`.
+    ("POST", "/api/v1/accounts"),
+    // The handler refuses exports and signing files.
+    ("GET", "/api/v1/operations"),
+    ("POST", "/api/v1/operations"),
+    ("GET", "/api/v1/operations/{id}"),
+    ("PUT", "/api/v1/installations/{id}"),
+    ("DELETE", "/api/v1/installations/{id}"),
+    ("GET", "/api/v1/links"),
+    // The handler allows only its own.
+    ("DELETE", "/api/v1/links/{id}"),
+];
+/// Where a link turns an approval into management, and ends it. Management
+/// itself can't.
+const UNLOCK: &[(&str, &str)] = &[
+    ("POST", "/api/v1/auth/manage/token"),
+    ("DELETE", "/api/v1/auth/manage"),
+];
+/// What makes or approves a credential, or ends the browser's. No linked
+/// computer may, however it was unlocked.
+const CREDENTIALS: &[(&str, &str)] = &[
+    ("POST", "/api/v1/auth/logout"),
+    ("POST", "/api/v1/auth/desktop-token"),
+    ("POST", "/api/v1/auth/link/approve"),
+    ("POST", "/api/v1/auth/link/owner"),
+    ("POST", "/api/v1/auth/manage/owner"),
+];
 
 pub fn signed_out() -> Response {
     problem(401, "unauthorized", "Sign in to continue.")
@@ -191,6 +319,14 @@ pub fn forbidden() -> Response {
         403,
         "forbidden",
         "Only an admin of this server can do this.",
+    )
+}
+/// Tells the app that approving it in the browser would help.
+pub fn manage_required() -> Response {
+    problem(
+        403,
+        "manage_required",
+        "Unlock management for this computer first.",
     )
 }
 
@@ -260,9 +396,22 @@ pub fn cookie<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
     found.next().is_none().then_some(value)
 }
 /// Whom the request is from, and whether a browser attached the proof by itself.
-fn identify(h: &HeaderMap, token: &str, identity: Option<&Identity>) -> Option<(Caller, bool)> {
-    let Some(identity) = identity else {
-        return credentials(h, token).map(|basic| (SYSTEM.clone(), basic));
+fn identify(h: &HeaderMap, token: &str, s: &AppState) -> Option<(Caller, bool)> {
+    let Some(identity) = &s.identity else {
+        if let Some(basic) = credentials(h, token) {
+            let via = if basic { Via::Page } else { Via::OwnerToken };
+            let owner = Caller {
+                via,
+                ..SYSTEM.clone()
+            };
+            return Some((owner, basic));
+        }
+        let (scheme, value) = single(h, AUTHORIZATION)?.split_once(' ')?;
+        return scheme
+            .eq_ignore_ascii_case("bearer")
+            .then(|| s.links.caller(None, value))
+            .flatten()
+            .map(|caller| (caller, false));
     };
     if h.contains_key(AUTHORIZATION) {
         let (scheme, value) = single(h, AUTHORIZATION)?.split_once(' ')?;
@@ -274,7 +423,10 @@ fn identify(h: &HeaderMap, token: &str, identity: Option<&Identity>) -> Option<(
             }
             return scheme
                 .eq_ignore_ascii_case("bearer")
-                .then(|| identity.desktop(value))
+                .then(|| {
+                    let linked = s.links.caller(Some(identity), value);
+                    linked.or_else(|| identity.desktop(value))
+                })
                 .flatten()
                 .map(|caller| (caller, false));
         }
@@ -362,13 +514,15 @@ pub async fn protect(
 ) -> Response {
     let read = matches!(*req.method(), Method::GET | Method::HEAD);
     let public = match req.uri().path() {
-        "/healthz" | "/api/v1/openapi.json" => read,
+        "/healthz" | "/api/v1/openapi.json" | "/api/v1/auth/link" => read,
+        // Its body holds the proof.
+        "/api/v1/auth/link/token" => *req.method() == Method::POST,
         "/api/v1/auth/login" | "/api/v1/auth/callback" => *req.method() == Method::GET,
         _ => false,
     };
     let mut res = if public {
         next.run(req).await
-    } else if let Some((caller, browser)) = identify(req.headers(), &token, s.identity.as_ref()) {
+    } else if let Some((caller, browser)) = identify(req.headers(), &token, &s) {
         // The pattern the router chose, never the path as it was sent.
         let route = req.extensions().get::<MatchedPath>();
         let route = route.map(MatchedPath::as_str);
@@ -387,8 +541,8 @@ pub async fn protect(
                 "person_changed",
                 "The sign-in has changed since this page was loaded. Reload it.",
             )
-        } else if !caller.may(req.method(), route) {
-            forbidden()
+        } else if let Some(refused) = caller.refused(req.method(), route) {
+            refused
         } else {
             req.extensions_mut().insert(caller);
             next.run(req).await

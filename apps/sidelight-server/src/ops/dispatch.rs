@@ -35,7 +35,7 @@ impl Receipt {
     fn refused(code: &str) -> Self {
         Self::failure("needs_attention", code)
     }
-    fn checked(self, op: &Job) -> Self {
+    pub fn checked(self, op: &Job) -> Self {
         let valid = match self.status.as_str() {
             "succeeded" => {
                 matches!(
@@ -45,6 +45,10 @@ impl Receipt {
                         | ("refresh", "refreshed")
                         | ("export", "exported")
                 ) && bundle(&self.installed_bundle_id)
+                    && op
+                        .take_over
+                        .as_ref()
+                        .is_none_or(|app| app.installed_bundle_id == self.installed_bundle_id)
                     && (op.action == "export"
                         || self.expires_at.is_some_and(|t| t > Utc::now())
                         || !by_account(&op.options))
@@ -105,6 +109,10 @@ impl Receipt {
                     | "profile_expired"
                     | "device_not_in_profile"
                     | "signed_otherwise"
+                    | "takeover_device"
+                    | "takeover_team"
+                    | "takeover_identifier"
+                    | "takeover_missing"
             ),
             _ => false,
         };
@@ -239,7 +247,7 @@ pub(super) async fn step(s: &AppState) -> Result<()> {
     l.finish(result, Utc::now());
     l.save(s)
 }
-fn stage(
+pub(super) fn stage(
     dir: &Path,
     job: &Job,
     app: &catalog::App,
@@ -250,6 +258,9 @@ fn stage(
         "build":app.build,"automatic":job.automatic,"confirmReplace":job.confirm_replace,"confirmShareKey":job.confirm_share_key});
     if !reserved.is_empty() {
         request["reservedBundleIds"] = json!(reserved);
+    }
+    if let Some(app) = &job.take_over {
+        request["takeOver"] = json!(app);
     }
     if !job.options.is_null() {
         request["options"] = job.options.clone();

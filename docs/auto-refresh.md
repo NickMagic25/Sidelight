@@ -22,7 +22,7 @@ What it does:
 
 An app is renewed 3 days before its profile ends. A free account's app is therefore due 4 days after it was installed.
 
-The menu bar or tray menu has an "Auto-Refresh Apps" submenu: each phone in name order, then each of its apps as "<app>: runs out in 5 days" (or "has run out"), each with "Refresh Now" and "Stop Auto Refresh". Refresh Now waits up to 60 seconds for the phone on the cable or the same Wi-Fi, then renews the app at once. Stop Auto Refresh stops refreshing the app and deletes its kept copy. The same two are in each app's "…" menu on the [Apps and Profiles](apps-and-profiles.md) page.
+The menu bar or tray menu has an "Auto-Refresh Apps" submenu: each phone in name order, then each of its apps as "<app>: runs out in 5 days" (or "has run out"), each with "Refresh Now" and "Stop Auto Refresh". Refresh Now waits up to 60 seconds for the phone on the cable or the same Wi-Fi, then renews the app at once. Stop Auto Refresh stops refreshing the app and deletes its kept copy. The same two are in each app's "…" menu on the [Apps and Profiles](apps-and-profiles.md) page. Once Sidelight is linked to a server, both menus also have "Transfer to Server…", which [hands the app over](link-to-a-server.md#transfer-an-app-to-the-server).
 
 On the Mac and Windows the menu is made once. Every 30 s, and after an install, Refresh Now or Stop Auto Refresh, its lines are brought up to date in place: each keeps its place and only its words change, and a line is added or taken away only when an app or phone is. So a line chosen just as the menu changes still does what it says. On Linux the menu is made anew each time (GTK can't change a submenu's words in place there), with the same fixed id for each line, so a choice is still found.
 
@@ -123,6 +123,16 @@ Sidelight's data folder is `Sidelight` in `~/.config` on macOS and Linux (or in 
 
 A finished refresh reads `accounts.json` again and changes only its own app's schedule (`set_schedule()`), so an install or a Stop Auto Refresh made while it ran is kept.
 
+### Transferred to a server
+
+While an app is being [transferred to a server](link-to-a-server.md#transfer-an-app-to-the-server), Auto Refresh and Refresh Now leave it alone. The transfer is noted in `server-transfers.json` beside `accounts.json`, so this also holds after a restart. The hold ends when the transfer does. It also runs out by the clock, 2 hours after the transfer started, after the server was asked, or after the server last said it was working on it. So it lasts as long as the server is at work, and ends if the server can't be reached. If the lists here can't be saved once the server has the app, the server is asked again before each try, which holds the app afresh.
+
+Near its expiry, the app comes first, but only while nobody can say what the server is doing. Auto Refresh refreshes it despite the hold when all of this is true: the kept copy's profile has less than 3 hours left, more than an hour has passed since the order went out, the server couldn't be asked when last tried, and it hasn't said for 45 minutes that it's at work. While the server says the job is queued or running, the hold wins, as its work is limited to about half an hour. App Updates still waits. Both sides sign with the same identifier and team, so either can install over the other.
+
+If a refresh signs the app again and installs it after the order went out and before the app is off the lists here, or an install from here does, the transfer's note says so first (`installing`). The server refuses to refresh a copy that isn't its own, so even if it succeeded, nothing is turned off here then, and Sidelight says that both have the app. New profiles alone don't count.
+
+`left_to_server()` in `refresh.rs` checks it again once the phone is held, so a refresh and a transfer can't pass each other. Installs from this computer and from the phone's page check the identifier the signed app has, just before it goes on the device (`holds_install`). The same app under another identifier can be installed. Only when the server has the very copy this transfer installed, and has its next refresh planned, is the app's entry removed here, and only if it's still the entry the transfer began with. An app installed or followed here again meanwhile stays: App Updates gives each one a new `generation`. The server is asked right before, with nothing else at work on the device, and the device is held until both lists are saved. If Sidelight stops before that, it asks again at the next start. If it stops between the two lists, it puts the App Updates entry back first. Once both are saved, the note says so (`saved`), and the server isn't needed any more. The kept copy and the reminder go last. If one can't be removed, that stays noted and is tried again at each start for a week.
+
 ## Limits and known issues
 
 - The computer must be on with Sidelight running, and the phone must be reachable before the app runs out: plugged in, on the same Wi-Fi, or, with [refresh from anywhere](refresh-from-anywhere.md), on any Wi-Fi with Tailscale on.
@@ -168,6 +178,7 @@ In a build made with `SIDELIGHT_TEST_SWITCHES` set at compile time (`SIDELIGHT_T
 - `apps/sidelight/src/tray.rs`: the menu, made once and kept up to date in place (`Lines::fill`, `put`).
 - `apps/sidelight/src/startup.rs`: Launch on Startup.
 - `apps/sidelight/src/screen/mod.rs`: the checker's list of phones (`DeviceConnected`, `DeviceDisconnected`), Refresh Now, Stop Auto Refresh.
+- `apps/sidelight/src/server/transfer/`: handing an app to a server, and the hold while it runs (`holds_kept`, `settle`).
 - `apps/sidelight/src/install.rs`: keeping the copy and the entry after an install (`keep_for_auto_refresh`).
 - `crates/sidelight_store/src/refresh.rs`, `crates/sidelight_store/src/store.rs`: `RefreshDevice`, `RefreshApp`, `mark_resign_owed_sync()`.
 - `crates/sidelight_utils/src/device.rs`: `install_profile()`, `installed_version()`, `install_app_update()`.

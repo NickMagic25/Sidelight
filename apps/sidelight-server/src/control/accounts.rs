@@ -1,11 +1,7 @@
 //! One Apple conversation per server. Only the helper holds Apple's sign-in
 //! state. Browser challenge IDs are single use and never sent to the helper.
 use super::{Helper, INTERNAL, Result, SIGNED_OUT, failed, invalid, request, ticket, valid_ticket};
-use crate::{
-    Shared,
-    auth::{self, Caller},
-    devices,
-};
+use crate::{Shared, auth::Caller, devices};
 use axum::Json;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
@@ -404,8 +400,10 @@ pub(super) async fn handle(State(s): State<Shared>, who: Caller, req: Request) -
         return invalid();
     };
     // The Apple accounts are the server's, not each person's.
-    if !who.admin() && !matches!(ask, Ask::Inventory { .. }) {
-        return auth::forbidden();
+    if !matches!(ask, Ask::Inventory { .. })
+        && let Some(refused) = who.sensitive()
+    {
+        return refused;
     }
     // First, as a missing device must not be a way to ask what others do. The
     // command looks again once it holds the worker.

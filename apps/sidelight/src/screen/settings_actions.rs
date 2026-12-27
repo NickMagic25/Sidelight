@@ -18,6 +18,7 @@ impl Sidelight {
         match message {
             Asked::ShowLogin => self.open_login(None),
             Asked::OpenApps => self.open_device_view(),
+            Asked::OpenServer => self.open_server(),
             Asked::AppleIdAgain(email) => self.open_login(Some(email)),
             Asked::ResetAnisetteData => {
                 self.login_windows

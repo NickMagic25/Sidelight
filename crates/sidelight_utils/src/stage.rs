@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::Error;
 
-const KINDS: [&str; 7] = [
+const KINDS: [&str; 8] = [
     "stage_",
     "phone_",
     "tweak_",
@@ -16,6 +16,7 @@ const KINDS: [&str; 7] = [
     "mac_stage_",
     "device_service_",
     "self_update_",
+    "signed_",
 ];
 const LOCK: &str = ".in-use";
 const TRASH: &str = "trash_";
@@ -431,13 +432,16 @@ mod tests {
         fs::remove_file(link).unwrap();
     }
 
+    /// Set up's, and a signed file's from a server, which may hold a signing key.
     #[test]
-    fn set_ups_download_folder_left_by_a_quit_goes_too() {
-        let mut quit = Stage::new("device_service").unwrap();
-        let dir = quit.path().clone();
-        quit.lock.take(); // Sidelight quit during Set up: its lock is let go,
-        std::mem::forget(quit); // and nothing removed the folder.
-        remove_left_stages();
-        assert!(!dir.exists());
+    fn a_download_folder_left_by_a_quit_goes_too() {
+        for kind in ["device_service", "signed"] {
+            let mut quit = Stage::new(kind).unwrap();
+            let dir = quit.path().clone();
+            quit.lock.take(); // Sidelight quit during the download: its lock is let go,
+            std::mem::forget(quit); // and nothing removed the folder.
+            remove_left_stages();
+            assert!(!dir.exists(), "{kind}");
+        }
     }
 }

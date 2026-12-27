@@ -8,6 +8,8 @@ import { addDevice } from './devices.js';
 import { appleAccounts } from './account.js';
 import { deviceInventory } from './inventory.js';
 import { people } from './people.js';
+import { linkedComputers } from './linked.js';
+import { forget, isHandoff, keep } from './handoff.js';
 import { PLATFORMS, groupApps } from './library.js';
 
 const $ = (id) => document.getElementById(id);
@@ -251,6 +253,7 @@ function signedOut(refused) {
   accounts.reset();
   inventory.close();
   who.clear();
+  linked.clear();
   $('fleet').hidden = true;
   wantedId = null;
   history.replaceState(null, '', here());
@@ -416,6 +419,7 @@ async function reload() {
       if (current !== session) return;
       me = said;
       showWho();
+      linked.ask();
       if (sessionStorage.getItem('unfinished')) showText($('shelf-notice'), 'Some earlier imports or changes on this page may not have finished. Check the library.');
       sessionStorage.removeItem('unfinished');
     }
@@ -479,7 +483,7 @@ function renderRoute({ focus = true } = {}) {
   }
 }
 
-addEventListener('popstate', () => { if (!asking?.pending) closeConfirm(); accounts.close(); inventory.close(); who.close(); assets.close(); adding.close(); for (const one of setups.values()) one.close(); renderRoute(); });
+addEventListener('popstate', () => { if (!asking?.pending) closeConfirm(); accounts.close(); inventory.close(); who.close(); linked.close(); assets.close(); adding.close(); for (const one of setups.values()) one.close(); renderRoute(); });
 addEventListener('keydown', (event) => {
   if (event.key !== 'Escape' || event.defaultPrevented || asking || inSheet() || !shownId) return;
   if (event.target === $('search') && $('search').value) return;
@@ -620,6 +624,11 @@ const ADVICE = {
   replace_confirmation_required: 'Another app is already there with the same identifier. Nothing was changed.',
   share_key_confirmation_required: 'This puts the server’s signing key inside the app again, which needs your approval each time. Use the button on the app’s page to approve it.',
   share_key_unsupported: 'Only SideStore, AltStore and LiveContainer with SideStore can take the signing key. Turn that off in the options.',
+  // Taking over an app that the desktop installed. Each is found before anything changes.
+  takeover_device: 'This is a different device from the one the app was on, so nothing was changed. In the Sidelight app, choose the device the app is on.',
+  takeover_team: 'The app on the device was signed by another Apple team than the server would use, so nothing was changed. Sign the server in to the same Apple Account, then try again in the Sidelight app.',
+  takeover_identifier: 'The server would install this app under another identifier than the one on the device, so nothing was changed. Keep managing it in the Sidelight app, or install it from here as a second app.',
+  takeover_missing: 'The app isn’t on the device any more, so there was nothing to take over. To put it back, choose Install.',
   platform_mismatch: 'This app is for another kind of device. Apple TV apps only run on an Apple TV, and iPhone and iPad apps don’t.',
   // The app
   ipa_invalid: 'This IPA may be damaged, exceed server limits, or be made for another device. Check the archive and import a compatible copy.',
@@ -662,6 +671,7 @@ const ASK_ADMIN = {
   internal_error: 'Something went wrong on the server. Try again. If it keeps happening, tell an admin.',
   sign_in_required: 'Apple ended the server’s sign-in. Ask an admin to sign in to the Apple Account again, then try again.',
   team_unavailable: 'The server has no Apple Account for the team this app needs. Ask an admin to sign in with one.',
+  takeover_team: 'The app on the device was signed by another Apple team than the server would use, so nothing was changed. Ask an admin to sign the server in to the same Apple Account.',
   certificate_consent_required: 'The server needs a new signing certificate. Ask an admin to allow it, then try again.',
   certificate_limit: 'The Apple team has no room for another signing certificate. Ask an admin to free a place, then try again.',
   certificate_unconfirmed: 'The connection to Apple was lost while a signing certificate was being made. Ask an admin to check the Apple team’s certificates.',
@@ -1872,7 +1882,8 @@ const lent = { $, el, icon, plain, when, confirmThen, toast, session: () => sess
 const assets = signingFiles(lent);
 const accounts = appleAccounts({ ...lent, device, hasCertificate: () => assets.list('certificate').some((file) => !isPast(file.expiresAt)) });
 const inventory = deviceInventory({ ...lent, device, deviceName, advice: known });
-const who = people({ ...lent, me: () => me, importing: busyImports,
+const linked = linkedComputers({ ...lent, me: () => me });
+const who = people({ ...lent, me: () => me, linked: () => linked.list(), importing: busyImports,
   async claimed() {
     const held = document.activeElement?.dataset.key === 'claim';
     fleetEdits += 1;
@@ -1881,8 +1892,9 @@ const who = people({ ...lent, me: () => me, importing: busyImports,
     if (held && !fleetBox.querySelector('[data-key=claim]')) fleetBox.querySelector('[data-key=give]')?.focus({ preventScroll: true }); // its button has gone
   }, gave: dropDevice,
   // Cleared first, so Back can't bring the library up again.
-  leave() { signedOut('POST'); location.replace('/signin'); } });
+  leave() { forget(); signedOut('POST'); location.replace('/signin'); } });
 $('you-open').addEventListener('click', () => who.you());
+$('linked-open').addEventListener('click', () => linked.list());
 const adding = addDevice({ ...lent, async added(one) {
   const current = session;
   if (one) { picked = one.id; lost = null; sessionStorage.setItem('device', one.id); wantAuto = null; }
@@ -1894,6 +1906,14 @@ const adding = addDevice({ ...lent, async added(one) {
 } });
 const inSheet = () => accounts.isOpen() || inventory.isOpen() || Boolean(document.querySelector('dialog[open]'));
 
+/** The desktop app asks through the address. Kept aside, so the address can be cleaned and a sign-in may come between. */
+function takeHandoff() {
+  if (!isHandoff(location.hash)) return;
+  if (!keep(location.hash)) toast('The Sidelight app’s request couldn’t be read. Start again in the app.');
+  history.replaceState(null, '', here());
+}
+addEventListener('hashchange', () => { takeHandoff(); linked.ask(); });
+takeHandoff();
 history.replaceState(null, '', here()); // a reload starts at the library, not at an entry this page can't restore
 document.title = 'Library · Sidelight';
 session = new Session((from, method) => { if (from === session) signedOut(method); }, (from) => { if (from === session) startAgain(); });

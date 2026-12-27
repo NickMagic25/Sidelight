@@ -2,9 +2,9 @@
 
 There are three ways to use Sidelight. All of them sign apps with the same code.
 
-- **[The server](#the-server):** a Linux machine installs, updates and refreshes apps with every computer switched off. You control it from a web page.
+- **[The server](#the-server):** a Linux machine installs, updates and refreshes apps with every computer switched off. You control it from a web page, or from the desktop app once it's linked.
 - **[The desktop app](#the-desktop-app-by-itself):** a Mac, Windows or Linux computer does the same while it's on. It never needs a server.
-- **[Both together](#both-together):** each looks after its own apps. The desktop app can also help set up the server's devices.
+- **[Both together](#both-together):** each looks after its own apps. The desktop app can also show and use the server, and help set up its devices.
 
 > **The server hasn't been tried with a real device, Apple account or Tailscale network yet.** Everything listed under it is built, and tested with
 > stand-ins. The desktop app has been [tested on real devices](../.github/README.md#how-its-tested).
@@ -21,6 +21,7 @@ Follow the [setup guide](server-worker.md) to install it.
 - **An [HTTP API](server-store.md)** that does everything the page does, for other apps to use.
 - One owner token gives full access. **For several people,** [connect an identity provider](users.md). Its groups decide who is an admin, and
   everyone sees only their own devices.
+- **[Linked computers](users.md#linked-computers):** the desktop app can sign in to the server for 30 days. Anything sensitive needs another approval.
 
 ### Networking
 
@@ -141,8 +142,11 @@ You can add a server at any time. The desktop app carries on as before, and neit
 
 ### How they help each other
 
-- **[Pair an iPhone or iPad with the server](server-worker.md#pair-an-iphone-or-ipad)** over USB, from **Settings → Self-hosted library** in the desktop app. The server gets
-  a pairing of its own.
+- **[Link the desktop app to the server](link-to-a-server.md)** to see its library, devices and apps in Sidelight, and to install, update and refresh
+  from there. After another approval, it can also manage accounts, users, signing files, sources and devices.
+- **[Transfer an app to the server](link-to-a-server.md#transfer-an-app-to-the-server)** that the desktop app installed. It keeps its data, and only the server refreshes it afterwards.
+- **[Pair an iPhone or iPad with the server](server-worker.md#pair-an-iphone-or-ipad)** over USB: from the device's page once linked, or from
+  **Settings → Self-hosted library** without a link. The server gets a pairing of its own.
 - **[Copy a saved Apple TV pairing to the server](server-worker.md#copy-the-pairing-from-the-desktop-app)** from the same place, with no code or terminal. The desktop
   app and the server then **share that pairing**.
 - Use the desktop app for what the server can't do, such as this Mac, SideStore's pairing file or removing old profiles.
@@ -152,7 +156,9 @@ Both need the desktop app [built from this branch](../BUILDING.md). Released ver
 
 ### What isn't shared
 
-Copying an Apple TV pairing happens once, when you choose it, and copies nothing else. **These never move between the two:**
+Copying an Apple TV pairing happens once, when you choose it, and copies nothing else. A link lets the desktop app show and use the server. It
+doesn't merge the two. It sends only a file you choose to import, or what an app you transfer needs: its original file and its signing options. **These never move
+between them by themselves:**
 
 - Apple sign-ins, teams and signing keys
 - apps, their files and install options
@@ -161,7 +167,8 @@ Copying an Apple TV pairing happens once, when you choose it, and copies nothing
 
 ### Things to watch
 
-- **Let only one of them refresh and update each app.** They don't know about each other's apps, and can replace each other's signature.
+- **Let only one of them refresh and update each app.** Apart from a transfer, neither takes the other's apps into account, even when they're linked, and they can replace each other's
+  signature.
   [How to choose, or move an app](server-worker.md#using-the-desktop-app-as-well).
 - **With the same Apple ID on both,** they share Apple's limits. Revoking a certificate on one can stop apps the other installed. A separate Apple
   ID for the server avoids that.
@@ -173,6 +180,10 @@ Copying an Apple TV pairing happens once, when you choose it, and copies nothing
 
 - **Server:** automated tests with stand-ins for devices, Apple and Tailscale. [What they cover, and what to check yourself](server-worker.md#what-has-been-tested).
 - **Desktop app:** automated tests, and real devices including an iPad and an Apple TV. Each feature's page says how it was tested.
+- **Linking the desktop app:** automated tests with a stand-in server, and a check of the owner-token link and management against the server program
+  on the same computer. That check had no worker beside the server, so Apple sign-ins, signing files and device setup were tried only with stand-ins.
+  Not tried over HTTPS, with a real device or with an identity provider.
+- **Transferring an app to the server:** automated tests of the desktop app with a stand-in server. Not tried against the server program or with a real device.
 - **Copying an Apple TV pairing:** not tried with a real Apple TV. It isn't known how a TV behaves if both use the shared pairing at the same moment.
 
 The [architecture decisions](adr/README.md) explain how the server is built.
