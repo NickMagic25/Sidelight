@@ -916,4 +916,50 @@ async fn a_linked_computer_hands_over_an_app_the_server_does_not_manage_yet() {
     let other = again(&id, &app, &"cd".repeat(32)).await;
     assert_eq!(code(&other), "busy");
     assert_eq!(again(&id, &app, "short").await.status, 400);
+
+    // Once it's over the device's ID isn't kept, and the answers are the same: with the app there, removed from the server
+    // since, refused, or with the operation out of an older server's history.
+    let read = || -> Value { serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap() };
+    let mut done = read();
+    let op = &mut done["operations"][0];
+    op.as_object_mut().unwrap().remove("takeOver");
+    (op["status"], op["code"]) = (json!("succeeded"), json!("installed"));
+    let put = json!({"deviceId":id,"appId":app,"bundleId":"org.example.demo","autoRefresh":true,"generation":"fixture",
+        "installedBundleId":"org.example.demo.ABCDE12345","transferId":transfer,
+        "transferRequest":op["transferRequest"]});
+    let mut refused = done.clone();
+    refused["operations"][0]["status"] = json!("needs_attention");
+    let removed = done.clone();
+    done["installations"] = json!([put]);
+    let mut pruned = done.clone();
+    pruned["operations"] = json!([]);
+    for (what, state) in [
+        ("done", done),
+        ("removed", removed),
+        ("refused", refused),
+        ("pruned", pruned),
+    ] {
+        write_json(&ledger, &state).unwrap();
+        assert!(!fs::read_to_string(&ledger).unwrap().contains(udid));
+        for (field, value) in [
+            ("/appId", json!(random_id())),
+            ("/options", json!({"gameMode":true})),
+            ("/autoRefresh", json!(false)),
+            (
+                "/takeOver/installedBundleId",
+                json!("org.example.more.ABCDE12345"),
+            ),
+            ("/takeOver/teamId", json!("ABCDE54321")),
+            ("/takeOver/udid", json!("00008110-000000000000000F")),
+        ] {
+            let other = differs(field, value).await;
+            assert_eq!(code(&other), "transfer_conflict", "{what}: {field}");
+        }
+        let same = again(&id, &app, &transfer).await;
+        match what {
+            "pruned" => assert_eq!(code(&same), "already_managed"),
+            _ => assert_eq!(same.json()["id"], first.json()["id"], "{what}"),
+        }
+        assert_eq!(read(), state, "{what}: nothing was asked of the device");
+    }
 }
