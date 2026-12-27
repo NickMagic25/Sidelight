@@ -7,7 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use clap::{Args, Subcommand};
 
-use sidelight_core::auth::{Account, anisette_data::AnisetteData};
+use sidelight_core::auth::Account;
+use sidelight_core::auth::anisette_data::{AnisetteData, REFUSED_WITH_SERIAL};
 use sidelight_core::developer::Platform;
 use sidelight_core::routes::{Identity, Route, Routes, forget};
 use sidelight_core::{AnisetteConfiguration, Error, MobileProvision, results};
@@ -122,8 +123,12 @@ async fn sign_in(args: SignInArgs) -> Result<()> {
         }
     };
     for route in routes {
+        let mut config = config.clone();
         let (mut verdict, mut detail) = (String::new(), String::new());
         for refused in 0..IDENTITIES {
+            if refused == REFUSED_WITH_SERIAL {
+                config = config.without_set_up_serial();
+            }
             let email = args
                 .email
                 .clone()
