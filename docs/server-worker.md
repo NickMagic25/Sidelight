@@ -1,6 +1,6 @@
 # Install and refresh from the server
 
-One Linux server installs, updates and refreshes apps on your iPhones, iPads and Apple TVs, **with every desktop computer switched
+One Linux server installs, updates and refreshes apps on your Apple devices, **with every desktop computer switched
 off**. It reaches each device over Tailscale, and you control it from a web page.
 
 | | |
@@ -25,9 +25,9 @@ off**. It reaches each device over Tailscale, and you control it from a web page
   If you'd rather use your own gateway, see [Other ways to connect](#other-ways-to-connect).
 - For each device, the Tailscale app, signed in and connected.
 - **For an iPhone or iPad:** iOS or iPadOS 17.4 or later with Developer Mode on. For setup only, a computer with a USB cable and
-  the Sidelight desktop app [built from this branch](../BUILDING.md). Released versions don't have this step.
-- **For an Apple TV:** nothing more if the server can find it. Otherwise, for setup only, either the desktop app built from this branch, already paired
-  with the TV, or a Mac or Linux computer on the TV's network with `sidelight-cli` built from this branch.
+  the Sidelight desktop app, newer than 1.4.3.
+- **For an Apple TV:** nothing more if the server can find it. Otherwise, for setup only, either the desktop app, newer than 1.4.3 and already paired
+  with the TV, or a Mac or Linux computer on the TV's network with `sidelight-cli` from the same version.
 - An Apple ID to sign apps with, or [your own certificate](#use-your-own-certificate).
 
 **Already running a server?** Follow [Move an existing server to this connection](#move-an-existing-server-to-this-connection), or
@@ -190,7 +190,7 @@ reaches the TV through Tailscale.
 
 **To give the server a pairing of its own, use a pairing file.** On a Mac or Linux computer on the TV's network:
 
-1. Keep the TV on **Remote App and Devices**. In a checkout of this branch with the [build tools](../BUILDING.md) installed, run these. Choose the TV,
+1. Keep the TV on **Remote App and Devices**. In a checkout of this repository with the [build tools](../BUILDING.md) installed, run these. Choose the TV,
    then type the code it shows. The code isn't shown as you type.
 
    ```sh
@@ -305,9 +305,8 @@ unset. The differences are:
 - **Don't give these connections a tag.** The server refuses a tagged connection here, or one that belongs to a different user. Different devices can
   belong to different users.
 - **Each sign-in runs out,** after 180 days by default. See [what to do then](#if-something-needs-you).
-- **Larger apps fit,** [up to 1 GB](#apps-over-100-mb) when Tailscale connects directly.
 
-`SIDELIGHT_NETWORK` chooses between the two: `external` for the Tailscale container or operator, and `embedded`, or nothing, for this one. The
+`SIDELIGHT_NETWORK` chooses between the two: `external` for the Tailscale container, and `embedded`, or nothing, for this one. The
 supplied files set it for you.
 
 ### Move an existing server to this connection
@@ -668,18 +667,19 @@ Common reasons for needing attention:
   [approve it](#give-an-app-your-signing-key).
 - **The app can't be installed on this device** (`ipa_invalid` or `platform_mismatch`). The file may be damaged or made for another kind of device, such as
   an iPad-only app on an iPhone. An Apple TV needs apps made for tvOS. Import a copy made for yours.
-- **The app is too big for the connection** (`too_large_for_route`). See [Apps over 100 MB](#apps-over-100-mb).
+- **The app is too big for the connection** (`too_large_for_route`). See [Big apps](#big-apps).
 - **Apple limits.** A free Apple ID's apps last 7 days, with at most 3 apps on a device.
   [More about the limits](troubleshooting.md#limits-of-a-free-apple-id).
 
-### Apps over 100 MB
+### Big apps
 
-With the Tailscale container or operator, **the server can't install an app that is over 100 MB unpacked and signed**. Tailscale may be sending it
-through a relay, which can be slow, and the server can't tell. Allowing the connection in your access rules doesn't change this.
+**An app can be up to 1 GB, unpacked and signed.** Through one of Tailscale's relays the limit is about 100 MB, as they are slow. Tailscale's
+container can't tell the server which way it goes, so a bigger app is sent and timed. If it would take more than 15 minutes, the server
+stops before anything is installed and tries again later.
 
 - A refresh that only renews the profile isn't limited. One that has to install the app again is.
 - Leaving out [add-ons](#choose-which-add-ons-to-keep) can make the app small enough.
-- [The server's own connections](#other-ways-to-connect) allow up to 1 GB when Tailscale connects directly.
+- `tailscale ping` from another computer to the device shows whether it can be reached directly.
 
 ## Keep it safe
 
@@ -744,7 +744,7 @@ changed since then is lost.
   redirects.
 - An Apple TV can be paired on the web page only if the server receives its announcements. `--for-server` works on macOS and Linux only.
 - The desktop app can copy only an Apple TV pairing that was made with a code. The copy is shared, so the TV can't remove just one of them.
-- With the Tailscale container or operator, [apps over 100 MB](#apps-over-100-mb) can't be installed.
+- An app can be [up to 1 GB, or about 100 MB through a Tailscale relay](#big-apps).
 - Signing in and signing use the same outside [Anisette servers](apple-changes.md) as the desktop app, so the server isn't
   fully self-contained.
 - An app being in the library doesn't mean that Apple or the device will accept it.

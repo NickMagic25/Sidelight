@@ -852,12 +852,15 @@ impl Job<'_> {
 
         let transport = route.check().await.map_err(|_| Code::RouteUnconfirmed)?;
         let limit = match transport {
-            "direct" => DIRECT_LIMIT,
+            "direct" | "external" => DIRECT_LIMIT,
             _ => RELAYED_LIMIT,
         };
-        if !profiles_only && folder_bytes(&app.folder) > limit {
+        let size = folder_bytes(&app.folder);
+        if !profiles_only && size > limit {
             return Err(Code::TooLargeForRoute);
         }
+        // Tailscale's container doesn't say whether it goes through a relay. How fast a bigger app goes does.
+        let paced = transport == "external" && size > RELAYED_LIMIT;
         // Signing takes a while, and the app may have been opened since.
         if waits && !profiles_only {
             deliver::not_in_use(device, id).await?;
@@ -899,7 +902,7 @@ impl Job<'_> {
             }
             result?;
         } else {
-            let result = deliver::install(device, &app, progress).await;
+            let result = deliver::install(device, &app, paced, progress).await;
             if result.is_err_and(|code| code.status() != Status::Uncertain) {
                 // Not installed, so it proves nothing about what may be put there later.
                 proofs.pending = None;
@@ -1773,7 +1776,7 @@ mod tests {
         async fn install(
             &self,
             _: &Path,
-            _: impl Fn() + Clone + Send + 'static,
+            _: impl Fn(i32) + Clone + Send + 'static,
         ) -> std::result::Result<(), Error> {
             panic!("installed an app")
         }

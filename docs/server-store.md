@@ -2,11 +2,11 @@
 
 Keep several builds of an app, give other clients one authenticated download link and switch that link back to an older IPA when needed. The web page and the server run in separate containers. The web proxy serves both the page and the API at one address, including for native clients.
 
-**The same server can also install, update and refresh apps on your iPhones, iPads and Apple TVs, with every desktop computer switched off.** You [set up each device once](server-worker.md). This page covers the library, which works without any device. See the [architecture decisions](adr/README.md) for why.
+**The same server can also install, update and refresh apps on your Apple devices, with every desktop computer switched off.** You [set up each device once](server-worker.md). This page covers the library, which works without any device. See the [architecture decisions](adr/README.md) for why.
 
 ## Start locally
 
-Get this branch with `git clone --branch sidelight-server/self-hosted-store https://github.com/NickMagic25/Sidelight.git` or use an existing checkout of the branch. Run these commands from the repository root with Docker and Compose available.
+Get the code with `git clone https://github.com/second-light/sidelight.git`. Run these commands from the repository root with Docker and Compose available.
 
 ```sh
 docker compose build
@@ -21,7 +21,7 @@ The token grants full access, including deletion, and control of every device yo
 - To change the local port, set `SIDELIGHT_PORT` in your environment before starting Compose. Only the web port is published, on loopback.
 - Check health with `docker compose ps` and storage problems with `docker compose logs api`.
 - Stop with `docker compose down` to keep the volume. **Adding `--volumes` deletes both named volumes: the token, any local archives, device pairings, Apple sign-ins and signing keys.**
-- Use the same Compose project name, storage settings and file arguments for subsequent commands. Rebuild the local images with `docker compose build` after changing branches. No registry or public image is required.
+- Use the same Compose project name, storage settings and file arguments for subsequent commands. Rebuild the local images with `docker compose build` after updating the code. No registry or public image is required.
 
 ## Install, update and refresh on your devices
 
@@ -124,7 +124,7 @@ tailscale serve --bg --https=8443 http://127.0.0.1:8787
 On a phone connected to Tailscale, open the HTTPS address that Serve prints. Sign in as `sidelight` with the token
 as the password. The Mac must stay awake. This only connects the browser to the server. The preview uses the default
 embedded device network and leaves web setup and device writes off. For an always-on server with a tagged identity
-and outbound device access, use [the sidecar or operator](server-worker.md#connect-the-server-to-tailscale).
+and outbound device access, use [the sidecar](server-worker.md#connect-the-server-to-tailscale).
 
 To stop this preview, remove just the route you created, then stop the project. Its volumes are retained.
 

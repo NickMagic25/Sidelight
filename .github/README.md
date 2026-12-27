@@ -1,9 +1,3 @@
-> **Self-hosted Sidelight** · [Set up the Linux server](../docs/server-worker.md) · [Run just the IPA library](../docs/server-store.md) · [Compared with the desktop app](../docs/server-and-desktop.md) · [Architecture decisions](../docs/adr/README.md)
->
-> This branch adds an optional Linux server that installs, updates and refreshes apps on several iPhones, iPads and Apple TVs. For each iPhone or iPad, use the desktop app from this branch and a USB cable once. For Apple TV, [sync an existing desktop pairing](../docs/server-worker.md#copy-the-pairing-from-the-desktop-app) or create a separate one on the web page or with `sidelight-cli`. After setup, the web page and API work with your computers off. The desktop app still works independently. Use one automatic refresher per app.
->
-> Build the two images locally. **This is experimental and has only been tested with simulated devices.** One owner token controls every device, so keep the server private. The desktop downloads below are upstream releases.
-
 <div align="center">
 
 <img src="images/icon.png" width="112" alt="Sidelight's icon">
@@ -52,6 +46,7 @@ Big updates in seconds, no certificate to buy, and no iTunes on Windows.
 | **[Install from your phone](#install-from-your-phone)** | Found an app while you're out? Send it straight to your computer at home and it'll install it on your phone. |
 | **[Apple TV](#apple-tv)** | Pair over Wi-Fi, then install apps and keep them renewed. No cable needed. |
 | **[Your own certificate](#your-own-certificate)** | Install with your own .p12 and profile on any of your Apple devices, Macs included. |
+| **[Run it on a server](#run-it-on-a-server)** | Got a Linux box that's always on? It can install and refresh your apps with your computers switched off, all from a web page. Experimental. |
 | **[Command line too](#command-line-too)** | `sidelight-cli` comes with every release for Mac, Windows and Linux. It signs and installs apps, manages your Apple ID and pairs devices, Apple TV included. |
 
 ## Features
@@ -321,6 +316,18 @@ device's ID ready to copy.
 <div align="center">
 <img src="images/certificate-dark.png" width="880" alt="A certificate and its two profiles in Settings, then the install page signing with it">
 </div>
+
+### Run it on a server
+
+If you've got a home server, Sidelight can live on there instead. It runs in Docker, you control it from a web page, and
+it installs, updates and refreshes your apps with every computer in the house switched off. Each device gets set up
+once, then the server reaches it through Tailscale. The app on your computer still works on its own just like before, so
+this is only if you want it.
+
+It's experimental, so try it with an app you wouldn't mind losing first. There's one access token and it controls every
+device on the server, so keep the server private.
+
+<a href="../docs/server-worker.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 ### Command line too
 

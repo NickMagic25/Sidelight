@@ -481,7 +481,7 @@ mod tests {
         async fn install(
             &self,
             _: &Path,
-            _: impl Fn() + Clone + Send + 'static,
+            _: impl Fn(i32) + Clone + Send + 'static,
         ) -> Result<(), Error> {
             panic!("installed an app")
         }

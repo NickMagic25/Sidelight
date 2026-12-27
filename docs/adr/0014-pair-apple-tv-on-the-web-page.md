@@ -38,7 +38,7 @@ Kubernetes' usual networks don't pass them on.
 - **Typing the TV's address on the page.** It would work without announcements, but anyone with the owner token could make the server
   connect to any address on the network.
 - **Requiring the host's network.** Discovery would work more often, but the API and proxy would be exposed there.
-- **Only the command.** It works everywhere, but needs a Mac or Linux computer and a build of this branch.
+- **Only the command.** It works everywhere, but needs a Mac or Linux computer and a build of this repository.
 
 ## Tradeoffs
 

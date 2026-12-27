@@ -47,8 +47,8 @@ refused. The proxy isn't reachable from outside the containers.
 **On Docker, only HTTPS leads in.** Tailscale's container can pass any port its access rules allow on to `127.0.0.1`. The page, API and proxy listen
 on `127.0.0.2` instead, and no port is published on the host, so a rule that is too broad doesn't open them without HTTPS.
 
-**Large apps keep the smaller limit.** The server can't see whether Tailscale connected directly or through a relay, so it assumes a relay. Anything it
-has to install or sign again is limited to 100 MB.
+**Large apps are timed.** The server can't see whether Tailscale connected directly or through a relay. It sends an app over 100 MB, up to 1 GB, and
+gives up before installing if it's going too slowly to be sent in 15 minutes.
 
 **The earlier way stays,** as `embedded`. It is used when `SIDELIGHT_NETWORK` isn't set, so existing servers don't change. It still needs an
 untagged node belonging to the device's user.
@@ -70,7 +70,7 @@ untagged node belonging to the device's user.
   For an unknown address it can [try a system route](https://github.com/tailscale/tailscale/blob/v1.106.6/net/tsdial/tsdial.go#L645-L674).
   If the host also routes to the tailnet, block direct access to the tailnet ranges from the container networks so the host
   can't provide another identity. The pairing check applies in either case.
-- **Apps over 100 MB can't be installed this way,** even over a fast connection. The built-in connection allows 1 GB when it is direct.
+- **An app over 100 MB behind a relay uses the relay for a minute or more** each time before the server gives up.
 - Tailscale's containers see the page's traffic after HTTPS ends, including the owner token and Apple password. They have to be trusted
   like any gateway.
 - The auth key and the sidecar's saved state are new secrets to look after.

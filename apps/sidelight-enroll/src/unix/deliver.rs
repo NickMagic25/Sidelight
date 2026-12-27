@@ -10,7 +10,7 @@ use sidelight_core::MobileProvision;
 use sidelight_utils::{Device, Error, signing_blocked};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 use std::time::{Duration, SystemTime};
 
 type Run<T> = Result<T, Code>;
@@ -140,11 +140,11 @@ pub trait Ipad {
     async fn send_profile(&self, profile: &MobileProvision) -> Result<(), Error>;
     /// Whether the app is open; None when it isn't there. An error when the device doesn't say.
     async fn in_use(&self, id: &str) -> Result<Option<bool>, Error>;
-    /// Sends the whole app and installs it, `sent` called before the device is asked to install.
+    /// Sends the whole app and installs it, `sent` told how far that is: at 50, before the device is asked to install.
     async fn install(
         &self,
         app: &Path,
-        sent: impl Fn() + Clone + Send + 'static,
+        sent: impl Fn(i32) + Clone + Send + 'static,
     ) -> Result<(), Error>;
 }
 
@@ -177,13 +177,10 @@ impl Ipad for Device {
     async fn install(
         &self,
         app: &Path,
-        sent: impl Fn() + Clone + Send + 'static,
+        sent: impl Fn(i32) + Clone + Send + 'static,
     ) -> Result<(), Error> {
-        // Sending takes the first 50 percent; the request to install follows it.
         self.install_app(&app.to_owned(), move |percent| {
-            if percent >= 50 {
-                sent();
-            }
+            sent(percent);
             async {}
         })
         .await
@@ -332,11 +329,34 @@ fn refused(error: &Error) -> bool {
     )
 }
 
-pub async fn install(ipad: &impl Ipad, app: &App, progress: &Progress) -> Run<()> {
-    let asked = progress.clone();
-    let result = ipad
-        .install(&app.folder, move || asked.set(Step::Install))
-        .await;
+/// The longest a `paced` app may take to send. A direct connection manages 1 GB, a relay about 100 MB.
+const SEND_WITHIN: Duration = Duration::from_secs(15 * 60);
+
+/// `paced`: given up, with nothing installed, once it is going too slowly to be sent in time.
+pub async fn install(ipad: &impl Ipad, app: &App, paced: bool, progress: &Progress) -> Run<()> {
+    let (asked, reached) = (progress.clone(), Arc::new(AtomicI32::new(10)));
+    let now = reached.clone();
+    let sending = ipad.install(&app.folder, move |percent| {
+        now.store(percent, Ordering::SeqCst);
+        if percent >= 50 {
+            asked.set(Step::Install);
+        }
+    });
+    let too_slow = async {
+        let start = tokio::time::Instant::now();
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            // Sending goes from 10 percent to 50, and the next one is on its way.
+            let share = (reached.load(Ordering::SeqCst) - 10 + 1) as u32;
+            if progress.step() == Step::Safe && start.elapsed() * 40 > SEND_WITHIN * share {
+                break;
+            }
+        }
+    };
+    let result = tokio::select! {
+        result = sending => result,
+        () = too_slow, if paced => return Err(Code::TimeLimit),
+    };
     result.map_err(|e| {
         if signing_blocked(&e.to_string()) {
             Code::SigningBlocked
@@ -478,6 +498,8 @@ mod tests {
         writes: Cell<usize>,
         /// None: it never answers. An error: it doesn't say.
         in_use: Option<Result<Option<bool>, ()>>,
+        /// What each percent takes to send.
+        pace: Duration,
     }
 
     impl Ipad for Fake {
@@ -512,11 +534,15 @@ mod tests {
         async fn install(
             &self,
             _: &Path,
-            sent: impl Fn() + Clone + Send + 'static,
+            sent: impl Fn(i32) + Clone + Send + 'static,
         ) -> Result<(), Error> {
             self.writes.set(self.writes.get() + 1);
             if self.asked.get() {
-                sent();
+                for percent in 11..=50 {
+                    tokio::time::sleep(self.pace).await;
+                    sent(percent);
+                }
+                tokio::time::sleep(self.pace * 40).await; // installing
             }
             self.error.take().map_or(Ok(()), Err)
         }
@@ -682,9 +708,27 @@ mod tests {
             let ipad = Fake::default();
             ipad.asked.set(asked);
             *ipad.error.borrow_mut() = Some(error);
-            let result = install(&ipad, &app(), &Progress::default()).await;
+            let result = install(&ipad, &app(), true, &Progress::default()).await;
             assert_eq!(result, Err(code));
             assert_eq!(ipad.writes.get(), 1);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_big_app_stops_only_when_it_is_sent_too_slowly() {
+        for (seconds, paced, end, step) in [
+            (20, true, Ok(()), Step::Install),
+            (60, true, Err(Code::TimeLimit), Step::Safe),
+            (60, false, Ok(()), Step::Install),
+        ] {
+            let ipad = Fake {
+                pace: Duration::from_secs(seconds),
+                ..Fake::default()
+            };
+            ipad.asked.set(true);
+            let progress = Progress::default();
+            assert_eq!(install(&ipad, &app(), paced, &progress).await, end);
+            assert_eq!(progress.step(), step);
         }
     }
 

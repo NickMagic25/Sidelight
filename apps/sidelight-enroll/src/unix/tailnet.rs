@@ -368,7 +368,7 @@ impl Route {
     }
 
     /// How the device is reached now. Nothing tells whether the deployment's node goes direct, so its way has a name
-    /// of its own, and is held to the relayed size.
+    /// of its own.
     pub async fn check(&self) -> Result<&'static str> {
         match self {
             Self::Linked(route) => route.check().await,

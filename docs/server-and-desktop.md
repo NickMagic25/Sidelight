@@ -27,8 +27,7 @@ Follow the [setup guide](server-worker.md) to install it.
 - **The server's own Tailscale connections:** one sign-in for each device, and you supply the HTTPS address.
   [Compare the two](server-worker.md#other-ways-to-connect).
 - Devices can be at home or away. Each needs the Tailscale app connected, and an iPhone or iPad must be on Wi-Fi.
-- **Size limit:** with the recommended connection, an app over [100 MB](server-worker.md#apps-over-100-mb) unpacked and signed can't be installed. The server's own
-  connections allow up to 1 GB when Tailscale connects directly.
+- **Size limit:** an app can be [up to 1 GB](server-worker.md#big-apps) unpacked and signed, or about 100 MB through a Tailscale relay.
 
 ### Storage
 
@@ -146,7 +145,7 @@ You can add a server at any time. The desktop app carries on as before, and neit
 - Use the desktop app for what the server can't do, such as this Mac, SideStore's pairing file or removing old profiles.
 - Once a device is set up, the server doesn't need the desktop app again.
 
-Both need the desktop app [built from this branch](../BUILDING.md). Released versions don't have these steps.
+Both need a desktop app newer than 1.4.3.
 
 ### What isn't shared
 

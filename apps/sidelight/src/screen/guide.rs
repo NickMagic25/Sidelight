@@ -4,7 +4,6 @@ use iced::widget::{Column, column, container, row, scrollable, text};
 use iced::{Element, Padding};
 use rust_i18n::t;
 
-use super::general::GITHUB_URL;
 use super::parts;
 use super::settings::Message;
 use crate::appearance::{self, INTER_SEMIBOLD, Look, style};
@@ -20,9 +19,6 @@ pub enum Guide {
 const LIBRARY_ADDRESS: &str = "http://127.0.0.1:8787";
 /// Run inside the api container.
 const LIBRARY_TOKEN: &str = "/usr/local/bin/sidelight-server token";
-/// The library's guide, on the branch that has it so far.
-const LIBRARY_REPO: &str = "https://github.com/NickMagic25/Sidelight";
-const LIBRARY_BRANCH: &str = "sidelight-server/self-hosted-store";
 
 /// One heading and its lines, numbered when they're steps.
 struct Part {
@@ -134,12 +130,12 @@ impl Guide {
 
     /// The full guide on GitHub.
     pub fn page(self) -> String {
-        let (repo, branch, doc) = match self {
-            Guide::Remote => (GITHUB_URL, "main", "refresh-from-anywhere"),
-            Guide::Phone => (GITHUB_URL, "main", "install-from-your-phone"),
-            Guide::Library => (LIBRARY_REPO, LIBRARY_BRANCH, "server-worker"),
+        let doc = match self {
+            Guide::Remote => "refresh-from-anywhere",
+            Guide::Phone => "install-from-your-phone",
+            Guide::Library => "server-worker",
         };
-        format!("{repo}/blob/{branch}/docs/{doc}.md")
+        format!("{}/blob/main/docs/{doc}.md", super::general::GITHUB_URL)
     }
 }
 
