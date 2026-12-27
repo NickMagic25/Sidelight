@@ -19,8 +19,8 @@ off**. It reaches each device over Tailscale, and you control it from a web page
 
 ## What you need
 
-- A Linux server that stays on, with Docker and Compose. Docker Desktop on the computer you use for setup won't
-  do, because it stops with that computer.
+- A Linux server that stays on, with Docker and its Compose plugin, 2.24.4 or later (`docker compose version` shows it). Docker Desktop on
+  the computer you use for setup won't do, because it stops with that computer.
 - **A Tailscale network whose settings you can change.** It gives the server a private HTTPS address and a way to reach your devices.
   If you'd rather use your own gateway, see [Other ways to connect](#other-ways-to-connect).
 - For each device, the Tailscale app, signed in and connected.

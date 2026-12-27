@@ -6,7 +6,7 @@ Keep several builds of an app, give other clients one authenticated download lin
 
 ## Start locally
 
-With Docker and Compose available, make a folder for the server and run these commands in it.
+With Docker and its Compose plugin (2.24.4 or later), make a folder for the server and run these commands in it.
 
 ```sh
 curl -fsSL https://github.com/second-light/sidelight/releases/latest/download/sidelight-server.tar.gz | tar xz
