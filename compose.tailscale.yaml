@@ -42,8 +42,6 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    healthcheck:
-      disable: true
     networks: [storage]
   api:
     networks: !reset []

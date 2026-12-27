@@ -47,6 +47,8 @@ def check_sidecar(model, env):
     assert holder["image"] == sidecar["image"] and holder["entrypoint"] == ["/bin/sleep", "infinity"]
     assert holder["init"] and holder["read_only"] and holder["user"] == "65532:65532"
     assert not any(holder.get(k) for k in ("volumes", "secrets", "environment", "privileged", "cap_add"))
+    # Compose before 5.0.2 can't `--wait` for a container whose health check is switched off.
+    assert not any("healthcheck" in c for c in services.values())
     for c in (api, web, sidecar):
         assert c["network_mode"] == "service:network" and not c.get("networks")
         assert c["depends_on"]["network"]["restart"]
@@ -285,10 +287,11 @@ def smoke_compose(tag):
             "services": {"api": {"image": IMAGES + "sidelight-server:" + tag},
                          "web": {"image": IMAGES + "sidelight-web:" + tag}},
         }))
+        healthy = {"test": ["CMD", "true"], "interval": "1s"}
         fake.write_text(yaml.safe_dump({"services": {
-            "network": {"image": IMAGES + "sidelight-web:" + tag, "pull_policy": "never"},
+            "network": {"image": IMAGES + "sidelight-web:" + tag, "healthcheck": healthy, "pull_policy": "never"},
             "tailscale": {"image": IMAGES + "sidelight-web:" + tag, "entrypoint": ["/bin/sleep", "600"],
-                          "healthcheck": {"disable": True}, "pull_policy": "never"},
+                          "healthcheck": healthy, "pull_policy": "never"},
         }}))
 
         def compose(external, *command):
