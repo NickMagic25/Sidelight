@@ -384,7 +384,14 @@ async fn a_usb_pairing_that_fails_ends_on_the_server_too() {
     let host = origin.host().to_owned();
     let (stop, stopped) = oneshot::channel();
     drop(stop);
-    let done = usb::pair(unlocked(origin), "phone".into(), target(), stopped).await;
+    let done = usb::pair(
+        unlocked(origin),
+        "phone".into(),
+        target(),
+        stopped,
+        oneshot::channel().0,
+    )
+    .await;
     assert_eq!(done, Err(usb::Trouble::Here(enrollment::Error::Cancelled)));
     let asked = serving.await.unwrap();
     assert!(
@@ -402,7 +409,14 @@ async fn a_usb_pairing_that_fails_ends_on_the_server_too() {
     let failed = json!({"status": "ok", "enabled": true, "setupId": "s1", "outcome": "failed", "code": "trust_refused"});
     let (origin, serving) = serve(vec![say(failed)]).await;
     let (_stop, stopped) = oneshot::channel();
-    let done = usb::pair(unlocked(origin), "phone".into(), target(), stopped).await;
+    let done = usb::pair(
+        unlocked(origin),
+        "phone".into(),
+        target(),
+        stopped,
+        oneshot::channel().0,
+    )
+    .await;
     assert_eq!(done, Err(usb::Trouble::Server(refusal("trust_refused"))));
     serving.await.unwrap();
 }

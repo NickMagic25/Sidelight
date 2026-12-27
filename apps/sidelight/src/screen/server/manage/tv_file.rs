@@ -25,7 +25,8 @@ pub enum Act {
     Show,
     Copy,
     Pick,
-    Picked(Vec<PathBuf>),
+    /// The file chosen, by the number of the question.
+    Picked(u64, Vec<PathBuf>),
     Send,
     Sent(u64, Result<(), Error>),
 }
@@ -35,6 +36,8 @@ pub struct State {
     open: bool,
     copied: bool,
     file: Option<PathBuf>,
+    /// The box for choosing it is open, and the number of the question.
+    asking: Option<u64>,
     sending: Option<Wait>,
 }
 
@@ -45,7 +48,12 @@ impl State {
 
     /// A file on its way is seen through.
     pub(super) fn leave(&mut self) {
-        (self.open, self.copied, self.file) = (false, false, None);
+        (self.open, self.copied, self.file, self.asking) = (false, false, None, None);
+    }
+
+    #[cfg(test)]
+    pub(super) fn chosen(&self) -> (Option<u64>, bool) {
+        (self.asking, self.file.is_some())
     }
 
     pub(super) fn made_up(&mut self) {
@@ -99,20 +107,29 @@ impl Server {
         let page = self.manage.devices.page(&device);
         let state = &mut page.tv.file;
         match act {
-            Act::Show => state.open = !state.open,
+            Act::Show if state.open => state.leave(),
+            Act::Show => state.open = true,
             Act::Copy => {
                 state.copied = true;
                 return iced::clipboard::write(COMMAND.to_owned());
             }
-            Act::Pick if !fake => {
+            Act::Pick => {
+                let no = next_id();
+                state.asking = Some(no);
+                if fake {
+                    return Task::none();
+                }
                 let title = t!("manage_tv_file").into();
                 let whose = device.clone();
                 return Task::perform(choose(title, &["sltv"], false), move |picked| {
-                    Devices::Pair(whose.clone(), super::tv::Act::File(Act::Picked(picked))).into()
+                    Devices::Pair(whose.clone(), super::tv::Act::File(Act::Picked(no, picked)))
+                        .into()
                 });
             }
-            Act::Pick => {}
-            Act::Picked(picked) => {
+            Act::Picked(no, picked) => {
+                if state.asking.take_if(|asked| *asked == no).is_none() {
+                    return Task::none();
+                }
                 if let Some(file) = picked
                     .into_iter()
                     .next()

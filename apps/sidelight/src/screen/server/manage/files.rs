@@ -45,24 +45,40 @@ pub struct State {
     reading: Option<Wait>,
     problem: Option<String>,
     adding: Option<Adding>,
+    /// Files on their way whose form is gone, and their names.
+    late: Vec<(Wait, String)>,
     /// A file being deleted, and its name.
     change: Option<(Wait, String)>,
 }
 
 impl State {
-    pub(super) fn wipe(&mut self) {
-        if let Some(adding) = &mut self.adding {
-            adding.password = Private::default();
+    /// Closes the form of a file on its way.
+    fn see_through(&mut self) {
+        if let Some(adding) = self.adding.take_if(|adding| adding.sending.is_some()) {
+            let name = adding.name();
+            self.late.extend(adding.sending.map(|wait| (wait, name)));
         }
     }
 
-    /// A file on its way is seen through, so what came of it is said.
+    /// Management ended: the password goes, and so does what was asked for. The rest of the form stays, as another one
+    /// to a box for choosing files that's still open.
+    pub(super) fn pause(&mut self) {
+        self.see_through();
+        (self.reading, self.problem) = (None, None);
+        if let Some(adding) = &mut self.adding {
+            (adding.password, adding.problem) = (Private::default(), None);
+            adding.no = next_id();
+        }
+    }
+
+    /// A file on its way is seen through, so what came of it is said, but not in another form.
     pub(super) fn leave(&mut self) {
+        self.see_through();
         let change = self.change.take();
-        let adding = self.adding.take().filter(|adding| adding.sending.is_some());
+        let late = std::mem::take(&mut self.late);
         *self = Self {
             change,
-            adding,
+            late,
             ..Self::default()
         };
     }
@@ -88,6 +104,17 @@ impl State {
         let adding = self.adding.as_ref()?;
         Some((&adding.password.0, adding.file.is_some()))
     }
+
+    #[cfg(test)]
+    pub(super) fn sends(&self) -> Option<u64> {
+        let sending = self.adding.as_ref()?.sending.as_ref();
+        sending.map(|wait| wait.id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn trouble(&self) -> Option<&str> {
+        self.adding.as_ref()?.problem.as_deref()
+    }
 }
 
 impl Adding {
@@ -101,6 +128,10 @@ impl Adding {
             problem: None,
             sending: None,
         }
+    }
+
+    fn name(&self) -> String {
+        self.file.as_deref().map(file_name).unwrap_or_default()
     }
 }
 
@@ -124,31 +155,6 @@ pub(super) fn asset_name(asset: &Asset) -> String {
         name if name.is_empty() => t!("manage_unnamed").into(),
         name => name,
     }
-}
-
-/// Sends a file. If its answer is lost, the list may say what came of it: `before` has the files there were.
-pub(super) async fn add(
-    linked: &Linked,
-    new: &NewAsset,
-    before: Option<Vec<String>>,
-) -> Result<Asset, Error> {
-    let added = ask::add_asset(linked, new).await;
-    let Some(before) = before.filter(|_| matches!(added, Err(Error::Unknown))) else {
-        return added;
-    };
-    let list = ask::assets(linked).await.unwrap_or_default();
-    ours(new, &before, list).ok_or(Error::Unknown)
-}
-
-/// Which of the server's files is the one sent, when its answer was lost. The server keeps a file's name, but names a
-/// certificate after what's in it: nothing says whether a new one of those is ours or someone else's.
-pub(super) fn ours(sent: &NewAsset, before: &[String], list: Vec<Asset>) -> Option<Asset> {
-    let name = sent.file.file_name()?.to_str()?;
-    let mut new = list.into_iter().filter(|asset| {
-        asset.kind == sent.kind && asset.name == name && !before.contains(&asset.id)
-    });
-    let found = new.next().filter(|_| sent.kind != Kind::Certificate)?;
-    new.next().is_none().then_some(found)
 }
 
 /// The computer's own box for choosing files, for those that end as the server takes them.
@@ -256,22 +262,27 @@ impl Server {
             }
             Act::Send => return self.send_file(),
             Act::Sent(id, added) => {
-                let Some(adding) = &mut state.adding else {
-                    return Task::none();
-                };
-                if answers(&mut adding.sending, id) {
-                    return self.sent_file(added);
+                let late = state.late.iter().position(|(wait, _)| wait.id == id);
+                if let Some(late) = late {
+                    let (_, name) = state.late.remove(late);
+                    return self.sent_file(name, true, added);
+                }
+                if let Some(adding) = &mut state.adding
+                    && answers(&mut adding.sending, id)
+                {
+                    let name = adding.name();
+                    return self.sent_file(name, false, added);
                 }
             }
             Act::Cancel => {
-                let sending = state
-                    .adding
-                    .take()
-                    .is_some_and(|adding| adding.sending.is_some());
+                let adding = state.adding.take();
+                let sending = adding.filter(|adding| adding.sending.is_some());
                 // Part of it was on its way, and the server may have it all.
                 let told = match sending {
-                    true => self.tell(t!("manage_files_unsure"), true),
-                    false => to_top(),
+                    Some(adding) => {
+                        self.tell(t!("manage_files_unsure", name = adding.name()), true)
+                    }
+                    None => to_top(),
                 };
                 return Task::batch([told, self.read_files()]);
             }
@@ -337,15 +348,9 @@ impl Server {
                 false => Vec::new(),
             },
         };
-        let before: Option<Vec<String>> = self
-            .manage
-            .files
-            .list
-            .as_ref()
-            .map(|list| list.iter().map(|a| a.id.clone()).collect());
         let job = self.job(
             Access::Management,
-            move |linked| async move { add(&linked, &new, before).await },
+            move |linked| async move { ask::add_asset(&linked, &new).await },
             Act::Sent,
         );
         if let (Some((wait, task)), Some(adding)) = (job, &mut self.manage.files.adding) {
@@ -355,31 +360,32 @@ impl Server {
         Task::none()
     }
 
-    fn sent_file(&mut self, added: Result<Asset, Error>) -> Tasks {
-        let here = self.manage.at == Some(Area::Files);
-        match self.heard(added) {
-            Ok(asset) => {
-                self.manage.files.adding = None;
-                let told = self.tell(t!("manage_files_added", name = asset_name(&asset)), false);
-                match here {
-                    true => Task::batch([told, self.read_files()]),
-                    false => told,
-                }
-            }
+    /// What came of a file. When its answer was lost, nothing tells ours from one of the same name that someone else
+    /// added meanwhile, so the list is left to the person.
+    fn sent_file(&mut self, name: String, late: bool, added: Result<Asset, Error>) -> Tasks {
+        let (said, warns): (String, bool) = match self.heard(added) {
+            Ok(asset) => (
+                t!("manage_files_added", name = asset_name(&asset)).into(),
+                false,
+            ),
+            Err(Error::Unknown) => (t!("manage_files_unsure", name = name).into(), true),
             Err(error) => {
-                let why: String = match error {
-                    Error::Unknown => t!("manage_files_unsure").into(),
-                    error => self.why(&error, |_| None),
-                };
-                if here {
-                    if let Some(adding) = &mut self.manage.files.adding {
-                        adding.problem = Some(why);
-                    }
+                let why = self.why(&error, |_| None);
+                // Refused, it stays in its form to be put right.
+                if !late && let Some(adding) = &mut self.manage.files.adding {
+                    adding.problem = Some(why);
                     return self.read_files();
                 }
-                self.manage.files.adding = None;
-                self.tell(t!("manage_files_not_added", error = why), true)
+                (t!("manage_files_not_added", error = why).into(), true)
             }
+        };
+        if !late {
+            self.manage.files.adding = None;
+        }
+        let told = self.tell(said, warns);
+        match self.manage.at == Some(Area::Files) {
+            true => Task::batch([told, self.read_files()]),
+            false => told,
         }
     }
 

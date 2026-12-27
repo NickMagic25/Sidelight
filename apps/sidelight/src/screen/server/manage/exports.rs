@@ -24,7 +24,8 @@ pub enum Act {
     For(String),
     /// Ask where the file of this export goes, by the export's ID.
     Save(String),
-    Place(String, Option<PathBuf>),
+    /// The place chosen, by the number of the question.
+    Place(u64, String, Option<PathBuf>),
     /// More of it is here.
     More,
     Saved(u64, Result<(), Failure>),
@@ -40,6 +41,8 @@ pub enum Failure {
 }
 
 struct Download {
+    /// Ends once nothing of it is left in the folder for work.
+    gone: std::sync::mpsc::Receiver<()>,
     wait: Wait,
     name: String,
     got: Got,
@@ -51,8 +54,10 @@ struct Download {
 pub struct State {
     device: Option<String>,
     open: bool,
-    /// The box that asks where to save is open.
-    asking: bool,
+    /// The box that asks where to save is open, and the number of the question.
+    asking: Option<u64>,
+    /// One that was open when management ended.
+    over: Option<u64>,
     download: Option<Download>,
 }
 
@@ -60,6 +65,27 @@ impl State {
     /// A download goes on when the screen is left.
     pub(super) fn leave(&mut self) {
         self.open = false;
+    }
+
+    /// Nothing stays chosen.
+    pub(super) fn start_over(&mut self) {
+        self.device = None;
+    }
+
+    /// Management ended. A download goes on, but where to save another is asked again.
+    pub(super) fn pause(&mut self) {
+        self.open = false;
+        self.over = self.asking.take().or(self.over);
+    }
+
+    /// Drops the download as Sidelight quits. What it returns ends once its folder, which may hold a signing key, is gone.
+    pub(super) fn quit(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
+        self.download.take().map(|download| download.gone)
+    }
+
+    #[cfg(test)]
+    pub(super) fn asks(&self) -> Option<u64> {
+        self.asking
     }
 
     #[cfg(test)]
@@ -105,17 +131,25 @@ async fn choose_place(title: String, name: String) -> Option<PathBuf> {
     picked.map(|file| file.path().to_path_buf())
 }
 
+/// The folder goes first, and then `Download::gone` hears of it.
+struct Work {
+    stage: sidelight_utils::Stage,
+    _gone: std::sync::mpsc::Sender<()>,
+}
+
 /// Downloads to a folder of our own, and puts the file where it was wanted only once it's whole.
 pub(super) async fn save(
     linked: Linked,
     job: String,
     place: PathBuf,
     got: Got,
+    gone: std::sync::mpsc::Sender<()>,
 ) -> Result<(), Failure> {
     let failed = |error: std::io::Error| Failure::Here(t!("save_failed", error = error).into());
     let stage =
         sidelight_utils::Stage::new("signed").map_err(|e| Failure::Here(package_error(&e)))?;
-    let path = stage.path().join("signed.ipa");
+    let stage = Work { stage, _gone: gone };
+    let path = stage.stage.path().join("signed.ipa");
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -177,7 +211,7 @@ impl Server {
             Act::Devices(open) => state.open = open,
             Act::For(device) => (state.device, state.open) = (Some(device), false),
             Act::Save(job) => {
-                if state.download.is_some() || state.asking {
+                if state.download.is_some() || state.asking.is_some() {
                     return Task::none();
                 }
                 let listed = self.operations().iter().find(|one| one.id == job);
@@ -188,19 +222,28 @@ impl Server {
                     Some(app) => file_name(app),
                     None => "app-signed.ipa".into(),
                 };
+                let no = next_id();
+                self.manage.exports.asking = Some(no);
                 if self.fake {
                     return Task::none();
                 }
-                self.manage.exports.asking = true;
                 let asked = choose_place(t!("dialog_save_package").into(), name);
-                return Task::perform(asked, move |place| Act::Place(job.clone(), place).into());
+                return Task::perform(asked, move |place| {
+                    Act::Place(no, job.clone(), place).into()
+                });
             }
-            Act::Place(job, place) => {
-                state.asking = false;
-                // The box may have outlasted the person's role.
-                if let Some(place) = place.filter(|_| self.is_admin()) {
-                    return self.download(job, place);
-                }
+            Act::Place(no, job, place) => {
+                // The box may have outlasted management, the person's role or the link.
+                let ours = state.asking.take_if(|asked| *asked == no).is_some();
+                let over = state.over.take_if(|asked| *asked == no).is_some();
+                return match place {
+                    Some(place) if ours && self.is_admin() => self.download(job, place),
+                    Some(_) if over => {
+                        let why = self.why(&Error::ManageRequired, |_| None);
+                        self.tell(why, true)
+                    }
+                    _ => Task::none(),
+                };
             }
             Act::More => {}
             Act::Saved(id, saved) => {
@@ -229,10 +272,11 @@ impl Server {
         let got = Got::default();
         let (tell, told) = mpsc::unbounded();
         let so_far = got.clone();
+        let (going, gone) = std::sync::mpsc::channel();
         let begun = self.job(
             Access::Management,
             move |linked| async move {
-                let mut saving = std::pin::pin!(save(linked, job, place, so_far));
+                let mut saving = std::pin::pin!(save(linked, job, place, so_far, going));
                 loop {
                     tokio::select! {
                         biased;
@@ -250,6 +294,7 @@ impl Server {
         };
         self.note = None;
         self.manage.exports.download = Some(Download {
+            gone,
             wait,
             name,
             got,
@@ -403,7 +448,7 @@ impl Server {
             }
         }
         let state = &self.manage.exports;
-        let free = state.download.is_none() && !state.asking;
+        let free = state.download.is_none() && state.asking.is_none();
         let button = there(job).then(|| {
             let press = self.may(free, Act::Save(job.id.clone()));
             let label = t!("manage_export_download").into();

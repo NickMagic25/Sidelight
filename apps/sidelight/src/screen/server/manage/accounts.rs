@@ -91,17 +91,29 @@ pub struct State {
     code: Private,
     step: Option<Wait>,
     change: Option<Change>,
+    /// Steps whose form is gone, and whose they are. They may still have signed the server in.
+    late: Vec<(Wait, Private)>,
     problem: Option<String>,
 }
 
 impl State {
-    /// A secret, and a sign-in that management's end has ended on the server too.
-    pub(super) fn wipe(&mut self) {
+    /// Management ended: the secrets go, and so does what was asked for. An email still being typed stays.
+    pub(super) fn pause(&mut self) {
         (self.password, self.code) = Default::default();
-        if self.step.take().is_some() || matches!(self.view, View::Code(_)) {
-            self.view = View::Form;
-            self.problem = Some(t!("manage_apple_over").into());
+        (self.reading, self.problem) = (None, None);
+        if let Some(step) = self.step.take() {
+            self.late.push((step, self.email.clone()));
         }
+        if matches!(self.view, View::Code(_)) {
+            self.view = View::Form;
+        }
+    }
+
+    /// Ends a sign-in that waits for a code here, and says which the server has to end.
+    pub(super) fn let_go(&mut self) -> Option<String> {
+        let challenge = self.challenge()?;
+        self.view = View::default();
+        Some(challenge)
     }
 
     pub(super) fn challenge(&self) -> Option<String> {
@@ -170,6 +182,16 @@ fn email_of(account: &Account) -> String {
     crate::server::plain(&account.email, 120)
 }
 
+/// Whom the server is signed in as now, after a sign-in with `email`.
+fn signed_in(list: &[Account], email: &Private) -> String {
+    let now = list.iter().find(|account| same(&account.email, &email.0));
+    let email = now.map_or_else(|| crate::server::plain(&email.0, 120), email_of);
+    match now.is_some_and(|now| !now.selected) {
+        true => t!("manage_apple_in_other", email = email).into(),
+        false => t!("manage_apple_in", email = email).into(),
+    }
+}
+
 /// A step whose answer was lost is never sent again: the accounts say whether it worked.
 async fn settle(
     linked: Linked,
@@ -212,15 +234,19 @@ impl Server {
         task
     }
 
-    /// Ends a sign-in under way, on the server too. A change goes on.
+    /// Ends a sign-in under way, on the server too. A change goes on, and so does a step that was already sent.
     pub(super) fn leave_accounts(&mut self) {
         if let Some(challenge) = self.manage.accounts.challenge() {
             self.aside(|linked| async move { ask::cancel_sign_in(&linked, &challenge).await });
         }
         let state = &mut self.manage.accounts;
         let change = state.change.take();
+        let mut late = std::mem::take(&mut state.late);
+        let step = state.step.take();
+        late.extend(step.map(|wait| (wait, std::mem::take(&mut state.email))));
         *state = State {
             change,
+            late,
             ..State::default()
         };
     }
@@ -300,6 +326,10 @@ impl Server {
             Act::Stepped(id, answer) => {
                 if answers(&mut state.step, id) {
                     return self.stepped(answer);
+                }
+                if let Some(at) = state.late.iter().position(|(wait, _)| wait.id == id) {
+                    let (_, email) = state.late.remove(at);
+                    return self.stepped_late(&email, answer);
                 }
             }
             Act::ToList => {
@@ -395,19 +425,42 @@ impl Server {
         task
     }
 
+    /// What came of a step whose form is gone. Left by choice, only what may have changed the server is said.
+    fn stepped_late(&mut self, email: &Private, answer: Result<SignIn, Error>) -> Tasks {
+        let ended = self.is_late();
+        let (said, warns) = match self.heard(answer) {
+            Ok(SignIn::Done(list)) => (signed_in(&list, email), false),
+            Ok(SignIn::Code(challenge)) => {
+                self.aside(
+                    |linked| async move { ask::cancel_sign_in(&linked, &challenge.id).await },
+                );
+                if !ended {
+                    return Task::none();
+                }
+                (t!("manage_apple_over").into(), true)
+            }
+            Err(Error::Unknown) => (t!("manage_apple_unsure").into(), true),
+            Err(_) if !ended => return Task::none(),
+            Err(error) => (self.why_apple(&error), true),
+        };
+        let read = match self.manage.at == Some(Area::Accounts) {
+            true => self.read_accounts(),
+            false => Task::none(),
+        };
+        Task::batch([self.tell(said, warns), self.look(false), read])
+    }
+
     fn stepped(&mut self, answer: Result<SignIn, Error>) -> Tasks {
         let answer = self.heard(answer);
+        if self.is_late() {
+            // It ended management, and the form with it.
+            let said = answer.err().map(|error| self.why_apple(&error));
+            return self.tell(said.unwrap_or_default(), true);
+        }
         let state = &mut self.manage.accounts;
         match answer {
             Ok(SignIn::Done(list)) => {
-                let now = list
-                    .iter()
-                    .find(|account| same(&account.email, &state.email.0));
-                let email = now.map_or_else(|| crate::server::plain(&state.email.0, 120), email_of);
-                let said = match now.is_some_and(|now| !now.selected) {
-                    true => t!("manage_apple_in_other", email = email),
-                    false => t!("manage_apple_in", email = email),
-                };
+                let said = signed_in(&list, &state.email);
                 (state.view, state.email, state.list) =
                     (View::List, Private::default(), Some(list));
                 return Task::batch([self.tell(said, false), self.look(false)]);
@@ -486,9 +539,14 @@ impl Server {
         list: Option<Vec<Account>>,
     ) -> Tasks {
         let done = self.heard(done);
+        let late = self.is_late();
         let state = &mut self.manage.accounts;
-        if self.manage.at == Some(Area::Accounts) {
-            state.list = list.or(state.list.take());
+        let mut read = Task::none();
+        match self.manage.at == Some(Area::Accounts) {
+            // The list there is now may be newer.
+            true if late => read = self.read_accounts(),
+            true => state.list = list.or(state.list.take()),
+            false => {}
         }
         let email = email_of(&change.account);
         let (said, warns): (String, bool) = match (&done, &change.what) {
@@ -502,7 +560,7 @@ impl Server {
             }
             (Ok(()), _) => (t!("manage_apple_chosen", email = email).into(), false),
         };
-        let mut tasks = vec![self.tell(said, warns), self.look(false)];
+        let mut tasks = vec![self.tell(said, warns), self.look(false), read];
         // The certificates and App IDs shown belong to the team before.
         if matches!(&self.manage.accounts.view, View::About(id, _) if *id == change.account.id) {
             tasks.push(self.read_about(change.account.id));

@@ -2,7 +2,7 @@
 //! check of the connection, and what else an install needs. The server's own record decides how a step went.
 use std::time::Duration;
 
-use super::devices::{Act as Devices, Page};
+use super::devices::{Act as Devices, Begun, Page};
 use iced::widget::column;
 
 use super::*;
@@ -107,6 +107,10 @@ pub struct State {
     look: Option<Wait>,
     timer: Option<Wait>,
     starting: Option<Wait>,
+    /// The ID of the one starting.
+    begun: Option<Begun>,
+    /// Management was locked before the server had answered the start: it's cancelled there once it has.
+    ending: bool,
     run: Option<Run>,
     /// A step may have started, but its ID never got here.
     lost: bool,
@@ -129,7 +133,17 @@ impl State {
 
     /// Looking stops while nobody sees it.
     pub(super) fn leave(&mut self) {
-        (self.look, self.timer, self.address) = (None, None, None);
+        self.pause();
+        self.address = None;
+    }
+
+    /// Management ended. An address being typed stays.
+    pub(super) fn pause(&mut self) {
+        (self.look, self.timer) = (None, None);
+        (self.problem, self.notice) = (None, None);
+        if !self.goes_on() {
+            (self.now, self.relink, self.checked) = (None, false, false);
+        }
     }
 
     /// The step under way.
@@ -138,8 +152,12 @@ impl State {
     }
 
     /// Ends the step here, and says which the server has to end.
-    pub(super) fn end(&mut self) -> Option<String> {
-        self.run.take().map(|run| run.id)
+    pub(super) fn end(&mut self) -> Option<Begun> {
+        if let Some(run) = self.run.take() {
+            return Some(Begun::known(run.id));
+        }
+        self.ending = self.starting.is_some();
+        self.begun.take()
     }
 
     fn elsewhere(&self) -> bool {
@@ -178,6 +196,11 @@ impl State {
             slow: false,
             cancelling: false,
         });
+    }
+
+    #[cfg(test)]
+    pub(super) fn typed(&self) -> Option<&str> {
+        self.address.as_deref()
     }
 
     #[cfg(test)]
@@ -337,14 +360,25 @@ impl Server {
         {
             return Task::none();
         }
-        let Some((wait, task)) =
-            self.setup_job(device, what, move |id, now| Act::Started(id, step, now))
-        else {
+        let (id, whose) = (device.to_owned(), device.to_owned());
+        let (tell, begun) = Begun::new();
+        let job = self.job(
+            Access::Management,
+            move |linked| async move {
+                let now = ask::setup(&linked, &id, &what).await;
+                if let Some(now) = now.as_ref().ok().filter(|now| !now.setup_id.is_empty()) {
+                    let _ = tell.send(now.setup_id.clone());
+                }
+                now
+            },
+            move |id, now| Devices::Setup(whose.clone(), Act::Started(id, step, now)),
+        );
+        let Some((wait, task)) = job else {
             return Task::none();
         };
         let state = &mut self.manage.devices.page(device).setup;
         (state.look, state.timer, state.problem, state.notice) = (None, None, None, None);
-        (state.starting, state.settle) = (Some(wait), None);
+        (state.starting, state.begun, state.settle) = (Some(wait), Some(begun), None);
         task
     }
 
@@ -441,6 +475,12 @@ impl Server {
 
     fn started_step(&mut self, device: &str, step: SetupStep, now: Result<Setup, Error>) -> Tasks {
         let now = self.heard(now);
+        let state = &mut self.manage.devices.page(device).setup;
+        state.begun = None;
+        if std::mem::take(&mut state.ending) {
+            state.lost = matches!(now, Err(Error::Unknown));
+            return self.look_at_setup(device);
+        }
         let failed: String = match now {
             Ok(now) if !now.setup_id.is_empty() => {
                 let state = &mut self.manage.devices.page(device).setup;
@@ -461,8 +501,8 @@ impl Server {
             }
             Err(error) => self.why_setup(device, &error),
         };
-        self.manage.devices.page(device).setup.say(failed, true);
-        self.look_at_setup(device)
+        let told = self.say_setup(device, failed, true);
+        Task::batch([told, self.look_at_setup(device)])
     }
 
     /// How a step started here stands, or how it ended.
@@ -498,21 +538,30 @@ impl Server {
 
     /// What came of a step, on its screen, or at the top of the page if that isn't open.
     pub(super) fn step_over(&mut self, device: &str, said: String, warns: bool) -> Tasks {
-        let shows = self.shown && self.manage.at.as_ref() == Some(&Area::Device(device.into()));
-        self.manage
-            .devices
-            .page(device)
-            .setup
-            .say(said.clone(), warns);
-        let mut tasks = vec![self.look(false)];
-        if shows {
+        let mut tasks = vec![self.look(false), self.say_setup(device, said, warns)];
+        if self.setup_shows(device) {
             tasks.push(self.look_at_setup(device));
-            tasks.push(to_top());
-        } else {
-            let said = format!("{}: {said}", self.device_name(device));
-            tasks.push(self.tell(said, warns));
         }
         Task::batch(tasks)
+    }
+
+    fn setup_shows(&self, device: &str) -> bool {
+        let at = self.manage.at.as_ref() == Some(&Area::Device(device.into()));
+        self.shown && self.unlocked() && at
+    }
+
+    /// Says it on the device's screen, and at the top of the page unless that shows it. What was asked before
+    /// management last ended is said at the top only.
+    fn say_setup(&mut self, device: &str, said: String, warns: bool) -> Tasks {
+        let ours = !self.is_late();
+        if ours {
+            let setup = &mut self.manage.devices.page(device).setup;
+            setup.say(said.clone(), warns);
+        }
+        if ours && self.setup_shows(device) {
+            return to_top();
+        }
+        self.tell(format!("{}: {said}", self.device_name(device)), warns)
     }
 
     fn followed_step(&mut self, device: &str, now: Result<Setup, Error>) -> Tasks {
