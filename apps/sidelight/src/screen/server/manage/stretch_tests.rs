@@ -115,7 +115,8 @@ fn a_late_preview_fills_no_later_form() {
 /// Running out keeps what the same person was typing, but for secrets. Lock, or another link, keeps nothing.
 #[test]
 fn only_an_hour_that_ran_out_keeps_what_was_typed() {
-    let typed: [(Area, fn(&mut Server), fn(&mut Server) -> bool); 5] = [
+    type Filled = fn(&mut Server) -> bool;
+    let typed: [(Area, Change, Filled); 5] = [
         (
             Area::Accounts,
             |page| {
