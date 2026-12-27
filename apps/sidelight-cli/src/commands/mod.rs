@@ -151,26 +151,46 @@ pub async fn saved_accounts() -> Result<AccountStore> {
 /// The developer services of the account in use, through its saved token (no password asked).
 pub async fn signed_in() -> Result<DeveloperSession> {
     let accounts = saved_accounts().await?;
-    let account = accounts.selected_account().ok_or_else(|| {
+    let selected = accounts.selected_account().map(|account| account.email());
+    let (account, route) = selected.and_then(|e| accounts.sign_in(e)).ok_or_else(|| {
         anyhow!("No account selected. Please login first using 'sidelight-cli account login'")
     })?;
-    log::info!("Restoring session for {}...", account.email());
-    let (email, token) = (account.email().clone(), account.xcode_gs_token().clone());
-    let route = account.route().cloned();
-    let session = DeveloperSession::new(account.adsid().clone(), token, anisette(), route).await;
-    // Marked as the app marks it (read again: Auto Refresh may have written meanwhile), so the app asks too.
+    let email = account.email();
+    log::info!("Restoring session for {email}...");
+    let (adsid, token) = (account.adsid().clone(), account.xcode_gs_token().clone());
+    let session = DeveloperSession::new(adsid, token, anisette(), route.clone()).await;
+    // Marked as the app marks it, so the app asks too.
     let ended = matches!(&session, Err(e) if sidelight_core::sign_in_ended(&e.to_string()));
     if ended || session.is_ok() {
-        let _ = AccountStore::change(&accounts_file(), |accounts| {
-            accounts.set_sign_in_ended_sync(&email, ended)
-        });
+        let _ = AccountStore::note_sign_in(&accounts_file(), account, ended);
     }
-    match session {
-        Err(e) if ended => Err(anyhow::Error::new(e).context(format!(
-            "Apple has ended the sign-in for {email}: sign in again with 'sidelight-cli account login'"
-        ))),
-        session => Ok(session?),
+    session.map_err(|e| {
+        let why = why_not(&e.to_string(), email, accounts.asks_to_move(email));
+        let e = anyhow::Error::new(e);
+        match why {
+            Some(why) => e.context(why),
+            None => e,
+        }
+    })
+}
+
+/// What to do about a saved sign-in that can't be used, ahead of the technical words; `alone`: no other server can stand
+/// in for its own.
+fn why_not(error: &str, email: &str, alone: bool) -> Option<String> {
+    let again = "sign in again with 'sidelight-cli account login'";
+    if sidelight_core::sign_in_ended(error) {
+        return Some(format!("Apple has ended the sign-in for {email}: {again}"));
     }
+    sidelight_core::server_down(error).then(|| match alone {
+        true => format!(
+            "The older server the sign-in for {email} uses isn't answering. The sign-in is kept: wait for the server \
+            to come back, or {again} to move to servers that can stand in for each other"
+        ),
+        false => format!(
+            "No Anisette server that the sign-in for {email} can use is answering. The sign-in is kept: check the \
+            internet connection, or try again later"
+        ),
+    })
 }
 
 /// The account's only team, or the one picked from its list.
@@ -195,6 +215,17 @@ mod tests {
     #[test]
     fn every_command_is_well_formed() {
         super::Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn a_sign_in_that_cant_be_used_says_what_to_do() {
+        let why = |error, alone| super::why_not(error, "name@example.com", alone);
+        let down = "Anisette error: Request Error error sending request";
+        assert!(why(down, false).unwrap().contains("try again later"));
+        assert!(why(down, true).unwrap().contains("account login"));
+        let ended = why("Anisette error: Anisette not provisioned!", true);
+        assert!(ended.unwrap().starts_with("Apple has ended"));
+        assert_eq!(why("Developer API error 35", false), None);
     }
 
     #[test]

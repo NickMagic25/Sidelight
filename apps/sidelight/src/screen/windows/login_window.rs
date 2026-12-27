@@ -367,7 +367,7 @@ impl LoginWindow {
         self.forgotten = self.fetching;
     }
 
-    /// While the details are typed, so Next goes straight to Apple: the active route only, not in tests or pictures.
+    /// While the details are typed, so Next goes straight to Apple: the first route only, not in tests or pictures.
     fn fetch_ahead(&mut self) -> Task<Message> {
         let recent = self.asked_ahead.is_some_and(|at| at.elapsed() < AHEAD);
         if recent || self.fetching || cfg!(test) || crate::screen::preview::board().is_some() {

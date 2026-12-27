@@ -8,8 +8,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::Error;
 use crate::routes::{Route, host};
+use crate::{AnisetteError, Error};
 
 const FILE: &str = "results.log";
 const KEEP: usize = 2_000;
@@ -69,6 +69,7 @@ pub fn outcome(e: &Error) -> String {
         Error::SignInRefused(why) | Error::RefusedAfterCode(why) => format!("refused, {why}"),
         Error::SignInExpired => "sign-in expired".into(),
         Error::TwoFactor(_) => "code refused".into(),
+        Error::Anisette(AnisetteError::AnisetteNotProvisioned) => "not set up".into(),
         Error::Anisette(_) => "anisette server failed".into(),
         Error::Reqwest(_) => "no connection".into(),
         Error::Parse | Error::Plist(_) | Error::SerdeJson(_) | Error::AesGcm(_) => {

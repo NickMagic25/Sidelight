@@ -34,6 +34,8 @@ pub enum AnisetteError {
     SerdeError(#[from] serde_json::Error),
     #[error("IO error {0}")]
     IOError(#[from] io::Error),
+    #[error("the anisette server didn't answer in time")]
+    NoAnswer,
     #[error("{0}")]
     Anyhow(#[from] anyhow::Error),
 }

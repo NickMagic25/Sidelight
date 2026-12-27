@@ -24,32 +24,34 @@ use sidelight_utils::{
 use crate::certificate_reset::Asked;
 use crate::defaults::get_data_path;
 use crate::picker::{self, Choose};
-use crate::screen::plain_error::{self, package_error};
+use crate::screen::plain_error::package_error;
 
 /// In a failure's words, ahead of its technical ones: the server didn't answer, and no other can stand in for it.
 pub(crate) const FIRST_SERVER_DOWN: &str = "The first Anisette server failed";
 
-/// Signed in to Apple's developer services as `account`; Apple ending its sign-in marks the Apple ID.
-pub(crate) async fn signed_in(account: &GsaAccount) -> Result<DeveloperSession, String> {
+/// Signed in to Apple's developer services as `email`, with its sign-in as saved now (a window's copy may be older); Apple
+/// ending it marks the Apple ID.
+pub(crate) async fn signed_in(email: &str) -> Result<DeveloperSession, String> {
     let anisette = AnisetteConfiguration::default().set_configuration_path(get_data_path());
     let saved = get_data_path().join("accounts.json");
-    let first = AccountStore::load_sync(&Some(saved.clone()))
-        .is_ok_and(|store| store.asks_to_move(account.email()));
-    let adsid = account.adsid().clone();
-    let (token, route) = (account.xcode_gs_token().clone(), account.route().cloned());
-    let session = DeveloperSession::new(adsid, token, anisette, route)
+    let store = AccountStore::load_sync(&Some(saved.clone())).map_err(|e| e.to_string())?;
+    let (account, route) = store
+        .sign_in(email)
+        .ok_or_else(|| t!("error_account_gone", account = email).to_string())?;
+    let (adsid, token) = (account.adsid().clone(), account.xcode_gs_token().clone());
+    let session = DeveloperSession::new(adsid, token, anisette, route.clone())
         .await
         .map_err(|e| e.to_string());
     // A sign-in that works again (the ended one came from a passing fault) is unmarked.
     let ended = match &session {
         Ok(_) => false,
         Err(e) if sidelight_core::sign_in_ended(e) => true,
-        Err(e) if first && plain_error::server_down(e) => {
+        Err(e) if store.asks_to_move(email) && sidelight_core::server_down(e) => {
             return Err(format!("{FIRST_SERVER_DOWN}: {e}"));
         }
         Err(_) => return session,
     };
-    crate::refresh::note_sign_in_ended(&saved, account.email(), ended);
+    crate::refresh::note_sign_in_ended(&saved, account, ended);
     session
 }
 
@@ -532,7 +534,7 @@ async fn sign_with_apple_id(
         let _ = steps.send((words, done));
     };
     step(t!("progress_account").to_string(), 20);
-    let session = signed_in(account).await?;
+    let session = signed_in(account.email()).await?;
     let teams = session.qh_list_teams().await.map_err(|e| e.to_string())?;
     let team = team_to_use(&teams.teams, account.team_id())?;
 
@@ -942,7 +944,7 @@ async fn save_to(
 /// Settings' Export P12: the Apple ID's certificate and key as `<team>_certificate.p12` in the data folder, then
 /// saved where the person chooses.
 pub(crate) async fn export_certificate(account: GsaAccount) -> Result<(), String> {
-    let session = signed_in(&account).await?;
+    let session = signed_in(account.email()).await?;
     let teams = session.qh_list_teams().await.map_err(|e| e.to_string())?;
     let team = team_to_use(&teams.teams, account.team_id())?;
     let settings = crate::remote::store_path();
@@ -979,7 +981,7 @@ pub(crate) async fn export_certificate(account: GsaAccount) -> Result<(), String
 pub(crate) async fn fetch_teams(
     account: &GsaAccount,
 ) -> Result<Vec<crate::screen::settings::Team>, String> {
-    let session = signed_in(account).await?;
+    let session = signed_in(account.email()).await?;
     let teams = session.qh_list_teams().await.map_err(|e| e.to_string())?;
     let teams = teams
         .teams

@@ -55,5 +55,5 @@
   | </dict>
   | </plist>
 < 200
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"anisette server failed","server":"another-server","step":"anisette"}
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"not set up","server":"another-server","step":"anisette"}
 results.log: {"outcome":"ok","step":"listTeams"}

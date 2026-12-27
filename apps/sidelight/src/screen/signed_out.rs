@@ -44,14 +44,23 @@ pub(crate) fn marked() {
     }
 }
 
-/// The Apple ID the box is for next: one whose sign-in ended, else one asked to move and not answered yet.
+fn to_move(store: &AccountStore, email: &str) -> bool {
+    store.asks_to_move(email) && !store.move_put_off(email)
+}
+
+/// The Apple ID the box is for next: one whose sign-in ended, else one to move.
 fn next(store: &AccountStore, put_off: &BTreeSet<String>) -> Option<String> {
     let new = |email: &&String| !put_off.contains(*email);
-    let to_move = |email: &&String| store.asks_to_move(email) && !store.move_put_off(email);
     let ended = store.signed_out().find(new);
+    let moving = store.accounts().keys().filter(new);
     ended
-        .or_else(|| store.accounts().keys().filter(new).filter(to_move).min())
+        .or(moving.filter(|email| to_move(store, email)).min())
         .cloned()
+}
+
+/// Whether an open box still has something to ask.
+fn still_asks(store: &AccountStore, email: &str) -> bool {
+    store.sign_in_ended(email) || to_move(store, email)
 }
 
 impl Sidelight {
@@ -74,7 +83,7 @@ impl Sidelight {
         if self
             .sign_in_again
             .as_ref()
-            .is_some_and(|email| !store.sign_in_ended(email) && !store.asks_to_move(email))
+            .is_some_and(|email| !still_asks(store, email))
         {
             self.sign_in_again = None;
             self.install_after_sign_in.take_if(|_| waiting);
@@ -162,6 +171,10 @@ mod tests {
         assert_eq!(asked(&["b@example.com"]), None);
         AccountStore::change(&file, |s| s.set_sign_in_ended_sync("a@example.com", true)).unwrap();
         assert_eq!(asked(&[]).as_deref(), Some("a@example.com"));
+        assert!(still_asks(&store(), "a@example.com") && still_asks(&store(), "b@example.com"));
+        // Working again, and answered Later before
+        AccountStore::change(&file, |s| s.set_sign_in_ended_sync("a@example.com", false)).unwrap();
+        assert!(!still_asks(&store(), "a@example.com"));
         let _ = std::fs::remove_file(file);
     }
 }

@@ -1,0 +1,51 @@
+> GET https://another-server/v3/client_info
+  Accept: */*
+  Accept-Encoding: gzip
+  Host: another-server
+< 1 (silent)
+> GET https://a-second-server/v3/client_info
+  Accept: */*
+  Accept-Encoding: gzip
+  Host: a-second-server
+< 200
+> POST https://a-second-server/v3/get_headers
+  Accept: */*
+  Accept-Encoding: gzip
+  Content-Length: (the body's length)
+  Content-Type: application/json
+  Host: a-second-server
+  | {"identifier":"BwcHBwcHBwcHBwcHBwcHBw==","adi_pb":"AQID"}
+< 200
+> POST https://developerservices2.apple.com/services/QH65B2/listTeams.action
+  Accept: text/x-xml-plist
+  Accept-Encoding: gzip
+  Accept-Language: en-us
+  Content-Length: (the body's length)
+  Content-Type: text/x-xml-plist
+  Host: developerservices2.apple.com
+  User-Agent: Xcode
+  X-Apple-App-Info: com.apple.gs.xcode.auth
+  X-Apple-Gs-Token: made-up-xcode-token
+  X-Apple-I-Client-Time: (now)
+  X-Apple-I-Identity-Id: 000000-00-made-up-dsid
+  X-Apple-I-Md: b25jZQ==
+  X-Apple-I-Md-Lu: d761d406af2a4a5a15f67c924378ed88d1f85c13f1a37fc7366f59789b3bcd65
+  X-Apple-I-Md-M: YW5vdGhlcg==
+  X-Apple-I-Md-Rinfo: 17106176
+  X-Apple-I-Srl-No: 0
+  X-Apple-I-Timezone: UTC
+  X-Apple-Locale: en_US
+  X-Mme-Client-Info: <MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>
+  X-Mme-Device-Id: 07070707-0707-0707-0707-070707070707
+  X-Xcode-Version: 11.2 (11B41)
+  | <?xml version="1.0" encoding="UTF-8"?>
+  | <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  | <plist version="1.0">
+  | <dict>
+  | 	<key>requestId</key>
+  | 	<string>(random UUID)</string>
+  | </dict>
+  | </plist>
+< 200
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"anisette server failed","server":"another-server","step":"anisette"}
+results.log: {"outcome":"ok","step":"listTeams"}

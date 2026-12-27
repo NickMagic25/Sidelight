@@ -12,7 +12,7 @@ use rust_i18n::t;
 use sidelight_core::developer::DeveloperSession;
 use sidelight_core::developer::qh::teams::Team;
 use sidelight_core::{CertificateIdentity, MobileProvision};
-use sidelight_store::{AccountStore, RefreshApp, RefreshDevice};
+use sidelight_store::{AccountStore, GsaAccount, RefreshApp, RefreshDevice};
 use sidelight_utils::{Bundle, Device, Signer, SignerMode, SignerOptions};
 
 use crate::background::passed;
@@ -493,7 +493,7 @@ impl Refresher {
         let account = store
             .get_account(signer)
             .ok_or_else(|| t!("error_account_gone", account = signer).to_string())?;
-        let session = crate::install::signed_in(account)
+        let session = crate::install::signed_in(signer)
             .await
             .map_err(|e| format!("Failed to create session: {}", e))?;
         let teams = session
@@ -958,11 +958,9 @@ pub(crate) fn note_signing(store_path: &Path, account: &str, outcome: Result<(),
 
 /// Apple has ended `account`'s saved sign-in: marked, so Settings, the tray and the window's box ask for a new sign-in
 /// and Auto Refresh leaves its apps alone until then; a notification says so once, while the window is closed.
-pub(crate) fn note_sign_in_ended(store_path: &Path, account: &str, ended: bool) {
-    let marked = AccountStore::change(store_path, |store| {
-        store.set_sign_in_ended_sync(account, ended)
-    });
-    match marked {
+pub(crate) fn note_sign_in_ended(store_path: &Path, used: &GsaAccount, ended: bool) {
+    let account = used.email();
+    match AccountStore::note_sign_in(store_path, used, ended) {
         Ok(true) if !ended => {
             log::info!("The saved sign-in of {account} works again");
             crate::screen::marked();

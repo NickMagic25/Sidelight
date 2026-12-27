@@ -1,7 +1,5 @@
-asked for the Apple ID and password
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200
-asked for the Apple ID and password
 > GET https://another-server/v3/client_info
 < 200 (identity 2 set up, the old one gone: true)
 > POST https://another-server/v3/get_headers
@@ -11,7 +9,6 @@ asked for the Apple ID and password
 < 200
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200
-asked for the Apple ID and password
 > GET https://another-server/v3/client_info
 < 200 (identity 3 set up, the old one gone: true)
 > POST https://another-server/v3/get_headers
@@ -21,7 +18,6 @@ asked for the Apple ID and password
 < 200
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200
-asked for the Apple ID and password
 > GET https://another-server/v3/client_info
 < 200 (identity 4 set up, the old one gone: true)
 > POST https://another-server/v3/get_headers
@@ -31,7 +27,6 @@ asked for the Apple ID and password
 < 200
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200
-asked for the Apple ID and password
 > GET https://another-server/v3/client_info
 < 200 (identity 5 set up, the old one gone: true)
 > POST https://another-server/v3/get_headers
@@ -41,7 +36,6 @@ asked for the Apple ID and password
 < 200
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200
-asked for the Apple ID and password
 > GET https://another-server/v3/client_info
 < 200 (identity 6 set up, the old one gone: true)
 > POST https://another-server/v3/get_headers
@@ -51,7 +45,6 @@ asked for the Apple ID and password
 < 200
 > POST https://gsa.apple.com/grandslam/GsService2
 < 200
-asked for the Apple ID and password
 > GET https://another-server/v3/client_info
 < 200 (identity 7 set up, the old one gone: true)
 > POST https://another-server/v3/get_headers

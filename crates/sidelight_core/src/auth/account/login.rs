@@ -42,6 +42,14 @@ struct Tries<'a> {
     searching: &'a dyn Fn(u32),
 }
 
+impl Tries<'_> {
+    /// Saved accounts sign in with this route's identity.
+    fn kept(&self, config: &AnisetteConfiguration, route: &Route) -> bool {
+        let saved = self.accounts_saved.as_ref();
+        saved.is_some_and(|saved| routes::in_use(config, route, saved))
+    }
+}
+
 impl Account {
     /// A sign-in with the anisette data fetched `ahead`, else through the first route whose anisette server answers
     /// (after the one that failed ahead), its outcome added to the result log. `accounts_saved`: the accounts still signed
@@ -212,7 +220,9 @@ impl Account {
                         tries.faults = 0;
                         accepted = 0;
                         details()?;
-                        account = account.fresh_anisette("asked again after 2 codes").await?;
+                        let refused = Error::TwoFactor(Said::KeepsAsking);
+                        let why = "asked again after 2 codes";
+                        account = account.fresh_anisette(why, refused, &tries).await?;
                         notice = Some(Said::NewAnisette);
                         let state;
                         (account, state) = account
@@ -270,7 +280,9 @@ impl Account {
                     }
                     tries.reset = true;
                     details()?;
-                    self.fresh_anisette(&format!("apple {ec}")).await?
+                    let refused = Error::AuthSrpWithMessage(ec, em);
+                    let why = results::outcome(&refused);
+                    self.fresh_anisette(&why, refused, tries).await?
                 }
                 Err(Error::AuthSrpWithMessage(REFUSED_IDENTITY, em)) => {
                     details()?;
@@ -292,13 +304,9 @@ impl Account {
     ) -> Result<Account, Error> {
         let tried = self.anisette.lock().await.clone();
         // Not the saved accounts' own, whichever was refused: the new one would take its place
-        let kept = |route: &Route| {
-            let saved = tries.accounts_saved.as_ref();
-            saved.is_some_and(|saved| routes::in_use(&tried.config, route, saved))
-        };
         let routes = Routes::load(tried.config.configuration_path());
-        let open = routes.to_search(&tried.route, kept);
-        if !kept(&tried.route) {
+        let open = routes.to_search(&tried.route, |route| tries.kept(&tried.config, route));
+        if !tries.kept(&tried.config, &tried.route) {
             routes::forget(&tried.config, &tried.route);
         }
         tries.refused += 1;
@@ -344,10 +352,18 @@ impl Account {
         }
     }
 
-    /// The automatic Reset Anisette Data, for this route only, recorded in the result log. If the server fails to set the
-    /// computer up again, the next one does.
-    async fn fresh_anisette(&self, why: &str) -> Result<Account, Error> {
+    /// The automatic Reset Anisette Data, for this route only. The next route instead if that would end saved sign-ins
+    /// or its server fails; without one, `refused`.
+    async fn fresh_anisette(
+        &self,
+        why: &str,
+        refused: Error,
+        tries: &Tries<'_>,
+    ) -> Result<Account, Error> {
         let tried = self.anisette.lock().await.clone();
+        if tries.kept(&tried.config, &tried.route) {
+            return self.next_route(refused).await;
+        }
         routes::forget(&tried.config, &tried.route);
         results::record(
             tried.config.configuration_path(),

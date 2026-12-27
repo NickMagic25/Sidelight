@@ -46,14 +46,14 @@ signing in. Sidelight gets anisette data from a remote server over SideStore's a
 (`3rdparty/omnisette/src/remote_anisette_v3.rs`). The server also reports the Mac it emulates (`/v3/client_info`),
 which a client can pass straight to Apple.
 
-The sign-in window fetches the anisette data while you type your details, through the active route
+The sign-in window fetches the anisette data while you type your details, through the first route to try
 (`AnisetteData::ahead`, `fetch_ahead` in `login_window.rs`), so Next goes straight to Apple instead of waiting about a
 second for the server. Data over 30 seconds old isn't used. If that fetch failed while Next was waiting for it, the
 sign-in goes on from the next route; a failure while you were only typing is forgotten. Next pressed while the fetch is
 still coming waits for it, so a first sign-in never sets the computer up twice. After Next the email and password stay
 in their boxes, greyed out, until Apple answers; the window's copy of the password is cleared then.
 
-The default server, `mac-ani.jkcoxson.com`, still reports `<MacBookPro13,3> <Mac OS X;10.12.6;16G29>` (December
+The original server, `mac-ani.jkcoxson.com`, still reports `<MacBookPro13,3> <Mac OS X;10.12.6;16G29>` (December
 2026), an old MacBook Pro on macOS 10.12.6. From October 2026 Apple answers HTTP 403 to that Mac on the code
 endpoints (`gsa.apple.com/auth*`). The password step can still pass, which is why the failure showed only at the code.
 
@@ -120,7 +120,7 @@ phone numbers, and `error`, the reason the code is asked for again. The app show
 | The connection drops as a text is asked for, and no phone number is known | ends: "Apple's sign-in service couldn't be reached. ...", as the code screen would have nothing to offer |
 | A code check answers HTTP 401 or 403 | ends: "The sign-in has expired. Sign in again for a new code." (`Error::SignInExpired`) |
 | Apple accepts a code but asks for a new one | asks again: "Apple accepted the code but asked for a new one. Type the next code it sends." |
-| The same happens after a second accepted code | resets that route's anisette data once (below) and asks for a new code: more codes alone won't change Apple's view of the computer |
+| The same happens after a second accepted code | resets that route's anisette data once, or moves to another server if saved accounts use it (below), and asks for a new code: more codes alone won't change Apple's view of the computer |
 | It happens again after that reset | ends: "... even with new Anisette data. Try again later." |
 | Apple accepts the code, then the sign-in after it meets a server error, a web page or a dropped connection | tries twice more, 1 and 3 seconds apart; then ends: "Apple accepted the code, then refused the sign-in (HTTP 503). Try again in a few minutes." (`Error::RefusedAfterCode`; the brackets may also say "a web page", "not readable" or "no connection"). Any other HTTP status, such as 429, is Apple's decision and ends it at once. It never moves to another route, as the code belongs to this one's identity |
 | The user presses Cancel | ends |
@@ -168,9 +168,9 @@ the reason. If Apple answers the same way after the reset, the sign-in ends with
 was already done. Signing in is the only time it happens: Auto Refresh and refresh from anywhere never reset anything.
 Settings' Reset Anisette Data still resets every route.
 
-The identity belongs to the computer, not to one Apple ID: other Apple IDs saved in Sidelight use the same one, so
-after a reset they may be asked to sign in again (Auto Refresh says so for an app on that account), as after Reset
-Anisette Data.
+The identity belongs to the computer, not to one Apple ID: other Apple IDs saved in Sidelight may use the same one, and
+a reset would end their sign-ins. So one that saved accounts sign in with is left alone (`Tries::kept`), and the sign-in
+goes on through the next route; with no other, it ends with Apple's words, and Reset Anisette Data is the way on.
 
 ### Text messages
 

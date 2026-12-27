@@ -50,11 +50,6 @@ const SIGNED_OTHERWISE: &str = "MismatchedApplicationIdentifierEntitlement";
 /// The device is locked, as pairing and the device itself word it.
 const LOCKED: [&str; 2] = ["device is locked", "device locked"];
 
-/// No Anisette server would give a saved sign-in its data; the sign-in itself is still good.
-pub fn server_down(raw: &str) -> bool {
-    raw.contains("Anisette error: ") && !sidelight_core::sign_in_ended(raw)
-}
-
 /// A failure inside a notice's sentence, in plain words where Sidelight has short ones.
 pub fn notice_error(raw: &str) -> String {
     if connection_lost(raw) {
@@ -69,7 +64,7 @@ pub fn notice_error(raw: &str) -> String {
     if raw.contains(FIRST_SERVER_DOWN) {
         return t!("notice_older_server_down").to_string();
     }
-    if server_down(raw) {
+    if sidelight_core::server_down(raw) {
         return t!("notice_server_down").to_string();
     }
     match raw.contains(SIGNED_OTHERWISE) || raw == t!("progress_signed_otherwise") {
@@ -176,7 +171,7 @@ fn plain_error(raw: &str) -> PlainError {
     if raw.contains(FIRST_SERVER_DOWN) {
         return plain("progress_older_server_down");
     }
-    if server_down(raw) {
+    if sidelight_core::server_down(raw) {
         return plain("progress_server_down");
     }
     if raw.contains(&format!("error {}:", sidelight_core::ACCOUNT_LOCKED)) {
@@ -534,6 +529,9 @@ mod tests {
         let words = "Sidelight couldn't reach an Anisette server, which signing in needs. Check the internet \
             connection and try again.";
         assert_eq!(sign_in_error(&failed.unwrap_err()), words);
+        let silent = sidelight_core::Error::Anisette(sidelight_core::AnisetteError::NoAnswer);
+        assert_eq!(sign_in_error(&silent), words);
+        assert!(sidelight_core::server_down(&silent.to_string()));
     }
 
     /// The same on every way in: an install's page, a refresh's notice.
@@ -548,7 +546,11 @@ mod tests {
         // No server knowing the computer is a sign-in that has ended, as Apple's 1100 is
         let forgotten = "Anisette error: Anisette not provisioned!";
         assert_eq!(plain_error(forgotten).body, t!("progress_sign_in_ended"));
-        assert!(!server_down(forgotten));
+        assert!(!sidelight_core::server_down(forgotten));
+        // Nor is a file of Sidelight's own that can't be read
+        assert!(!sidelight_core::server_down(
+            "Anisette error: IO error Permission denied (os error 13)"
+        ));
     }
 
     #[test]

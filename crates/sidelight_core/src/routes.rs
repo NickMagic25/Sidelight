@@ -19,6 +19,20 @@ const SERVERS: &[&str] = &[
     "https://ani.sidestore.zip",
     "https://ani.npeg.us",
 ];
+/// The orders built in before, as files saved then hold them: add the one above when it changes.
+const SERVERS_BEFORE: &[[&str; 5]] = &[[
+    "https://mac-ani.jkcoxson.com",
+    "https://ani.sidestore.zip",
+    "https://ani.stikstore.app",
+    "https://ani.npeg.us",
+    "https://ani.iloader.app",
+]];
+/// Every Mac built in so far, the present one too: add a new one, take none out. The first server's set-up is the data
+/// folder's whichever it was made with.
+const BUILT_IN_MACS: &[(&str, &str)] = &[(
+    "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
+    "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0",
+)];
 /// The most routes one sign-in tries, so an outage at Apple isn't met with a burst of attempts.
 const MOST: usize = 6;
 
@@ -26,6 +40,12 @@ const MOST: usize = 6;
 pub struct Identity {
     pub client_info: String,
     pub user_agent: String,
+}
+
+impl Identity {
+    fn built_in(&self) -> bool {
+        BUILT_IN_MACS.contains(&(self.client_info.as_str(), self.user_agent.as_str()))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -92,8 +112,13 @@ impl Default for Routes {
 impl Routes {
     /// The file beside the data, or the built-in lists if it's missing or unreadable.
     pub fn load(dir: &Path) -> Routes {
-        let saved = read_saved::<Routes>(&dir.join(FILE)).ok().flatten();
-        saved.unwrap_or_default().filled()
+        Routes::read(dir).unwrap_or_default()
+    }
+
+    /// `load`, or why the file can't be read just now.
+    pub fn read(dir: &Path) -> io::Result<Routes> {
+        let saved = read_saved::<Routes>(&dir.join(FILE))?;
+        Ok(saved.unwrap_or_default().filled())
     }
 
     /// `load`, to be changed and saved: a file that can't be read just now is left as it is.
@@ -102,11 +127,16 @@ impl Routes {
         saved.or_new().map(Routes::filled)
     }
 
-    fn filled(self) -> Routes {
-        match self.servers.is_empty() || self.identities.is_empty() {
-            true => Routes::default(),
-            false => self,
+    /// This version's lists in place of those empty or once built in, which no one chose.
+    fn filled(mut self) -> Routes {
+        let present = Routes::default();
+        if self.servers.is_empty() || SERVERS_BEFORE.iter().any(|before| self.servers == *before) {
+            self.servers = present.servers;
         }
+        if self.identities.iter().all(Identity::built_in) {
+            self.identities = present.identities;
+        }
+        self
     }
 
     pub fn active(&self) -> Route {
@@ -130,8 +160,8 @@ impl Routes {
                 }
             }
         }
-        all.sort_by_key(Route::on_first_server);
         all.truncate(MOST);
+        all.sort_by_key(Route::on_first_server);
         all
     }
 
@@ -241,15 +271,13 @@ pub fn in_use(config: &AnisetteConfiguration, route: &Route, saved: &SavedAccoun
     theirs && made.map_or(true, |made| made <= saved.at)
 }
 
-/// `config` set up for `route`. Only the original route (the first server, the built-in Mac) keeps its
+/// `config` set up for `route`. Only the original route (the first server, a built-in Mac) keeps its
 /// anisette state in the data folder; any other keeps its own in `anisette/<host>/<Mac>/`, so trying one never replaces
 /// the machine identity the saved sign-in belongs to.
 pub fn apply(config: &AnisetteConfiguration, route: &Route) -> AnisetteConfiguration {
     let dir = config.configuration_path();
     let id = &route.identity;
-    let original = route.server == SERVERS[0]
-        && id.client_info == CURRENT_MAC_CLIENT_INFO
-        && id.user_agent == CURRENT_MAC_USER_AGENT;
+    let original = route.server == SERVERS[0] && id.built_in();
     let state = match original || dir.as_os_str().is_empty() {
         true => dir.clone(),
         false => {
@@ -311,6 +339,17 @@ mod tests {
         let config = AnisetteConfiguration::default().set_configuration_path(dir.clone());
         let original = Routes::default().active();
         assert_eq!(apply(&config, &original).configuration_path(), &dir);
+        for (client_info, user_agent) in BUILT_IN_MACS {
+            let identity = Identity {
+                client_info: client_info.to_string(),
+                user_agent: user_agent.to_string(),
+            };
+            let before = Route {
+                identity,
+                ..original.clone()
+            };
+            assert_eq!(apply(&config, &before).configuration_path(), &dir);
+        }
         let server = Route {
             server: SERVERS[1].into(),
             ..original.clone()
@@ -487,6 +526,15 @@ mod tests {
         });
         assert_eq!(servers(&routes)[0], SERVERS[3]);
         assert_eq!(servers(&routes).len(), SERVERS.len());
+        // Last, but never left out, when it's the one in use and the list is long
+        let nine = (1..=9).map(|n| format!("https://{n}.example"));
+        routes = Routes {
+            servers: nine.collect(),
+            ..Routes::default()
+        };
+        routes.active = Some(Routes::default().active());
+        assert_eq!(servers(&routes).len(), MOST);
+        assert_eq!(servers(&routes)[MOST - 1], SERVERS[0]);
         routes.servers = vec![SERVERS[0].into()];
         routes.active = None;
         assert_eq!(servers(&routes), [SERVERS[0]]);
@@ -530,6 +578,48 @@ mod tests {
             [SERVERS[2], SERVERS[1], SERVERS[3], SERVERS[4]]
         );
         assert_eq!(asked(&format!("{}/", SERVERS[2])).len(), 4);
+    }
+
+    /// As 1.4.3 saved it: no one chose its lists, so this version's take their place, and the route in use stays.
+    #[test]
+    fn a_list_once_built_in_follows_the_version() {
+        let dir = folder("built-in");
+        let identity = serde_json::json!({
+            "client_info": "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
+            "user_agent": "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0",
+        });
+        let own = serde_json::json!({ "client_info": "<Mac17,5>", "user_agent": "akd" });
+        let older = [
+            "https://mac-ani.jkcoxson.com",
+            "https://ani.sidestore.zip",
+            "https://ani.stikstore.app",
+            "https://ani.npeg.us",
+            "https://ani.iloader.app",
+        ];
+        let saved = |servers: &[&str], identities: &[&serde_json::Value]| {
+            let active = serde_json::json!({ "server": older[1], "identity": identity });
+            let file = serde_json::json!({ "active": active, "servers": servers, "identities": identities });
+            fs::write(dir.join(FILE), file.to_string()).unwrap();
+            let routes = Routes::load(&dir);
+            assert_eq!(routes.active().server, older[1]);
+            routes
+        };
+        let now = [older[0], older[2], older[4], older[1], older[3]];
+        for built_in in [older, now] {
+            let read = saved(&built_in, &[&identity]);
+            assert_eq!(read.servers, SERVERS, "SERVERS_BEFORE lacks {built_in:?}");
+            assert_eq!(read.identities, Routes::default().identities);
+        }
+        // Someone's own stays; an empty one is no list
+        assert_eq!(saved(&older[..2], &[&identity]).servers, older[..2]);
+        assert_eq!(
+            saved(&older, &[&own]).identities[0].client_info,
+            "<Mac17,5>"
+        );
+        let empty = saved(&[], &[]);
+        assert_eq!(empty.servers, SERVERS);
+        assert_eq!(empty.identities, Routes::default().identities);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -649,7 +649,9 @@ impl AnisetteError {
     pub fn unreachable(&self) -> bool {
         use tokio_tungstenite::tungstenite::Error::{Io, Tls};
         match self {
-            AnisetteError::ReqwestError(_) | AnisetteError::WsError(Io(_) | Tls(_)) => true,
+            AnisetteError::ReqwestError(_)
+            | AnisetteError::NoAnswer
+            | AnisetteError::WsError(Io(_) | Tls(_)) => true,
             AnisetteError::Anyhow(e) => e.to_string() == NOT_OPENED,
             _ => false,
         }
@@ -801,6 +803,10 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
         let config_path = self.configuration_path.join("state.plist");
         if self.state.is_none() {
             self.state = saved_state(&config_path)?;
+        }
+        // Nothing to ask a server for
+        if skip_provisioning && !self.state.as_ref().is_some_and(AnisetteState::is_provisioned) {
+            return Err(AnisetteError::AnisetteNotProvisioned);
         }
         if self.client.is_none() {
             self.client =

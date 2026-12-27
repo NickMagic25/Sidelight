@@ -71,4 +71,3 @@
 results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"anisette server failed","server":"127.0.0.1:9","step":"anisette"}
 results.log: {"outcome":"ok","step":"listTeams"}
 results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"anisette server failed","server":"127.0.0.1:9","step":"anisette"}
-results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"anisette server failed","server":"127.0.0.1:9","step":"anisette"}

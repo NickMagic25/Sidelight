@@ -2,7 +2,6 @@
 //! through one of the routes (`routes.rs`), and good for a minute.
 
 use std::collections::HashMap;
-use std::io::ErrorKind::TimedOut;
 use std::time::{Duration, SystemTime};
 
 use omnisette::AnisetteError::{self, AnisetteNotProvisioned};
@@ -19,8 +18,11 @@ const DEFAULT_USER_AGENT: &str = "akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0";
 const AKD: &str = "com.apple.AuthKit/1 (com.apple.akd/1.0)";
 /// The app a sign-in is for: Xcode, whose token it ends with.
 pub(crate) const APP_NAME: &str = "Xcode";
-/// How long a server gets while another can stand in for it: twice what the slowest takes.
-const BEFORE_THE_NEXT: Duration = Duration::from_secs(15);
+/// How long a server gets for its two answers while another can stand in for it.
+const BEFORE_THE_NEXT: Duration = match option_env!("SIDELIGHT_TEST_SWITCHES") {
+    Some(_) => Duration::from_secs(3),
+    None => Duration::from_secs(15),
+};
 /// Added for GrandSlam's client data (`cpd`).
 const CPD: [(&str, &str); 7] = [
     ("bootstrap", "true"),
@@ -43,14 +45,13 @@ pub struct AnisetteData {
     pub generated_at: SystemTime,
     pub config: AnisetteConfiguration,
     pub route: Route,
+    pub through: String,
 }
 
 impl AnisetteData {
-    /// For a saved sign-in, through its route (the active one if none was saved with it).
-    pub async fn new(config: AnisetteConfiguration, route: Option<Route>) -> Result<Self, Error> {
-        let active = || Routes::load(config.configuration_path()).active();
-        let route = route.unwrap_or_else(active);
-        Self::already_set_up(&config, &route).await
+    /// For a saved sign-in, through the route it was made through.
+    pub async fn new(config: AnisetteConfiguration, route: Route) -> Result<Self, Error> {
+        Self::already_set_up(&config, &route, &route.server).await
     }
 
     /// Through this route's own server only, which sets the computer up if it needs to.
@@ -69,7 +70,8 @@ impl AnisetteData {
         route: Route,
     ) -> Result<Self, Error> {
         let headers = Self::ask(applied, false).await?;
-        Ok(Self::of(headers, config, route))
+        let through = route.server.clone();
+        Ok(Self::of(headers, config, route, through))
     }
 
     async fn ask(
@@ -85,6 +87,7 @@ impl AnisetteData {
         mut base_headers: HashMap<String, String>,
         config: AnisetteConfiguration,
         route: Route,
+        through: String,
     ) -> Self {
         let user_agent = base_headers
             .remove("User-Agent")
@@ -95,14 +98,20 @@ impl AnisetteData {
             generated_at: SystemTime::now(),
             config,
             route,
+            through,
         }
     }
 
-    /// Through `route`'s server, else another that answers for the same set-up. The set-up is never made again, as that
-    /// ends the sign-ins saved with it: `AnisetteNotProvisioned` only if every server says it has none.
-    async fn already_set_up(config: &AnisetteConfiguration, route: &Route) -> Result<Self, Error> {
+    /// Through the server `first`, else another that answers for `route`'s set-up, which is never made again: that ends
+    /// the sign-ins saved with it. `AnisetteNotProvisioned` if there is none, or every server says so.
+    async fn already_set_up(
+        config: &AnisetteConfiguration,
+        route: &Route,
+        first: &str,
+    ) -> Result<Self, Error> {
         let state = routes::apply(config, route);
-        let all = Routes::load(config.configuration_path()).answering(route);
+        let mut all = Routes::load(config.configuration_path()).answering(route);
+        all.sort_by_key(|through| through.server != first);
         let mut failed = Error::Anisette(AnisetteNotProvisioned);
         for (i, through) in all.iter().enumerate() {
             let applied = state.clone().set_anisette_url_v3(through.server.clone());
@@ -111,8 +120,11 @@ impl AnisetteData {
                 true => tokio::time::timeout(BEFORE_THE_NEXT, ask).await,
                 false => Ok(ask.await),
             };
-            match asked.unwrap_or_else(|_| Err(AnisetteError::IOError(TimedOut.into()).into())) {
-                Ok(headers) => return Ok(Self::of(headers, config.clone(), route.clone())),
+            match asked.unwrap_or_else(|_| Err(AnisetteError::NoAnswer.into())) {
+                Ok(headers) => {
+                    let through = through.server.clone();
+                    return Ok(Self::of(headers, config.clone(), route.clone(), through));
+                }
                 Err(e) => {
                     Self::log(config, through, &e);
                     if !matches!(e, Error::Anisette(AnisetteNotProvisioned)) {
@@ -163,7 +175,7 @@ impl AnisetteData {
             > 1;
         let state = routes::apply(config, route).configuration_path().clone();
         if shared && plist::from_file::<_, plist::Value>(state.join("state.plist")).is_ok() {
-            match Self::already_set_up(config, route).await {
+            match Self::already_set_up(config, route, &route.server).await {
                 Err(Error::Anisette(AnisetteNotProvisioned)) => {}
                 fetched => return fetched,
             }
@@ -192,9 +204,9 @@ impl AnisetteData {
         self.age().is_none_or(|age| age.as_secs() > 60)
     }
 
-    /// Made again with the same set-up.
+    /// Made again with the same set-up, by the same server if it can.
     pub async fn refresh(&self) -> Result<Self, Error> {
-        Self::already_set_up(&self.config, &self.route).await
+        Self::already_set_up(&self.config, &self.route, &self.through).await
     }
 
     /// The data in `shared`, made again first if it needs it.

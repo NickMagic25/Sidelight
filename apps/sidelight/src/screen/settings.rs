@@ -384,17 +384,15 @@ impl SettingsScreen {
             let on = chosen == Some(email);
             // Under its email: why Auto Refresh leaves its apps alone, or that it's still on the first server.
             let ended = store.sign_in_ended(email);
-            let to_move = store.asks_to_move(email);
-            let why = match (ended, store.signing_blocked(email)) {
+            let blocked = store.signing_blocked(email);
+            let to_move = store.asks_to_move(email) && !blocked;
+            let why = match (ended, blocked) {
                 (true, _) => Some("settings_sign_in_ended"),
                 (false, true) => Some("settings_signing_blocked"),
                 (false, false) => to_move.then_some("settings_older_server"),
             };
             let noted = why.is_some();
-            let shade = match why {
-                Some("settings_older_server") => look.dim,
-                _ => look.amber_text,
-            };
+            let shade = if to_move { look.dim } else { look.amber_text };
             let why = why.map(|key| words(t!(key), appearance::TEXT_HELP, shade));
             let name = column![words(email.as_str(), appearance::TEXT, look.text)]
                 .push(why)

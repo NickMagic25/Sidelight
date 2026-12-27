@@ -14,7 +14,7 @@ use std::time::Duration;
 
 pub use apple_codesign::cryptography::count_digested_bytes;
 pub use apple_codesign::{AppleCodesignError, SettingsScope, SigningSettings, UnifiedSigner};
-pub use omnisette::{AnisetteConfiguration, CURRENT_MAC_CLIENT_INFO};
+pub use omnisette::{AnisetteConfiguration, AnisetteError, CURRENT_MAC_CLIENT_INFO};
 pub use utils::{
     AtTheLimit, CertKind, CertSummary, CertificateIdentity, MachO, MachOExt, MobileProvision, P12,
     Saved, read_or_set_aside, read_p12, read_saved, read_whole, replace_file, summary,
@@ -161,6 +161,12 @@ pub fn sign_in_ended(error: &str) -> bool {
     error
         .match_indices(&code)
         .any(|(at, _)| !error[at + code.len()..].starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Whether an error, as words, is no anisette server answering: the sign-in is still good.
+pub fn server_down(error: &str) -> bool {
+    let said = "Anisette error: ";
+    error.contains(said) && !error.contains(&format!("{said}IO error")) && !sign_in_ended(error)
 }
 
 /// The web client for Apple's services: Apple's own root certificate added to those trusted, header names in the
