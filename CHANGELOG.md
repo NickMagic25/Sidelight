@@ -2,7 +2,7 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
-## Unreleased
+## [1.5.0] - 2026-12-27
 
 ### Added
 - **Remind Me to Update My Devices.** Off by default, in Settings. When a device connects, Sidelight checks whether Apple

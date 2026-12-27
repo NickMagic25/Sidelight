@@ -14,9 +14,9 @@ Big updates in seconds, no certificate to buy, and no iTunes on Windows.
 <a href="https://github.com/second-light/sidelight/releases/latest/download/Sidelight-windows-x86_64-setup.exe"><img src="images/download-windows.png" width="276" alt="Download for Windows"></a>
 <a href="https://github.com/second-light/sidelight/releases/latest/download/Sidelight-linux-x86_64.appimage"><img src="images/download-linux.png" width="276" alt="Download for Linux"></a>
 
-[![Latest release](https://img.shields.io/github/v/release/second-light/sidelight?style=flat&labelColor=2d333b&color=2c60d6&label=release)](https://github.com/second-light/sidelight/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/second-light/sidelight/total?style=flat&labelColor=2d333b&color=2c60d6)](https://github.com/second-light/sidelight/releases)
-[![Licence: GPL-3.0](https://img.shields.io/github/license/second-light/sidelight?style=flat&labelColor=2d333b&color=2c60d6&label=licence)](../LICENSE)
+[![Latest release](https://raw.githubusercontent.com/second-light/sidelight/badges/release.svg)](https://github.com/second-light/sidelight/releases/latest)
+[![Downloads](https://raw.githubusercontent.com/second-light/sidelight/badges/downloads.svg)](https://github.com/second-light/sidelight/releases)
+[![Licence: GPL-3.0](https://raw.githubusercontent.com/second-light/sidelight/badges/licence.svg)](../LICENSE)
 [![Support on Ko-fi](images/support-badge.svg)](https://ko-fi.com/secondlight)
 [![Follow on X](images/x-badge.svg)](https://x.com/SecondLight98)
 

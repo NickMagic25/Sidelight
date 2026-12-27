@@ -7183,7 +7183,7 @@ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "sidelight"
-version = "1.4.3"
+version = "1.5.0"
 dependencies = [
  "async-io",
  "auto-launcher",
@@ -7249,7 +7249,7 @@ dependencies = [
 
 [[package]]
 name = "sidelight-cli"
-version = "1.4.3"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "apple-codesign",
@@ -7281,7 +7281,7 @@ dependencies = [
 
 [[package]]
 name = "sidelight-enroll"
-version = "1.4.3"
+version = "1.5.0"
 dependencies = [
  "dialoguer 0.12.0",
  "idevice",
@@ -7305,7 +7305,7 @@ dependencies = [
 
 [[package]]
 name = "sidelight-server"
-version = "1.4.3"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -7338,7 +7338,7 @@ dependencies = [
 
 [[package]]
 name = "sidelight_core"
-version = "1.4.3"
+version = "1.5.0"
 dependencies = [
  "aes 0.9.0",
  "aes-gcm",
@@ -7375,11 +7375,11 @@ dependencies = [
 
 [[package]]
 name = "sidelight_gestalt"
-version = "1.4.3"
+version = "1.5.0"
 
 [[package]]
 name = "sidelight_store"
-version = "1.4.3"
+version = "1.5.0"
 dependencies = [
  "chrono",
  "serde",
@@ -7390,7 +7390,7 @@ dependencies = [
 
 [[package]]
 name = "sidelight_utils"
-version = "1.4.3"
+version = "1.5.0"
 dependencies = [
  "core-foundation-sys",
  "decompress",
