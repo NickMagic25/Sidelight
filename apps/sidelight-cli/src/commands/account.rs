@@ -5,14 +5,14 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
 use clap::{Args, Subcommand};
-use dialoguer::{Password, Select};
+use dialoguer::Select;
 use sidelight_core::Saved;
 use sidelight_core::auth::{Account, Said, TwoFactorAction, TwoFactorMethod, TwoFactorRequest};
 use sidelight_core::developer::qh::{certs::Cert, devices::Device};
 use sidelight_core::developer::{DeveloperSession, Platform};
 use sidelight_store::{AccountStore, account_from_session};
 
-use super::{accounts_file, anisette, pick_team, saved_accounts, signed_in};
+use super::{accounts_file, anisette, hidden, pick_team, saved_accounts, signed_in};
 
 #[derive(Args)]
 #[command(arg_required_else_help = true)]
@@ -197,8 +197,7 @@ fn read_line() -> io::Result<Option<String>> {
 /// The password: typed unseen in a terminal, never shown even when the prompt can't be; else a line of the input.
 fn read_password() -> Result<String> {
     if io::stdin().is_terminal() {
-        let asked = Password::new().with_prompt("Enter password");
-        return asked.interact().context("Couldn't ask for the password");
+        return hidden("Enter password", false).context("Couldn't ask for the password");
     }
     given(read_line()?)
 }
