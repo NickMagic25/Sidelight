@@ -724,7 +724,6 @@ livecontainer_step_sign_in = "Inicia sesión en SideStore con el mismo ID de App
 livecontainer_step_certificate = "Vuelve a abrir LiveContainer. En Ajustes, toca «Importar certificado desde SideStore»."
 livecontainer_guide = "La guía de LiveContainer"
 device_view_title = "Apps y perfiles"
-device_view_open = "Abrir"
 device_view_open_help = "Lo que está instalado y cuándo caduca cada perfil"
 device_view_tab_info = "Información"
 device_view_tab_apps = "Apps"

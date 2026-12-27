@@ -724,7 +724,6 @@ livecontainer_step_sign_in = "Войдите в SideStore с тем же Apple I
 livecontainer_step_certificate = "Снова откройте LiveContainer. В настройках нажмите «Импортировать сертификат из SideStore»."
 livecontainer_guide = "Руководство LiveContainer"
 device_view_title = "Приложения и профили"
-device_view_open = "Открыть"
 device_view_open_help = "Что установлено и когда истекает каждый профиль"
 device_view_tab_info = "Сведения"
 device_view_tab_apps = "Приложения"

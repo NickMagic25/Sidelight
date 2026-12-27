@@ -724,7 +724,6 @@ livecontainer_step_sign_in = "同じApple IDでSideStoreにサインインし、
 livecontainer_step_certificate = "LiveContainerを開き直し、「設定」で「SideStoreから証明書をインポート」をタップします。"
 livecontainer_guide = "LiveContainer公式ガイド"
 device_view_title = "Appとプロファイル"
-device_view_open = "開く"
 device_view_open_help = "インストールされているものと、各プロファイルの期限"
 device_view_tab_info = "情報"
 device_view_tab_apps = "App"

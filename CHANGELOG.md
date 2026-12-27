@@ -18,6 +18,8 @@ Newest first. Most entries link to the document that explains how the change wor
   looks after all your Apple devices, and is controlled from a web page. ([server-worker.md](docs/server-worker.md))
 
 ### Changed
+- **Apps and Profiles is easier to get to.** It's now a box of its own near the top of Settings, under your Apple ID,
+  rather than a row at the bottom under This device. ([apps-and-profiles.md](docs/apps-and-profiles.md#opening-it))
 - **A tidier More options.** "Support older versions" is now "Install on older iOS (may not open)", "Only Register Main
   Bundle" is now "Use one App ID (add-ons may not work)", and "Replace Substrate with ElleKit" sits with the tweaks.
 - **Auto Refresh says what to do about an app it can't sign.** When the Apple ID that installed it is signed out, or no

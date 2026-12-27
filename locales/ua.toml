@@ -724,7 +724,6 @@ livecontainer_step_sign_in = "Увійдіть у SideStore з тим самим
 livecontainer_step_certificate = "Знову відкрийте LiveContainer. У Settings торкніться Import Certificate From SideStore."
 livecontainer_guide = "Посібник LiveContainer"
 device_view_title = "Програми та профілі"
-device_view_open = "Відкрити"
 device_view_open_help = "Що встановлено і коли спливає кожен профіль"
 device_view_tab_info = "Відомості"
 device_view_tab_apps = "Програми"

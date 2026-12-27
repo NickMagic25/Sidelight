@@ -724,7 +724,6 @@ livecontainer_step_sign_in = "Kirjaudu SideStoreen samalla Apple ID:llä ja napa
 livecontainer_step_certificate = "Avaa LiveContainer uudelleen. Napauta Settings-sivulla Import Certificate From SideStore."
 livecontainer_guide = "LiveContainerin oma ohje"
 device_view_title = "Apit ja profiilit"
-device_view_open = "Avaa"
 device_view_open_help = "Mitä on asennettu ja milloin kukin profiili vanhenee"
 device_view_tab_info = "Tiedot"
 device_view_tab_apps = "Apit"

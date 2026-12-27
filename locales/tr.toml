@@ -724,7 +724,6 @@ livecontainer_step_sign_in = "SideStore'a aynı Apple Kimliğiyle giriş yap, so
 livecontainer_step_certificate = "LiveContainer'ı yeniden aç. Ayarlar'da “Sertifikayı SideStore'dan içe aktar”a dokun."
 livecontainer_guide = "LiveContainer'ın kendi rehberi"
 device_view_title = "Uygulamalar ve Profiller"
-device_view_open = "Aç"
 device_view_open_help = "Neyin yüklü olduğu ve her profilin ne zaman sona erdiği"
 device_view_tab_info = "Bilgi"
 device_view_tab_apps = "Uygulamalar"

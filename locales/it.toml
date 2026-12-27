@@ -724,7 +724,6 @@ livecontainer_step_sign_in = "Accedi a SideStore con lo stesso Apple ID, poi in 
 livecontainer_step_certificate = "Riapri LiveContainer. In Impostazioni, tocca «Importa Certificato Da SideStore»."
 livecontainer_guide = "La guida di LiveContainer"
 device_view_title = "App e profili"
-device_view_open = "Apri"
 device_view_open_help = "Cosa è installato e quando scade ogni profilo"
 device_view_tab_info = "Info"
 device_view_tab_apps = "App"

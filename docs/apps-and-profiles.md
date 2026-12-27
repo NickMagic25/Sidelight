@@ -6,8 +6,8 @@ renew an Auto Refresh app straight away, stop refreshing one, and clear out prof
 
 ## Opening it
 
-Choose the device in the device menu at the top right, open Settings, and under This device choose Open beside Apps and
-Profiles. Reading the device takes a couple of seconds. A locked phone on Wi-Fi may not answer: the page then says it
+Choose the device in the device menu at the top right, open Settings, and choose Apps and Profiles, just under your
+Apple ID. Reading the device takes a couple of seconds. A locked phone on Wi-Fi may not answer: the page then says it
 couldn't read the device, with a Try again button. Unlock the phone, keep it near, and try again.
 
 The page follows the device menu. Choose another device and it shows that one; choose your computer and you go back to

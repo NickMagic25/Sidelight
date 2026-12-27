@@ -89,6 +89,14 @@ pub(crate) fn square(look: Look, status: button::Status) -> button::Style {
     plain(look, fill, look.line, RADIUS)
 }
 
+/// A whole box that opens a page (Settings' Apps and Profiles): as `square`, with a group's corners.
+pub(crate) fn card(look: Look, status: button::Status) -> button::Style {
+    button::Style {
+        border: edge(look.line, RADIUS_GROUP),
+        ..square(look, status)
+    }
+}
+
 /// The device menu's button: as `square`, with the accent border while its menu is open.
 pub(crate) fn chip(look: Look, open: bool, status: button::Status) -> button::Style {
     let style = square(look, status);

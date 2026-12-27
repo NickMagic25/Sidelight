@@ -446,7 +446,7 @@ impl Sidelight {
                             let y = std::env::var("SIDELIGHT_PREVIEW_SCROLL")
                                 .ok()
                                 .and_then(|y| y.parse().ok())
-                                .unwrap_or([134.0, 198.5, 10_000.0][board as usize - 15]);
+                                .unwrap_or([208.0, 272.5, 10_000.0][board as usize - 15]);
                             // Troubleshooting's Reset pressed (the preview's own data folder).
                             let reset = match std::env::var_os("SIDELIGHT_PREVIEW_RESET") {
                                 Some(_) => settings(settings::Message::ResetAnisetteData),

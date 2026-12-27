@@ -724,7 +724,6 @@ livecontainer_step_sign_in = "用同一个 Apple ID 登录 SideStore，然后在
 livecontainer_step_certificate = "重新打开 LiveContainer，在“设置”中轻点“从SideStore导入证书”。"
 livecontainer_guide = "LiveContainer 官方指南"
 device_view_title = "App 与描述文件"
-device_view_open = "打开"
 device_view_open_help = "已安装的内容，以及每个描述文件何时到期"
 device_view_tab_info = "信息"
 device_view_tab_apps = "App"
