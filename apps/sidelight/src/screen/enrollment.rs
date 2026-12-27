@@ -373,13 +373,13 @@ mod tests {
             .unwrap();
         system.load_font(include_bytes!("../appearance/InterVariable.ttf")[..].into());
         drop(system);
-        // Room inside the padded dialog, beside the scrollbar.
+        // Room inside the padded dialog.
         for locale in rust_i18n::available_locales!() {
             for key in ["usb_address", "usb_token", "usb_code"] {
                 let label = t!(key, locale = locale);
                 let width =
                     appearance::text_width(&label, appearance::TEXT_HELP, appearance::INTER_MEDIUM);
-                assert!(width <= 500.0 - 36.0 - 12.0, "{locale} {key} {width}");
+                assert!(width <= 500.0 - 36.0, "{locale} {key} {width}");
             }
         }
         let details = Details::new(

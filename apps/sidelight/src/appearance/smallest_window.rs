@@ -44,13 +44,15 @@ pub(crate) fn pressed_in_smallest<M>(frame: &str, dialog: Element<'_, M>) -> Vec
     messages
 }
 
+/// The innermost parts of a main button's size: a box round a button can be as tall.
 fn buttons(node: Layout<'_>, found: &mut Vec<Rectangle>) {
-    let bounds = node.bounds();
-    if bounds.height == MAIN_H && bounds.width > 120.0 && node.children().count() == 1 {
-        found.push(bounds);
-        return;
-    }
+    let before = found.len();
     for child in node.children() {
         buttons(child, found);
+    }
+    let bounds = node.bounds();
+    let sized = bounds.height == MAIN_H && bounds.width > 120.0;
+    if found.len() == before && sized && node.children().count() == 1 {
+        found.push(bounds);
     }
 }
