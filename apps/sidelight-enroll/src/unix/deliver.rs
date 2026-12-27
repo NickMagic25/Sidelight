@@ -71,8 +71,9 @@ pub struct Version {
 }
 
 impl Version {
-    /// As the library names it: an app without a short version goes by its build.
+    /// As the library names it: trimmed, and an app without a short version goes by its build.
     pub fn new(short: String, build: String) -> Self {
+        let [short, build] = [short, build].map(|text| text.trim().to_owned());
         let short = if short.is_empty() {
             build.clone()
         } else {
@@ -699,6 +700,9 @@ mod tests {
             .map(|(key, value)| (key.to_owned(), value)),
         );
         assert_eq!(Installed::of(&info), there(TEAM, "7"));
+        let mut spaced = info.clone();
+        spaced.insert("CFBundleShortVersionString".into(), " 1.0 ".into());
+        assert_eq!(Installed::of(&spaced), there(TEAM, "7"));
         let bare = Installed::of(&Dictionary::new());
         assert_eq!((bare.team, bare.copy), (None, None));
     }

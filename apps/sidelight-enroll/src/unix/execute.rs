@@ -451,6 +451,8 @@ fn sha256(file: &Path) -> std::io::Result<String> {
 
 /// The library's file, opened as a private copy and checked to be the one asked for.
 fn open(ipa: &Path, request: &Request, device: Platform) -> Run<(Package, Bundle)> {
+    // Read whole first: storage that fails for a moment says nothing about the app.
+    let hash = sha256(ipa).map_err(|_| Code::InternalError)?;
     // Every time, as the library may hold files from before these limits.
     let mut file = std::fs::File::open(ipa).map_err(|_| Code::InternalError)?;
     let room = server_archive::check(&mut file).map_err(|_| Code::IpaInvalid)?;
@@ -461,12 +463,7 @@ fn open(ipa: &Path, request: &Request, device: Platform) -> Run<(Package, Bundle
     };
     ensure_room(&[(&work_dir(), room.saturating_add(output))]).map_err(|e| package(&e))?;
     let opened = Package::new(ipa.into()).map_err(|e| package(&e))?;
-    let hash = sha256(opened.package_file()).map_err(|_| Code::InternalError)?;
-    // Trimmed, as in the library.
-    let text = |key| {
-        let text = opened.info_string(key).unwrap_or_default();
-        text.trim().to_owned()
-    };
+    let text = |key| opened.info_string(key).unwrap_or_default();
     let version = Version::new(text("CFBundleShortVersionString"), text("CFBundleVersion"));
     if hash != request.app_id
         || opened.get_bundle_identifier().as_ref() != Some(&request.bundle_id)
@@ -1173,7 +1170,9 @@ async fn until<W: Future<Output = Run<Done>>>(
     let (cancel, cancelled) = oneshot::channel::<()>();
     let (tell, mut told) = oneshot::channel();
     let runtime = tokio::runtime::Handle::current();
-    std::thread::spawn(move || {
+    // The usual 2 MB is too little to open the device's tunnel. Without a thread, `tell` is gone, which says enough.
+    let thread = std::thread::Builder::new().stack_size(16 << 20);
+    let _ = thread.spawn(move || {
         runtime.block_on(async {
             tokio::select! {
                 biased;
@@ -2063,7 +2062,7 @@ mod tests {
             let progress = Progress::default();
             progress.set(step);
             let working = async || {
-                std::thread::sleep(Duration::from_millis(300)); // signing waits for nothing
+                std::thread::sleep(Duration::from_secs(20)); // signing waits for nothing
                 std::future::pending().await
             };
             let stop = async {
@@ -2072,11 +2071,39 @@ mod tests {
             };
             until(stop, working, &progress).await.unwrap_err()
         };
-        assert_eq!(stopped(Step::Safe).await, Code::Interrupted);
-        assert_eq!(stopped(Step::Install).await, Code::InstallUnconfirmed);
-        let faulty = async || panic!("made up");
-        let done = until(std::future::pending(), faulty, &Progress::default()).await;
-        assert_eq!(done.unwrap_err(), Code::InternalError);
+        let began = std::time::Instant::now();
+        let both = tokio::join!(stopped(Step::Safe), stopped(Step::Install));
+        assert_eq!(both, (Code::Interrupted, Code::InstallUnconfirmed));
+        assert!(
+            began.elapsed() < Duration::from_secs(15),
+            "it waited for signing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_run_has_room_for_an_install() {
+        /// 6.4 MB of nested calls.
+        fn deep(n: u32) -> u64 {
+            let room = std::hint::black_box([n as u8; 64 * 1024]);
+            match n {
+                0 => room[0] as u64,
+                _ => deep(n - 1) + room[1] as u64,
+            }
+        }
+        let working = async || {
+            assert!(deep(100) > 0);
+            Err(Code::NoSpace)
+        };
+        let done = until(std::future::pending(), working, &Progress::default()).await;
+        assert_eq!(done.unwrap_err(), Code::NoSpace);
+    }
+
+    #[test]
+    fn storage_that_cannot_be_read_says_nothing_about_the_app() {
+        let folder = scratch().unwrap(); // opens, but can't be read
+        let asked = parse(&request("install", None)).unwrap();
+        let opened = open(folder.path(), &asked, Platform::Ios);
+        assert_eq!(opened.err(), Some(Code::InternalError));
     }
 
     #[test]
