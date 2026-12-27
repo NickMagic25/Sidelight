@@ -273,7 +273,7 @@ pub fn preview() -> Option<Pairing> {
     let tv = |name: &str| Waiting {
         name: name.into(),
         model: "AppleTV14,1".into(),
-        address: ([192, 168, 1, 30], 56484).into(),
+        addresses: vec![([192, 168, 1, 30], 56484).into()],
     };
     let (step, code) = match std::env::var("SIDELIGHT_PREVIEW_PAIRING").ok()?.as_str() {
         "looking" => (Step::Looking(Vec::new()), ""),
@@ -299,7 +299,7 @@ mod tests {
         Waiting {
             name: name.into(),
             model: "AppleTV14,1".into(),
-            address: "192.168.1.30:56484".parse().unwrap(),
+            addresses: vec!["192.168.1.30:56484".parse().unwrap()],
         }
     }
 

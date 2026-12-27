@@ -110,6 +110,9 @@ Newest first. Most entries link to the document that explains how the change wor
 - **On a Linux with no file picker of its own, Add Certificate's Choose opens one.**
 - **A renamed device shows its new name** in the menu and Auto Refresh's notices, an app you took off Auto Refresh no
   longer gets a "Couldn't refresh", and "Add an Apple TV" says so when the computer can't search the network.
+- **Add an Apple TV lists each TV once.** A computer with two connections to the same network (a cable and Wi-Fi) could
+  list one TV twice, in two rows that looked the same. Sidelight now keeps one, and tries each of the TV's addresses
+  until one answers. ([#96](https://github.com/second-light/Sidelight/issues/96))
 - **Stop Auto Refresh holds while a refresh is waiting.** An app taken off Auto Refresh just before its turn is no
   longer refreshed once more.
 - **A double press no longer answers a question box.** Its Continue button can open right under the pointer; a yes now
