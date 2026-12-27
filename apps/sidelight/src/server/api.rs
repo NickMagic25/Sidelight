@@ -261,7 +261,7 @@ impl Options {
     }
 
     /// The options that use an admin's files or key.
-    fn for_admins(&self) -> bool {
+    pub fn for_admins(&self) -> bool {
         ADMINS.iter().any(|key| self.0.contains_key(*key))
     }
 

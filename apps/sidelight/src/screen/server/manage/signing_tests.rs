@@ -328,9 +328,13 @@ fn a_signed_files_name_is_one_any_disk_takes() {
     assert_eq!(exports::file_name(app), "app-signed.ipa");
 }
 
+/// Held by a test that makes, or counts, the folders for signed files.
+pub(super) static SAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The file is put where it was wanted only when all of it is here. One that was there stays until then.
 #[tokio::test]
 async fn half_a_signed_file_is_never_saved() {
+    let _alone = SAVING.lock().await;
     let folder = stand_in::folder("export");
     let place = folder.join("Mine.ipa");
     std::fs::write(&place, b"before").unwrap();
@@ -338,16 +342,28 @@ async fn half_a_signed_file_is_never_saved() {
     let short = Reply::Raw(format!("{head}Content-Length: 50\r\n\r\nhalf"));
     for reply in [short, refusal(404, "not_found")] {
         let (origin, serving) = serve(vec![reply]).await;
-        let saved = exports::save(unlocked(origin), "e1".into(), place.clone(), Got::default());
+        let saved = exports::save(
+            unlocked(origin),
+            "e1".into(),
+            place.clone(),
+            Got::default(),
+            std::sync::mpsc::channel().0,
+        );
         assert!(saved.await.is_err());
         serving.await.unwrap();
         assert_eq!(std::fs::read(&place).unwrap(), b"before");
     }
     let whole = Reply::File("application/octet-stream", b"signed".to_vec());
     let (origin, serving) = serve(vec![whole]).await;
-    exports::save(unlocked(origin), "e1".into(), place.clone(), Got::default())
-        .await
-        .unwrap();
+    exports::save(
+        unlocked(origin),
+        "e1".into(),
+        place.clone(),
+        Got::default(),
+        std::sync::mpsc::channel().0,
+    )
+    .await
+    .unwrap();
     serving.await.unwrap();
     assert_eq!(std::fs::read(&place).unwrap(), b"signed");
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
@@ -358,10 +374,15 @@ async fn half_a_signed_file_is_never_saved() {
 fn a_download_has_one_end() {
     use exports::{Act, Failure};
     let mut page = page(true);
-    let place = |name: &str| Act::Place("e1".into(), Some(format!("/tmp/{name}").into()));
-    press(&mut page, place("One.ipa"));
+    let place = |page: &mut Server, name: &str| {
+        press(page, Act::Save("e1".into()));
+        let no = page.manage.exports.asks().unwrap_or_default();
+        let place = Some(format!("/tmp/{name}").into());
+        press(page, Act::Place(no, "e1".into(), place));
+    };
+    place(&mut page, "One.ipa");
     let first = page.manage.exports.waits().unwrap();
-    press(&mut page, place("Two.ipa"));
+    place(&mut page, "Two.ipa");
     assert_eq!(page.manage.exports.waits(), Some(first)); // one at a time
     page.leave_area(); // it goes on
     press(&mut page, Act::Cancel);
@@ -369,7 +390,7 @@ fn a_download_has_one_end() {
     press(&mut page, Act::Saved(first, Ok(())));
     assert_eq!(note(&page), "");
 
-    press(&mut page, place("One.ipa"));
+    place(&mut page, "One.ipa");
     let id = page.manage.exports.waits().unwrap();
     let gone = Failure::Server(ask::refusal("not_found"));
     press(&mut page, Act::Saved(id, Err(gone)));
@@ -408,6 +429,18 @@ async fn a_pairing_file_is_sent_once_and_the_record_settles_it() {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
+/// Asks for a pairing file, and chooses one.
+pub(super) fn pick_tv_file(page: &mut Server) {
+    use tv_file::Act;
+    let act = |act| devices::Act::Pair("tv".into(), tv::Act::File(act));
+    press(page, act(Act::Pick));
+    let (no, _) = page.manage.devices.page("tv").tv.file.chosen();
+    press(
+        page,
+        act(Act::Picked(no.unwrap(), vec!["/tmp/TV.sltv".into()])),
+    );
+}
+
 #[test]
 fn a_pairing_file_says_how_it_went() {
     use tv_file::Act;
@@ -417,7 +450,7 @@ fn a_pairing_file_says_how_it_went() {
     press(&mut page, act(Act::Send));
     let waits = |page: &mut Server| page.manage.devices.page("tv").tv.file.waits();
     assert_eq!(waits(&mut page), None); // none chosen
-    press(&mut page, act(Act::Picked(vec!["/tmp/TV.sltv".into()])));
+    pick_tv_file(&mut page);
     press(&mut page, act(Act::Send));
     let id = waits(&mut page).expect("sent");
     press(&mut page, act(Act::Send));
@@ -428,7 +461,7 @@ fn a_pairing_file_says_how_it_went() {
     assert_eq!(problem.as_deref(), Some(&*t!("manage_tv_file_bad")));
 
     // Sent, and the screen left: it's said at the top.
-    press(&mut page, act(Act::Picked(vec!["/tmp/TV.sltv".into()])));
+    pick_tv_file(&mut page);
     press(&mut page, act(Act::Send));
     let id = waits(&mut page).unwrap();
     press(&mut page, Message::Back);

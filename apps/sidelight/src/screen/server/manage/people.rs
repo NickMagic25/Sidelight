@@ -30,6 +30,11 @@ impl State {
         };
     }
 
+    /// Management ended.
+    pub(super) fn pause(&mut self) {
+        (self.reading, self.problem) = (None, None);
+    }
+
     pub(super) fn person(&self, id: &str) -> Option<&Person> {
         self.list.iter().flatten().find(|person| person.id == id)
     }

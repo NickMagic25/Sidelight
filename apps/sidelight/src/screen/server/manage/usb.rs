@@ -2,7 +2,7 @@
 //! itself, and carries the pairing with the management token, so there's nothing to copy or paste.
 use std::time::Duration;
 
-use super::devices::{Act as Devices, Page};
+use super::devices::{Act as Devices, Begun, Page};
 use super::*;
 use crate::enrollment::{self, Private, Target};
 use crate::server::api::Device;
@@ -41,6 +41,8 @@ pub struct State {
     stage: Option<(u64, Stage)>,
     /// Dropped to stop: a pairing past the point of return finishes, and says that it can't tell.
     stop: Option<oneshot::Sender<()>>,
+    /// The pairing's ID on the server.
+    step: Option<Begun>,
 }
 
 impl State {
@@ -50,6 +52,19 @@ impl State {
 
     pub(super) fn stop(&mut self) {
         self.stop = None;
+    }
+
+    /// Stops a pairing here, and says which the server has to end.
+    pub(super) fn end(&mut self) -> Option<Begun> {
+        self.stop();
+        self.step.take()
+    }
+
+    /// Only a pairing goes on. A device found but not agreed to is looked for again.
+    pub(super) fn leave(&mut self) {
+        if !matches!(self.stage, Some((_, Stage::Pairing))) {
+            *self = Self::default();
+        }
     }
 
     pub(super) fn made_up(&mut self, target: Target) {
@@ -78,6 +93,7 @@ pub(super) async fn pair(
     device: String,
     target: Target,
     mut stop: oneshot::Receiver<()>,
+    begun: oneshot::Sender<String>,
 ) -> Result<(), Trouble> {
     let host = linked.record.origin.host().to_owned();
     let mut now = ask::setup(&linked, &device, &AskSetup::Receive(host))
@@ -87,6 +103,7 @@ pub(super) async fn pair(
     if step.is_empty() {
         return Err(Trouble::Server(ask::refusal("not_started")));
     }
+    let _ = begun.send(step.clone());
     let mut looks = 0;
     let paired = loop {
         if let Some(code) = now.pairing_code() {
@@ -159,6 +176,7 @@ impl Server {
                 page.usb = State {
                     stage: Some((id, Stage::Checking)),
                     stop: Some(stop),
+                    step: None,
                 };
                 let found = background::run(Threads::One, move || enrollment::identify(stopped));
                 Task::perform(found, move |found| {
@@ -247,15 +265,23 @@ impl Server {
         };
         let id = next_id();
         let (stop, stopped) = oneshot::channel();
-        (usb.stage, usb.stop) = (Some((id, Stage::Pairing)), Some(stop));
+        let (tell, begun) = Begun::new();
+        *usb = State {
+            stage: Some((id, Stage::Pairing)),
+            stop: Some(stop),
+            step: Some(begun),
+        };
         if self.fake {
             return Task::none();
         }
         let whose = device.clone();
-        let paired = background::run(Threads::One, move || pair(linked, device, target, stopped));
+        let paired = background::run(Threads::One, move || {
+            pair(linked, device, target, stopped, tell)
+        });
         Task::perform(paired, move |done| {
             let done = done.unwrap_or(Err(Trouble::Here(enrollment::Error::Unknown)));
-            Devices::Usb(whose.clone(), Act::Finished(id, done)).into()
+            let finished = Devices::Usb(whose.clone(), Act::Finished(id, done));
+            Message::Answered(id, Box::new(finished.into())).into()
         })
     }
 

@@ -40,8 +40,8 @@ copy in the library stays as it is.
 - **Everyone** can change the name, identifier and version, choose which add-ons to keep, and turn on switches such as **Only Register Main Bundle**
   or **Force File Sharing**.
 - **Admins** can also choose who signs (the server's Apple Account, one of its certificates, or the signature the app came with), and use an icon,
-  entitlements and tweaks from the server's signing files. These need [management](#management) unlocked. If it's locked, the rest still works and
-  your choices stay.
+  entitlements and tweaks from the server's signing files. These need [management](#management) unlocked. If the hour runs out, the
+  rest still works and your choices stay. **Lock** clears the options of an app that used any of these.
 - **Share the Signing Key** shows only for SideStore, AltStore and LiveContainer, to admins. Sidelight asks again before each install.
 - **To keep two copies of an app,** give the new one a different identifier.
 
@@ -140,12 +140,15 @@ Once unlocked, these are in Sidelight too:
 | **Library → Versions** | Choose the default version, delete one or export a signed file | Admins |
 | **Linked Computers** | See your linked computers and remove one. The list needs no unlocking, removing does | Everyone, for their own |
 
-**If the hour runs out while you're typing,** Sidelight keeps what you typed, except passwords and codes, and asks you to unlock again.
+**If the hour runs out while you're typing,** Sidelight keeps what you typed, except passwords, codes and an Apple TV's pairing file, and asks you to
+unlock again. A question that was open, a link that was being read and a box for choosing a file no longer count, so ask or choose again. A change
+that was already sent goes on, and Sidelight says at the top of the page what came of it.
 
 **If you stop being an admin,** the admin screens close here the next time Sidelight looks at the server. A change that was on its way may still have
 been made.
 
-**Lock** ends management here at once, and tells the server to end it too. If the server can't be told, Sidelight says so, and it ends there within
+**Lock** ends management here at once, clears what you typed or chose there, and tells the server to end it too, along with a device setup you
+started. If the server can't be told, Sidelight says so, and it ends there within
 the hour. Closing Sidelight forgets it on this computer only, so choose **Lock** first if you want it ended on the server as well.
 
 ### Set up a device
@@ -164,7 +167,8 @@ Without a link, you can still pair from **Settings → Self-hosted library** wit
 ### What can't be undone
 
 Revoking a certificate, or removing a person, device, file or version, asks first and is sent once. If the answer is lost, Sidelight says it doesn't
-know what happened. Look at the list before you try again.
+know what happened. Look at the list before you try again. The same goes for a signing file you add: one of the same name in the list may be another
+admin's.
 
 ## Unlink
 
@@ -181,7 +185,7 @@ computers** on the web page.
 - The server's address, this computer's name on the server and the link's end date are in `server-link.json` in the data folder.
 - The management token stays in memory only. The owner token is never saved.
 - Apple passwords, sign-in codes and certificate passwords go to your server once. Sidelight never saves them, and clears them when they're sent, or
-  when you leave the screen or lock management.
+  when you leave the screen or management ends.
 - A transfer that isn't finished is noted in `server-transfers.json` in the data folder: the app, the device, the server's address and how far it got. The
   note goes once that's saved here, or once you've been told that it isn't known. If the file is damaged, Sidelight starts a new one and keeps the old one as
   `server-transfers-damaged.json`.

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use sidelight_utils::apple_tv::{self, PairedTv};
 
-use super::devices::{Act as Devices, Page};
+use super::devices::{Act as Devices, Begun, Page};
 use super::tv_file;
 use super::*;
 use crate::defaults::get_data_path;
@@ -64,6 +64,8 @@ enum Stage {
 struct Run {
     stage: Stage,
     seen: Option<Seen>,
+    /// Its ID on the server, once that has found any.
+    begun: Begun,
     picked: Option<String>,
     cancelling: bool,
     wait: Option<Wait>,
@@ -84,10 +86,6 @@ impl State {
         self.run.is_some() || self.copying.is_some() || self.file.active()
     }
 
-    pub(super) fn wipe(&mut self) {
-        self.code = Private::default();
-    }
-
     /// What the server holds for it, unless the code is already on its way.
     fn hold(&self) -> Option<String> {
         let run = self
@@ -98,10 +96,11 @@ impl State {
     }
 
     /// Ends a pairing here, and says which the server has to drop. A code already sent is seen through.
-    pub(super) fn end(&mut self) -> Option<String> {
-        let hold = self.hold()?;
-        self.run = None;
-        Some(hold)
+    /// A search is dropped, which ends it on the server, unless that has just answered.
+    pub(super) fn end(&mut self) -> Option<Begun> {
+        let run = self.run.take_if(|run| run.stage != Stage::Pairing)?;
+        self.code = Private::default();
+        Some(run.begun)
     }
 
     fn name(&self) -> Option<String> {
@@ -117,6 +116,7 @@ impl State {
 
     pub(super) fn made_up(&mut self, seen: Seen, code: bool) {
         self.run = Some(Run {
+            begun: Begun::known(seen.setup_id.clone()),
             stage: if code { Stage::Code } else { Stage::Choosing },
             picked: seen.devices.first().map(|tv| tv.id.clone()),
             seen: Some(seen),
@@ -290,9 +290,16 @@ impl Server {
         let tv = &mut page.tv;
         match act {
             Act::Find if free => {
+                let (tell, begun) = Begun::new();
                 let job = self.tv_job(
                     &device,
-                    |linked, id| async move { ask::find_tvs(&linked, &id).await },
+                    |linked, id| async move {
+                        let seen = ask::find_tvs(&linked, &id).await;
+                        if let Ok(seen) = &seen {
+                            let _ = tell.send(seen.setup_id.clone());
+                        }
+                        seen
+                    },
                     Act::Found,
                 );
                 let hold = self.tv_job(
@@ -308,6 +315,7 @@ impl Server {
                 page.tv.run = Some(Run {
                     stage: Stage::Finding,
                     seen: None,
+                    begun,
                     picked: None,
                     cancelling: false,
                     wait: Some(wait),

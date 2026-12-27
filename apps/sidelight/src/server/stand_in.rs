@@ -22,6 +22,10 @@ pub enum Reply {
     Dies,
     /// The whole request is read, which is then said here, and never answered.
     Stalls(oneshot::Sender<()>),
+    /// The whole request is read, which is then said here, and never answered. Then it's said that whoever asked hung up.
+    Hangs(oneshot::Sender<()>, oneshot::Sender<()>),
+    /// The whole request is read, which is then said here, and answered with this JSON once told to.
+    Waits(oneshot::Sender<()>, oneshot::Receiver<()>, String),
     /// The line goes dead part way through the request.
     DiesEarly,
 }
@@ -86,6 +90,14 @@ pub async fn serve(replies: Vec<Reply>) -> (Origin, JoinHandle<Vec<Asked>>) {
                 head,
                 body,
             });
+            let reply = match reply {
+                Reply::Waits(read, go, body) => {
+                    let _ = read.send(());
+                    go.await.unwrap();
+                    Reply::Json(200, body)
+                }
+                reply => reply,
+            };
             let answer = match reply {
                 Reply::File(media, bytes) => {
                     let head = format!(
@@ -105,6 +117,15 @@ pub async fn serve(replies: Vec<Reply>) -> (Origin, JoinHandle<Vec<Asked>>) {
                 Reply::Raw(answer) => answer,
                 Reply::Nothing => "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".into(),
                 Reply::Dies | Reply::DiesEarly => continue,
+                Reply::Waits(..) => unreachable!(),
+                Reply::Hangs(read, over) => {
+                    let _ = read.send(());
+                    tokio::spawn(async move {
+                        let _ = stream.read(&mut [0]).await;
+                        let _ = over.send(());
+                    });
+                    continue;
+                }
                 Reply::Stalls(read) => {
                     let _ = read.send(());
                     tokio::spawn(async move {

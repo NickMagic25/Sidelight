@@ -65,6 +65,8 @@ pub enum Act {
 
 /// What a link holds, to choose from.
 struct Offer {
+    /// Another offer has another number.
+    no: u64,
     url: String,
     prereleases: bool,
     found: Found,
@@ -75,7 +77,11 @@ struct Offer {
 
 #[derive(Clone, PartialEq)]
 enum What {
-    Import { follow: bool },
+    /// From the offer with this number.
+    Import {
+        follow: bool,
+        no: u64,
+    },
     Check,
     Update(bool),
     Stop,
@@ -104,6 +110,12 @@ impl State {
         };
     }
 
+    /// Management ended: what was asked for goes. A link still being typed stays.
+    pub(super) fn pause(&mut self) {
+        (self.reading, self.problem, self.refusal) = (None, None, None);
+        (self.preview, self.offer) = (None, None);
+    }
+
     fn source(&self, id: &str) -> Option<&Source> {
         self.list.iter().flatten().find(|source| source.id == id)
     }
@@ -112,6 +124,11 @@ impl State {
         self.change
             .take_if(|(wait, _)| wait.id == id)
             .map(|(_, what)| what)
+    }
+
+    #[cfg(test)]
+    pub(super) fn typed(&self) -> (&str, Option<&str>) {
+        (&self.address, self.refusal.as_deref())
     }
 
     /// The preview waited for, and the link and choice of the one that shows.
@@ -134,6 +151,7 @@ impl Offer {
     fn new(url: String, prereleases: bool, found: Found) -> Self {
         let only = (found.choices.len() == 1).then(|| found.choices[0].key.clone());
         Self {
+            no: next_id(),
             url,
             prereleases,
             found,
@@ -311,6 +329,7 @@ impl Server {
                 else {
                     return Task::none();
                 };
+                let no = offer.no;
                 let follow = offer.follow && offer.found.kind != Holds::Ipa;
                 let what = Follow {
                     url: offer.url.clone(),
@@ -319,14 +338,14 @@ impl Server {
                     include_prereleases: offer.prereleases,
                 };
                 return self.source_job(
-                    What::Import { follow },
+                    What::Import { follow, no },
                     move |linked| async move { ask::bring_in(&linked, &what).await },
                     Act::Imported,
                 );
             }
             Act::Imported(id, done) => {
-                if let Some(What::Import { follow }) = state.take(id) {
-                    return self.imported_source(follow, done);
+                if let Some(What::Import { follow, no }) = state.take(id) {
+                    return self.imported_source(follow, no, done);
                 }
             }
             Act::ToList => {
@@ -408,7 +427,12 @@ impl Server {
         )
     }
 
-    fn imported_source(&mut self, follow: bool, done: Result<(App, bool), Error>) -> Tasks {
+    fn imported_source(
+        &mut self,
+        follow: bool,
+        no: u64,
+        done: Result<(App, bool), Error>,
+    ) -> Tasks {
         let (said, warns): (String, bool) = match self.heard(done) {
             Ok((_, there)) => {
                 let said = match there {
@@ -432,8 +456,9 @@ impl Server {
                 (said, true)
             }
         };
-        if !warns {
-            let state = &mut self.manage.sources;
+        let state = &mut self.manage.sources;
+        // What's typed or offered by now may be something else.
+        if !warns && state.offer.as_ref().is_some_and(|offer| offer.no == no) {
             (state.offer, state.address, state.prereleases) = (None, String::new(), false);
         }
         self.source_changed(said, warns)

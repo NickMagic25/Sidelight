@@ -223,9 +223,14 @@ impl Linked {
         self.management.as_ref()?.token()
     }
 
-    /// A copy whose management token outlives `lock`: for telling the server what ends with it.
+    /// A copy whose management token outlives `lock`, and the hour by this computer's clock: for telling the server what
+    /// ends with it. Whether the token still counts is for the server to say.
     pub fn apart(&self) -> Self {
-        let own = |held: &Management| Some(Management::new(held.token()?, held.expires));
+        let own = |held: &Management| {
+            let token = held.token.lock().unwrap_or_else(PoisonError::into_inner);
+            let expires = held.expires.max(Utc::now() + chrono::Duration::minutes(1));
+            Some(Management::new(token.clone()?, expires))
+        };
         Self {
             management: self.management.as_ref().and_then(own),
             ..self.clone()

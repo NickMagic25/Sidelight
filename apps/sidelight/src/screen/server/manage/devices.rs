@@ -63,25 +63,43 @@ impl Page {
 
 /// What the server holds for a step begun here.
 pub(super) enum Held {
-    Step(String),
-    Tv(String),
+    Step(Begun),
+    Tv(Begun),
+}
+
+/// The server's ID of a step begun here, which it gives once it has answered the start.
+#[derive(Clone)]
+pub(super) struct Begun(Shared<oneshot::Receiver<String>>);
+
+impl Begun {
+    /// Dropping the sender says that nothing was begun.
+    pub(super) fn new() -> (oneshot::Sender<String>, Self) {
+        let (tell, told) = oneshot::channel();
+        (tell, Self(told.shared()))
+    }
+
+    pub(super) fn known(id: String) -> Self {
+        let (tell, begun) = Self::new();
+        let _ = tell.send(id);
+        begun
+    }
+
+    pub(super) async fn id(self) -> Option<String> {
+        self.0.await.ok()
+    }
 }
 
 #[derive(Default)]
 pub struct State {
     pages: HashMap<String, Page>,
     adding: Adding,
+    /// Devices being added whose form is gone, and their names.
+    late: Vec<(Wait, String)>,
     /// A device changing hands or being removed: which one, and its name.
     change: Option<(Wait, String, String)>,
 }
 
 impl State {
-    pub(super) fn wipe(&mut self) {
-        for page in self.pages.values_mut() {
-            page.tv.wipe();
-        }
-    }
-
     /// Giving a device to someone is an admin's.
     pub(super) fn no_longer_admin(&mut self) {
         for page in self.pages.values_mut() {
@@ -89,14 +107,29 @@ impl State {
         }
     }
 
-    /// Every step begun here ends, as management does. Returns what the server has to let go of.
+    #[cfg(test)]
+    pub(super) fn adding(&self) -> (&str, Option<u64>) {
+        let sending = self.adding.sending.as_ref().map(|wait| wait.id);
+        (&self.adding.name, sending)
+    }
+
+    /// Every step begun here ends, as management is locked. Returns what the server has to let go of.
     pub(super) fn let_go(&mut self) -> Vec<(String, Held)> {
+        let mut held = self.cut_off();
+        for (id, page) in &mut self.pages {
+            let step = page.setup.end().map(Held::Step);
+            held.extend(step.map(|step| (id.clone(), step)));
+        }
+        held
+    }
+
+    /// The same for what can't go on without the token: a step that the server does alone can.
+    pub(super) fn cut_off(&mut self) -> Vec<(String, Held)> {
         let mut held = Vec::new();
         for (id, page) in &mut self.pages {
-            page.usb.stop();
-            let step = page.setup.end().map(Held::Step);
+            let usb = page.usb.end().map(Held::Step);
             let tv = page.tv.end().map(Held::Tv);
-            held.extend(step.into_iter().chain(tv).map(|what| (id.clone(), what)));
+            held.extend(usb.into_iter().chain(tv).map(|what| (id.clone(), what)));
         }
         held
     }
@@ -135,20 +168,33 @@ impl Server {
 
     /// What was typed and read goes. A step under way goes on, and so does a pairing that has the TV's code.
     pub(super) fn leave_devices(&mut self) {
+        self.pause_devices();
+        let state = &mut self.manage.devices;
+        state.adding = Adding::default();
+        state.pages.retain(|_, page| page.goes_on());
+        for page in state.pages.values_mut() {
+            page.setup.leave();
+            (page.inventory, page.reading, page.unreadable) = (None, None, None);
+        }
+    }
+
+    /// The same when only management ends: a name or an address typed stays, and so does what's on a device, which is
+    /// the link's own to read.
+    pub(super) fn pause_devices(&mut self) {
         let ids: Vec<String> = self.manage.devices.pages.keys().cloned().collect();
         for id in &ids {
             self.leave_tv(id);
         }
         let state = &mut self.manage.devices;
-        let sending = state.adding.sending.take();
-        state.adding = Adding {
-            sending,
-            ..Adding::default()
-        };
-        state.pages.retain(|_, page| page.goes_on());
+        state.adding.problem = None;
+        if let Some(wait) = state.adding.sending.take() {
+            let adding = std::mem::take(&mut state.adding);
+            state.late.push((wait, adding.name));
+        }
         for page in state.pages.values_mut() {
-            page.setup.leave();
-            (page.inventory, page.reading, page.unreadable, page.giving) = (None, None, None, None);
+            page.setup.pause();
+            page.usb.leave();
+            page.giving = None;
         }
     }
 
@@ -159,8 +205,12 @@ impl Server {
             Act::Tv(tv) => state.adding.tv = tv,
             Act::Add => return self.add_device(),
             Act::Added(id, added) => {
+                if let Some(at) = state.late.iter().position(|(wait, _)| wait.id == id) {
+                    let (_, name) = state.late.remove(at);
+                    return self.added_device(Some(name), added);
+                }
                 if answers(&mut state.adding.sending, id) {
-                    return self.added_device(added);
+                    return self.added_device(None, added);
                 }
             }
             Act::Claim(id) => {
@@ -263,9 +313,14 @@ impl Server {
         task
     }
 
-    fn added_device(&mut self, added: Result<Device, Error>) -> Tasks {
-        let here = self.manage.at == Some(Area::AddDevice);
-        match self.heard(added) {
+    /// What came of adding a device: `late` has its name if the form it came from is gone.
+    fn added_device(&mut self, late: Option<String>, added: Result<Device, Error>) -> Tasks {
+        let name = late
+            .clone()
+            .unwrap_or(self.manage.devices.adding.name.clone());
+        let added = self.heard(added);
+        let here = late.is_none() && !self.is_late() && self.manage.at == Some(Area::AddDevice);
+        match added {
             Ok(device) => {
                 let (id, name) = (device.id.clone(), say::plain_name(&device.name));
                 if let Some(fleet) = &mut self.fleet
@@ -273,7 +328,9 @@ impl Server {
                 {
                     fleet.devices.push(device);
                 }
-                self.manage.devices.adding = Adding::default();
+                if late.is_none() {
+                    self.manage.devices.adding = Adding::default();
+                }
                 let mut tasks = vec![self.look(false)];
                 if here {
                     // Its setup is what comes next.
@@ -294,7 +351,8 @@ impl Server {
                     self.manage.devices.adding.problem = Some(why);
                     return look;
                 }
-                Task::batch([self.tell(why, true), look])
+                let name = say::plain_name(name.trim());
+                Task::batch([self.tell(format!("{name}: {why}"), true), look])
             }
         }
     }

@@ -144,6 +144,20 @@ impl State {
         self.files.iter().flatten().find(|file| file.id == id)
     }
 
+    /// Management ran out. What was chosen waits for it to be unlocked again.
+    pub(super) fn pause(&mut self) {
+        (self.reading, self.problem) = (None, None);
+    }
+
+    /// Management was locked: options that use the server's files or key go whole, so that no install goes out with half
+    /// of what was chosen. Whether there were any.
+    pub(super) fn end(&mut self) -> bool {
+        let before = self.drafts.len();
+        self.drafts.retain(|_, draft| !draft.for_admins());
+        self.files = None;
+        self.drafts.len() < before
+    }
+
     /// Nothing of the server's files or its key stays chosen.
     pub(super) fn no_longer_admin(&mut self) {
         (self.files, self.reading, self.problem) = (None, None, None);

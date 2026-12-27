@@ -24,6 +24,8 @@ mod review_tests;
 #[cfg(test)]
 mod signing_tests;
 #[cfg(test)]
+mod stretch_tests;
+#[cfg(test)]
 mod tests;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -67,6 +69,30 @@ pub enum Area {
     App(String),
     /// The signing options of an install or a signed file.
     Options,
+}
+
+/// Lets the server drop a sign-in that waits for its code and the setup steps begun here, also one whose start it hasn't
+/// answered yet.
+async fn let_go(linked: &Linked, challenge: Option<String>, held: Vec<(String, Held)>) {
+    if let Some(challenge) = challenge {
+        ask::cancel_sign_in(linked, &challenge).await;
+    }
+    let steps = held.into_iter().map(|(device, held)| async move {
+        match held {
+            Held::Step(begun) => {
+                if let Some(id) = begun.id().await {
+                    let cancel = ask::AskSetup::Cancel(id);
+                    let _ = ask::setup(linked, &device, &cancel).await;
+                }
+            }
+            Held::Tv(begun) => {
+                if let Some(id) = begun.id().await {
+                    let _ = ask::cancel_tv(linked, &device, &id).await;
+                }
+            }
+        }
+    });
+    futures::future::join_all(steps).await;
 }
 
 impl Area {
@@ -443,6 +469,8 @@ impl Server {
     /// Management just unlocked: it locks by itself when its hour is over, and the open area is read.
     pub(super) fn management_began(&mut self) -> Tasks {
         self.manage.since = next_id();
+        // The end of the hour before may not have been noticed, and an answer may have left something since.
+        self.end_stretch();
         let held = self.linked.as_ref().and_then(|linked| linked.management());
         let Some(expires) = held.map(|held| held.expires) else {
             return Task::none();
@@ -458,6 +486,12 @@ impl Server {
             tasks.push(task);
         }
         Task::batch(tasks)
+    }
+
+    /// Drops a signed file on its way here as Sidelight quits: a program's end runs no clean-up. What it returns ends once
+    /// nothing of it is left.
+    pub fn quit(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
+        self.manage.exports.quit()
     }
 
     /// Which stretch of management this is: another one has another number.
@@ -478,17 +512,7 @@ impl Server {
 
     /// The person is no longer an admin here: what only an admin has closes, with its questions and its waits.
     pub(super) fn no_longer_admin(&mut self) {
-        let asked = match &self.dialog {
-            Some(Dialog::Question(question)) => match &question.then {
-                Then::Manage(sure) => sure.for_admins(),
-                Then::Send(order) => order.access() == Access::Management,
-                Then::Stop(..) | Then::Unlink => false,
-            },
-            _ => false,
-        };
-        if asked {
-            self.dialog = None;
-        }
+        self.drop_question(Sure::for_admins);
         let area = self.manage.at.as_ref();
         if area.is_some_and(Area::for_admins) || self.options_locked() {
             self.leave_area();
@@ -505,55 +529,86 @@ impl Server {
         self.say(t!("manage_no_admin"), true);
     }
 
-    /// The token is gone from here. What was typed stays, but for what's secret.
+    /// Closes the question shown, if it's one of these or an order that needs management.
+    fn drop_question(&mut self, ours: fn(&Sure) -> bool) -> bool {
+        let asks = |dialog: &mut Dialog| {
+            matches!(dialog, Dialog::Question(question) if match &question.then {
+                Then::Manage(sure) => ours(sure),
+                Then::Send(order) => order.access() == Access::Management,
+                Then::Stop(..) | Then::Unlink => false,
+            })
+        };
+        self.dialog.take_if(asks).is_some()
+    }
+
+    /// The token is gone from here, and with it every secret, question, and look at the server asked for while it
+    /// lasted. Whoever unlocks this link again is the same person, so what else they typed stays: `lock` clears that.
     pub(super) fn lock_here(&mut self) {
         self.manage.since = next_id();
+        // The server refuses an old token, so this only gets through if its own hour isn't over yet.
+        let held = self.manage.devices.cut_off();
+        let apart = self.linked.as_ref().map(Linked::apart);
+        if let Some(linked) = apart.filter(|_| !self.fake && !held.is_empty()) {
+            drop(background::run(Threads::One, move || async move {
+                let _ = tokio::time::timeout(LETTING_GO, let_go(&linked, None, held)).await;
+            }));
+        }
         if let Some(linked) = &mut self.linked {
             linked.lock();
         }
         self.manage.hour = None;
-        self.manage.accounts.wipe();
-        self.manage.files.wipe();
-        self.manage.devices.wipe();
+        if self.drop_question(|_| true) {
+            self.say(t!("manage_ran_out"), true);
+        }
+        if self.manage.accounts.challenge().is_some() {
+            self.say(t!("manage_apple_over"), true);
+        }
+        self.end_stretch();
     }
 
-    /// Locks here at once, then tells the server, which ends the token everywhere.
+    /// Clears what belongs to one stretch of management. A change on its way is seen through, and what came of it is
+    /// said at the top. The open area stays, to be read again, with what was typed there.
+    fn end_stretch(&mut self) {
+        self.manage.accounts.pause();
+        self.pause_devices();
+        self.manage.people.pause();
+        self.manage.files.pause();
+        self.manage.sources.pause();
+        self.manage.options.pause();
+        self.manage.exports.pause();
+    }
+
+    /// The answer being heard is to something asked before management last began or ended here. What it says goes to
+    /// the top of the page: the forms there are now aren't the ones it was asked from.
+    fn is_late(&self) -> bool {
+        self.manage.hearing.is_some_and(|id| id < self.manage.since)
+    }
+
+    /// Locks here at once, with nothing left of what was typed or chosen, then tells the server, which ends the token
+    /// everywhere.
     pub(super) fn lock(&mut self) -> Tasks {
         let linked = self.linked.as_ref().filter(|_| self.unlocked());
-        let Some(linked) = linked.map(Linked::apart) else {
-            self.lock_here();
+        let linked = linked.map(Linked::apart);
+        // What the server holds for a sign-in or a setup step is let go of first, with the token that began it.
+        let challenge = self.manage.accounts.let_go();
+        let held = self.manage.devices.let_go();
+        self.leave_area();
+        self.manage.exports.start_over();
+        let lost = self.manage.options.end();
+        self.lock_here();
+        if lost {
+            self.say(t!("manage_options_over"), true);
+        }
+        let Some(linked) = linked.filter(|_| !self.fake) else {
             return Task::none();
         };
-        // What the server holds for a sign-in or a setup step is let go of first, with the token that began it.
-        let challenge = self.manage.accounts.challenge();
-        let steps = self.manage.devices.let_go();
-        self.manage.accounts.wipe();
-        self.leave_area();
-        self.lock_here();
-        if self.fake {
-            return Task::none();
-        }
         let turn = self.turn;
         let (over, locking) = oneshot::channel::<()>();
         self.manage.locking = Some(locking.shared());
         super::ask(
             move || async move {
                 let _over = over; // let go of at the end, however it ends
-                let letting_go = async {
-                    if let Some(challenge) = challenge {
-                        ask::cancel_sign_in(&linked, &challenge).await;
-                    }
-                    for (device, held) in steps {
-                        let _ = match held {
-                            Held::Step(id) => {
-                                ask::setup(&linked, &device, &ask::AskSetup::Cancel(id))
-                                    .await
-                                    .map(drop)
-                            }
-                            Held::Tv(id) => ask::cancel_tv(&linked, &device, &id).await,
-                        };
-                    }
-                };
+                let letting_go = let_go(&linked, challenge, held);
                 let _ = tokio::time::timeout(LETTING_GO, letting_go).await;
                 let told = tokio::time::timeout(LOCKING, ask::lock(&linked)).await;
                 told.unwrap_or(Err(Error::Unknown))
@@ -571,6 +626,9 @@ impl Server {
         if library != (self.tab == Tab::Library) {
             return None;
         }
+        // Linked computers are the link's own to read, and so is what's on a device.
+        let needs = *area != Area::Options || self.options_locked();
+        let locked = needs && !self.unlocked();
         let (title, body) = match area {
             Area::Accounts => (t!("manage_accounts").into(), self.view_accounts(look)),
             Area::People => (t!("manage_people").into(), self.view_people(look)),
@@ -599,9 +657,7 @@ impl Server {
         ]
         .spacing(10)
         .align_y(Center);
-        // Linked computers are the link's own to read, and so is what's on a device.
-        let needs = *area != Area::Options || self.options_locked();
-        let locked = (needs && !self.unlocked()).then(|| self.locked_banner(look));
+        let locked = locked.then(|| self.locked_banner(look));
         Some(column![head].push(locked).push(body).spacing(14).into())
     }
 

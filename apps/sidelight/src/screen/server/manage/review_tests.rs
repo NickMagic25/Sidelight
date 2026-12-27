@@ -5,14 +5,14 @@ use futures::FutureExt;
 use serde_json::json;
 
 use super::super::{Message as Page, Tab};
-use super::tests::{note, open, page, press, say, unlocked};
+use super::tests::{note, open, page, press, unlocked};
 use super::*;
 use crate::server::api::{Action, Order};
-use crate::server::manage::{Asset, Found, Kind, NewAsset};
+use crate::server::manage::{Found, Kind};
 use crate::server::stand_in::{self, Reply, serve};
 
 /// An answer as it really arrives: with the ID of the wait it belongs to.
-fn answer(page: &mut Server, id: u64, act: impl Into<Page>) {
+pub(super) fn answer(page: &mut Server, id: u64, act: impl Into<Page>) {
     press(page, Message::Answered(id, Box::new(act.into())));
 }
 
@@ -122,59 +122,8 @@ fn a_preview_keeps_the_choice_it_was_asked_with() {
     }
 }
 
-/// Someone else may add a file at the same moment.
-#[test]
-fn a_file_whose_answer_was_lost_is_known_by_its_name() {
-    let asset = |id: &str, kind: &str, name: &str| -> Asset {
-        serde_json::from_value(json!({"id": id, "kind": kind, "name": name})).unwrap()
-    };
-    let sent = |kind, file: &str| NewAsset {
-        kind,
-        file: file.into(),
-        password: Default::default(),
-        profiles: Vec::new(),
-    };
-    let before = ["old".to_owned()];
-    let found = |sent: &NewAsset, list| files::ours(sent, &before, list).map(|asset| asset.id);
-    let tweak = sent(Kind::Tweak, "/tmp/Mine.deb");
-    let old = || asset("old", "tweak", "Mine.deb");
-    let theirs = || asset("theirs", "tweak", "Theirs.deb");
-    let mine = || asset("mine", "tweak", "Mine.deb");
-    assert_eq!(found(&tweak, vec![old(), theirs()]), None);
-    assert_eq!(
-        found(&tweak, vec![old(), theirs(), mine()]).as_deref(),
-        Some("mine")
-    );
-    // Two of that name, or a certificate, which the server names itself: nobody knows.
-    let twin = asset("twin", "tweak", "Mine.deb");
-    assert_eq!(found(&tweak, vec![mine(), twin]), None);
-    let certificate = sent(Kind::Certificate, "/tmp/Mine.p12");
-    let new = asset("new", "certificate", "Mine.p12");
-    assert_eq!(found(&certificate, vec![new]), None);
-}
-
-/// The same from the sending on: the list is asked for, and only the file that was sent counts.
-#[tokio::test]
-async fn a_lost_answer_to_a_file_is_not_settled_by_someone_elses() {
-    let folder = stand_in::folder("lost-file");
-    let file = folder.join("Mine.deb");
-    std::fs::write(&file, b"tweak").unwrap();
-    let new = NewAsset {
-        kind: Kind::Tweak,
-        file,
-        password: Default::default(),
-        profiles: Vec::new(),
-    };
-    let list = json!({"assets": [{"id": "theirs", "kind": "tweak", "name": "Theirs.deb"}]});
-    let (origin, serving) = serve(vec![Reply::Dies, say(list)]).await;
-    let done = files::add(&unlocked(origin), &new, Some(Vec::new())).await;
-    assert!(done == Err(Error::Unknown));
-    assert_eq!(serving.await.unwrap().len(), 2);
-    std::fs::remove_dir_all(folder).unwrap();
-}
-
 /// The server says at the next look that the person is a user now.
-fn demote(page: &mut Server) {
+pub(super) fn demote(page: &mut Server) {
     let mut fleet = page.fleet.clone().unwrap();
     fleet.me.role = Role::User;
     let _ = page.looked(Ok(Box::new(fleet)));

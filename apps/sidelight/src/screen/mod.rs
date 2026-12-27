@@ -1182,7 +1182,12 @@ impl Sidelight {
                 self.before_device = None;
                 self.before_server = None;
                 self.screen = Screen::Main(Default::default());
+                let download = self.server.quit();
                 sidelight_utils::stop_copies();
+                if let Some(gone) = download {
+                    // Its folder may hold a signing key. A moment is enough, and the next start clears what's left.
+                    let _ = gone.recv_timeout(std::time::Duration::from_secs(2));
+                }
                 let _swap = crate::self_update::quitting();
                 std::process::exit(0);
             }
