@@ -74,6 +74,14 @@ pub(crate) fn passed(from: SystemTime, wait: Duration) -> bool {
     from.elapsed().map_or(true, |gone| gone >= wait)
 }
 
+/// Sleeps for `wait` by the clock, a minute at a time: one long sleep would stand still while the computer slept.
+pub(crate) fn sleep_by_the_clock(wait: Duration) {
+    let from = SystemTime::now();
+    while !passed(from, wait) {
+        std::thread::sleep(wait.min(Duration::from_secs(60)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

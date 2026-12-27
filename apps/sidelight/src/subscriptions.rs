@@ -391,7 +391,7 @@ pub(crate) fn update_ticks() -> Subscription<Message> {
     Subscription::run(|| {
         fed_by(|send| {
             loop {
-                std::thread::sleep(Duration::from_secs(60 * 60));
+                crate::background::sleep_by_the_clock(Duration::from_secs(60 * 60));
                 let _ = send.unbounded_send(Message::UpdateTick);
             }
         })

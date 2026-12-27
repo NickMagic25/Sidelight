@@ -51,6 +51,7 @@ Newest first. Most entries link to the document that explains how the change wor
   there no longer closes with it.
 - **On KDE, the tray icon comes as soon as the desktop is ready after you log in**, not half a minute later.
 - **If Sidelight can't reach GitHub when it starts, it looks for its own update again within the hour**, not a day later.
+  Left open on a Mac or Linux laptop, it now looks once a day even if the laptop is asleep for most of it.
 - **On Linux, quitting Sidelight no longer leaves a dead folder in /tmp** ("Transport endpoint is not connected"),
   which happened mostly on older systems such as Ubuntu 22.04. Ones left by earlier versions are cleared.
 - **Logging out in the middle of saving an app no longer leaves a hidden, half-saved file** beside the place it was
