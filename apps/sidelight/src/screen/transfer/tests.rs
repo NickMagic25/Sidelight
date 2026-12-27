@@ -182,7 +182,10 @@ fn every_refusal_has_words_of_its_own() {
     for end in [
         End::Uncertain(None),
         End::Unconfirmed,
-        End::NotRefreshed,
+        End::NotRefreshed(Idle::Off),
+        End::NotRefreshed(Idle::Paused(None)),
+        End::NotRefreshed(Idle::Paused(Some("target_changed".into()))),
+        End::NotRefreshed(Idle::Replaced),
         End::NoLink { told: false },
         ended(true),
     ] {
@@ -215,6 +218,8 @@ fn running(step: Step) -> Transfer {
         device: "My iPhone".into(),
         step,
         cancel: Some(oneshot::channel().0),
+        link: None,
+        files_left: false,
         choice: offer(found(subject("running", |app| app.page.clear())))
             .ok()
             .map(Box::new),
@@ -312,7 +317,7 @@ fn the_record_goes_last() {
     transfer.data = Some(data.clone());
     transfer.runs[0].id = transfer::pending(&data)[0].id.clone();
     let (_, after) = transfer.update(Message::Ended(1, End::Done(Settled::default())));
-    let After::Settled(_, ended) = after else {
+    let After::Settled(Tidy { then, .. }) = after else {
         panic!("not settled")
     };
     assert_eq!(transfer::pending(&data).len(), 1);
@@ -323,7 +328,68 @@ fn the_record_goes_last() {
         vault,
     });
     assert!(transfer.runs.is_empty());
-    ended();
+    // Not all of it could be removed. The next run tries again, and says nothing of it.
+    let app = RefreshApp {
+        path: "tiny".into(),
+        name: Some("Tiny".into()),
+        bundle_id: None,
+        scheduled_refresh: chrono::Utc::now(),
+        resign_owed: false,
+        original_bundle_id: None,
+    };
+    then(vec![app]);
+    let mut next = Transfer::new(Some(data.clone()));
+    let _ = next.resume(Link {
+        linked: None,
+        vault: Vault::nowhere(),
+    });
+    assert!(next.runs.is_empty());
+    let [left] = &mut next.untidy()[..] else {
+        panic!("forgotten")
+    };
+    assert_eq!(left.gone.kept.len(), 1);
+    std::mem::replace(&mut left.then, Box::new(|_| {}))(Vec::new());
     assert!(transfer::pending(&data).is_empty());
     std::fs::remove_dir_all(data).unwrap();
+}
+
+/// A signing file that may still be on the server is mentioned however it ends, also after a Cancel.
+#[test]
+fn a_file_left_on_the_server_is_mentioned() {
+    rust_i18n::set_locale("en");
+    for end in [End::Cancelled, End::Refused(Error::Unknown)] {
+        let mut transfer = running(Step::Files);
+        let _ = transfer.update(Message::Stepped(1, Step::FilesLeft));
+        assert!(matches!(transfer.runs[0].step, Step::Files));
+        let _ = transfer.update(Message::Ended(1, end));
+        let Some(Shown::Said { words, warns: true }) = &transfer.shown else {
+            panic!("nothing said")
+        };
+        assert!(words.ends_with(&*t!("transfer_files_left", app = "Tiny")));
+    }
+}
+
+/// Unlinking stops what goes through that link, and nothing else.
+#[test]
+fn unlinking_stops_the_runs_of_that_link() {
+    rust_i18n::set_locale("en");
+    let origin = Origin::parse("https://sidelight.example.net").unwrap();
+    let link = stand_in::linked(origin, Mode::Token).record;
+    let mut other = link.clone();
+    other.id = "22".repeat(32);
+    let mut transfer = running(Step::Working);
+    let (stop, mut stopped) = oneshot::channel();
+    transfer.runs[0].link = Some((link.clone(), stop));
+    transfer.unlinked(&other);
+    assert_eq!(stopped.try_recv(), Ok(None));
+    transfer.unlinked(&link);
+    assert_eq!(stopped.try_recv(), Ok(Some(())));
+
+    // Nor does a box that has the old link start one with it.
+    let choice = offer(found(subject("unlinked", |_| {}))).ok().unwrap();
+    transfer.shown = Some(Shown::Choosing(2, Box::new(choice)));
+    transfer.unlinked(&other);
+    assert!(matches!(transfer.shown, Some(Shown::Choosing(..))));
+    transfer.unlinked(&link);
+    assert!(matches!(transfer.shown, Some(Shown::Said { .. })));
 }

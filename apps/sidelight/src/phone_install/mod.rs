@@ -470,11 +470,6 @@ async fn install_to(
         .ok_or_else(|| t!("phone_page_not_set_up").to_string())?;
     let _held = crate::busy::hold(&phone.udid, crate::busy::Holder::PhoneInstall)
         .map_err(crate::busy::refused)?;
-    let original = package.get_bundle_identifier().unwrap_or_default();
-    let data = crate::defaults::get_data_path();
-    if crate::server::transfer::holds_install(&data, &phone.udid, &original) {
-        return Err(t!("transfer_holds_install").into());
-    }
 
     let (device, route, _reaching) = find(&phone).await?;
     log::info!(

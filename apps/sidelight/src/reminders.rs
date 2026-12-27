@@ -368,15 +368,21 @@ pub async fn remove_certificate_reminders(ids: Vec<String>) {
     }
 }
 
-/// Removes the reminders for these apps on the phone.
-pub async fn remove_reminders(phone: &str, apps: &[RefreshApp]) {
+/// Removes the reminders for these apps on the phone. `false` if one may still be there.
+pub async fn remove_reminders(phone: &str, apps: &[RefreshApp]) -> bool {
     if access() != Access::Granted {
-        return;
+        return false;
     }
     let store = unsafe { EKEventStore::new() };
-    let Ok(Some(list)) = list(&store, false) else {
-        return;
+    let list = match list(&store, false) {
+        Ok(Some(list)) => list,
+        Ok(None) => return true,
+        Err(e) => {
+            log::warn!("Reminders not removed: {e}");
+            return false;
+        }
     };
+    let mut gone = true;
     let names: Vec<&str> = apps.iter().map(crate::refresh::app_name).collect();
     for reminder in reminders(&store, &list).await {
         let found = title_of(&reminder);
@@ -384,8 +390,10 @@ pub async fn remove_reminders(phone: &str, apps: &[RefreshApp]) {
             && let Err(e) = unsafe { store.removeReminder_commit_error(&reminder, true) }
         {
             log::warn!("Couldn't remove a reminder: {}", e.localizedDescription());
+            gone = false;
         }
     }
+    gone
 }
 
 #[cfg(test)]

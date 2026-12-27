@@ -94,18 +94,20 @@ used your own entitlements file, and says so before you start.
 ### While it runs
 
 - Sidelight doesn't refresh, update or install that app on that device, for as long as the server says it's working on it. Other apps carry on.
-- **An app that's about to stop working isn't left waiting.** If it has less than 3 hours left and the server has had more than an hour, Sidelight refreshes
-  it here. The server can still install over it.
+- **An app that's about to stop working isn't left waiting for a server that doesn't answer.** If it has less than 3 hours left and the server has had more
+  than an hour, Sidelight refreshes it here. While the server says it's working on it, Sidelight leaves the app to it.
 - You can cancel until the server is asked to take over. After that you can close the box, or Sidelight. It finds out how it went the next time it
   starts.
-- **Auto Refresh and App Updates stop for that app on that device only once the server says it's done** and lists the app with automatic refresh on.
-  If the transfer fails, nothing changes here.
+- **Auto Refresh and App Updates stop for that app on that device only once the server says it's done** and has its next refresh of that copy planned.
+  If the transfer fails, or the server has stopped refreshing the app, nothing changes here and Sidelight says why.
 - If the server can't be reached for 2 hours, Sidelight looks after the app here again and keeps asking. After 7 days it tries a few more times, then tells
   you that it doesn't know.
 - If the server has the app but this computer can't save that, Sidelight tells you, leaves the app alone and keeps trying.
-- If the link ends or you unlink before the answer comes, the app may or may not have been transferred. Sidelight says so. **Link to the same server again** and
+- If the link ends or you unlink before the answer comes, Sidelight stops asking, and the app may or may not have been transferred. Sidelight says so. **Link to the same server again** and
   it finds out. Without a link it can't, and both may refresh the app: look at the server's web page.
-- If you installed the app here again before the answer came, nothing is turned off here. Sidelight tells you that both have it, so choose which one looks after it.
+- If the app was installed, signed or followed here again before the answer came, nothing is turned off here. Sidelight tells you that both have it, so choose
+  which one looks after it. The server may refuse to refresh a copy it didn't install, until you choose **Refresh Now** there.
+- If you cancel, or lock management, while signing files are being sent, one may stay on the server. Sidelight tells you to look at **Signing Files**.
 - If the answer to the request is lost, Sidelight looks for it in the server's list and never sends it twice. If it can't find it, it says so. Look at
   the device before you try again.
 
@@ -181,7 +183,8 @@ computers** on the web page.
 - Apple passwords, sign-in codes and certificate passwords go to your server once. Sidelight never saves them, and clears them when they're sent, or
   when you leave the screen or lock management.
 - A transfer that isn't finished is noted in `server-transfers.json` in the data folder: the app, the device, the server's address and how far it got. The
-  note goes once that's saved here, or once you've been told that it isn't known.
+  note goes once that's saved here, or once you've been told that it isn't known. If the file is damaged, Sidelight starts a new one and keeps the old one as
+  `server-transfers-damaged.json`.
 - The apps' icons stay in memory only, 200 at most.
 - A signed file is downloaded to a temporary folder first, and moved to the place you chose once it's complete. If you cancel, it's deleted.
 - Sidelight contacts the server when you link, while the Server page is open, and for a transfer: when you choose it and until it ends, also after a

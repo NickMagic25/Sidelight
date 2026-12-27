@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use serde_json::{Value, json};
 use sidelight_store::{AppVersion, RefreshDevice, Signer, Waiting};
 
-use super::run::{End, Original, Plan, Step, begin};
+use super::run::{End, Idle, Original, Plan, Step, begin, while_linked};
 use super::subject::{Kind, Stop, Unfit, with_files};
 use super::*;
 use crate::phone_install::files::tests::zip_of;
@@ -32,7 +32,6 @@ fn record(udid: &str, installed_id: &str, stage: Stage) -> Pending {
         id: new_id(),
         udid: udid.into(),
         installed_id: installed_id.into(),
-        original_id: TINY.into(),
         name: "Tiny".into(),
         device: "Server iPhone".into(),
         origin: "https://sidelight.example.net".into(),
@@ -43,6 +42,9 @@ fn record(udid: &str, installed_id: &str, stage: Stage) -> Pending {
         kept: None,
         followed: None,
         told: false,
+        silent: false,
+        files: false,
+        resigned: false,
         gone: None,
         stage,
     }
@@ -177,7 +179,8 @@ fn job(status: &str, code: &str) -> Value {
 fn work(jobs: &[Value], managed: Option<bool>) -> Reply {
     let held = managed.map(|auto| {
         json!({"appId": "app1", "deviceId": "phone", "bundleId": TINY, "autoRefresh": auto,
-            "installedBundleId": installed(TINY), "transferId": ID})
+            "installedBundleId": installed(TINY), "transferId": ID,
+            "nextRefreshAt": auto.then(|| Utc::now() + Duration::days(5))})
     });
     works(jobs, held.into_iter().collect())
 }
@@ -306,7 +309,7 @@ async fn nothing_changes_here_when_the_server_doesnt_do_it() {
     for managed in [None, Some(false)] {
         let done = work(&[job("succeeded", "")], managed);
         let end = go(vec![work(&[], None), accepted(), done]).await;
-        assert!(matches!(end, End::NotRefreshed));
+        assert!(matches!(end, End::NotRefreshed(_)));
     }
     // Refused when asked.
     for (status, code) in [
@@ -434,7 +437,7 @@ async fn a_quit_part_way_is_settled_at_the_next_start() {
     for (linked, before) in [(None, false), (Some(&elsewhere), true)] {
         let end = resume(&data, linked, left.clone(), |_| {}).await;
         assert!(matches!(end, Some(End::NoLink { told }) if told == before));
-        left.told = true;
+        (left.told, left.silent) = (true, true);
         assert_eq!(pending(&data), std::slice::from_ref(&left));
     }
     assert_eq!(saved(&data), before);
@@ -519,7 +522,215 @@ async fn another_install_of_the_same_app_isnt_this_transfer() {
     let left = left(&data, &udid, Stage::Sent);
     let list = works(&[job("succeeded", "")], vec![others[0].clone()]);
     let (end, _) = resumed(&data, &left, vec![list]).await;
-    assert!(matches!(end, Some(End::NotRefreshed)) && saved(&data) == before);
+    assert!(matches!(end, Some(End::NotRefreshed(Idle::Replaced))));
+    assert_eq!(saved(&data), before);
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+/// The operation worked, but what counts is what the server has now: this transfer's copy, which it's going to refresh.
+#[tokio::test]
+async fn only_a_copy_the_server_will_refresh_ends_it_here() {
+    let next = json!(Utc::now() + Duration::days(5));
+    let held = |transfer: &str, auto: bool, attention: Value, next: &Value| {
+        json!({"appId": "app1", "deviceId": "phone", "bundleId": TINY, "autoRefresh": auto,
+            "installedBundleId": installed(TINY), "transferId": transfer, "attention": attention,
+            "nextRefreshAt": next})
+    };
+    let paused = |code: Option<&str>| Some(Idle::Paused(code.map(Into::into)));
+    let other = "cc".repeat(32);
+    let mut unnamed = held(ID, true, Value::Null, &next);
+    unnamed.as_object_mut().unwrap().remove("transferId");
+    let none = Value::Null;
+    for (installation, idle) in [
+        (
+            held(&other, true, none.clone(), &next),
+            Some(Idle::Replaced),
+        ),
+        (unnamed, Some(Idle::Replaced)),
+        (held(ID, false, none.clone(), &none), Some(Idle::Off)),
+        (held(ID, true, none.clone(), &none), paused(None)),
+        (
+            held(ID, true, json!("app_conflict"), &none),
+            paused(Some("app_conflict")),
+        ),
+        (
+            held(ID, true, json!("target_changed"), &none),
+            paused(Some("target_changed")),
+        ),
+        // Its next time stays planned, though nothing runs then.
+        (
+            held(ID, true, json!("target_changed"), &next),
+            paused(Some("target_changed")),
+        ),
+        // Tried again by itself.
+        (held(ID, true, json!("worker_unavailable"), &next), None),
+        (held(ID, true, none.clone(), &next), None),
+    ] {
+        // With its operation in the list, and with only the installation left of it.
+        for jobs in [vec![job("succeeded", "")], vec![]] {
+            if jobs.is_empty() && idle == Some(Idle::Replaced) {
+                continue; // nothing there is this transfer's: looked for until it's given up
+            }
+            let (data, udid) = stores("now-there");
+            let before = saved(&data);
+            let left = left(&data, &udid, working());
+            let list = works(&jobs, vec![installation.clone()]);
+            let (end, _) = resumed(&data, &left, vec![list]).await;
+            match (&idle, end) {
+                (None, Some(End::Done(_))) => assert_only_this_app_left(&data, &udid, before),
+                (Some(idle), Some(End::NotRefreshed(why))) if why == *idle => {
+                    assert_eq!(saved(&data), before);
+                }
+                (_, end) => panic!("{installation}: {end:?}"),
+            }
+            std::fs::remove_dir_all(data).unwrap();
+        }
+    }
+}
+
+/// Followed again from another place: the entry keeps its ID, and the file may say the same version.
+#[tokio::test]
+async fn an_app_followed_anew_meanwhile_stays() {
+    let end_of = async |generation: &str, edit: fn(&mut FollowedApp)| {
+        let (data, udid) = stores("followed-anew");
+        let list = data.join("app_updates.json");
+        let change = |edit: &dyn Fn(&mut FollowedApp)| {
+            AppUpdates::change(&list, |list| edit(&mut list.apps[0])).unwrap();
+        };
+        change(&|app| {
+            app.generation = generation.into();
+            app.page = "publisher/original".into();
+        });
+        AccountStore::change(&data.join("accounts.json"), |store| {
+            let ours = |app: &RefreshApp| is_kept(app, &installed(TINY));
+            crate::refresh::take_off(store, &udid, ours).map(|_| ())
+        })
+        .unwrap();
+        let left = left(&data, &udid, working());
+        let subject = Subject::read(&data, &udid, &installed(TINY)).unwrap();
+        change(&edit);
+        let before = saved(&data);
+        let now = Subject::read(&data, &udid, &installed(TINY)).unwrap();
+        let done = work(&[job("succeeded", "")], Some(true));
+        let (end, _) = resumed(&data, &left, vec![done]).await;
+        let unchanged = saved(&data) == before;
+        std::fs::remove_dir_all(data).unwrap();
+        match end {
+            // An order not sent yet isn't sent for it either.
+            Some(End::BothHave) => assert!(unchanged && !now.same(&subject)),
+            Some(End::Done(_)) => assert!(!unchanged && now.same(&subject)),
+            end => panic!("{end:?}"),
+        }
+        unchanged
+    };
+    assert!(end_of("", |app| app.page = "publisher/replacement".into()).await);
+    assert!(end_of("one", |app| app.generation = "two".into()).await);
+    // The page moved, or a look noted something: still the same copy.
+    let looked: fn(&mut FollowedApp) = |app| {
+        app.page = "publisher/renamed".into();
+        app.checked_at = Some(Utc::now());
+    };
+    assert!(!end_of("one", looked).await);
+}
+
+/// The link is given up here while the server is at work, and the server never hears of it: nothing more is asked with the
+/// old token, and the outcome waits for a new link.
+#[tokio::test]
+async fn unlinking_here_stops_the_asking_and_keeps_the_record() {
+    let (data, udid) = stores("unlinked");
+    let before = saved(&data);
+    let (origin, serving) = serve(vec![
+        work(&[job("running", "")], None),
+        work(&[job("succeeded", "")], Some(true)),
+    ])
+    .await;
+    let mut left = left(&data, &udid, working());
+    left.origin = origin.text();
+    change(&data, |all| all.push(left.clone())).unwrap();
+    let mut linked = stand_in::linked(origin, Mode::Token);
+    let (unlink, unlinked) = futures::channel::oneshot::channel();
+    let unlink = std::cell::Cell::new(Some(unlink));
+    let asked = RefCell::new(Vec::new());
+    let tell = |step: Step| {
+        asked.borrow_mut().push(format!("{step:?}"));
+        if let Some(unlink) = unlink.take() {
+            unlink.send(()).unwrap();
+        }
+    };
+    let work = super::run::resume(&data, Some(&linked), left.clone(), tell);
+    let end = while_linked(&data, &linked.record, ID, unlinked, work, |_| {}).await;
+    assert_eq!(asked.take(), ["Working"]);
+    told(&data, ID, end.as_ref().unwrap());
+    assert!(
+        matches!(end, Some(End::LinkEnded { sent: true, .. })),
+        "{end:?}"
+    );
+    let [waits] = &pending(&data)[..] else {
+        panic!("the record is gone")
+    };
+    assert!(waits.told && waits.stage == working() && saved(&data) == before);
+    assert!(!serving.is_finished(), "asked again after the unlink");
+
+    // A new link finds out. Nobody gives that one up: the page's end of it just goes.
+    linked.record.id = "22".repeat(32);
+    let (unlink, unlinked) = futures::channel::oneshot::channel();
+    drop(unlink);
+    let work = resume(&data, Some(&linked), waits.clone(), |_| {});
+    let end = while_linked(&data, &linked.record, ID, unlinked, work, |_| {}).await;
+    assert!(matches!(end, Some(End::Done(_))), "{end:?}");
+    serving.await.unwrap();
+    assert_only_this_app_left(&data, &udid, before);
+
+    // Before the order there's nothing to find out, and once the server has it no link is needed.
+    for (stage, sent) in [(Stage::Preparing, Some(false)), (Stage::Done, None)] {
+        let (data, udid) = stores("unlinked-otherwise");
+        let left = self::left(&data, &udid, stage);
+        change(&data, |all| all.push(left)).unwrap();
+        let (unlink, unlinked) = futures::channel::oneshot::channel();
+        unlink.send(()).unwrap();
+        let never = std::future::pending();
+        let end = while_linked(&data, &linked.record, ID, unlinked, never, |_| {}).await;
+        match (end, sent) {
+            (Some(End::LinkEnded { sent, .. }), Some(expected)) => {
+                assert!(sent == expected && pending(&data).is_empty());
+            }
+            (Some(End::Done(_)), None) => {}
+            (end, _) => panic!("{end:?}"),
+        }
+        std::fs::remove_dir_all(data).unwrap();
+    }
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+/// What couldn't be removed stays noted, for the next start. It holds nothing, and is given up after a week.
+#[test]
+fn what_cant_be_removed_is_kept_for_later() {
+    let data = stand_in::folder("untidy");
+    let mut done = record("U1", &installed(TINY), Stage::Done);
+    change(&data, |all| all.push(done.clone())).unwrap();
+    let app = kept(data.join("apps").join("tiny"), &installed(TINY), None);
+    let more = kept(data.join("apps").join("more"), "com.example.more", None);
+    let gone = Settled {
+        phone: "My iPhone".into(),
+        kept: vec![app.clone(), more],
+    };
+    told(&data, &done.id, &End::Done(gone.clone()));
+    assert!(untidy(&data) == [(done.id.clone(), gone)]);
+    assert!(!holds_kept(&data, "U1", &app) && !holds_install(&data, "U1", &installed(TINY)));
+
+    tidied(&data, &done.id, vec![app.clone()]);
+    let [(_, left)] = &untidy(&data)[..] else {
+        panic!("forgotten")
+    };
+    assert!(left.phone == "My iPhone" && left.kept == [app.clone()]);
+    tidied(&data, &done.id, vec![]);
+    assert!(pending(&data).is_empty());
+
+    done.stage = Stage::Tidying;
+    done.since = Utc::now() - Duration::days(8);
+    change(&data, |all| all.push(done.clone())).unwrap();
+    tidied(&data, &done.id, vec![app]);
+    assert!(pending(&data).is_empty());
     std::fs::remove_dir_all(data).unwrap();
 }
 
@@ -683,9 +894,10 @@ fn a_hold_is_for_one_app_on_one_device_and_ends() {
     let again = record("U1", &installed(TINY), Stage::Preparing);
     assert!(!start(&data, &again).unwrap());
 
-    // Nor is it installed here meanwhile, under whatever identifier.
-    assert!(holds_install(&data, "U1", TINY));
-    assert!(!holds_install(&data, "U1", "com.example.more") && !holds_install(&data, "U2", TINY));
+    // Nor is anything installed here under its identifier meanwhile, whatever app that is. The same app beside it may be.
+    let id = installed(TINY);
+    assert!(holds_install(&data, "U1", &id) && holds_install(&data, "U1", &id.to_uppercase()));
+    assert!(!holds_install(&data, "U1", TINY) && !holds_install(&data, "U2", &id));
 
     let mut held = record("U1", &installed(TINY), working());
     let now = Utc::now();
@@ -695,20 +907,41 @@ fn a_hold_is_for_one_app_on_one_device_and_ends() {
     assert!(!held.holds(now - Duration::hours(1)), "a clock set back");
     let done = record("U1", &installed(TINY), Stage::Done);
     assert!(done.holds(now + Duration::days(8)), "until it's saved here");
-    // About to stop working: the server gets an hour, then Auto Refresh goes first. An update still waits.
-    held.expires = Some(now + Duration::hours(2));
-    save(&data, &held).unwrap();
+    // About to stop working, and the server can't be asked: it gets an hour from the order on, then Auto Refresh goes
+    // first. An update still waits.
     end(&data, &pending(&data)[0].id).unwrap();
-    assert!(holds_kept(&data, "U1", &app));
-    held.since = now - Duration::minutes(61);
-    save(&data, &held).unwrap();
-    assert!(!holds_kept(&data, "U1", &app) && holds_followed(&data, &followed("a", "U1")));
-    held.expires = Some(now + Duration::hours(4));
-    save(&data, &held).unwrap();
-    assert!(holds_kept(&data, "U1", &app));
+    held.expires = Some(now + Duration::hours(2));
+    (held.silent, held.since) = (true, now - Duration::minutes(61));
+    held.held_until = held.since + HOLD;
+    let holds = |held: &Pending| {
+        save(&data, held).unwrap();
+        assert!(holds_followed(&data, &followed("a", "U1")));
+        holds_kept(&data, "U1", &app)
+    };
+    assert!(!holds(&held));
+    let but = |edit: fn(&mut Pending)| {
+        let mut held = held.clone();
+        edit(&mut held);
+        holds(&held)
+    };
+    assert!(but(|p| p.silent = false), "the server answers");
+    assert!(but(|p| p.stage = Stage::Preparing), "no order yet");
+    assert!(but(|p| p.since += Duration::minutes(5)));
+    assert!(but(|p| p.expires = Some(Utc::now() + Duration::hours(4))));
+    // At work when last heard, which may still go on.
+    assert!(but(
+        |p| p.held_until = Utc::now() + HOLD - Duration::minutes(40)
+    ));
+    assert!(!but(
+        |p| p.held_until = Utc::now() + HOLD - Duration::minutes(46)
+    ));
     // Damaged: nothing is held for ever by a file nobody can read.
     std::fs::write(data.join(FILE), "{").unwrap();
     assert!(!holds_kept(&data, "U1", &app));
+    // The next one writes over it, so a copy is kept.
+    hold(&data, "U1", &installed(TINY));
+    assert_eq!(pending(&data).len(), 1);
+    assert_eq!(std::fs::read(data.join(DAMAGED)).unwrap(), b"{");
     std::fs::remove_dir_all(data).unwrap();
 }
 
@@ -738,6 +971,42 @@ async fn the_app_stays_held_while_the_server_is_at_work() {
     assert!(matches!(end, Some(End::Done(_))), "{end:?}");
     assert_eq!(seen.into_inner(), ["Lapsed false", "Working true"]);
     assert_only_this_app_left(&data, &udid, before);
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+/// The app is about to stop working. As long as the server says it's at work, nothing here signs over it.
+#[tokio::test]
+async fn a_server_at_work_goes_before_the_expiry() {
+    let (data, udid) = stores("near");
+    let (origin, serving) = serve(vec![
+        Reply::Dies,
+        work(&[job("running", "")], None),
+        Reply::Dies,
+        work(&[job("queued", "")], None),
+        work(&[job("succeeded", "")], Some(true)),
+    ])
+    .await;
+    let mut left = left(&data, &udid, working());
+    left.since = Utc::now() - Duration::minutes(90);
+    left.held_until = left.since + HOLD;
+    left.expires = Some(Utc::now() + Duration::hours(1));
+    left.silent = true; // from an earlier run, and out of date
+    left.origin = origin.text();
+    change(&data, |all| all.push(left.clone())).unwrap();
+    let linked = stand_in::linked(origin, Mode::Token);
+    let app = kept(PathBuf::new(), &installed(TINY), None);
+    let seen = RefCell::new(Vec::new());
+    let tell = |step: Step| {
+        let held = holds_kept(&data, &udid, &app);
+        seen.borrow_mut().push(format!("{step:?} {held}"));
+    };
+    let end = resume(&data, Some(&linked), left, tell).await;
+    serving.await.unwrap();
+    assert!(matches!(end, Some(End::Done(_))), "{end:?}");
+    assert_eq!(
+        seen.into_inner(),
+        ["Silent false", "Working true", "Silent true", "Queued true"]
+    );
     std::fs::remove_dir_all(data).unwrap();
 }
 
@@ -1162,6 +1431,38 @@ fn the_library_is_searched_by_checksum_where_its_known() {
     std::fs::remove_dir_all(data).unwrap();
 }
 
+/// The server has the iPhone's and the Apple TV's file of one version, and may not say which is which.
+#[test]
+fn the_library_is_searched_for_the_right_kind_of_device() {
+    let (data, udid) = stores("kinds");
+    let file = |id: &str, platform: Option<&str>| {
+        let mut app = library(id);
+        app["platform"] = json!(platform);
+        serde_json::from_value::<App>(app).unwrap()
+    };
+    let (tv, phone, unknown) = (
+        file("tv", Some("tvos")),
+        file("phone", Some("ios")),
+        file("unknown", None),
+    );
+    let on_phone = with_options(&data, &udid, |_| {}).unwrap();
+    let on_tv = with_options(&data, &udid, |app| app.apple_tv = true).unwrap();
+    let found = |subject: &Subject, apps: &[&App]| {
+        let apps: Vec<App> = apps.iter().map(|app| (*app).clone()).collect();
+        subject.in_library(&apps).map(|app| app.id.clone())
+    };
+    let is = |id: &str| Some(id.to_owned());
+    assert_eq!(found(&on_phone, &[&tv, &phone]), is("phone"));
+    assert_eq!(found(&on_tv, &[&phone, &tv]), is("tv"));
+    assert_eq!(found(&on_phone, &[&tv]), None);
+    assert_eq!(found(&on_phone, &[&unknown, &phone]), is("phone"));
+    assert_eq!(found(&on_phone, &[&unknown]), is("unknown"));
+    assert_eq!(found(&on_phone, &[&tv, &unknown]), is("unknown"));
+    let second = file("second", None);
+    assert_eq!(found(&on_phone, &[&unknown, &second]), None);
+    std::fs::remove_dir_all(data).unwrap();
+}
+
 /// The files go with management, and off the server again if the order is refused.
 #[tokio::test]
 async fn signing_files_need_management_and_are_cleared_up() {
@@ -1177,6 +1478,7 @@ async fn signing_files_need_management_and_are_cleared_up() {
     assert!(matches!(end, End::Refused(Error::ManageRequired)) && asked.is_empty());
 
     let (origin, serving) = serve(vec![
+        assets(&[]),
         Reply::Json(
             201,
             r#"{"id": "icon1", "name": "icon.png", "kind": "icon"}"#.into(),
@@ -1196,15 +1498,16 @@ async fn signing_files_need_management_and_are_cleared_up() {
     assert_eq!(
         lines,
         [
+            "GET /api/v1/assets",
             "POST /api/v1/assets",
             "GET /api/v1/operations",
             "POST /api/v1/operations",
             "DELETE /api/v1/assets/icon1"
         ]
     );
-    assert_eq!(asked[2].json()["options"], json!({"iconId": "icon1"}));
+    assert_eq!(asked[3].json()["options"], json!({"iconId": "icon1"}));
     let manage = Some("b".repeat(64));
-    assert!([0, 2, 3].iter().all(|at| asked[*at].bearer == manage));
+    assert!([0, 1, 3, 4].iter().all(|at| asked[*at].bearer == manage));
     assert!(linked.session(Access::Management).is_ok());
 
     // Management ends before the order: a clear refusal, and nothing is asked of the device.
@@ -1212,7 +1515,8 @@ async fn signing_files_need_management_and_are_cleared_up() {
     let ended = || refusal(401, "unauthorized");
     for replies in [
         vec![ended()],
-        vec![icon1(), work(&[], None), ended(), ended()],
+        vec![assets(&[]), ended()],
+        vec![assets(&[]), icon1(), work(&[], None), ended(), ended()],
     ] {
         let (origin, serving) = serve(replies).await;
         let mut linked = stand_in::linked(origin, Mode::Token);
@@ -1228,6 +1532,7 @@ async fn signing_files_need_management_and_are_cleared_up() {
     }
     // After it, the link alone is enough.
     let (origin, serving) = serve(vec![
+        assets(&[]),
         icon1(),
         work(&[], None),
         accepted(),
@@ -1242,7 +1547,153 @@ async fn signing_files_need_management_and_are_cleared_up() {
     assert!(matches!(end, End::Done(_)), "{end:?}");
     let asked = serving.await.unwrap();
     let everyday = Some("a".repeat(64));
-    assert!(asked[3..].iter().all(|asked| asked.bearer == everyday));
+    assert!(asked[4..].iter().all(|asked| asked.bearer == everyday));
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+/// The server's signing files, all icons.
+fn assets(ids: &[&str]) -> Reply {
+    let list = ids
+        .iter()
+        .map(|id| json!({"id": id, "name": "icon.png", "kind": "icon"}));
+    let list = json!({"assets": list.collect::<Vec<_>>()});
+    Reply::Json(200, list.to_string())
+}
+
+/// Wherever the uploads stop, a file that may be left on the server is said, and only then.
+#[tokio::test]
+async fn a_signing_file_that_may_stay_is_said() {
+    let (data, udid) = stores("files-left");
+    let (icon, tweak) = (data.join("icon.png"), data.join("tweak.deb"));
+    for file in [&icon, &tweak] {
+        std::fs::write(file, "x").unwrap();
+    }
+    with_options(&data, &udid, |app| {
+        app.options = json!({"custom_icon": icon, "tweaks": [tweak]})
+    })
+    .unwrap();
+    let go = async |replies: Vec<Reply>, cancelled, lock_at_once: bool| {
+        let (origin, serving) = serve(replies).await;
+        let mut linked = stand_in::linked(origin, Mode::Token);
+        linked.unlock(stand_in::management(30));
+        let ready = plan(&data, &udid, Original::Library(app("app1")));
+        let (through, page) = (linked.clone(), RefCell::new(linked));
+        let left = std::cell::Cell::new(false);
+        let tell = |step: Step| match step {
+            Step::FilesLeft => left.set(true),
+            Step::Files if lock_at_once => page.borrow_mut().lock(),
+            _ => {}
+        };
+        let end = begin(&data, &through, ready, cancelled, tell).await;
+        assert!(pending(&data).is_empty());
+        (end, left.get(), serving.await.unwrap().len())
+    };
+    let nobody = || futures::channel::oneshot::channel::<()>();
+    let icon1 = || Reply::Json(201, r#"{"id": "icon1"}"#.into());
+    let ended = || refusal(401, "unauthorized");
+
+    // Its answer is lost: the list says whether it arrived.
+    for (after, expected) in [
+        (assets(&["old", "new"]), true),
+        (assets(&["old"]), false),
+        (Reply::Dies, true),
+    ] {
+        let (_cancel, cancelled) = nobody();
+        let (end, left, _) = go(vec![assets(&["old"]), Reply::Dies, after], cancelled, false).await;
+        assert!(matches!(end, End::Refused(Error::Unknown)), "{end:?}");
+        assert_eq!(left, expected);
+    }
+    // Management ends between two: the first can't be removed. And refused with management on, it can.
+    for (second, removed, expected) in [
+        (ended(), ended(), true),
+        (refusal(400, "invalid_file"), Reply::Nothing, false),
+    ] {
+        let (_cancel, cancelled) = nobody();
+        let (end, left, _) = go(
+            vec![assets(&[]), icon1(), second, removed],
+            cancelled,
+            false,
+        )
+        .await;
+        assert!(matches!(end, End::Refused(_)), "{end:?}");
+        assert_eq!(left, expected);
+    }
+    // Cancelled while one is on its way.
+    let (cancel, cancelled) = nobody();
+    let replies = vec![assets(&[]), Reply::Stalls(cancel), assets(&["new"])];
+    let (end, left, _) = go(replies, cancelled, false).await;
+    assert!(matches!(end, End::Cancelled) && left, "{end:?}");
+    // Locked on the page: the transfer has no token of its own to go on with.
+    let (_cancel, cancelled) = nobody();
+    let (end, left, asked) = go(vec![], cancelled, true).await;
+    assert!(
+        matches!(end, End::Refused(Error::ManageRequired)),
+        "{end:?}"
+    );
+    assert!(!left && asked == 0);
+
+    // A quit in the middle: said by the next run, which has nothing else to do about it.
+    let mut quit = left_with_files(&data, &udid);
+    change(&data, |all| all.push(quit.clone())).unwrap();
+    let said = std::cell::Cell::new(false);
+    let tell = |step: Step| said.set(matches!(step, Step::FilesLeft));
+    let end = resume(&data, None, quit.clone(), tell).await;
+    assert!(matches!(end, Some(End::Cancelled)) && said.get());
+    told(&data, ID, &End::Cancelled);
+    assert!(pending(&data).is_empty());
+    quit.files = false;
+    assert!(resume(&data, None, quit, |_| {}).await.is_none());
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+fn left_with_files(data: &Path, udid: &str) -> Pending {
+    let mut left = left(data, udid, Stage::Preparing);
+    left.files = true;
+    left
+}
+
+/// The server's install can't be heard of, so Auto Refresh went ahead and signed the app again: the server refuses that
+/// copy, so letting go of it here would leave it to nobody.
+#[tokio::test]
+async fn an_app_signed_again_here_meanwhile_stays() {
+    for resigned in [true, false] {
+        let (data, udid) = stores("resigned");
+        let before = saved(&data);
+        let (origin, serving) = serve(vec![
+            Reply::Dies,
+            work(&[job("running", "")], None),
+            work(&[job("succeeded", "")], Some(true)),
+        ])
+        .await;
+        let mut left = left(&data, &udid, working());
+        left.held_until = Utc::now() - Duration::minutes(1);
+        left.origin = origin.text();
+        change(&data, |all| all.push(left.clone())).unwrap();
+        let linked = stand_in::linked(origin, Mode::Token);
+        let tell = |step: Step| {
+            if matches!(step, Step::Lapsed) {
+                // As a refresh does before it installs; for another app too.
+                let id = match resigned {
+                    true => installed(TINY),
+                    false => "com.example.more".into(),
+                };
+                installing(&data, &udid, &id).unwrap();
+            }
+        };
+        let end = resume(&data, Some(&linked), left, tell).await;
+        serving.await.unwrap();
+        match (resigned, end) {
+            (true, Some(End::BothHave)) => assert_eq!(saved(&data), before),
+            (false, Some(End::Done(_))) => assert_only_this_app_left(&data, &udid, before),
+            (_, end) => panic!("{end:?}"),
+        }
+        std::fs::remove_dir_all(data).unwrap();
+    }
+    // Before the order, the server's copy goes over whatever is there.
+    let data = stand_in::folder("resigned-early");
+    hold(&data, "U1", &installed(TINY));
+    installing(&data, "U1", &installed(TINY)).unwrap();
+    assert!(!pending(&data)[0].resigned);
     std::fs::remove_dir_all(data).unwrap();
 }
 

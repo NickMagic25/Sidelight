@@ -885,8 +885,34 @@ async fn a_linked_computer_hands_over_an_app_the_server_does_not_manage_yet() {
     assert_eq!(first.json()["id"], second.json()["id"]);
     let list = r.get(&link.bearer, "/operations").await.json();
     assert_eq!(list["operations"].as_array().unwrap().len(), 1);
-    // Under the same ID, but for something else; and a new one, while that runs.
-    assert_eq!(again(&id, &random_id(), &transfer).await.status, 400);
+    // Under the same ID, but for something else: that answer would be about another request.
+    let given = json!({"transferId":transfer,"installedBundleId":"org.example.demo.ABCDE12345",
+        "teamId":"ABCDE12345","udid":udid});
+    let differs = async |field: &str, value: Value| {
+        let mut body = json!({"deviceId":id,"appId":app,"action":"install","takeOver":given});
+        match body.pointer_mut(field) {
+            Some(place) => *place = value,
+            None => body[&field[1..]] = value,
+        }
+        r.send(&link.bearer, "POST", "/operations", body).await
+    };
+    for (field, value) in [
+        ("/appId", json!(random_id())),
+        ("/options", json!({"gameMode":true})),
+        ("/autoRefresh", json!(false)),
+        (
+            "/takeOver/installedBundleId",
+            json!("org.example.more.ABCDE12345"),
+        ),
+        ("/takeOver/teamId", json!("ABCDE54321")),
+        ("/takeOver/udid", json!("00008110-000000000000000F")),
+    ] {
+        let refused = differs(field, value).await;
+        assert_eq!(refused.status, 409, "{field}");
+        assert_eq!(code(&refused), "transfer_conflict", "{field}");
+    }
+    assert_eq!(differs("/options", json!({})).await.status, 202);
+    // A new one, while that runs.
     let other = again(&id, &app, &"cd".repeat(32)).await;
     assert_eq!(code(&other), "busy");
     assert_eq!(again(&id, &app, "short").await.status, 400);

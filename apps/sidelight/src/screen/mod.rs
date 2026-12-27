@@ -989,11 +989,17 @@ impl Sidelight {
                 if !matches!(self.screen, Screen::Server) || self.main_window.is_none() {
                     self.server.close();
                 }
-                let linked = self.server.has_link();
+                let before = self.server.record().cloned();
                 self.server.transferring = self.transfer.under_way();
                 let task = self.server.update(message).map(Message::Server);
+                let now = self.server.record();
+                let same = |link: &crate::server::Record| now.is_some_and(|now| now.is(link));
+                let gone = before.as_ref().filter(|link| !same(link));
+                if let Some(link) = gone {
+                    self.transfer.unlinked(link);
+                }
                 // A new link may be to the server an earlier transfer was left with.
-                match self.server.has_link() && !linked {
+                match now.is_some() && (before.is_none() || gone.is_some()) {
                     true => Task::batch([task, self.resume_transfers()]),
                     false => task,
                 }
@@ -1353,6 +1359,9 @@ impl Sidelight {
     }
 
     fn resume_transfers(&mut self) -> Task<Message> {
+        for transfer::Tidy { gone, then } in self.transfer.untidy() {
+            kept_apps::clear_then(&gone.phone, gone.kept, then);
+        }
         self.transfer
             .resume(self.server.for_transfer())
             .map(Message::Transfer)
@@ -1375,8 +1384,8 @@ impl Sidelight {
                 Some(ended) => ended.map(Message::Server),
                 None => self.resume_transfers(),
             },
-            transfer::After::Settled(settled, ended) => {
-                kept_apps::clear_then(&settled.phone, settled.kept, ended);
+            transfer::After::Settled(transfer::Tidy { gone, then }) => {
+                kept_apps::clear_then(&gone.phone, gone.kept, then);
                 let page = match &self.screen {
                     Screen::Device(page) => self.read_device(page.device.clone()),
                     Screen::Server => Task::done(Message::Server(server::Message::Reload)),

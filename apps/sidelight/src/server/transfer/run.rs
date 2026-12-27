@@ -9,11 +9,13 @@ use futures::channel::oneshot;
 use sidelight_utils::self_update::UpdateError;
 
 use super::super::api::{self, Action, App, Order, Status, TakeOver, Work};
+use super::super::manage;
 use super::super::request::{Outgoing, Sent};
 use super::super::{Access, Error, Linked, Record};
 use super::subject::{self, Stop, Subject, Unfit};
 use super::{
-    Pending, Settled, Stage, advance, downloads, end, its_turn, keep_holding, settle, start,
+    Pending, Settled, Stage, advance, downloads, end, heard, its_turn, keep_holding, save, settle,
+    start,
 };
 
 const fn pace(seconds: u64) -> Duration {
@@ -74,6 +76,8 @@ pub enum Step {
     Uploading(Sent),
     /// The signing files on their way.
     Files,
+    /// One of them may still be there, though nothing uses it. Said once, beside how it goes.
+    FilesLeft,
     /// The order is on its way. It can't be stopped from here on.
     Ordering,
     /// No answer to the order: the server's list is looked through.
@@ -120,8 +124,8 @@ pub enum End {
     Uncertain(Option<String>),
     /// The order never showed up in the server's list, or what became of it can't be told any more.
     Unconfirmed,
-    /// The server installed it, but doesn't refresh it.
-    NotRefreshed,
+    /// The server installed it, but doesn't refresh that copy now.
+    NotRefreshed(Idle),
     /// This link has ended. If the order had gone out (`sent`), the record stays, for a new link to the same server.
     LinkEnded {
         record: Box<Record>,
@@ -132,6 +136,17 @@ pub enum End {
         /// The person knows already.
         told: bool,
     },
+}
+
+/// Why the server doesn't refresh what it installed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Idle {
+    /// Automatic refresh is off for it there.
+    Off,
+    /// It has stopped until a person looks, with the server's reason.
+    Paused(Option<String>),
+    /// What it has there now, if anything, isn't what this transfer installed.
+    Replaced,
 }
 
 /// Transfers an app. `cancelled` stops it until the order goes out.
@@ -153,10 +168,10 @@ pub async fn begin(
             return End::NotNoted;
         }
     }
-    let mut files = Vec::new();
+    let mut files = Uploads::default();
     let prepared = tokio::select! {
         biased;
-        prepared = prepare(data, linked, &plan, &mut files, &tell) => prepared,
+        prepared = prepare(data, linked, &plan, &mut transfer, &mut files, &tell) => prepared,
         _ = cancelled => Err(End::Cancelled),
     };
     let sent = match prepared {
@@ -167,13 +182,52 @@ pub async fn begin(
         Ok(()) => watch(data, linked, transfer, tell).await,
         Err(why) => {
             // Nothing was asked of the device: its files go from the server again, and the app is the desktop's.
-            for (_, id) in &files {
-                if let Err(error) = api::remove_asset(linked, id).await {
-                    log::warn!("An unused signing file stays on the server: {error:?}");
-                }
+            if !files.clear(linked).await {
+                tell(Step::FilesLeft);
             }
             let_go(data, &transfer);
             why
+        }
+    }
+}
+
+/// The signing files a transfer puts on the server.
+#[derive(Default)]
+struct Uploads {
+    /// What was there before.
+    before: Vec<String>,
+    sent: Vec<(subject::Kind, String)>,
+    /// One on its way, or whose answer never came.
+    unsure: Option<subject::Kind>,
+}
+
+impl Uploads {
+    /// Removes them again, as there's no order that uses them. `false` if one may still be there. One without an answer is
+    /// only looked for: nothing says that a new file of its kind is ours.
+    async fn clear(&self, linked: &Linked) -> bool {
+        let mut gone = true;
+        for (_, id) in &self.sent {
+            if let Err(error) = api::remove_asset(linked, id).await {
+                log::warn!("An unused signing file stays on the server: {error:?}");
+                gone = false;
+            }
+        }
+        let Some(kind) = self.unsure else {
+            return gone;
+        };
+        // Cut off just now, it may still arrive.
+        tokio::time::sleep(EAGER).await;
+        let ours = |asset: &manage::Asset| {
+            asset.kind.name() == kind.word()
+                && !self.before.contains(&asset.id)
+                && self.sent.iter().all(|(_, id)| *id != asset.id)
+        };
+        match manage::assets(linked).await {
+            Ok(list) => gone && !list.iter().any(ours),
+            Err(error) => {
+                log::warn!("The server's signing files couldn't be looked at: {error:?}");
+                false
+            }
         }
     }
 }
@@ -203,7 +257,8 @@ async fn prepare(
     data: &Path,
     linked: &Linked,
     plan: &Plan,
-    files: &mut Vec<(subject::Kind, String)>,
+    transfer: &mut Pending,
+    files: &mut Uploads,
     tell: &impl Fn(Step),
 ) -> Result<Order, End> {
     let subject = &plan.subject;
@@ -225,10 +280,21 @@ async fn prepare(
     let options = subject.options(&app).map_err(End::Stopped)?;
     if !subject.files.is_empty() {
         tell(Step::Files);
+        let before = manage::assets(linked).await.map_err(refused)?;
+        files.before = before.into_iter().map(|asset| asset.id).collect();
+        transfer.files = true;
+        save(data, transfer).map_err(|error| {
+            log::error!("A transfer couldn't be noted: {error}");
+            End::NotNoted
+        })?;
     }
     for (kind, file) in &subject.files {
+        files.unsure = Some(*kind);
         let id = api::add_asset(linked, kind.word(), file).await;
-        files.push((*kind, id.map_err(refused)?));
+        if !matches!(id, Err(Error::Unknown)) {
+            files.unsure = None;
+        }
+        files.sent.push((*kind, id.map_err(refused)?));
     }
     let work = api::work(linked).await.map_err(refused)?;
     let (device, _) = &plan.device;
@@ -240,7 +306,7 @@ async fn prepare(
     }
     let mut order = Order::new(Action::Install, device, &app.id);
     order.auto_refresh = Some(true);
-    order.options = subject::with_files(options, files);
+    order.options = subject::with_files(options, &files.sent);
     order.take_over = Some(TakeOver {
         installed_bundle_id: subject.installed_id.clone(),
         team_id: subject.team.clone(),
@@ -353,6 +419,48 @@ async fn send(
     }
 }
 
+/// Does `work` on the transfer `id` until it ends, or `unlinked` says that the link it goes through, `link`, was given up
+/// here. Then nothing more is asked with that link, and what the server may have done waits for a new one. (`unlinked`
+/// only dropped changes nothing.)
+pub async fn while_linked(
+    data: &Path,
+    link: &Record,
+    id: &str,
+    unlinked: oneshot::Receiver<()>,
+    work: impl Future<Output = Option<End>>,
+    tell: impl Fn(Step),
+) -> Option<End> {
+    let given_up = async {
+        if unlinked.await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = given_up => {}
+        end = work => return end,
+    }
+    let ended = |sent| {
+        let record = Box::new(link.clone());
+        Some(End::LinkEnded { record, sent })
+    };
+    let Some(mut left) = super::pending(data).into_iter().find(|p| p.id == id) else {
+        return ended(false);
+    };
+    match left.stage {
+        Stage::Preparing => {
+            if left.files {
+                tell(Step::FilesLeft);
+            }
+            let_go(data, &left);
+            ended(false)
+        }
+        // The server isn't needed any more.
+        Stage::Done => Some(finish(data, &mut left, &tell).await),
+        Stage::Sent | Stage::Working { .. } | Stage::Tidying => ended(true),
+    }
+}
+
 /// Goes on with a transfer an earlier run of Sidelight left. `None` if it had asked nothing of the server.
 pub async fn resume(
     data: &Path,
@@ -361,11 +469,17 @@ pub async fn resume(
     tell: impl Fn(Step),
 ) -> Option<End> {
     match transfer.stage {
+        // Management is locked by now, so its files can't be looked for.
+        Stage::Preparing if transfer.files => {
+            tell(Step::FilesLeft);
+            return Some(End::Cancelled);
+        }
         Stage::Preparing => {
             let_go(data, &transfer);
             return None;
         }
         Stage::Done => return Some(finish(data, &mut transfer, &tell).await),
+        Stage::Tidying => return None, // `untidy`
         Stage::Sent | Stage::Working { .. } => {}
     }
     // Another server knows nothing of it.
@@ -427,12 +541,15 @@ async fn watch(data: &Path, linked: &Linked, mut transfer: Pending, tell: impl F
     if transfer.stage == Stage::Sent {
         tell(Step::Unsure);
     }
+    // What an earlier run couldn't ask may be known in a moment.
+    heard(data, &mut transfer, false);
     loop {
         let mut pause = EAGER;
         match api::work(linked).await {
             Err(Error::Ended(_)) => return link_ended(linked, true),
             Err(_) => {
                 misses += 1;
+                heard(data, &mut transfer, true);
                 // Only the server knows, so however old this is, it has been asked.
                 let old = transfer.over(Utc::now());
                 if old && misses >= TRIES {
@@ -449,6 +566,7 @@ async fn watch(data: &Path, linked: &Linked, mut transfer: Pending, tell: impl F
             }
             Ok(work) => {
                 misses = 0;
+                heard(data, &mut transfer, false);
                 match judge(&transfer, &work) {
                     Found::Active(step) => {
                         keep_holding(data, &mut transfer);
@@ -474,28 +592,38 @@ async fn watch(data: &Path, linked: &Linked, mut transfer: Pending, tell: impl F
 }
 
 /// Only what has the transfer's ID, or is the operation the server answered with, counts as this transfer. And the app is
-/// let go of here only if the server refreshes the very copy the device has.
+/// let go of here only if the server has that very copy now, and is going to refresh it.
 fn judge(transfer: &Pending, work: &Work) -> Found {
     let ours = |id: &Option<String>| id.as_ref() == Some(&transfer.id);
     let answered = |id: &String| matches!(&transfer.stage, Stage::Working { job } if job == id);
     let mut jobs = work.operations.iter();
     let job = jobs.find(|job| ours(&job.transfer_id) || answered(&job.id));
-    let mut there = work.installations.iter().filter(|held| {
-        held.device_id == transfer.device_id && held.installed_bundle_id == transfer.installed_id
+    let there = work.installations.iter().find(|held| {
+        held.device_id == transfer.device_id
+            && held.installed_bundle_id == transfer.installed_id
+            && ours(&held.transfer_id)
     });
+    let has = |held: &api::Installation| {
+        // With this one it has a next time, but refreshes nothing until the device is as it was.
+        let stopped = held.attention.as_deref() == Some("target_changed");
+        if !held.auto_refresh {
+            Found::Ended(End::NotRefreshed(Idle::Off))
+        } else if stopped || held.next_refresh_at.is_none() {
+            Found::Ended(End::NotRefreshed(Idle::Paused(held.attention.clone())))
+        } else {
+            Found::Has
+        }
+    };
     let Some(job) = job else {
         // The server's list is only so long. What it installed says whose work that was.
-        return match there.find(|held| ours(&held.transfer_id)) {
-            Some(held) if held.auto_refresh => Found::Has,
-            Some(_) => Found::Ended(End::NotRefreshed),
-            None => Found::Nothing,
-        };
+        return there.map_or(Found::Nothing, has);
     };
     match (job.status, job.code.clone()) {
         (Status::Queued, _) => Found::Active(Step::Queued),
         (Status::Running, _) => Found::Active(Step::Working),
-        (Status::Succeeded, _) if there.any(|held| held.auto_refresh) => Found::Has,
-        (Status::Succeeded, _) => Found::Ended(End::NotRefreshed),
+        (Status::Succeeded, _) => {
+            there.map_or(Found::Ended(End::NotRefreshed(Idle::Replaced)), has)
+        }
         (Status::NeedsAttention, code) => Found::Ended(End::Failed(code)),
         (Status::Uncertain, code) => Found::Ended(End::Uncertain(code)),
     }

@@ -161,7 +161,8 @@ impl Run {
             Step::Checking => (t!("transfer_step_check"), None),
             Step::Uploading(sent) if sent.part() >= 1.0 => (t!("transfer_step_added"), None),
             Step::Uploading(sent) => (t!("transfer_step_upload"), Some(sent.part())),
-            Step::Files => (t!("transfer_step_files"), None),
+            // `FilesLeft` is no step of its own.
+            Step::Files | Step::FilesLeft => (t!("transfer_step_files"), None),
             Step::Ordering => (t!("transfer_step_order"), None),
             Step::Unsure => (t!("transfer_step_unsure"), None),
             Step::Quiet => (t!("transfer_step_quiet"), None),

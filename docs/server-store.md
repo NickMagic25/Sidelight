@@ -296,7 +296,10 @@ It counts as `confirmReplace`, for this one run. The server checks all of it bef
 
 - The operation returns it, and so does the installation it creates, also after later refreshes and updates. The operations for those don't have it.
 - **If the reply is lost,** look for it in `GET /operations`. The history keeps 100 operations, so look in `installations` too.
-- The same request with an ID the server still has in its history gets that operation back, and nothing is installed twice. The same ID for another device or app gets 400.
+- The same request with an ID the server still has in its history gets that operation back, and nothing is installed twice. The same ID with another device, app, `takeOver`, `options` or `autoRefresh` gets
+  409 `transfer_conflict`.
+- **Don't send an old request again.** Once its operation has left the history, the server takes the ID for a new one. The desktop sends each
+  request once and then only looks.
 
 ### Options and confirmations
 

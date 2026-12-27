@@ -183,6 +183,53 @@ async fn a_link_cancelled_at_the_last_moment_is_ended_on_the_server() {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
+/// Locking takes the token from what already runs with a copy of the link. Only what tells the server so keeps its own.
+#[test]
+fn locking_reaches_every_copy() {
+    let origin = Origin::parse("https://server.example").unwrap();
+    let mut held = stand_in::linked(origin, Mode::Token);
+    held.unlock(stand_in::management(30));
+    let (copy, apart) = (held.clone(), held.apart());
+    assert!(copy.session(Access::Management).is_ok());
+    held.lock();
+    for locked in [&held, &copy] {
+        let refused = locked.session(Access::Management).err();
+        assert_eq!(refused, Some(Error::ManageRequired));
+        assert!(locked.management().is_none() && locked.management_token().is_none());
+        assert!(locked.session(Access::Everyday).is_ok());
+    }
+    assert!(apart.session(Access::Management).is_ok());
+    held.unlock(stand_in::management(30));
+    assert!(held.management().is_some() && copy.management().is_none());
+}
+
+/// Cancelled as it was being saved: it ends here and there.
+#[tokio::test]
+async fn a_link_nobody_wants_ends_again() {
+    let (origin, serving) = serve(vec![Reply::Nothing]).await;
+    let folder = stand_in::folder("disowned");
+    let vault = Vault::fake(&folder, false);
+    let late = stand_in::linked(origin.clone(), Mode::Token);
+    vault.save(&late.record, &token('a')).unwrap();
+    disown(&late, &vault).await;
+    assert!(vault.token(&origin).unwrap().is_none());
+    let ended = format!("DELETE /api/v1/links/{}", late.record.id);
+    assert_eq!(serving.await.unwrap()[0].line, ended);
+
+    // Cancelled before that, it never replaces the link of a later try.
+    let origin = Origin::parse("https://server.example").unwrap();
+    let mut later = stand_in::linked(origin.clone(), Mode::Token).record;
+    let earlier = later.clone();
+    later.id = "22".repeat(32);
+    vault.save(&later, &token('c')).unwrap();
+    let saved = vault.save_if(&earlier, &token('a'), || false);
+    assert!(!saved.unwrap());
+    assert!(vault.record().unwrap().is(&later));
+    let kept = vault.token(&origin).unwrap().unwrap();
+    assert_eq!(kept.0.as_str(), token('c').0.as_str());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 #[tokio::test]
 async fn nobody_answering_ends_the_wait() {
     let origin = Origin::parse("https://server.example").unwrap();
