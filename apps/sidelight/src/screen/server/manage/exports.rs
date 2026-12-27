@@ -219,8 +219,11 @@ impl Server {
         if self.manage.exports.download.is_some() {
             return Task::none();
         }
-        let listed = self.operations().iter().find(|one| one.id == job);
-        let key = listed.is_some_and(|job| job.options.shares_key());
+        // Where to save it may have been asked for before another server was linked.
+        let Some(listed) = self.operations().iter().find(|one| one.id == job) else {
+            return self.tell(t!("manage_export_gone"), true);
+        };
+        let key = listed.options.shares_key();
         let name = place.file_name().unwrap_or_default().to_string_lossy();
         let name = plain(&name, 80);
         let got = Got::default();

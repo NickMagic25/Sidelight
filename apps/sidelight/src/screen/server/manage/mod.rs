@@ -29,7 +29,7 @@ mod tests;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::future::Shared;
@@ -51,6 +51,8 @@ use crate::server::manage as ask;
 /// How long the server gets to let go of what it holds, and then to end management, when it's locked here.
 const LETTING_GO: Duration = Duration::from_secs(5);
 const LOCKING: Duration = Duration::from_secs(10);
+/// How often the clock is looked at for the end of management's hour.
+const CLOCK: Duration = Duration::from_secs(5);
 
 /// One screen. A device's is by its ID, and an app's by its bundle ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -323,6 +325,10 @@ impl Server {
     /// The yes to `question`, once.
     pub(super) fn sure(&mut self, sure: Sure) -> Tasks {
         self.note = None;
+        // All of it needs management, which may have run out while the question showed.
+        if !self.unlocked() {
+            return self.tell(t!("manage_ran_out"), true);
+        }
         match sure {
             Sure::SignOut(account) => self.change_account(account, ask::AccountChange::SignOut),
             Sure::Revoke(account, certificate) => self.revoke(account, certificate),
@@ -438,12 +444,12 @@ impl Server {
     pub(super) fn management_began(&mut self) -> Tasks {
         self.manage.since = next_id();
         let held = self.linked.as_ref().and_then(|linked| linked.management());
-        let Some(left) = held.and_then(|held| (held.expires - Utc::now()).to_std().ok()) else {
+        let Some(expires) = held.map(|held| held.expires) else {
             return Task::none();
         };
         let hour = self.job(
             Access::Management,
-            move |_| tokio::time::sleep(left),
+            move |_| until(expires, Utc::now, CLOCK),
             |id, ()| Message::TimeUp(id),
         );
         let mut tasks = vec![self.read_area()];
@@ -715,6 +721,21 @@ impl Server {
     fn my_id(&self) -> Option<&str> {
         let user = self.fleet.as_ref()?.me.user.as_ref()?;
         Some(user.id.as_str()).filter(|id| !id.is_empty())
+    }
+}
+
+/// Resolves at `end`. Timers stop while the computer sleeps, so the clock is looked at every `step`; and a clock that's
+/// put back meanwhile doesn't make it last longer.
+async fn until(end: DateTime<Utc>, clock: impl Fn() -> DateTime<Utc>, step: Duration) {
+    let began = tokio::time::Instant::now();
+    let whole = (end - clock()).to_std().unwrap_or_default();
+    loop {
+        let left = (end - clock()).to_std().unwrap_or_default();
+        let left = left.min(whole.saturating_sub(began.elapsed()));
+        if left.is_zero() {
+            return;
+        }
+        tokio::time::sleep(left.min(step)).await;
     }
 }
 

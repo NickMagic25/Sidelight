@@ -258,3 +258,72 @@ fn a_question_about_a_source_names_the_app_and_the_link() {
         assert!(body.contains("com.example.starmaps"), "{body}");
     }
 }
+
+/// A box for choosing files can stay open longer than the form it was opened from.
+#[test]
+fn a_late_choice_of_files_stays_with_its_own_form() {
+    use files::Act;
+    let mut page = page(true);
+    open(&mut page, Area::Files);
+    press(&mut page, Act::Add(Kind::Certificate));
+    let (certificate, _) = page.manage.files.form().unwrap();
+    let profiles = |form| Act::Picked(form, true, vec!["/tmp/Mine.mobileprovision".into()]);
+    press(&mut page, Act::Cancel);
+    press(&mut page, Act::Add(Kind::Tweak));
+    press(&mut page, profiles(certificate));
+    assert_eq!(page.manage.files.form().unwrap().1, 0);
+    press(&mut page, Act::Cancel);
+
+    // Another form of the same kind is another form too.
+    press(&mut page, Act::Add(Kind::Certificate));
+    press(&mut page, profiles(certificate));
+    let (again, held) = page.manage.files.form().unwrap();
+    assert_eq!(held, 0);
+    press(&mut page, profiles(again));
+    assert_eq!(page.manage.files.form(), Some((again, 1)));
+}
+
+/// The same box for the library: a file goes only to the server it was chosen for, from someone who's still an admin.
+#[test]
+fn a_late_library_file_goes_to_no_other_server() {
+    let folder = stand_in::folder("late-file");
+    let file = folder.join("App.ipa");
+    std::fs::write(&file, b"app").unwrap();
+    let begins = |change: fn(&mut Server)| {
+        let mut page = page(true);
+        let _ = page.linked.insert(stand_in::linked(
+            crate::server::Origin::loopback(1),
+            Mode::Oidc,
+        ));
+        let turn = page.turn;
+        change(&mut page);
+        press(&mut page, Page::Picked(turn, Some(file.clone())));
+        page.import.is_some()
+    };
+    assert!(begins(|_| ()));
+    assert!(!begins(|page| page.preview_link(Mode::Oidc)));
+    assert!(!begins(demote));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Timers stop while the computer sleeps, and the clock doesn't.
+#[tokio::test]
+async fn the_hour_ends_by_the_clock() {
+    let step = Duration::from_millis(20);
+    let soon = Duration::from_secs(10);
+    let start = Utc::now();
+    let end = start + chrono::Duration::hours(1);
+    let looks = std::cell::Cell::new(0);
+    // Asleep after the first few looks, until the hour is over.
+    let clock = || {
+        looks.set(looks.get() + 1);
+        if looks.get() > 4 { end } else { start }
+    };
+    let ended = tokio::time::timeout(soon, until(end, clock, step)).await;
+    assert!(ended.is_ok() && looks.get() == 5, "{}", looks.get());
+
+    // A clock that stands still or goes back doesn't make it longer.
+    let end = start + chrono::Duration::milliseconds(60);
+    let ended = tokio::time::timeout(soon, until(end, || start, step)).await;
+    assert!(ended.is_ok());
+}

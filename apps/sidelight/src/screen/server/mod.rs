@@ -130,7 +130,8 @@ pub enum Message {
     Changed(u64, String, Result<(), Error>),
 
     Import,
-    Picked(Option<PathBuf>),
+    /// The file for the library, chosen while the link with this number was there.
+    Picked(u64, Option<PathBuf>),
     Sending(u64, Option<Sent>),
     Imported(u64, Imported),
     CancelImport,
@@ -632,11 +633,16 @@ impl Server {
 
             Message::Import => {
                 if self.import.is_none() && self.is_admin() && !self.fake {
-                    return Task::perform(super::general::pick_file(), Message::Picked);
+                    let turn = self.turn;
+                    return Task::perform(super::general::pick_file(), move |file| {
+                        Message::Picked(turn, file)
+                    });
                 }
             }
-            Message::Picked(file) => {
-                if let Some(file) = file {
+            Message::Picked(turn, file) => {
+                // The link or the person's role may be another by now.
+                let still = turn == self.turn && self.is_admin();
+                if let Some(file) = file.filter(|_| still) {
                     return self.import(file);
                 }
             }
