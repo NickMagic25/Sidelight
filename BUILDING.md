@@ -115,7 +115,7 @@ and fail because the example fits without an ellipsis.
 The server's [iPhone and iPad enrollment](docs/server-enrollment.md) has a separate offline rehearsal.
 Run `tools/test-enrollment.sh` with Docker, or use the native commands in the guide.
 ```sh
-SIDELIGHT_TEST_SWITCHES=1 cargo test -p sidelight -p sidelight_utils -p sidelight_store -p sidelight_core
+SIDELIGHT_TEST_SWITCHES=1 cargo test -p sidelight -p sidelight-cli -p sidelight_utils -p sidelight_store -p sidelight_core
 SIDELIGHT_TEST_SWITCHES=1 cargo test -p sidelight-server -p sidelight-enroll   # macOS and Linux only
 node --test tools/test-library.mjs
 (cd tools/sidelight-tailnet && go test -tags "$(sed -n 's/^TAGS=//p' build.sh)" ./...)

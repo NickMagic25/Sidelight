@@ -25,9 +25,14 @@ The token grants full access, including deletion, and control of every device yo
 
 ### Settings file
 
-Compose reads settings from a file named `.env` beside `compose.yaml`, one `NAME=value` on each line. **Keep every setting there.** One set
+Compose reads settings from a file named `.env` beside `compose.yaml`, one `NAME=value` on each line. **Keep your settings there.** One set
 with `export` lasts only until that terminal closes, and the next `docker compose up` in a new one goes back to the default. Git ignores the file. Keep it
 private, and keep passwords and keys out of it.
+
+After changing it, run `docker compose up -d --no-build --wait`. A plain restart keeps the old settings.
+
+**Two settings stay out of it:** `SIDELIGHT_ALLOW_WEB_SETUP` and `SIDELIGHT_ALLOW_NEW_CERTIFICATE`. They're for one job each, so put them in front of a
+single command, as the guide shows. The next plain `up` turns them off again.
 
 ## Install, update and refresh on your devices
 
@@ -50,11 +55,10 @@ Run **one server per library**. Many clients can use that process. A private dir
 
 ### Docker volume or local path
 
-Compose creates the named volume `library` by default. For a bind mount, create a dedicated private directory writable by UID and GID 65532 and put its absolute path in the [settings file](#settings-file) as `SIDELIGHT_LIBRARY` before starting. These commands prepare a new empty directory on Linux.
+Compose creates the named volume `library` by default. For a bind mount, create a dedicated private directory writable by UID and GID 65532 and add `SIDELIGHT_LIBRARY=/srv/sidelight-library`, with its own absolute path, to the [settings file](#settings-file) before starting. These commands prepare a new empty directory on Linux.
 
 ```sh
 sudo install -d -m 0700 -o 65532 -g 65532 /srv/sidelight-library
-echo SIDELIGHT_LIBRARY=/srv/sidelight-library >> .env
 docker compose up -d --no-build --pull never --wait
 ```
 
@@ -76,9 +80,9 @@ When a signed bundle names an executable, it must name a regular file directly i
 spelling, including case, if a previously accepted IPA or framework stops working. Export preserves safe relative
 links inside the payload. The helper skips links that point outside a tweak when copying it into the app.
 
-- **In Compose**, set `SIDELIGHT_STAGING_DIR` to the absolute path of an existing, private directory owned by
-  `65532:65532` with mode `0700`. Set a disk quota on the host first, then append
-  [compose.staging.yaml](../compose.staging.yaml) to your Compose files. The bind mount alone does not set a quota.
+- **In Compose**, put `SIDELIGHT_STAGING_DIR` in the [settings file](#settings-file), with the absolute path of an existing, private
+  directory owned by `65532:65532` with mode `0700`. Set a disk quota on the host first, then add `:compose.staging.yaml` to the end of the
+  file's `COMPOSE_FILE` line, or `COMPOSE_FILE=compose.yaml:compose.staging.yaml` if it has none. The bind mount alone does not set a quota.
 
 This mounts the working disk at `/staging` for the API container only. At startup, the server locks
 `/staging/.sidelight-jobs` and clears interrupted signing jobs. Without a separate mount, the helper works
@@ -86,7 +90,7 @@ under the job's private directory in `/state/tmp` and shares that disk's free sp
 
 ### Managed owner token
 
-Supply a file containing 64 random hexadecimal characters via a read-only secret mount and set `SIDELIGHT_TOKEN_FILE` to its path inside the API container. Missing or invalid managed secrets prevent startup. To rotate the token, replace the file and recreate the API with the same setting. Keep the setting in place to avoid reverting to a generated token.
+Supply a file containing 64 random hexadecimal characters via a read-only secret mount and set `SIDELIGHT_TOKEN_FILE` to its path inside the API container, under the `api` service's `environment` in a Compose file of your own. The settings file doesn't reach it. Missing or invalid managed secrets prevent startup. To rotate the token, replace the file and recreate the API with the same setting. Keep the setting in place to avoid reverting to a generated token.
 
 ## Two images
 
@@ -113,11 +117,11 @@ To move local builds between trusted hosts without a registry, run `docker image
 ### Preview the web page from a phone
 
 If you already run Tailscale on your Mac, you can try the two local images in a separate empty project. From the
-repository root, with the default settings and port 8787 free, run
+repository root, with port 8787 free, run these. `--env-file /dev/null` leaves your own server's settings out.
 
 ```sh
-docker compose -f compose.yaml -p sidelight-preview up -d --no-build --wait
-docker compose -f compose.yaml -p sidelight-preview exec api sidelight-server token
+docker compose --env-file /dev/null -f compose.yaml -p sidelight-preview up -d --no-build --wait
+docker compose --env-file /dev/null -f compose.yaml -p sidelight-preview exec api sidelight-server token
 tailscale serve status
 ```
 
@@ -136,7 +140,7 @@ To stop this preview, remove just the route you created, then stop the project. 
 
 ```sh
 tailscale serve --https=8443 off
-docker compose -f compose.yaml -p sidelight-preview down
+docker compose --env-file /dev/null -f compose.yaml -p sidelight-preview down
 ```
 
 ### Remote access

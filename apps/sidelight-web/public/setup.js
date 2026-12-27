@@ -2,7 +2,7 @@
 // the deployment brings its own, and a connection check. The one-time code and the sign-in
 // link live in this module's memory while their step runs. They are never stored, logged, announced or put in a message.
 
-import { mayHaveHappened } from './api.js';
+import { mayHaveHappened, APPLY } from './api.js';
 import { said, wordsFor } from './account.js';
 import { tvPairing } from './tv.js';
 
@@ -26,7 +26,7 @@ const WORDS = {
   not_linked: 'Connect the server to Tailscale first.',
   // The check
   address_invalid: 'That isn’t a Tailscale address. It usually starts with 100.',
-  address_pinned: 'The server’s SIDELIGHT_DEVICE_ADDRESS setting fixes the address. Use that one, or remove the setting for the server (the api service) and start it again.',
+  address_pinned: `The server’s SIDELIGHT_DEVICE_ADDRESS setting fixes the address. Use that one, or take that line out of the server’s .env file and ${APPLY}.`,
   device_not_found: 'No device in your tailnet has that address. Copy it from the Tailscale app on the paired device.',
   device_offline: 'Tailscale says the device is offline. Open the Tailscale app on it and connect, then check again.',
   device_unreachable: 'The device didn’t answer. Unlock it, join a Wi-Fi network and connect Tailscale, then check again.',
@@ -542,9 +542,9 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
     if (!now && !done) return [];
     return [
       done ? el('p', { class: 'fine' }, 'The server may install, update and refresh apps.')
-        : el('p', {}, 'This is set where the server is deployed, not here. Add the line SIDELIGHT_ALLOW_DEVICE_WRITES=1 to the .env file beside Sidelight’s Compose file, then start the server again.'),
-      state.newCertificate ? el('p', { class: 'fine' }, 'It may also create a signing certificate. After the first install works, turn SIDELIGHT_ALLOW_NEW_CERTIFICATE off again.')
-        : el('p', { class: 'fine' }, 'The first install for an Apple team also needs SIDELIGHT_ALLOW_NEW_CERTIFICATE=1.'),
+        : el('p', {}, `This is set where the server is deployed, not here. Add the line SIDELIGHT_ALLOW_DEVICE_WRITES=1 to the server’s .env file, then ${APPLY}.`),
+      state.newCertificate ? el('p', { class: 'fine' }, `It may also create a signing certificate. After the first install works, turn that off again: ${APPLY}.`)
+        : el('p', { class: 'fine' }, 'The first install for an Apple team also needs a new certificate. To allow it this once, put SIDELIGHT_ALLOW_NEW_CERTIFICATE=1 and a space in front of that command. Keep it out of the .env file.'),
     ];
   }
 

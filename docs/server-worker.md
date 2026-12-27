@@ -30,7 +30,7 @@ off**. It reaches each device over Tailscale, and you control it from a web page
   with the TV, or a Mac or Linux computer on the TV's network with `sidelight-cli` from the same version.
 - An Apple ID to sign apps with, or [your own certificate](#use-your-own-certificate).
 
-**Already running a server?** Follow [Move an existing server to this connection](#move-an-existing-server-to-this-connection), or
+**Already running a server?** See [Update the server](#update-the-server). Follow [Move an existing server to this connection](#move-an-existing-server-to-this-connection), or
 [Upgrade from three images](#upgrade-from-three-images) if it still has a separate worker.
 
 ## Set up once
@@ -326,9 +326,10 @@ Your library, pairings, Apple sign-ins and managed apps stay as they are.
 2. Follow [Connect the server to Tailscale](#connect-the-server-to-tailscale), including the rules for each device and removing any that allow
    everything. The server's old connections need to reach your devices until you've finished, so add a rule for them if you want the option of
    going back.
-3. Put any settings you used to export in `.env` too, then run `SIDELIGHT_ALLOW_WEB_SETUP=1 docker compose up -d --no-build --wait`.
+3. Put any settings you used to export in `.env` too, except `SIDELIGHT_ALLOW_WEB_SETUP` and `SIDELIGHT_ALLOW_NEW_CERTIFICATE`, then run
+   `SIDELIGHT_ALLOW_WEB_SETUP=1 docker compose up -d --no-build --wait`.
 4. Open the page at its new address and run **Check connection** for every device.
-5. Turn web setup off. When everything works, remove the server's old connections from the Tailscale admin console. Keep the new one, and your
+5. Turn web setup off with `docker compose up -d --no-build --wait`. When everything works, remove the server's old connections from the Tailscale admin console. Keep the new one, and your
    devices.
 
 To go back before step 5, take the `COMPOSE_FILE` line out of `.env` and run `docker compose up -d --no-build --wait --remove-orphans`.
@@ -714,7 +715,14 @@ apart. Import apps and signing files only from sources you trust, and let only p
 
 ### Back up
 
-**Back up `/data` and `/state` together,** with the server stopped. Do it before you upgrade or change the team.
+**Back up `/data` and `/state` together,** with the server stopped. Do it before you upgrade or change the team. The
+second file holds your keys and Apple sign-ins, so keep both private.
+
+```sh
+docker compose stop
+(umask 077; docker compose cp api:/data - > ~/sidelight-data.tar; docker compose cp api:/state - > ~/sidelight-state.tar)
+docker compose start
+```
 
 - **If `/data` is lost,** refreshes stop. With `/state` intact, choose **Install** for the exact version on the device, with the same
   install options, and the server takes the app back if its record matches. If the IPA was lost too, import the same file first.
@@ -727,7 +735,8 @@ apart. Import apps and signing files only from sources you trust, and let only p
 ### Update the server
 
 1. **Wait until nothing is queued or running** on the page, then [back up](#back-up).
-2. Get the new version, build it and start it:
+2. **If you ever set anything with `export`,** put it in the [settings file](server-store.md#settings-file) first. A new terminal has forgotten it.
+3. Get the new version, build it and start it:
 
    ```sh
    git pull
@@ -745,10 +754,11 @@ Earlier builds had separate `sidelight-api` and `sidelight-worker` images. The n
 2. Stop the old version with the same Compose files you started it with, and don't add `--volumes`.
 3. **Back up the `library`, `worker-state` and `jobs` volumes together.**
 4. Get the new version, then run `docker compose build`. Drop `-f compose.worker.yaml` from your commands, because that file is gone.
-5. Put `SIDELIGHT_TEAM_ID` and `SIDELIGHT_DEVICE_ADDRESS` in the `.env` file **exactly as they were before,** leaving out any you
-   didn't use. The server needs the same team setting to recognize your device. Keep it until every app has been refreshed or
-   updated once.
-6. Start with the `up` command from [step 4](#4-allow-device-changes). Check that your token, library, device and refresh dates are as before.
+5. Put the settings you used in the [settings file](server-store.md#settings-file), leaving out any you didn't use.
+   `SIDELIGHT_ALLOW_DEVICE_WRITES=1` has to be there, or refreshes stop. `SIDELIGHT_TEAM_ID` and `SIDELIGHT_DEVICE_ADDRESS` must be **exactly
+   as they were before,** as the server needs the same team setting to recognize your device. Keep it until every app has been refreshed
+   or updated once. `SIDELIGHT_LIBRARY` and `SIDELIGHT_PORT` go there too.
+6. Start with `docker compose up -d --no-build --wait`. Check that your token, library, device and refresh dates are as before.
    The command that prints the token is now `docker compose exec api sidelight-server token`.
 
 **You can't go back by starting the old images on the upgraded storage.** Stop the new server and restore all the backups first. Anything

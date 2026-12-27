@@ -1,4 +1,4 @@
-import { Session, defaultLink, isAbort, isUnanswered, mayHaveHappened } from './api.js';
+import { Session, defaultLink, isAbort, isUnanswered, mayHaveHappened, APPLY } from './api.js';
 import { serverSetup } from './setup.js';
 import { appSources } from './sources.js';
 import { expiryReminders } from './reminders.js';
@@ -535,7 +535,7 @@ const PAIR_AGAIN = 'A saved pairing is never replaced: stop managing its apps he
 const ADVICE = {
   // Setup on the server
   not_configured: 'The server’s device setup isn’t finished. Use Device setup, or follow the server guide.',
-  writes_not_allowed: 'The server isn’t allowed to change apps yet. Add the line SIDELIGHT_ALLOW_DEVICE_WRITES=1 to the .env file beside Sidelight’s Compose file, then start the server again.',
+  writes_not_allowed: `The server isn’t allowed to change apps yet. Add the line SIDELIGHT_ALLOW_DEVICE_WRITES=1 to the server’s .env file, then ${APPLY}.`,
   enrollment_invalid: `The server’s pairing with the device can’t be used. ${PAIR_AGAIN}`,
   device_identity_mismatch: 'A different device answered at that address. Check the device’s Tailscale address in the server’s settings.',
   pairing_refused: `The device refused the server’s pairing. ${PAIR_AGAIN}`,
@@ -547,7 +547,7 @@ const ADVICE = {
   // Apple
   sign_in_required: 'Apple ended the server’s sign-in. Choose Apple ID at the top of the library and sign in again, then try again.',
   team_unavailable: 'No signed-in Apple ID has the team this app needs. Sign in with the one that does under Apple ID. If SIDELIGHT_TEAM_ID is set on the server, check it too.',
-  certificate_consent_required: 'The server needs a new signing certificate. To allow it, set SIDELIGHT_ALLOW_NEW_CERTIFICATE=1 for the server (the api service), start it again, then retry.',
+  certificate_consent_required: 'The server needs a new signing certificate. To allow it this once, run SIDELIGHT_ALLOW_NEW_CERTIFICATE=1 docker compose up -d --no-build --wait in the folder with Sidelight’s Compose file, then retry.',
   certificate_limit: 'Your Apple team has no room for another signing certificate. The server never revokes one by itself. Free a place under Apple ID, in the account’s details, then try again.',
   certificate_unconfirmed: 'The connection to Apple was lost while a signing certificate was being made, so check your Apple team’s certificates too.',
   signing_blocked: 'The app couldn’t be signed with this account.',

@@ -1,5 +1,5 @@
 // Only the authenticated API contacts a source. Never navigate to, embed or send browser credentials to its URLs.
-import { mayHaveHappened } from './api.js';
+import { mayHaveHappened, APPLY } from './api.js';
 
 const id = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const text = (value) => typeof value === 'string' ? value.slice(0, 500) : '';
@@ -44,7 +44,7 @@ const result = {
   already_followed: 'You’re already following this app.',
   app_import_limit: 'Imports paused. Removing eligible older versions would not free enough room. Check this app’s default and installed versions or raise its limit.',
   total_import_limit: 'Imports paused at the shared limit. Free space by deleting older automatic imports or raise the shared limit.',
-  import_limit_invalid: 'Imports paused: the server’s limits for followed apps aren’t valid numbers. Correct them and restart the server.',
+  import_limit_invalid: `Imports paused: the server’s limits for followed apps aren’t valid numbers. Correct them in the server’s .env file, then ${APPLY}.`,
   not_managed: 'Install the followed version on this server’s device first.',
 };
 const message = (code) => Object.hasOwn(result, code) ? result[code] : 'The server couldn’t complete this request. Check the source and library.';

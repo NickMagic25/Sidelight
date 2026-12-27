@@ -1,7 +1,7 @@
 // The server's Apple IDs: signing in (with two-factor codes), choosing one and signing out. Passwords and codes go
 // straight from their field into one request. They are never kept, shown again, logged or put in an error.
 
-import { isUnanswered, mayHaveHappened } from './api.js';
+import { isUnanswered, mayHaveHappened, APPLY } from './api.js';
 
 const INSECURE = 'This page isn’t on a private connection, so your Apple ID can’t be used here. Open Sidelight at an address that starts with https://, or at localhost on the server itself.';
 /* What each code means here. Apple's own words never reach this page. */
@@ -40,7 +40,7 @@ const WORDS = {
   // The server
   account_not_found: 'The server no longer has that account.',
   team_unavailable: 'This account has no team the server can sign with.',
-  team_pinned: 'The server’s SIDELIGHT_TEAM_ID setting fixes the team, and this account or team doesn’t match it. To use it, change or remove that setting for the server (the api service), then start it again.',
+  team_pinned: `The server’s SIDELIGHT_TEAM_ID setting fixes the team, and this account or team doesn’t match it. To use it, change or remove that line in the server’s .env file, then ${APPLY}.`,
   busy: 'The server is busy with something else. Try again in a moment.',
   worker_unavailable: 'The server didn’t answer in time. Check that the api service is running, then try again.',
   worker_interrupted: 'The server stopped partway. Try again.',

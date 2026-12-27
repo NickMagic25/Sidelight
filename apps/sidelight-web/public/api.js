@@ -10,6 +10,9 @@ const INVENTORY_TIMEOUT = 195_000; // the server may have to reach the device fi
 const APP_ID = /^[0-9a-f]{64}$/;
 
 /** status 0 means no usable reply arrived: offline, timed out or cut off. */
+/** Applies a changed setting. Only starting the server again would keep the old ones. */
+export const APPLY = 'run docker compose up -d --no-build --wait in the folder with Sidelight’s Compose file';
+
 export class ApiError extends Error {
   constructor(status, code, message) {
     super(message);
