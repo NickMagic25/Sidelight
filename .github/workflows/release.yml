@@ -73,7 +73,7 @@ jobs:
         env:
           SIDELIGHT_RELEASE: "1"
         run: |
-          cargo build --bins --workspace --release --target ${{ matrix.target }}
+          cargo build -p sidelight -p sidelight-cli --release --target ${{ matrix.target }}
           mkdir -p dist
           cp target/${{ matrix.target }}/release/sidelight.exe dist/Sidelight-windows-${{ matrix.arch }}-portable.exe
           cp target/${{ matrix.target }}/release/sidelight-cli.exe dist/sidelight-cli-windows-${{ matrix.arch }}.exe
@@ -225,7 +225,7 @@ jobs:
         env:
           SIDELIGHT_RELEASE: "1"
         run: |
-          cargo build --bins --workspace --release --target ${{ matrix.target }}
+          cargo build -p sidelight -p sidelight-cli --release --target ${{ matrix.target }}
           mkdir -p dist
           for program in sidelight sidelight-cli; do
             cp target/${{ matrix.target }}/release/$program dist/$program-macos-${{ matrix.suffix }}
