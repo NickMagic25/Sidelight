@@ -1,9 +1,9 @@
-// The server's Apple Accounts: signing in (with two-factor codes), choosing one and signing out. Passwords and codes go
+// The server's Apple IDs: signing in (with two-factor codes), choosing one and signing out. Passwords and codes go
 // straight from their field into one request. They are never kept, shown again, logged or put in an error.
 
 import { isUnanswered, mayHaveHappened } from './api.js';
 
-const INSECURE = 'This page isn’t on a private connection, so your Apple Account can’t be used here. Open Sidelight at an address that starts with https://, or at localhost on the server itself.';
+const INSECURE = 'This page isn’t on a private connection, so your Apple ID can’t be used here. Open Sidelight at an address that starts with https://, or at localhost on the server itself.';
 /* What each code means here. Apple's own words never reach this page. */
 const WORDS = {
   // The password step
@@ -90,13 +90,13 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
   function need() {
     if (!list || !supported) return null;
     if (!list.length && hasCertificate()) return null; // the owner's own certificate signs without Apple
-    if (!list.length) return { text: 'Sign in with an Apple Account so the server can sign and install apps.', label: 'Sign in' };
+    if (!list.length) return { text: 'Sign in with an Apple ID so the server can sign and install apps.', label: 'Sign in' };
     const account = inUse();
-    if (!account) return { text: 'Choose the Apple Account the server should sign apps with.', label: 'Choose account' };
+    if (!account) return { text: 'Choose the Apple ID the server should sign apps with.', label: 'Choose account' };
     // Apps stay with the account whose team signed them, so one that isn't in use matters too.
     const ended = account.expired ? account : list.find((other) => other.expired);
     if (ended) return { text: `Apple ended the sign-in for ${plain(ended.email)}. The server can’t refresh apps signed with it until you sign in again.`, label: 'Sign in again', account: ended };
-    if (!account.teamId) return { text: `${plain(account.email)} has no signing team, so the server can’t install apps with it.`, label: 'Open Apple Account' };
+    if (!account.teamId) return { text: `${plain(account.email)} has no signing team, so the server can’t install apps with it.`, label: 'Open Apple ID' };
     return null;
   }
 
@@ -134,7 +134,7 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
       return true;
     } catch (error) {
       if (current !== session() || mine !== turn) return overtaken(mine);
-      if ([404, 405, 501].includes(error.status)) { supported = false; if (dialog.open) problem = 'This server has no Apple Account sign-in. It may only be keeping your library.'; } else if (dialog.open) problem = said(error);
+      if ([404, 405, 501].includes(error.status)) { supported = false; if (dialog.open) problem = 'This server has no Apple ID sign-in. It may only be keeping your library.'; } else if (dialog.open) problem = said(error);
       return false;
     } finally {
       if (current === session()) changed(false);
@@ -298,7 +298,7 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
 
   function draw() {
     const views = { list: drawList, form: drawForm, code: drawCode, about: drawAbout };
-    const title = { list: 'Apple Account', form: 'Sign in with Apple Account', code: 'Two-factor code', about: 'Account details' }[view];
+    const title = { list: 'Apple ID', form: 'Sign in with Apple ID', code: 'Two-factor code', about: 'Account details' }[view];
     body.replaceChildren(...[
       el('div', { class: 'account-head' }, el('h2', { id: 'account-title', tabindex: '-1' }, title),
         el('button', { class: 'iconbtn', type: 'button', 'aria-label': view === 'list' ? 'Close' : 'Cancel and close', on: { click: close } }, icon('close'))),
@@ -314,7 +314,7 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
     const off = Boolean(busy);
     const act = (label, run, bad) => el('button', { class: bad ? 'link bad' : 'link', type: 'button', 'aria-disabled': off && 'true', on: { click: () => { if (!busy) run(); } } }, label);
     return [
-      el('p', { class: 'fine' }, 'The server signs your apps with an Apple Account. It’s separate from your sign-in to Sidelight.'),
+      el('p', { class: 'fine' }, 'The server signs your apps with an Apple ID. It’s separate from your sign-in to Sidelight.'),
       status(), trouble(),
       list?.length ? el('ul', { class: 'accounts' }, ...list.map((account) => el('li', { class: account.selected && 'used' },
         el('div', {}, el('bdi', { class: 'file' }, account.email), account.selected ? el('span', { class: 'badge on' }, 'In use') : null),
@@ -342,7 +342,7 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
     const address = field('account-email', 'Email', { type: 'text', inputmode: 'email', autocomplete: 'off', enterkeyhint: 'next', maxlength: '254' });
     address.lastChild.value = email;
     return [
-      el('p', {}, 'Use the email and password of an Apple Account (Apple ID), not your Sidelight sign-in.'),
+      el('p', {}, 'Use the email and password of an Apple ID, not your Sidelight sign-in.'),
       el('form', { novalidate: true, on: { submit: (event) => {
         event.preventDefault();
         if (busy) return;

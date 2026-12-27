@@ -34,7 +34,7 @@ With explicit device-owner approval, in a private terminal:
 For the server's worker, with no terminal:
   execute STATE REQUEST IPA RESULT
                          Linux: install, update or refresh one app
-  control                Linux: one Apple account request, JSON lines on stdin
+  control                Linux: one Apple ID request, JSON lines on stdin
   asset FOLDER           Linux: check and prepare one uploaded signing file
   inventory STATE        Linux: list the device's apps and profiles as JSON
   import-tv STATE        Read one private .sltv file on stdin (up to 16384 bytes)

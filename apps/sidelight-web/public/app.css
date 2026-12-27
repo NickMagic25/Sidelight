@@ -301,7 +301,7 @@ h3 { font-size: 15px; font-weight: 600; }
 .two { display: flex; gap: 10px; margin-top: 22px; }
 .two .btn { flex: 1; }
 
-/* Sheets: the server's Apple Accounts, and what is on the device */
+/* Sheets: the server's Apple IDs, and what is on the device */
 .account-open { min-height: 44px; padding: 0 16px; background: var(--sf); font-size: 15px; position: relative; }
 .account-open.wanted::before { content: ""; width: 4px; height: 18px; border-radius: 2px; background: var(--light); }
 .sheet { margin: auto; width: min(460px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; overscroll-behavior: contain; border: 0;

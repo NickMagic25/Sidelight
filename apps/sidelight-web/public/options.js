@@ -26,7 +26,7 @@ function addon(folder) {
 const text = (options, key) => typeof options?.[key] === 'string' ? options[key] : '';
 const tweaksOf = (options) => Array.isArray(options?.tweaks) ? options.tweaks.filter((id) => typeof id === 'string') : [];
 const quoted = (words) => `\u2068${seen(words)}\u2069`;
-/** Apple renews what an Apple Account signs. Nothing else can be refreshed. */
+/** Apple renews what an Apple ID signs. Nothing else can be refreshed. */
 export const renewable = (options) => !text(options, 'certificateId') && options?.signing !== 'keep' && options?.signing !== 'adhoc';
 
 /** A draft belongs to one archive on one device. A retry after an uncertain install must use exactly the options sent. */
@@ -101,7 +101,7 @@ export function installOptions({ el, icon, changed, assets }) {
       return { folder, tick, row: el('label', { class: 'pick' }, tick,
         el('span', {}, el('bdi', {}, title), el('small', { id: `addon-${index}` }, `${kind} · `, el('bdi', { class: 'mono' }, seen(folder))))) };
     });
-    const about = ticks.length ? 'Each add-on you keep usually needs its own App ID. A free Apple Account gets 10 a week. What you remove stays out in later versions too. New add-ons are kept.'
+    const about = ticks.length ? 'Each add-on you keep usually needs its own App ID. A free Apple ID gets 10 a week. What you remove stays out in later versions too. New add-ons are kept.'
       : app.addons ? 'This version has none.' : 'The server lists no add-ons for this copy. If it has any, you can only keep them all or remove them all.';
     const box = el('fieldset', { class: 'addons', 'aria-describedby': 'addons-about' },
       el('legend', {}, 'Add-ons to keep'), el('p', { class: 'fine', id: 'addons-about' }, about), ...ticks.map(({ row }) => row));
@@ -164,7 +164,7 @@ export function installOptions({ el, icon, changed, assets }) {
     const picks = addons(app, saved);
     const choices = new Map(flags.filter(([key]) => device?.platform !== 'tvos' || !NOT_ON_TV.includes(key)).map(([key, ...words]) => [key, toggle(key, ...words)]));
     const share = signsApps(app) ? toggle('shareKey', SHARE, 'Puts the server’s signing certificate and its private key inside this app, so it can sign apps itself. Anyone who gets the app’s file can sign as you. You’re asked again before it’s sent.') : null;
-    const certificate = chooser('Signed with', 'certificateId', 'certificate', text(saved, 'certificateId') || (['keep', 'adhoc'].includes(saved?.signing) ? saved.signing : ''), 'The server’s Apple Account',
+    const certificate = chooser('Signed with', 'certificateId', 'certificate', text(saved, 'certificateId') || (['keep', 'adhoc'].includes(saved?.signing) ? saved.signing : ''), 'The server’s Apple ID',
       [...(exporting ? [['adhoc', 'No identity (ad hoc)']] : []), ['keep', 'Keep the signature it came with']]);
     const effect = el('p', { class: 'fine', role: 'status' });
     certificate.row.append(effect);

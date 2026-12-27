@@ -1,4 +1,4 @@
-//! The server's Apple accounts for its web page: one request and its answer, a line of JSON each, between the worker
+//! The server's Apple IDs for its web page: one request and its answer, a line of JSON each, between the worker
 //! and this process. A sign-in asks for its codes the same way and waits. The lines hold a password, codes and
 //! addresses, so they go nowhere else: not to a log, a file or another program's words.
 #![allow(clippy::result_large_err)] // the shared crates' own error type

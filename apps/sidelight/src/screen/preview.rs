@@ -462,7 +462,7 @@ impl Sidelight {
                                         y: Some(y),
                                     },
                                 ))
-                                // `remote`, `phone` or `library`: its Show me how box open.
+                                // `remote`, `phone` or `library`: its Show me how box open; `usb` or `tv`: the server's set-up box.
                                 .chain(match std::env::var("SIDELIGHT_PREVIEW_GUIDE").as_deref() {
                                     Ok("remote") => settings(settings::Message::Guide(Some(
                                         super::guide::Guide::Remote,
@@ -473,6 +473,12 @@ impl Sidelight {
                                     Ok("library") => settings(settings::Message::Guide(Some(
                                         super::guide::Guide::Library,
                                     ))),
+                                    Ok("usb") => settings(settings::Message::Enrollment(
+                                        super::enrollment::Message::Open,
+                                    )),
+                                    Ok("tv") => settings(settings::Message::TvSync(
+                                        super::tv_sync::Message::Open,
+                                    )),
                                     _ => Task::none(),
                                 })
                         }

@@ -189,7 +189,7 @@ All other requests, including the web assets, require authentication. A native c
 
 ### Options and confirmations
 
-`autoRefresh` defaults to true for an install signed with an Apple Account. Apps signed another way can't be refreshed. An update or refresh keeps the current choice unless you send one.
+`autoRefresh` defaults to true for an install signed with an Apple ID. Apps signed another way can't be refreshed. An update or refresh keeps the current choice unless you send one.
 
 On first install, use `"options":{"removedAddons":["Share.appex"]}` to leave out one [add-on](server-worker.md#choose-which-add-ons-to-keep).
 Use exact entries from this release's `addons` array. The list is optional and limited to 64 entries, 255 UTF-8 bytes each and

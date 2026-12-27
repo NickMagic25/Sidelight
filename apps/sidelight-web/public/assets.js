@@ -6,7 +6,7 @@ import { mayHaveHappened } from './api.js';
 const INSECURE = 'This page isn’t on a private connection, so signing files can’t be sent from here. Open Sidelight at an address that starts with https://, or at localhost on the server itself.';
 const KINDS = {
   certificate: { title: 'Certificates', one: 'certificate', accept: '.p12', names: /\.p12$/i, file: 'Certificate file (.p12)',
-    about: 'Your own signing certificate, used instead of an Apple Account. Apps signed with it can’t be refreshed automatically.' },
+    about: 'Your own signing certificate, used instead of an Apple ID. Apps signed with it can’t be refreshed automatically.' },
   tweak: { title: 'Tweaks', one: 'tweak', accept: '.deb,.dylib,.zip', names: /\.(deb|dylib|(appex|framework|bundle)\.zip)$/i, file: 'Tweak file (.deb, .dylib, .appex.zip, .framework.zip or .bundle.zip)',
     about: 'Code added to an app when it’s signed. It can do anything the app can, so only add tweaks you trust.' },
   entitlements: { title: 'Entitlements', one: 'entitlements file', accept: '.plist,.entitlements', names: /\.(plist|entitlements)$/i, file: 'Entitlements file (.plist)',

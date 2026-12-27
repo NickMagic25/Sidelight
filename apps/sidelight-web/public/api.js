@@ -367,7 +367,7 @@ export class Session {
     await this.#ask(`/installations/${appId}?deviceId=${encodeURIComponent(deviceId)}`, 'DELETE');
   }
 
-  /** Everything about the server's Apple Accounts goes through one address, in the body and never in the URL. The reply is
+  /** Everything about the server's Apple IDs goes through one address, in the body and never in the URL. The reply is
       { status: 'ok' | 'challenge' | 'error', … }. Nothing sent here is kept or put in an error. */
   async account(request, options) {
     return readAccountReply(await this.#ask('/accounts', 'POST', request, options), request.action);

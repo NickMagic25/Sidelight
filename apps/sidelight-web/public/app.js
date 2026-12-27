@@ -547,10 +547,10 @@ const ADVICE = {
   receipt_invalid: 'The server couldn’t read the result. Check the api service’s log.',
   internal_error: 'Something went wrong on the server. Check the api service’s log, then try again.',
   // Apple
-  sign_in_required: 'Apple ended the server’s sign-in. Choose Apple Account at the top of the library and sign in again, then try again.',
-  team_unavailable: 'No signed-in Apple Account has the team this app needs. Sign in with the one that does under Apple Account. If SIDELIGHT_TEAM_ID is set on the server, check it too.',
+  sign_in_required: 'Apple ended the server’s sign-in. Choose Apple ID at the top of the library and sign in again, then try again.',
+  team_unavailable: 'No signed-in Apple ID has the team this app needs. Sign in with the one that does under Apple ID. If SIDELIGHT_TEAM_ID is set on the server, check it too.',
   certificate_consent_required: 'The server needs a new signing certificate. To allow it, set SIDELIGHT_ALLOW_NEW_CERTIFICATE=1 for the server (the api service), start it again, then retry.',
-  certificate_limit: 'Your Apple team has no room for another signing certificate. The server never revokes one by itself. Free a place under Apple Account, in the account’s details, then try again.',
+  certificate_limit: 'Your Apple team has no room for another signing certificate. The server never revokes one by itself. Free a place under Apple ID, in the account’s details, then try again.',
   certificate_unconfirmed: 'The connection to Apple was lost while a signing certificate was being made, so check your Apple team’s certificates too.',
   signing_blocked: 'The app couldn’t be signed with this account.',
   apple_refused: 'Apple refused the request. A free Apple ID’s limits on apps can cause this.',
@@ -704,7 +704,7 @@ function askRemove({ id, name, platform }) {
     title: `Remove ${plain(name)}?`,
     deviceId: id,
     body: `This server forgets this ${kind}: its pairing and connection, app records, history and signed files made for it.${count ? ` It stops refreshing and updating ${count === 1 ? 'the app' : `the ${count} apps`} it manages there. ${count === 1 ? 'That app stays' : 'Those apps stay'} on the device until you delete ${count === 1 ? 'it, but stops' : 'them, but stop'} opening when ${count === 1 ? 'its' : 'their'} signing expires.` : ' Nothing changes on the device itself.'}`
-      + '\n\nYour library, sources, signing files and Apple Account stay. So does anything you set up in Tailscale. To use the device here again, you have to add it and set it up from the start.',
+      + '\n\nYour library, sources, signing files and Apple ID stay. So does anything you set up in Tailscale. To use the device here again, you have to add it and set it up from the start.',
     yes: 'Remove device',
     waiting: 'Removing…',
     deletes: true,
@@ -930,7 +930,7 @@ function fillDevice() {
     : starting && starting !== asked && starting.phase !== 'quiet' ? 'The server hasn’t confirmed your last request yet.'
     : !now?.ready ? now?.reason || capabilities.reason || 'The server can’t reach the device right now.'
     : !capabilities[action] ? capabilities.reason || 'The server can’t do this right now.'
-    : here && lasting ? 'The server can’t refresh this app, because it isn’t signed with an Apple Account. Before its profile ends, stop managing it and install it with a newer one.' : '';
+    : here && lasting ? 'The server can’t refresh this app, because it isn’t signed with an Apple ID. Before its profile ends, stop managing it and install it with a newer one.' : '';
   const off = waits || Boolean(why);
   const other = item && !here && appById(item.appId);
   const label = taken ? 'Replace the other app' : { install: 'Install', update: 'Update', refresh: 'Refresh' }[action];
@@ -955,7 +955,7 @@ function fillDevice() {
     !asked && item?.attention && last?.status !== 'needs_attention' && last?.status !== 'uncertain' ? el('p', { class: 'doubt' }, advice(item.attention, true)) : null,
     (here || !item) && !lasting ? el('label', { class: 'toggle' }, 'Refresh automatically',
       autoSwitch(app, item, Boolean(fleet.error) || (item ? switching !== null || Boolean(mine) || cannotTurnOn(item) : waits))) : null,
-    (here || !item) && lasting ? el('p', { class: 'fine' }, 'The server can’t refresh this app, because it won’t be signed with an Apple Account.') : here || !item ? el('p', { class: 'fine' }, here ? autoText(item) : autoChoice(app) ? 'The server refreshes the app before it expires. Your computers can be off.'
+    (here || !item) && lasting ? el('p', { class: 'fine' }, 'The server can’t refresh this app, because it won’t be signed with an Apple ID.') : here || !item ? el('p', { class: 'fine' }, here ? autoText(item) : autoChoice(app) ? 'The server refreshes the app before it expires. Your computers can be off.'
       : 'Off. The server will only install it, so it needs a refresh before it expires.') : null,
     // One installed app, one automatic refresher. Sidelight on a computer works on its own and isn't told about this server.
     !lasting && (item ? here && item.autoRefresh : autoChoice(app)) ? el('p', { class: 'fine' }, ONE_REFRESHER) : null,
@@ -1749,7 +1749,7 @@ addEventListener('drop', (event) => {
 
 addEventListener('beforeunload', (event) => { if (busyImports()) event.preventDefault(); });
 
-/* The server's Apple Accounts, its signing files, and what is on its devices. */
+/* The server's Apple IDs, its signing files, and what is on its devices. */
 
 function changed(soon) {
   if (soon) { eagerUntil = Date.now() + 20_000; if (capabilities) checkFleet(); }

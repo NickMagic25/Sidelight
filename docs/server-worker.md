@@ -212,7 +212,7 @@ create one for you. For one or two TVs, the other ways are less work.
 
 ### 3. Sign in to Apple
 
-Choose **Apple Account** and sign in with your Apple ID. You do this once for all devices. The page refuses it over plain HTTP, except
+Choose **Apple ID** and sign in. You do this once for all devices. The page refuses it over plain HTTP, except
 at `localhost`. If Apple asks for a code, type it within three minutes, or ask for a text instead. When Apple ends the sign-in later,
 sign in again the same way.
 
@@ -413,7 +413,7 @@ in the library stays unchanged. **You can't change them afterwards** while the s
 
 | Option | Good to know |
 | --- | --- |
-| **Signed with** | The server's Apple Account, [your own certificate](#use-your-own-certificate), or **Keep the signature it came with**, which changes nothing in the app. A device accepts that only if the app was already signed for it |
+| **Signed with** | The server's Apple ID, [your own certificate](#use-your-own-certificate), or **Keep the signature it came with**, which changes nothing in the app. A device accepts that only if the app was already signed for it |
 | **Name**, **Icon**, **Version** | Change what the device shows. A version changes the label, not what the app does |
 | **Identifier** | A different one installs beside another copy, with its own data. The server manages one copy of each app on a device |
 | **Add-ons to keep** | See [below](#choose-which-add-ons-to-keep) |
@@ -492,7 +492,7 @@ the certificate.
 
 ### Revoke a certificate
 
-Under **Apple Account**, an account's details list its certificates. Revoking one makes room when Apple's limit is reached.
+Under **Apple ID**, an account's details list its certificates. Revoking one makes room when Apple's limit is reached.
 **Every app signed with it can stop opening, on all devices, including apps installed from a desktop.** The server can't list which
 ones, and it can't be undone. You would have to install them again.
 
@@ -642,7 +642,7 @@ Common reasons for needing attention:
 
 - **The device can't be reached.** Turn Tailscale on. An iPhone or iPad must also join a Wi-Fi network, because mobile data alone
   [isn't enough](refresh-from-anywhere.md). Check that the access rules let the server's tag reach this device's current address.
-- **Apple ended the sign-in.** Choose **Apple Account** on the page and sign in again with the account
+- **Apple ended the sign-in.** Choose **Apple ID** on the page and sign in again with the account
   that signed the app, then start the action again.
 - **The Tailscale sign-in ran out.** This applies only if the server [makes its own connections](#other-ways-to-connect). Each lasts 180 days by
   default. Allow web setup, open **Device
@@ -753,7 +753,7 @@ changed since then is lost.
 
 ## What has been tested
 
-**Nothing here has been tried with a real iPhone, iPad, Apple TV, Apple account or Tailscale network.** The tests below use stand-ins for all
+**Nothing here has been tried with a real iPhone, iPad, Apple TV, Apple ID or Tailscale network.** The tests below use stand-ins for all
 of them, with their own temporary storage. Those without a note need the images built first.
 
 | Command | What it checks |

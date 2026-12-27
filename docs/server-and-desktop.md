@@ -6,7 +6,7 @@ There are three ways to use Sidelight. All of them sign apps with the same code.
 - **[The desktop app](#the-desktop-app-by-itself):** a Mac, Windows or Linux computer does the same while it's on. It never needs a server.
 - **[Both together](#both-together):** each looks after its own apps. The desktop app can also help set up the server's devices.
 
-> **The server hasn't been tried with a real device, Apple account or Tailscale network yet.** Everything listed under it is built, and tested with
+> **The server hasn't been tried with a real device, Apple ID or Tailscale network yet.** Everything listed under it is built, and tested with
 > stand-ins. The desktop app has been [tested on real devices](../.github/README.md#how-its-tested).
 
 ## The server

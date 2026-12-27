@@ -338,7 +338,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
       isTv() ? ['receive', 'Pair the Apple TV', state.enrolled, pairingTv] : ['receive', 'Pair over USB', state.enrolled, pairing],
       ...(external() ? [] : [['link', 'Connect to Tailscale', state.linked, linking]]),
       ['probe', external() ? 'Check the device connection' : 'Check the connection', checked, checking],
-      ['account', 'Sign in with an Apple Account', signedIn, signing],
+      ['account', 'Sign in with an Apple ID', signedIn, signing],
       ['allow', 'Allow device changes', state.deviceWrites, allowing],
     ] : [];
     const now = run ? steps.findIndex(([id]) => id === run.step) : steps.findIndex(([id, , done]) => !done && !(id === 'probe' && state.address && state.deviceWrites));
@@ -536,7 +536,7 @@ export function serverSetup({ $, el, icon, copy, toast, session, accounts, chang
     if (!now) return [];
     const wanted = accounts.need();
     return [el('p', {}, wanted?.text ?? 'The server signs your apps with it.'),
-      button('account', wanted?.label ?? 'Open Apple Account', () => { close(); accounts.open(wanted?.account); }, 'btn primary')];
+      button('account', wanted?.label ?? 'Open Apple ID', () => { close(); accounts.open(wanted?.account); }, 'btn primary')];
   }
 
   function allowing(now, done) {
