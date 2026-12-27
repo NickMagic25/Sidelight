@@ -580,6 +580,7 @@ login_refused_after_code = "Apple a accepté le code, puis a refusé la connexio
 login_not_finished = "Apple a accepté la connexion, mais l'étape suivante a échoué (%{why}) : le compte n'a donc pas été ajouté. Réessayez dans quelques minutes."
 login_not_saved = "Apple a accepté la connexion, mais Sidelight n'a pas pu enregistrer le compte (%{why})."
 login_still_refused = "%{apple} Sidelight a déjà réinitialisé les données Anisette de cet ordinateur ; réessayez plus tard."
+login_not_reset = "Apple n'a pas accepté les données Anisette de cet ordinateur (%{why}). Sidelight ne les a pas réinitialisées, car des connexions enregistrées les utilisent. Réessayez plus tard, ou utilisez « Réinitialiser les données Anisette » dans les Réglages de Sidelight, ce qui met fin à toutes les connexions enregistrées."
 login_locked = "Apple a verrouillé cet identifiant Apple après trop de tentatives de connexion. Arrêtez d'essayer pour l'instant, déverrouillez-le sur iforgot.apple.com, puis connectez-vous une seule fois."
 
 update_title = "Sidelight %{version} est disponible"

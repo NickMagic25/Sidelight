@@ -152,7 +152,8 @@ pub async fn saved_accounts() -> Result<AccountStore> {
 pub async fn signed_in() -> Result<DeveloperSession> {
     let accounts = saved_accounts().await?;
     let selected = accounts.selected_account().map(|account| account.email());
-    let (account, route) = selected.and_then(|e| accounts.sign_in(e)).ok_or_else(|| {
+    let used = selected.map(|email| accounts.sign_in(email)).transpose()?;
+    let (account, route) = used.flatten().ok_or_else(|| {
         anyhow!("No account selected. Please login first using 'sidelight-cli account login'")
     })?;
     let email = account.email();

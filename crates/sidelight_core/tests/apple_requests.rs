@@ -1500,6 +1500,23 @@ mod refused_identity {
                 ])
             },
         );
+        // An older set-up no one uses is on the next server: refused too, that one is reset
+        refused(
+            "stale-identity-on-the-next-server-too",
+            &["127.0.0.1", "localhost"],
+            true,
+            vec![],
+            |state| {
+                set_up(&state[1], 9);
+                let [info, headers] = anisette_answers("X-Apple-I-MD-M");
+                steps([
+                    vec![judged(-22410, "Try again."), info, headers],
+                    vec![judged(-22410, "Try again.")],
+                    new_identity(&state[1], 2),
+                    password(code_status(&[])).into(),
+                ])
+            },
+        );
         refused(
             "stale-identity-of-saved-accounts-one-server",
             &["127.0.0.1"],

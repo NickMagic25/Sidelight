@@ -49,6 +49,12 @@ pub enum Error {
     /// Apple refused the password step again after Sidelight had reset the Anisette data: its code and words.
     #[error("{1} Sidelight has already reset this computer's Anisette data; try again later.")]
     StillRefused(i64, String),
+    /// Apple refused the Anisette data, for this reason, and no other server is left to move to.
+    #[error(
+        "Apple didn't accept this computer's Anisette data ({0}). Sidelight didn't reset it, as saved sign-ins use it. Try \
+         again later, or use Reset Anisette Data in Sidelight's Settings, which ends every saved sign-in."
+    )]
+    NotReset(String),
     #[error("Anisette error: {0}")]
     Anisette(#[from] omnisette::AnisetteError),
 

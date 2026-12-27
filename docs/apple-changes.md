@@ -414,7 +414,9 @@ Nothing else is contacted: there is no usage counting or crash reporting.
   identity is needed in `sign-in-routes.json` or a new version. The list mainly covers servers that fail.
 - A list someone changed in `sign-in-routes.json` replaces the built-in one, a later version's too. Reset Anisette Data
   keeps it; delete the file to go back to the built-in ones. When the built-in servers or Mac change, the former ones go
-  in `SERVERS_BEFORE` and stay in `BUILT_IN_MACS` (`routes.rs`), so that files saved with them follow.
+  in `SERVERS_BEFORE` and stay in `BUILT_IN_MACS` (`routes.rs`), so that files saved with them follow. The first server
+  stays the first in the list even when it's gone, as its set-ups are in the data folder and the others' are not.
+  A new sign-in then starts with the new Mac; a saved one keeps its own until its owner signs in again.
 - Developer error 1100, "Your session has expired", is not handled automatically: the user signs in again.
 - Installs and refreshes on the device are not in the result log; it covers sign-in and developer-service calls.
 - The anisette client, inherited from omnisette, does not check TLS certificates on its requests to the anisette server

@@ -216,13 +216,11 @@ impl Account {
                         if tries.reset {
                             return Err(Error::TwoFactor(Said::KeepsAsking));
                         }
-                        tries.reset = true;
                         tries.faults = 0;
                         accepted = 0;
                         details()?;
-                        let refused = Error::TwoFactor(Said::KeepsAsking);
                         let why = "asked again after 2 codes";
-                        account = account.fresh_anisette(why, refused, &tries).await?;
+                        account = account.fresh_anisette(why, &mut tries).await?;
                         notice = Some(Said::NewAnisette);
                         let state;
                         (account, state) = account
@@ -278,11 +276,9 @@ impl Account {
                     if tries.reset {
                         return Err(Error::StillRefused(ec, em));
                     }
-                    tries.reset = true;
                     details()?;
-                    let refused = Error::AuthSrpWithMessage(ec, em);
-                    let why = results::outcome(&refused);
-                    self.fresh_anisette(&why, refused, tries).await?
+                    let why = results::outcome(&Error::AuthSrpWithMessage(ec, em));
+                    self.fresh_anisette(&why, tries).await?
                 }
                 Err(Error::AuthSrpWithMessage(REFUSED_IDENTITY, em)) => {
                     details()?;
@@ -352,18 +348,14 @@ impl Account {
         }
     }
 
-    /// The automatic Reset Anisette Data, for this route only. The next route instead if that would end saved sign-ins
-    /// or its server fails; without one, `refused`.
-    async fn fresh_anisette(
-        &self,
-        why: &str,
-        refused: Error,
-        tries: &Tries<'_>,
-    ) -> Result<Account, Error> {
+    /// The automatic Reset Anisette Data, for this route only and once a sign-in. The next route instead if that would end
+    /// saved sign-ins or its server fails.
+    async fn fresh_anisette(&self, why: &str, tries: &mut Tries<'_>) -> Result<Account, Error> {
         let tried = self.anisette.lock().await.clone();
         if tries.kept(&tried.config, &tried.route) {
-            return self.next_route(refused).await;
+            return self.next_route(Error::NotReset(why.into())).await;
         }
+        tries.reset = true;
         routes::forget(&tried.config, &tried.route);
         results::record(
             tried.config.configuration_path(),

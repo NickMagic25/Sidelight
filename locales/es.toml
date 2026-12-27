@@ -580,6 +580,7 @@ login_refused_after_code = "Apple aceptó el código, pero luego rechazó el ini
 login_not_finished = "Apple aceptó el inicio de sesión, pero el siguiente paso falló (%{why}), así que no se añadió la cuenta. Vuelve a intentarlo en unos minutos."
 login_not_saved = "Apple aceptó el inicio de sesión, pero Sidelight no pudo guardar la cuenta (%{why})."
 login_still_refused = "%{apple} Sidelight ya restableció los datos de Anisette de este ordenador; vuelve a intentarlo más tarde."
+login_not_reset = "Apple no aceptó los datos de Anisette de este ordenador (%{why}). Sidelight no los restableció porque los usan sesiones guardadas. Vuelve a intentarlo más tarde o usa «Restablecer datos de Anisette» en Ajustes de Sidelight, que cierra todas las sesiones guardadas."
 login_locked = "Apple ha bloqueado este ID de Apple tras demasiados intentos de inicio de sesión. Deja de intentarlo por ahora, desbloquéalo en iforgot.apple.com y luego inicia sesión una sola vez."
 
 update_title = "Sidelight %{version} está disponible"

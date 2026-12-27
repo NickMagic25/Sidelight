@@ -37,22 +37,28 @@ pub(crate) async fn signed_in(email: &str) -> Result<DeveloperSession, String> {
     let store = AccountStore::load_sync(&Some(saved.clone())).map_err(|e| e.to_string())?;
     let (account, route) = store
         .sign_in(email)
+        .map_err(|e| e.to_string())?
         .ok_or_else(|| t!("error_account_gone", account = email).to_string())?;
     let (adsid, token) = (account.adsid().clone(), account.xcode_gs_token().clone());
     let session = DeveloperSession::new(adsid, token, anisette, route.clone())
         .await
-        .map_err(|e| e.to_string());
+        .map_err(|e| why_not(e.to_string(), store.asks_to_move(email)));
     // A sign-in that works again (the ended one came from a passing fault) is unmarked.
     let ended = match &session {
         Ok(_) => false,
         Err(e) if sidelight_core::sign_in_ended(e) => true,
-        Err(e) if store.asks_to_move(email) && sidelight_core::server_down(e) => {
-            return Err(format!("{FIRST_SERVER_DOWN}: {e}"));
-        }
         Err(_) => return session,
     };
     crate::refresh::note_sign_in_ended(&saved, account, ended);
     session
+}
+
+/// `error`, marked as the first server's if it's a server's and no other can stand in (`alone`).
+fn why_not(error: String, alone: bool) -> String {
+    match alone && sidelight_core::server_down(&error) {
+        true => format!("{FIRST_SERVER_DOWN}: {error}"),
+        false => error,
+    }
 }
 
 /// The device kept awake (about 12.6 s on Wi-Fi) while Apple's part goes on; steps that reach the device wait for
@@ -1316,6 +1322,15 @@ mod tests {
         crate::refresh::take_off(store, udid, |a| a.bundle_id.as_deref() == Some(id))
             .unwrap()
             .pop()
+    }
+
+    #[test]
+    fn the_first_server_failing_is_named() {
+        let down = || "Anisette error: Request Error error sending request".to_string();
+        assert!(why_not(down(), true).starts_with(FIRST_SERVER_DOWN));
+        assert_eq!(why_not(down(), false), down());
+        let ended = "Anisette error: Anisette not provisioned!".to_string();
+        assert_eq!(why_not(ended.clone(), true), ended);
     }
 
     #[test]

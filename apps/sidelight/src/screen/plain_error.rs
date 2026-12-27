@@ -240,6 +240,7 @@ pub fn sign_in_error(e: &sidelight_core::Error) -> String {
         Error::SignInRefused(why) => t!("login_refused", why = why).to_string(),
         Error::RefusedAfterCode(why) => t!("login_refused_after_code", why = why).to_string(),
         Error::StillRefused(_, apple) => t!("login_still_refused", apple = apple).to_string(),
+        Error::NotReset(why) => t!("login_not_reset", why = why).to_string(),
         Error::GeneralHttpError { status, .. } => {
             t!("login_service_failed", why = format!("HTTP\u{a0}{status}")).to_string()
         }
@@ -483,6 +484,7 @@ mod tests {
             Error::SignInRefused("HTTP 503".into()),
             Error::RefusedAfterCode("HTTP 503".into()),
             Error::StillRefused(-22410, "Apple's own words.".into()),
+            Error::NotReset("apple -22410".into()),
         ] {
             assert_eq!(sign_in_error(&e), e.to_string());
         }

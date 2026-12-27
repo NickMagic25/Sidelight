@@ -580,6 +580,7 @@ login_refused_after_code = "Apple kodu kabul etti ama ardından girişi reddetti
 login_not_finished = "Apple girişi kabul etti ama sonraki adım başarısız oldu (%{why}), bu yüzden hesap eklenmedi. Birkaç dakika sonra yeniden dene."
 login_not_saved = "Apple girişi kabul etti ama Sidelight hesabı kaydedemedi (%{why})."
 login_still_refused = "%{apple} Sidelight bu bilgisayarın Anisette verilerini zaten sıfırladı; daha sonra yeniden dene."
+login_not_reset = "Apple bu bilgisayarın Anisette verilerini kabul etmedi (%{why}). Kayıtlı oturumlar kullandığı için Sidelight bunları sıfırlamadı. Daha sonra yeniden dene ya da Sidelight'ın Ayarlar'ında “Anisette verilerini sıfırla” seçeneğini kullan; bu, kayıtlı tüm oturumları sonlandırır."
 login_locked = "Apple, çok fazla oturum açma denemesinden sonra bu Apple Kimliğini kilitledi. Şimdilik denemeyi bırak, kilidini iforgot.apple.com adresinden aç ve sonra bir kez oturum aç."
 
 update_title = "Sidelight %{version} kullanılabilir"

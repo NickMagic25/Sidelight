@@ -580,6 +580,7 @@ login_refused_after_code = "Apple прийняв код, але потім ві�
 login_not_finished = "Apple прийняв вхід, але наступний крок не вдався (%{why}), тому акаунт не додано. Спробуйте ще раз за кілька хвилин."
 login_not_saved = "Apple прийняв вхід, але Sidelight не зміг зберегти акаунт (%{why})."
 login_still_refused = "%{apple} Sidelight уже скинув дані Anisette цього комп'ютера; спробуйте пізніше."
+login_not_reset = "Apple не прийняла дані Anisette цього комп'ютера (%{why}). Sidelight не скидав їх, бо їх використовують збережені входи. Спробуйте пізніше або натисніть «Скинути дані Anisette» у Налаштуваннях Sidelight: це завершить усі збережені входи."
 login_locked = "Apple заблокувала цей Apple ID після забагатьох спроб входу. Поки що не намагайтеся знову: розблокуйте його на iforgot.apple.com, а потім увійдіть один раз."
 
 update_title = "Доступний Sidelight %{version}"

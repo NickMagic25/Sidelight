@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{AnisetteConfiguration, read_or_set_aside, read_saved, replace_file, results};
 
 const FILE: &str = "sign-in-routes.json";
-/// The first is the original route's: its set-ups work on no other server, so new sign-ins try it last. The rest,
+/// The first is the original route's, even once gone: its set-ups work on no other server, so sign-ins try it last. The rest,
 /// quickest first, answer for each other's.
 const SERVERS: &[&str] = &[
     "https://mac-ani.jkcoxson.com",
@@ -148,7 +148,12 @@ impl Routes {
 
     /// The active route, then every server with every identity, in order, the first server last: at most `MOST`.
     pub fn candidates(&self) -> Vec<Route> {
-        let mut all = vec![self.active()];
+        let mut active = self.active();
+        // The present Mac for a former one
+        if active.identity.built_in() {
+            active.identity = Routes::default().identities.remove(0);
+        }
+        let mut all = vec![active];
         for server in &self.servers {
             for identity in &self.identities {
                 let route = Route {
@@ -605,10 +610,25 @@ mod tests {
             routes
         };
         let now = [older[0], older[2], older[4], older[1], older[3]];
+        assert_eq!(
+            SERVERS[0], older[0],
+            "it stays first, even once gone: its set-ups are in the data folder, the others' in their own"
+        );
         for built_in in [older, now] {
             let read = saved(&built_in, &[&identity]);
             assert_eq!(read.servers, SERVERS, "SERVERS_BEFORE lacks {built_in:?}");
             assert_eq!(read.identities, Routes::default().identities);
+        }
+        for (client_info, user_agent) in BUILT_IN_MACS {
+            let mut routes = saved(&older, &[&identity]);
+            let active = routes.active.as_mut().unwrap();
+            active.identity = Identity {
+                client_info: client_info.to_string(),
+                user_agent: user_agent.to_string(),
+            };
+            let first = routes.candidates().remove(0);
+            assert_eq!(first.server, older[1]);
+            assert_eq!(first.identity, Routes::default().identities[0]);
         }
         // Someone's own stays; an empty one is no list
         assert_eq!(saved(&older[..2], &[&identity]).servers, older[..2]);

@@ -580,6 +580,7 @@ login_refused_after_code = "Appleはコードを受け付けましたが、そ�
 login_not_finished = "Appleはサインインを受け付けましたが、次のステップに失敗したため（%{why}）、アカウントは追加されませんでした。数分後にもう一度お試しください。"
 login_not_saved = "Appleはサインインを受け付けましたが、Sidelightはアカウントを保存できませんでした（%{why}）。"
 login_still_refused = "%{apple}SidelightはこのコンピュータのAnisetteデータをすでにリセットしています。後でもう一度お試しください。"
+login_not_reset = "AppleがこのコンピュータのAnisetteデータを受け付けませんでした（%{why}）。保存済みのサインインが使っているため、Sidelightはリセットしませんでした。後でもう一度試すか、Sidelightの設定で「Anisetteデータをリセット」を使ってください。その場合、保存済みのサインインはすべて終了します。"
 login_locked = "サインインの試行が多すぎたため、AppleがこのApple IDをロックしました。いったん試すのをやめて、iforgot.apple.comでロックを解除してから、一度だけサインインしてください。"
 
 update_title = "Sidelight %{version} が利用可能です"

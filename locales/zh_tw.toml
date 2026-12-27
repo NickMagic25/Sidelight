@@ -580,6 +580,7 @@ login_refused_after_code = "Apple 接受了驗證碼，但隨後拒絕了登入�
 login_not_finished = "Apple 接受了登入，但下一步失敗了（%{why}），因此未新增帳號。請過幾分鐘再試一次。"
 login_not_saved = "Apple 接受了登入，但 Sidelight 無法儲存帳號（%{why}）。"
 login_still_refused = "%{apple}Sidelight 已重設這台電腦的 Anisette 資料；請稍後再試一次。"
+login_not_reset = "Apple 沒有接受這台電腦的 Anisette 資料（%{why}）。Sidelight 沒有重置它，因為已儲存的登入正在使用。請稍後再試，或在 Sidelight 的設定中使用「重置 Anisette 資料」，這會結束所有已儲存的登入。"
 login_locked = "由於登入嘗試次數過多，Apple 已鎖定此 Apple 帳號。請先停止嘗試，到 iforgot.apple.com 解鎖後再登入一次。"
 
 update_title = "Sidelight %{version} 現已推出"

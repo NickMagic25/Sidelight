@@ -580,6 +580,7 @@ login_refused_after_code = "Apple ha accettato il codice, poi ha rifiutato l'acc
 login_not_finished = "Apple ha accettato l'accesso, ma il passaggio successivo non è riuscito (%{why}), quindi l'account non è stato aggiunto. Riprova tra qualche minuto."
 login_not_saved = "Apple ha accettato l'accesso, ma Sidelight non è riuscito a salvare l'account (%{why})."
 login_still_refused = "%{apple} Sidelight ha già reimpostato i dati Anisette di questo computer; riprova più tardi."
+login_not_reset = "Apple non ha accettato i dati Anisette di questo computer (%{why}). Sidelight non li ha reimpostati perché li usano accessi salvati. Riprova più tardi, oppure usa “Reimposta dati Anisette” nelle Impostazioni di Sidelight, che chiude tutti gli accessi salvati."
 login_locked = "Apple ha bloccato questo Apple ID dopo troppi tentativi di accesso. Per ora smetti di provare, sbloccalo su iforgot.apple.com, poi accedi una sola volta."
 
 update_title = "Sidelight %{version} è disponibile"

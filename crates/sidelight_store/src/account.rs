@@ -58,10 +58,6 @@ impl GsaAccount {
     pub fn team_id(&self) -> &String {
         &self.team_id
     }
-
-    pub fn route(&self) -> Option<&Route> {
-        self.route.as_ref()
-    }
 }
 
 /// A fresh sign-in made an account to save (`AccountStore::save_sign_in`), with its first team (if any), and the route

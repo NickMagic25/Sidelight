@@ -580,6 +580,7 @@ login_refused_after_code = "قبلت Apple الرمز ثم رفضت تسجيل �
 login_not_finished = "قبلت Apple تسجيل الدخول، لكن الخطوة التالية فشلت (%{why})، فلم يُضَف الحساب. حاول مجددًا بعد بضع دقائق."
 login_not_saved = "قبلت Apple تسجيل الدخول، لكن تعذّر على Sidelight حفظ الحساب (%{why})."
 login_still_refused = "%{apple} أعاد Sidelight تعيين بيانات Anisette لهذا الكمبيوتر بالفعل؛ حاول مجددًا لاحقًا."
+login_not_reset = "لم تقبل Apple بيانات Anisette لهذا الكمبيوتر (%{why}). لم يُعد Sidelight تعيينها لأن عمليات تسجيل دخول محفوظة تستخدمها. حاول مجددًا لاحقًا، أو استخدم «إعادة تعيين بيانات Anisette» في إعدادات Sidelight، وهو ما ينهي كل عمليات تسجيل الدخول المحفوظة."
 login_locked = "قفلت Apple معرّف Apple هذا بعد محاولات تسجيل دخول كثيرة جدًا. توقّف عن المحاولة الآن، وافتح القفل على iforgot.apple.com، ثم سجّل الدخول مرة واحدة."
 
 update_title = "يتوفّر Sidelight %{version}"

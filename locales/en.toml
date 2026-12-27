@@ -584,6 +584,7 @@ login_refused_after_code = "Apple accepted the code, then refused the sign-in (%
 login_not_finished = "Apple accepted the sign-in, but the next step failed (%{why}), so the account wasn't added. Try again in a few minutes."
 login_not_saved = "Apple accepted the sign-in, but Sidelight couldn't save the account (%{why})."
 login_still_refused = "%{apple} Sidelight has already reset this computer's Anisette data; try again later."
+login_not_reset = "Apple didn't accept this computer's Anisette data (%{why}). Sidelight didn't reset it, as saved sign-ins use it. Try again later, or use Reset Anisette Data in Sidelight's Settings, which ends every saved sign-in."
 login_locked = "Apple has locked this Apple ID after too many sign-in attempts. Stop trying for now, unlock it at iforgot.apple.com, then sign in once."
 
 # The update box (screen/update.rs)

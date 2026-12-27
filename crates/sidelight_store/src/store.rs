@@ -99,9 +99,15 @@ pub fn damaged(why: &Error) -> bool {
     }
 }
 
-/// The active route kept in the folder of the accounts' `file`.
-fn active_beside(file: &Path) -> Route {
-    Routes::load(file.parent().unwrap_or(Path::new(""))).active()
+/// The active route kept in the folder of the accounts' `file`, unless it can't be read just now.
+fn active_beside(file: &Path) -> Option<Route> {
+    let routes = Routes::read(file.parent().unwrap_or(Path::new("")));
+    routes.ok().map(|routes| routes.active())
+}
+
+/// An account that says no route of its own, while the active one can't be read: never guessed.
+fn route_unread() -> Error {
+    std::io::Error::other("the file sign-in-routes.json can't be read just now").into()
 }
 
 fn switched_on() -> bool {
@@ -170,23 +176,24 @@ impl AccountStore {
     }
 
     /// `active` was read before the file, as `save_sign_in` writes it after: the accounts say it's theirs until then.
-    fn read_from(mut self, file: &Path, active: Route) -> Self {
+    fn read_from(mut self, file: &Path, active: Option<Route>) -> Self {
         self.path = Some(file.into());
-        self.active = Some(active);
+        self.active = active;
         self
     }
 
     /// The accounts in the file at `path` still signed in, if any; a file that can't be read may have some.
     pub fn accounts_saved(path: &Path) -> Option<SavedAccounts> {
         let written = || std::fs::metadata(path).and_then(|m| m.modified());
+        let active = || active_beside(path).unwrap_or_else(|| Routes::default().active());
         let routes: Vec<Route> = match Self::load_sync(&Some(path.into())) {
             Ok(store) => store
                 .accounts
                 .keys()
                 .filter(|e| !store.sign_in_ended(e))
-                .filter_map(|e| store.route(e).cloned())
+                .map(|e| store.route(e).cloned().unwrap_or_else(active))
                 .collect(),
-            Err(_) => vec![active_beside(path)],
+            Err(_) => vec![active()],
         };
         (!routes.is_empty()).then(|| SavedAccounts {
             at: written().unwrap_or_else(|_| SystemTime::now()),
@@ -274,7 +281,7 @@ impl AccountStore {
         self.save_sync()
     }
 
-    /// The route an account signs in through.
+    /// The route an account signs in through, if it's known.
     pub fn route(&self, email: &str) -> Option<&Route> {
         let own = self.accounts.get(email)?.route.as_ref();
         own.or(self.active.as_ref())
@@ -282,8 +289,10 @@ impl AccountStore {
 
     /// An account and the route its sign-in was made through. They go together: Apple ends a sign-in used through another
     /// computer's set-up, so never one of them from an earlier read.
-    pub fn sign_in(&self, email: &str) -> Option<(&GsaAccount, &Route)> {
-        self.accounts.get(email).zip(self.route(email))
+    pub fn sign_in(&self, email: &str) -> Result<Option<(&GsaAccount, &Route)>, Error> {
+        let account = self.accounts.get(email);
+        let with_route = |account| Ok((account, self.route(email).ok_or_else(route_unread)?));
+        account.map(with_route).transpose()
     }
 
     /// Saves a new sign-in's account in the file at `path` with its route and puts it in use, the outcome added to the
@@ -293,8 +302,7 @@ impl AccountStore {
         let dir = path.parent().unwrap_or(Path::new(""));
         let saved = Self::change(path, |store| {
             for other in store.accounts.values_mut().filter(|a| a.route.is_none()) {
-                // Read again, as `active` is the built-in one when the file couldn't be read
-                other.route = Some(Routes::read(dir)?.active());
+                other.route = Some(store.active.clone().ok_or_else(route_unread)?);
             }
             store.accounts_add_sync(account)
         });
@@ -716,8 +724,8 @@ mod tests {
             assert!(!store().asks_to_move("b@example.com"));
             assert_eq!(store().route("a@example.com"), Some(&old));
             assert_eq!(
-                store().get_account("a@example.com").unwrap().route(),
-                Some(&old)
+                store().get_account("a@example.com").unwrap().route,
+                Some(old.clone())
             );
             assert_eq!(store().asks_to_move("a@example.com"), asked);
             let saved = AccountStore::accounts_saved(&file).unwrap();
@@ -758,7 +766,7 @@ mod tests {
         let copy = store().get_account(a).unwrap().clone();
         let now = |email| {
             let store = store();
-            let (account, route) = store.sign_in(email).unwrap();
+            let (account, route) = store.sign_in(email).unwrap().unwrap();
             (account.xcode_gs_token().clone(), route.clone())
         };
         AccountStore::save_sign_in(&file, made(b, "b"), &stik).unwrap();
@@ -770,12 +778,13 @@ mod tests {
         assert!(!store().sign_in_ended(a));
         let new = store().get_account(a).unwrap().clone();
         assert!(AccountStore::note_sign_in(&file, &new, true).unwrap());
-        assert!(store().sign_in_ended(a) && store().sign_in("gone@example.com").is_none());
+        assert!(store().sign_in_ended(a) && store().sign_in("gone@example.com").unwrap().is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Another program may save a sign-in between the two reads: the accounts' file then says which route is whose, so
-    /// it's read last.
+    /// it's read last. A pipe in its place holds the reader there while the active route changes.
+    #[cfg(unix)]
     #[test]
     fn the_active_route_is_read_before_the_accounts() {
         let dir = scratch("order");
@@ -786,16 +795,24 @@ mod tests {
         let made = GsaAccount::new(email.into(), "N".into(), "1".into(), "t".into(), "".into());
         AccountStore::change(&file, |s| s.accounts_add_sync(made)).unwrap();
         let old = Routes::default().active();
-        let whole = std::fs::read_to_string(&file).unwrap();
-        // Half there, so its reader waits, and the active route changes meanwhile
-        std::fs::write(&file, &whole[..whole.len() / 2]).unwrap();
-        let (later, new) = (file.clone(), dir.clone());
+        let whole = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let pipe = std::process::Command::new("mkfifo").arg(&file).status();
+        assert!(pipe.unwrap().success());
+        let (accounts, new) = (file.clone(), dir.join("sign-in-routes.json"));
         let saving = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(60));
+            // Opens once the accounts are being read
+            let mut accounts = std::fs::OpenOptions::new()
+                .write(true)
+                .open(accounts)
+                .unwrap();
             let server = "https://ani.stikstore.app".into();
-            let active = Routes::default().active();
-            Routes::remember(&new, &Route { server, ..active }).unwrap();
-            std::fs::write(later, whole).unwrap();
+            let mut routes = Routes::default();
+            let active = routes.active();
+            routes.active = Some(Route { server, ..active });
+            // As another program would, past this one's lock
+            std::fs::write(new, serde_json::to_vec(&routes).unwrap()).unwrap();
+            std::io::Write::write_all(&mut accounts, &whole).unwrap();
         });
         let store = AccountStore::load_sync(&Some(file)).unwrap();
         saving.join().unwrap();
@@ -828,7 +845,14 @@ mod tests {
         let new = on("https://ani.stikstore.app");
         assert!(AccountStore::save_sign_in(&file, made("b@example.com"), &new).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), before);
+        // Nor used: only that sign-in waits, and its set-up counts as in use
+        let store = || AccountStore::load_sync(&Some(file.clone())).unwrap();
+        assert_eq!(store().accounts().len(), 1);
+        assert!(store().sign_in("a@example.com").is_err());
+        assert!(AccountStore::accounts_saved(&file).is_some());
         allow(0o600);
+        let own = on("https://ani.sidestore.zip");
+        assert_eq!(store().sign_in("a@example.com").unwrap().unwrap().1, &own);
         AccountStore::save_sign_in(&file, made("b@example.com"), &new).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }

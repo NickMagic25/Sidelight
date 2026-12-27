@@ -170,7 +170,7 @@ Settings' Reset Anisette Data still resets every route.
 
 The identity belongs to the computer, not to one Apple ID: other Apple IDs saved in Sidelight may use the same one, and
 a reset would end their sign-ins. So one that saved accounts sign in with is left alone (`Tries::kept`), and the sign-in
-goes on through the next route; with no other, it ends with Apple's words, and Reset Anisette Data is the way on.
+goes on through the next route; with no other, it ends saying so, and Reset Anisette Data is the way on.
 
 ### Text messages
 

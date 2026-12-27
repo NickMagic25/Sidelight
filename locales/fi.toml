@@ -580,6 +580,7 @@ login_refused_after_code = "Apple hyväksyi koodin mutta hylkäsi sitten kirjaut
 login_not_finished = "Apple hyväksyi kirjautumisen, mutta seuraava vaihe epäonnistui (%{why}), joten tiliä ei lisätty. Yritä uudelleen muutaman minuutin kuluttua."
 login_not_saved = "Apple hyväksyi kirjautumisen, mutta Sidelight ei voinut tallentaa tiliä (%{why})."
 login_still_refused = "%{apple} Sidelight on jo nollannut tämän tietokoneen Anisette-tiedot; yritä myöhemmin uudelleen."
+login_not_reset = "Apple ei hyväksynyt tämän tietokoneen Anisette-tietoja (%{why}). Sidelight ei nollannut niitä, koska tallennetut kirjautumiset käyttävät niitä. Yritä myöhemmin uudelleen tai valitse Sidelightin Asetuksissa ”Nollaa Anisette-tiedot”, joka päättää kaikki tallennetut kirjautumiset."
 login_locked = "Apple on lukinnut tämän Apple ID:n liian monen kirjautumisyrityksen jälkeen. Älä yritä nyt enempää, avaa lukitus osoitteessa iforgot.apple.com ja kirjaudu sitten sisään kerran."
 
 update_title = "Sidelight %{version} on saatavilla"
