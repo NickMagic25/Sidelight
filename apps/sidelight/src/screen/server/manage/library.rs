@@ -2,6 +2,7 @@
 use iced::widget::column;
 
 use super::*;
+use crate::screen::server::library::groups;
 use crate::server::api::App;
 
 #[derive(Debug, Clone)]
@@ -148,12 +149,10 @@ impl Server {
     }
 
     pub(super) fn view_app(&self, look: Look, bundle: &str) -> Element<'_, super::super::Message> {
-        let mut apps: Vec<&App> = self
-            .apps()
-            .iter()
-            .filter(|app| app.bundle_id == bundle)
-            .collect();
-        apps.sort_by_key(|app| std::cmp::Reverse(app.uploaded_at));
+        let groups = groups(self.apps());
+        let mut groups = groups.into_iter();
+        let group = groups.find(|group| group.apps.iter().any(|app| app.bundle_id == bundle));
+        let apps = group.map(|group| group.apps).unwrap_or_default();
         let page = column![fine(t!("manage_default_help"), look.dim)].spacing(14);
         if apps.is_empty() {
             return page
@@ -161,6 +160,8 @@ impl Server {
                 .into();
         }
         let free = self.manage.library.change.is_none() && self.problem.is_none();
+        let device = self.export_device(&apps).map(str::to_owned);
+        let several = say::platforms_differ(&apps);
         let rows = apps
             .into_iter()
             .map(|app| {
@@ -170,7 +171,7 @@ impl Server {
                     false => t!("manage_default_use"),
                 };
                 let set = Act::Default(app.id.clone(), !app.is_default);
-                let buttons = vec![
+                let mut buttons = vec![
                     small(look, label.into(), None, self.may(free, set)),
                     self.sure_button(
                         look,
@@ -179,15 +180,27 @@ impl Server {
                         Sure::DeleteApp(app.id.clone()),
                     ),
                 ];
-                let about = vec![
+                let mut about = vec![
                     (self.about_version(app), look.dim),
                     (kept.unwrap_or_default(), look.dim),
                 ];
+                if let Some(device) = &device {
+                    let misfit = self.misfit(app, device);
+                    let can = self.why_no_export(app, device).is_none();
+                    let export = super::options::Act::Export(app.id.clone(), device.clone());
+                    let label = t!("manage_export");
+                    buttons.push(small(look, label.into(), None, self.may(can, export)));
+                    let (lines, download) = self.export_lines(look, app, device);
+                    about.extend(lines);
+                    about.extend(misfit.map(|_| (t!("manage_export_misfit").into(), look.dim)));
+                    buttons.extend(download);
+                }
                 let mark = app.is_default.then(|| t!("manage_default").into());
-                entry(look, say::version(app), mark, about, buttons)
+                entry(look, say::copy(app, several), mark, about, buttons)
             })
             .collect();
         page.push(boxed(look, t!("manage_versions").into(), None, rows))
+            .push(device.map(|device| self.view_export_device(look, &device)))
             .push(
                 self.manage
                     .library

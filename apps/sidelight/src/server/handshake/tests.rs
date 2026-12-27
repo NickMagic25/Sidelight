@@ -397,6 +397,18 @@ async fn a_real_server_agrees() {
             .is_some()
     );
 
+    // An app nobody has: no icon, and nothing to sign.
+    let icon = api::icon(&held, &"a".repeat(64)).await.unwrap_err();
+    assert!(icon.code().is_some(), "{icon:?}");
+    let export = api::Order::new(api::Action::Export, "ipad", &"a".repeat(64));
+    let refused = api::order(&held, &export).await.unwrap_err();
+    assert!(refused.code().is_some(), "{refused:?}");
+    let file = tokio::fs::File::create(folder.join("signed.ipa")).await;
+    let got = Default::default();
+    let gone = api::exported(&held, &"a".repeat(32), &mut file.unwrap(), &got).await;
+    use super::super::request::download::Cut;
+    assert!(matches!(gone, Err(Cut::Server(error)) if error.code() == Some("not_found")));
+
     // The management screens' own requests, as far as they go without Apple, GitHub or a device.
     use super::super::manage::{self as server, AskSetup, Kind, NewAsset};
     // Accounts are listed by the server's worker program, which a plain build doesn't have beside it.
@@ -446,6 +458,10 @@ async fn a_real_server_agrees() {
         .await
         .unwrap();
     assert!(!state.enrolled && state.step().is_none());
+    // Not a pairing. Without its helper the server can't say so.
+    let bytes = zeroize::Zeroizing::new(b"nothing".to_vec());
+    let refused = server::send_tv_file(&held, &device.id, bytes).await;
+    assert!(refused.is_err(), "{refused:?}");
     assert!(
         server::inventory(&held, &device.id)
             .await

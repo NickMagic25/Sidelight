@@ -19,7 +19,8 @@ pub enum Act {
     Add(Kind),
     /// Choose the file, or a certificate's profiles (`true`).
     Pick(bool),
-    Picked(bool, Vec<PathBuf>),
+    /// The same, by the number of the form it was chosen for.
+    Picked(u64, bool, Vec<PathBuf>),
     Password(Private),
     Send,
     Sent(u64, Result<Asset, Error>),
@@ -28,6 +29,8 @@ pub enum Act {
 }
 
 struct Adding {
+    /// Another form has another number.
+    no: u64,
     kind: Kind,
     file: Option<PathBuf>,
     profiles: Vec<PathBuf>,
@@ -73,6 +76,13 @@ impl State {
         self.adding = adding.map(Adding::new);
     }
 
+    /// The open form's number, and how many profiles it has.
+    #[cfg(test)]
+    pub(super) fn form(&self) -> Option<(u64, usize)> {
+        let adding = self.adding.as_ref()?;
+        Some((adding.no, adding.profiles.len()))
+    }
+
     #[cfg(test)]
     pub(super) fn typed(&self) -> Option<(&str, bool)> {
         let adding = self.adding.as_ref()?;
@@ -83,6 +93,7 @@ impl State {
 impl Adding {
     fn new(kind: Kind) -> Self {
         Self {
+            no: next_id(),
             kind,
             file: None,
             profiles: Vec::new(),
@@ -104,19 +115,48 @@ pub(super) fn kind_words(kind: Kind) -> [String; 4] {
     ["title", "add", "about", "file"].map(|part| t!(format!("manage_files_{key}_{part}")).into())
 }
 
-fn file_name(path: &Path) -> String {
+pub(super) fn file_name(path: &Path) -> String {
     crate::server::plain(&path.file_name().unwrap_or_default().to_string_lossy(), 80)
 }
 
-fn asset_name(asset: &Asset) -> String {
+pub(super) fn asset_name(asset: &Asset) -> String {
     match crate::server::plain(&asset.name, 80) {
         name if name.is_empty() => t!("manage_unnamed").into(),
         name => name,
     }
 }
 
+/// Sends a file. If its answer is lost, the list may say what came of it: `before` has the files there were.
+pub(super) async fn add(
+    linked: &Linked,
+    new: &NewAsset,
+    before: Option<Vec<String>>,
+) -> Result<Asset, Error> {
+    let added = ask::add_asset(linked, new).await;
+    let Some(before) = before.filter(|_| matches!(added, Err(Error::Unknown))) else {
+        return added;
+    };
+    let list = ask::assets(linked).await.unwrap_or_default();
+    ours(new, &before, list).ok_or(Error::Unknown)
+}
+
+/// Which of the server's files is the one sent, when its answer was lost. The server keeps a file's name, but names a
+/// certificate after what's in it: nothing says whether a new one of those is ours or someone else's.
+pub(super) fn ours(sent: &NewAsset, before: &[String], list: Vec<Asset>) -> Option<Asset> {
+    let name = sent.file.file_name()?.to_str()?;
+    let mut new = list.into_iter().filter(|asset| {
+        asset.kind == sent.kind && asset.name == name && !before.contains(&asset.id)
+    });
+    let found = new.next().filter(|_| sent.kind != Kind::Certificate)?;
+    new.next().is_none().then_some(found)
+}
+
 /// The computer's own box for choosing files, for those that end as the server takes them.
-async fn choose(title: String, kinds: &'static [&'static str], many: bool) -> Vec<PathBuf> {
+pub(super) async fn choose(
+    title: String,
+    kinds: &'static [&'static str],
+    many: bool,
+) -> Vec<PathBuf> {
     let what = if many { Choose::Files } else { Choose::File };
     let only = Some((title.as_str(), kinds));
     if let Some(picked) = picker::without_desktop(what, &title, only, None).await {
@@ -191,15 +231,16 @@ impl Server {
                     true => t!("manage_files_profiles").into(),
                     false => kind_words(adding.kind)[3].clone(),
                 };
+                let no = adding.no;
                 return Task::perform(choose(title, kinds, profiles), move |picked| {
-                    Act::Picked(profiles, picked).into()
+                    Act::Picked(no, profiles, picked).into()
                 });
             }
-            Act::Picked(profiles, picked) => {
+            Act::Picked(no, profiles, picked) => {
                 let adding = state
                     .adding
                     .as_mut()
-                    .filter(|adding| adding.sending.is_none());
+                    .filter(|adding| adding.no == no && adding.sending.is_none());
                 if let Some(adding) = adding.filter(|_| !picked.is_empty()) {
                     adding.problem = None;
                     match profiles {
@@ -291,7 +332,10 @@ impl Server {
             kind: adding.kind,
             file,
             password: std::mem::take(&mut adding.password),
-            profiles: adding.profiles.clone(),
+            profiles: match certificate {
+                true => adding.profiles.clone(),
+                false => Vec::new(),
+            },
         };
         let before: Option<Vec<String>> = self
             .manage
@@ -301,18 +345,7 @@ impl Server {
             .map(|list| list.iter().map(|a| a.id.clone()).collect());
         let job = self.job(
             Access::Management,
-            move |linked| async move {
-                let added = ask::add_asset(&linked, &new).await;
-                let Some(before) = before.filter(|_| matches!(added, Err(Error::Unknown))) else {
-                    return added;
-                };
-                // Its answer was lost: a new one of the kind in the list is it.
-                let list = ask::assets(&linked).await.unwrap_or_default();
-                let found = list
-                    .into_iter()
-                    .find(|asset| asset.kind == new.kind && !before.contains(&asset.id));
-                found.ok_or(Error::Unknown)
-            },
+            move |linked| async move { add(&linked, &new, before).await },
             Act::Sent,
         );
         if let (Some((wait, task)), Some(adding)) = (job, &mut self.manage.files.adding) {

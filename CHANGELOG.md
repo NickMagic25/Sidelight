@@ -10,6 +10,9 @@ Newest first. Most entries link to the document that explains how the change wor
 - **Link Sidelight to your own server.** See its library, devices and apps in the desktop app, and install, update and refresh
   from there. After another approval, manage its Apple Accounts, users, signing files, sources and devices too, and pair an iPhone, iPad or Apple TV with it
   without copying a token. ([link-to-a-server.md](docs/link-to-a-server.md))
+- **Signing options and signed files from a linked server.** Choose the name, identifier, add-ons, certificate, tweaks and the rest when you install an app
+  from the desktop app, or export a signed `.ipa` without installing it.
+  ([link-to-a-server.md](docs/link-to-a-server.md#choose-signing-options))
 - **The server can link the desktop app to your account.** You approve each computer in the browser, or with the owner token, for 30 days. Apple Accounts,
   signing files, users and device setup need another approval, for an hour at most. **Linked computers** on the web page shows them and removes them.
   ([users.md](docs/users.md#linked-computers))
@@ -17,7 +20,7 @@ Newest first. Most entries link to the document that explains how the change wor
   otherwise changes nothing. ([server-store.md](docs/server-store.md#take-over-an-app-from-the-desktop))
 
 ### Changed
-- **The server's library shows each app once,** with its icon and latest version. The iPhone and Apple TV versions of an
+- **The server's library shows each app once,** with its icon and latest version, on the web page and in the desktop app. The iPhone and Apple TV versions of an
   app share a row, and opening it lists every other copy. Apps already in the library get their icons after the update.
 - **Followed apps count iPhone and Apple TV versions separately** toward the per-app limits. An older server counts them
   together again if they share a bundle ID, so after going back, a new release can replace the other version's copies.

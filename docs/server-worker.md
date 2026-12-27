@@ -207,8 +207,9 @@ reaches the TV through Tailscale.
    target/release/sidelight-cli apple-tv pair --for-server TV.sltv
    ```
 
-2. On the web page, open **Use a pairing file instead**, choose `TV.sltv`, then **Send pairing file**.
-3. **When the page says the pairing is saved, delete the file from the computer.** Anyone who has it can access the TV.
+2. On the web page, open **Use a pairing file instead**, choose `TV.sltv`, then **Send pairing file**. In a [linked desktop
+   app](link-to-a-server.md#set-up-a-device), choose **Use a Pairing File** on the TV's page.
+3. **When it says the pairing is saved, delete the file from the computer.** Anyone who has it can access the TV.
 
 If sending is interrupted, open **Device setup** again to see whether the pairing was saved before you send the file again.
 

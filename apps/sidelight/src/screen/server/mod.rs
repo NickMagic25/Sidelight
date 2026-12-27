@@ -4,6 +4,8 @@
 //! The state outlives the page, as management stays unlocked and an import goes on while another page shows. Nothing
 //! is asked of the server unless the page shows (`shown`), apart from what a person started here.
 mod asking;
+mod icons;
+mod library;
 mod manage;
 mod preview;
 mod view;
@@ -104,6 +106,8 @@ pub enum Message {
     Lock,
 
     Fleet(u64, u64, Result<Box<Fleet>, Error>),
+    /// Some of the apps' icons, by the copy they belong to.
+    Icons(u64, Vec<(String, icons::Fetched)>),
 
     /// Open the box to install an app from the library, by its ID.
     Choose(String),
@@ -128,7 +132,8 @@ pub enum Message {
     Changed(u64, String, Result<(), Error>),
 
     Import,
-    Picked(Option<PathBuf>),
+    /// The file for the library, chosen while the link with this number was there.
+    Picked(u64, Option<PathBuf>),
     Sending(u64, Option<Sent>),
     Imported(u64, Imported),
     CancelImport,
@@ -165,6 +170,8 @@ pub(super) struct Starting {
     order: Order,
     bundle: String,
     known: HashSet<String>,
+    /// The stretch of management it was sent in (`stretch`).
+    stretch: u64,
     phase: Phase,
 }
 
@@ -213,6 +220,7 @@ pub struct Server {
     pub transferring: Option<String>,
 
     fleet: Option<Fleet>,
+    icons: icons::Icons,
     /// Why the last look failed, over what the one before it brought.
     problem: Option<String>,
     misses: u32,
@@ -269,6 +277,7 @@ impl Server {
             boxes: 0,
             transferring: None,
             fleet: None,
+            icons: icons::Icons::default(),
             problem: None,
             misses: 0,
             look: 0,
@@ -507,6 +516,8 @@ impl Server {
                     return self.looked(fleet);
                 }
             }
+            Message::Icons(turn, fetched) if turn == self.turn => return self.got_icons(fetched),
+            Message::Icons(..) => {}
 
             Message::Address(address) => {
                 self.form.address = address;
@@ -631,11 +642,16 @@ impl Server {
 
             Message::Import => {
                 if self.import.is_none() && self.is_admin() && !self.fake {
-                    return Task::perform(super::general::pick_file(), Message::Picked);
+                    let turn = self.turn;
+                    return Task::perform(super::general::pick_file(), move |file| {
+                        Message::Picked(turn, file)
+                    });
                 }
             }
-            Message::Picked(file) => {
-                if let Some(file) = file {
+            Message::Picked(turn, file) => {
+                // The link or the person's role may be another by now.
+                let still = turn == self.turn && self.is_admin();
+                if let Some(file) = file.filter(|_| still) {
                     return self.import(file);
                 }
             }
@@ -682,6 +698,7 @@ impl Server {
         (self.record, self.linked, self.fleet, self.problem) = (None, None, None, None);
         (self.starting, self.import, self.dialog, self.menu) = (None, None, None, None);
         (self.changing, self.misses) = (false, 0);
+        self.icons = icons::Icons::default();
         self.manage = manage::Manage::default();
     }
 
@@ -773,9 +790,14 @@ impl Server {
         let attempt = self.new_attempt();
         let (cancel, cancelled) = oneshot::channel();
         self.cancel = Some(cancel);
+        let locked = self.locked_there();
         ask(
             move || async move {
-                or_cancelled(handshake::manage(&linked, proof(token)), cancelled).await
+                let work = async {
+                    locked.await;
+                    handshake::manage(&linked, proof(token)).await
+                };
+                or_cancelled(work, cancelled).await
             },
             move |got| Message::Unlocked(attempt, got.unwrap_or(Err(Error::Denied))),
         )
@@ -815,16 +837,20 @@ impl Server {
             }
             Ok(mut fleet) => {
                 (self.misses, self.problem) = (0, None);
+                let was_admin = self.is_admin();
                 let watched: HashSet<String> = self
                     .operations()
                     .iter()
                     .filter(|job| job.active())
                     .map(|job| job.id.clone())
                     .collect();
-                if fleet.apps.is_none() {
+                if fleet.apps.is_some() {
+                    self.icons.renew();
+                } else {
                     fleet.apps = self.fleet.take().and_then(|before| before.apps);
                 }
                 self.fleet = Some(*fleet);
+                self.settle_drafts();
                 let found = self.find_started();
                 let over = self
                     .operations()
@@ -837,6 +863,10 @@ impl Server {
                 if let Some(job) = over {
                     self.say(self.outcome(&job), job.status != Status::Succeeded);
                 }
+                if was_admin && !self.is_admin() {
+                    self.no_longer_admin();
+                }
+                return Task::batch([self.plan(), self.fetch_icons()]);
             }
         }
         self.plan()
@@ -894,6 +924,7 @@ impl Server {
             known: self.operations().iter().map(|job| job.id.clone()).collect(),
             order: order.clone(),
             bundle,
+            stretch: self.stretch(),
             phase: Phase::Sending,
         });
         if self.fake {
@@ -923,11 +954,11 @@ impl Server {
             }
             Err(Error::Ended(Access::Everyday)) => return self.ended(),
             Err(error) => {
-                self.starting = None;
+                let sent = self.starting.take();
                 if error == Error::Ended(Access::Management)
-                    && let Some(linked) = &mut self.linked
+                    && sent.is_none_or(|sent| sent.stretch == self.stretch())
                 {
-                    linked.lock();
+                    self.lock_here();
                 }
                 let said = self.refusal(&error);
                 self.say(said, true);
