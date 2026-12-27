@@ -35,6 +35,13 @@ type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone, Default)]
 pub struct Private(pub Zeroizing<String>);
 
+impl Private {
+    /// Without the spaces and line ends that come with a pasted value.
+    pub(crate) fn trimmed(&self) -> Self {
+        self.0.trim().to_owned().into()
+    }
+}
+
 impl From<String> for Private {
     fn from(text: String) -> Self {
         Self(Zeroizing::new(text))
@@ -60,6 +67,7 @@ pub(crate) fn server_origin(origin: &str) -> Option<(Url, &str)> {
     // Accept only a bare HTTPS origin. Compare the literal name to the parsed
     // host so URL normalization cannot silently select another server. The
     // receiver takes this exact argument, without a port (Unix name_ok).
+    let origin = origin.trim();
     let origin = origin.strip_suffix('/').unwrap_or(origin);
     let authority = origin.strip_prefix("https://")?;
     let name = match authority.split_once(':') {
@@ -96,7 +104,8 @@ pub(crate) fn valid_token(token: &Private) -> bool {
 }
 
 impl Details {
-    pub fn new(origin: &str, token: Private, code: Private) -> Result<Self> {
+    pub fn new(origin: &str, token: &Private, code: &Private) -> Result<Self> {
+        let (token, code) = (token.trimmed(), code.trimmed());
         let (mut endpoint, name) = server_origin(origin).ok_or(Error::Address)?;
         endpoint.set_path("/api/v1/enrollment");
         if !valid_token(&token) {
@@ -383,7 +392,7 @@ mod tests {
     const CODE: &str = "00123456";
 
     fn details(origin: &str) -> Result<Details> {
-        Details::new(origin, "A".repeat(64).into(), CODE.to_owned().into())
+        Details::new(origin, &"A".repeat(64).into(), &CODE.to_owned().into())
     }
 
     #[test]
@@ -415,9 +424,13 @@ mod tests {
             Error::Address
         );
         assert_eq!(details("https://192.0.2.1").unwrap().name, "192.0.2.1");
-        for token in ["a".repeat(63), "g".repeat(64), "A".repeat(64) + "\r\n"] {
+        for token in [
+            "a".repeat(63),
+            "g".repeat(64),
+            "A".repeat(32) + " " + &"A".repeat(31),
+        ] {
             assert_eq!(
-                Details::new("https://server", token.into(), CODE.to_owned().into()).unwrap_err(),
+                Details::new("https://server", &token.into(), &CODE.to_owned().into()).unwrap_err(),
                 Error::Token
             );
         }
@@ -425,13 +438,25 @@ mod tests {
             assert_eq!(
                 Details::new(
                     "https://server",
-                    "a".repeat(64).into(),
-                    code.to_owned().into()
+                    &"a".repeat(64).into(),
+                    &code.to_owned().into()
                 )
                 .unwrap_err(),
                 Error::Code
             );
         }
+    }
+
+    #[test]
+    fn spaces_pasted_round_a_value_are_left_off() {
+        let details = Details::new(
+            " https://server/\n",
+            &format!("\t{}\r\n", "a".repeat(64)).into(),
+            &format!(" {CODE} ").into(),
+        )
+        .unwrap();
+        assert_eq!(details.origin(), "https://server");
+        assert_eq!((details.token.0.len(), details.code.0.as_str()), (64, CODE));
     }
 
     #[test]

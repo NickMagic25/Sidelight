@@ -476,6 +476,25 @@ impl Sidelight {
                                     Ok("usb") => settings(settings::Message::Enrollment(
                                         super::enrollment::Message::Open,
                                     )),
+                                    Ok("usb-failed") => {
+                                        use super::enrollment::Message::*;
+                                        let typed = |s: &str| s.to_owned().into();
+                                        [
+                                            Open,
+                                            Address(typed("https://sidelight.example.ts.net")),
+                                            Token("a".repeat(64).into()),
+                                            Check,
+                                        ]
+                                        .into_iter()
+                                        .fold(
+                                            Task::none(),
+                                            |before, next| {
+                                                before.chain(settings(
+                                                    settings::Message::Enrollment(next),
+                                                ))
+                                            },
+                                        )
+                                    }
                                     Ok("tv") => settings(settings::Message::TvSync(
                                         super::tv_sync::Message::Open,
                                     )),

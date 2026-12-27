@@ -504,6 +504,31 @@ mod tests {
         assert!(window.view_box().is_some(), "once it has ended");
     }
 
+    /// Update closes the app, and a pairing with it.
+    #[test]
+    fn no_update_is_offered_over_a_device_being_set_up() {
+        use crate::{
+            appearance,
+            screen::{Screen, enrollment, settings, tv_sync},
+        };
+        for open in [
+            settings::Message::Enrollment(enrollment::Message::Open),
+            settings::Message::TvSync(tv_sync::Message::Open),
+        ] {
+            let mut window = Sidelight::at_rest(Default::default());
+            let mut page = settings::SettingsScreen::new(None);
+            let _ = page.update(open);
+            window.screen = Screen::Settings(page);
+            let pressed = |window: &Sidelight| {
+                let shown = window.view_box().unwrap();
+                format!("{:?}", appearance::pressed_in_smallest("offer", shown))
+            };
+            let before = pressed(&window);
+            offer_update(&mut window);
+            assert_eq!(pressed(&window), before);
+        }
+    }
+
     #[test]
     fn a_link_isnt_pasted_behind_an_open_box() {
         let mut window = Sidelight::at_rest(Default::default());

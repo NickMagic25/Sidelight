@@ -143,7 +143,7 @@ pub(super) fn update(dialog: &mut Option<Box<Sync>>, message: Message) -> Task<M
             sync.form.error = None;
         }
         (Step::Server(tv), Message::Next) => {
-            match Details::new(&sync.form.address.0, sync.form.token.clone()) {
+            match Details::new(&sync.form.address.0, &sync.form.token) {
                 Ok(details) => {
                     let tv = tv.clone();
                     return sync.find(tv, details);
@@ -182,11 +182,13 @@ pub(super) fn update(dialog: &mut Option<Box<Sync>>, message: Message) -> Task<M
             let Some((tv, details, target, cancelled)) = sync.approve(id) else {
                 return Task::none();
             };
-            let answer = background::run(Threads::One, move || {
+            let answer = background::run(Threads::One, move || async move {
+                let _sending = crate::busy::sending_when_open(); // a quit waits for it
                 unless_cancelled(
                     tv_sync::send(details, get_data_path(), tv, target),
                     cancelled,
                 )
+                .await
             });
             return Task::perform(answer, move |value| {
                 Message::Finished(attempt, value.unwrap_or(Err(Error::Unknown)))
@@ -468,7 +470,7 @@ mod tests {
     }
 
     fn details() -> Details {
-        Details::new(ORIGIN, "f".repeat(64).into()).unwrap()
+        Details::new(ORIGIN, &"f".repeat(64).into()).unwrap()
     }
 
     fn at(step: Step) -> Option<Box<Sync>> {

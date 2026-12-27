@@ -66,7 +66,8 @@ impl fmt::Debug for Target {
 }
 
 impl Details {
-    pub fn new(origin: &str, token: Private) -> Result<Self> {
+    pub fn new(origin: &str, token: &Private) -> Result<Self> {
+        let token = token.trimmed();
         let (origin, _) = enrollment::server_origin(origin).ok_or(Error::Address)?;
         if !enrollment::valid_token(&token) {
             return Err(Error::Token);
@@ -330,13 +331,13 @@ mod tests {
             "https://127.1",
             "https://a%2eb",
         ] {
-            assert_eq!(Details::new(invalid, token()).unwrap_err(), Error::Address);
+            assert_eq!(Details::new(invalid, &token()).unwrap_err(), Error::Address);
         }
         assert_eq!(
-            Details::new("https://tv", "a".repeat(63).into()).unwrap_err(),
+            Details::new("https://tv", &"a".repeat(63).into()).unwrap_err(),
             Error::Token
         );
-        let details = Details::new("https://Private.Example:8443/", token()).unwrap();
+        let details = Details::new(" https://Private.Example:8443/\n", &token()).unwrap();
         assert_eq!(details.origin(), "https://private.example:8443");
         let request = details
             .request(&details.client().unwrap(), Method::GET, "/api/v1/devices")

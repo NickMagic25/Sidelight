@@ -261,6 +261,19 @@ impl SettingsScreen {
         }
     }
 
+    /// The box that sets up a device for the server, if one is open.
+    pub(super) fn pairing_box(
+        &self,
+        look: Look,
+        devices: &[Device],
+    ) -> Option<Element<'_, Message>> {
+        if let Some(setup) = &self.enrollment {
+            return Some(setup.view(look, devices).map(Message::Enrollment));
+        }
+        let sync = self.tv_sync.as_ref()?;
+        Some(sync.view(look).map(Message::TvSync))
+    }
+
     /// What the page does itself; the rest (sign-ins, saved settings, Apple) is done by screen/mod.rs.
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {

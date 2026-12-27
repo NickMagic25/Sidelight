@@ -36,7 +36,7 @@ struct Form {
 
 #[derive(Debug)]
 enum Step {
-    Entry(Form),
+    Entry,
     Checking(Details),
     Confirm(Details, Target),
     Pairing,
@@ -48,6 +48,8 @@ pub(super) struct Setup {
     // Messages from a closed dialog must not act on a newly opened one.
     attempt: u64,
     step: Step,
+    /// Kept while a definite failure can still be put right, never saved.
+    form: Form,
     cancel: Option<oneshot::Sender<()>>,
 }
 
@@ -76,7 +78,8 @@ pub(super) fn update(dialog: &mut Option<Box<Setup>>, message: Message) -> Task<
         static NEXT: AtomicU64 = AtomicU64::new(1);
         *dialog = Some(Box::new(Setup {
             attempt: NEXT.fetch_add(1, Ordering::Relaxed),
-            step: Step::Entry(Form::default()),
+            step: Step::Entry,
+            form: Form::default(),
             cancel: None,
         }));
         return iced::widget::operation::focus("enrollment-address");
@@ -85,22 +88,22 @@ pub(super) fn update(dialog: &mut Option<Box<Setup>>, message: Message) -> Task<
         return Task::none();
     };
     let attempt = setup.attempt;
+    let form = &mut setup.form;
     match (&mut setup.step, message) {
-        (Step::Entry(form), Message::Address(value)) => {
+        (Step::Entry, Message::Address(value)) => {
             form.address = value;
             form.error = None;
         }
-        (Step::Entry(form), Message::Token(value)) => {
+        (Step::Entry, Message::Token(value)) => {
             form.token = value;
             form.error = None;
         }
-        (Step::Entry(form), Message::Code(value)) => {
+        (Step::Entry, Message::Code(value)) => {
             form.code = value;
             form.error = None;
         }
-        (Step::Entry(form), Message::Check) => {
-            let details = match Details::new(&form.address.0, form.token.clone(), form.code.clone())
-            {
+        (Step::Entry, Message::Check) => {
+            let details = match Details::new(&form.address.0, &form.token, &form.code) {
                 Ok(details) => details,
                 Err(error) => {
                     form.error = Some(error);
@@ -120,7 +123,10 @@ pub(super) fn update(dialog: &mut Option<Box<Setup>>, message: Message) -> Task<
             if let Step::Checking(details) = std::mem::replace(&mut setup.step, Step::Pairing) {
                 setup.step = match found {
                     Ok(device) => Step::Confirm(details, device),
-                    Err(error) => Step::Done(Err(error)),
+                    Err(error) => {
+                        setup.form.error = Some(error);
+                        Step::Entry
+                    }
                 };
             }
         }
@@ -131,8 +137,9 @@ pub(super) fn update(dialog: &mut Option<Box<Setup>>, message: Message) -> Task<
             };
             let (cancel, cancelled) = oneshot::channel();
             setup.cancel = Some(cancel);
-            let answer = background::run(Threads::One, move || {
-                enrollment::enroll(details, device, cancelled)
+            let answer = background::run(Threads::One, move || async move {
+                let _sending = crate::busy::sending_when_open(); // a quit waits for it
+                enrollment::enroll(details, device, cancelled).await
             });
             return Task::perform(answer, move |value| {
                 Message::Finished(attempt, value.unwrap_or(Err(Error::Unknown)))
@@ -140,10 +147,18 @@ pub(super) fn update(dialog: &mut Option<Box<Setup>>, message: Message) -> Task<
         }
         (Step::Pairing, Message::Finished(id, result)) if id == attempt => {
             setup.cancel = None;
-            if result == Err(Error::Cancelled) {
-                *dialog = None;
-            } else {
-                setup.step = Step::Done(result);
+            match result {
+                Err(Error::Cancelled) => *dialog = None,
+                Ok(()) | Err(Error::Unknown) => {
+                    setup.form = Form::default();
+                    setup.step = Step::Done(result);
+                }
+                // Nothing was saved. The code was good for one try.
+                Err(error) => {
+                    setup.form.code = Private::default();
+                    setup.form.error = Some(error);
+                    setup.step = Step::Entry;
+                }
             }
         }
         (_, Message::Close) => {
@@ -249,8 +264,8 @@ impl Setup {
         };
         let say = |text: String| parts::box_words(look, text);
         let (body, actions): (Element<'_, Message>, Element<'_, Message>) = match &self.step {
-            Step::Entry(form) => (
-                form.view(look),
+            Step::Entry => (
+                self.form.view(look),
                 parts::choices(look, cancel, (t!("continue").into(), Some(Message::Check))),
             ),
             Step::Checking(_) => (
@@ -289,11 +304,7 @@ impl Setup {
             ),
             Step::Done(result) => {
                 let message = match result {
-                    Ok(()) => parts::words(
-                        t!("usb_saved", link = "Connect to Tailscale"),
-                        appearance::TEXT,
-                        look.text,
-                    ),
+                    Ok(()) => parts::words(t!("usb_saved"), appearance::TEXT, look.text),
                     Err(error) => parts::words(reason(*error), appearance::TEXT, look.red),
                 };
                 let reminder = result
@@ -309,7 +320,7 @@ impl Setup {
             }
         };
         let error = match &self.step {
-            Step::Entry(form) => form.error.map(|e| parts::help(reason(e), look.red)),
+            Step::Entry => self.form.error.map(|e| parts::help(reason(e), look.red)),
             _ => None,
         };
         parts::tall_box(look, title, body, error, actions)
@@ -344,8 +355,11 @@ mod tests {
         }
     }
 
+    /// The command is typed into a container by name, so the name has to be one there is.
     #[test]
     fn every_language_names_both_devices_and_the_web_controls() {
+        let services = include_str!("../../../../compose.yaml");
+        assert!(services.contains("\n  api:\n"));
         for locale in rust_i18n::available_locales!() {
             let prepare = t!(
                 "usb_prepare",
@@ -356,11 +370,9 @@ mod tests {
             for text in ["iPhone", "iPad", "Set up device", "Get a code"] {
                 assert!(prepare.contains(text), "{locale} {prepare}");
             }
-            let saved = t!("usb_saved", locale = locale, link = "Connect to Tailscale");
-            assert!(saved.contains("Connect to Tailscale"), "{locale} {saved}");
             let terminal = t!("usb_terminal", locale = locale);
             assert!(
-                terminal.contains("worker") && terminal.contains("SERVER"),
+                terminal.contains("api") && terminal.contains("SERVER"),
                 "{locale} {terminal}"
             );
         }
@@ -384,28 +396,26 @@ mod tests {
         }
         let details = Details::new(
             "https://store.example:8443",
-            "f".repeat(64).into(),
-            "00001122".to_owned().into(),
+            &"f".repeat(64).into(),
+            &"00001122".to_owned().into(),
         )
         .unwrap();
-        for (frame, step, count) in [
-            ("form", Step::Entry(Form::default()), 2),
-            (
-                "error",
-                Step::Entry(Form {
-                    error: Some(Error::Address),
-                    ..Form::default()
-                }),
-                2,
-            ),
-            ("confirm", Step::Confirm(details, target("iPhone")), 2),
-            ("waiting", Step::Pairing, 1),
-            ("unknown", Step::Done(Err(Error::Unknown)), 1),
-            ("saved", Step::Done(Ok(())), 1),
+        for (frame, step, error, count) in [
+            ("form", Step::Entry, None, 2),
+            ("error", Step::Entry, Some(Error::Address), 2),
+            ("failed", Step::Entry, Some(Error::Usb), 2),
+            ("confirm", Step::Confirm(details, target("iPhone")), None, 2),
+            ("waiting", Step::Pairing, None, 1),
+            ("unknown", Step::Done(Err(Error::Unknown)), None, 1),
+            ("saved", Step::Done(Ok(())), None, 1),
         ] {
             let setup = Setup {
                 attempt: 1,
                 step,
+                form: Form {
+                    error,
+                    ..Form::default()
+                },
                 cancel: Some(oneshot::channel().0),
             };
             let messages = appearance::pressed_in_smallest(frame, setup.view(Look::DARK, &[]));
@@ -414,7 +424,7 @@ mod tests {
             if count == 2 {
                 assert!(matches!(
                     (&setup.step, &messages[1]),
-                    (Step::Entry(_), Message::Check) | (Step::Confirm(..), Message::Authorize)
+                    (Step::Entry, Message::Check) | (Step::Confirm(..), Message::Authorize)
                 ));
             }
         }
@@ -436,21 +446,53 @@ mod tests {
         let setup = dialog.as_ref().unwrap();
         let debug = format!("{debug} {setup:?}");
         assert!(!debug.contains("08001112") && !debug.contains(&"F".repeat(64)));
-        assert!(matches!(
-            setup.step,
-            Step::Entry(Form {
-                error: Some(Error::Address),
-                ..
-            })
-        ));
+        assert!(matches!(setup.step, Step::Entry));
+        assert_eq!(setup.form.error, Some(Error::Address));
         assert!(setup.cancel.is_none());
         let _ = update(&mut dialog, Message::Close);
         let _ = update(&mut dialog, Message::Open);
         let _ = update(&mut dialog, Message::Finished(first, Ok(())));
-        let step = &dialog.as_ref().unwrap().step;
-        assert!(
-            matches!(step, Step::Entry(form) if form.token.0.is_empty() && form.code.0.is_empty())
-        );
+        let setup = dialog.as_ref().unwrap();
+        assert!(matches!(setup.step, Step::Entry));
+        assert!(setup.form.token.0.is_empty() && setup.form.code.0.is_empty());
+    }
+
+    #[test]
+    fn a_failure_keeps_what_was_typed_and_a_saved_pairing_does_not() {
+        let typed = |step| {
+            Some(Box::new(Setup {
+                attempt: 42,
+                step,
+                form: Form {
+                    address: "https://server.example".to_owned().into(),
+                    token: "f".repeat(64).into(),
+                    code: "00001122".to_owned().into(),
+                    error: None,
+                },
+                cancel: None,
+            }))
+        };
+        let mut dialog = typed(Step::Entry);
+        let _ = update(&mut dialog, Message::Check);
+        let _ = update(&mut dialog, Message::Found(42, Err(Error::Usb)));
+        let setup = dialog.unwrap();
+        assert!(matches!(setup.step, Step::Entry));
+        assert_eq!(setup.form.error, Some(Error::Usb));
+        assert_eq!(*setup.form.code.0, "00001122");
+        for error in [Error::Token, Error::Server, Error::Interrupted] {
+            let mut dialog = typed(Step::Pairing);
+            let _ = update(&mut dialog, Message::Finished(42, Err(error)));
+            let setup = dialog.unwrap();
+            assert!(matches!(setup.step, Step::Entry));
+            assert_eq!(setup.form.error, Some(error));
+            assert_eq!(*setup.form.address.0, "https://server.example");
+            assert!(setup.form.token.0.len() == 64 && setup.form.code.0.is_empty());
+        }
+        for result in [Ok(()), Err(Error::Unknown)] {
+            let mut dialog = typed(Step::Pairing);
+            let _ = update(&mut dialog, Message::Finished(42, result));
+            assert!(dialog.unwrap().form.token.0.is_empty());
+        }
     }
 
     #[test]
@@ -461,6 +503,7 @@ mod tests {
                 let mut dialog = Some(Box::new(Setup {
                     attempt: 42,
                     step: Step::Pairing,
+                    form: Form::default(),
                     cancel: Some(cancel),
                 }));
                 if hide_first {
@@ -485,6 +528,7 @@ mod tests {
         let mut dialog = Some(Box::new(Setup {
             attempt: 42,
             step: Step::Pairing,
+            form: Form::default(),
             cancel: Some(cancel),
         }));
         assert!(cancel_pairing(&mut dialog));

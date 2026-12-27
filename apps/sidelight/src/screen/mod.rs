@@ -1971,6 +1971,13 @@ impl Sidelight {
         if let Some(open) = &self.sidestore {
             return Some(open.view(self.look()).map(Message::SideStore));
         }
+        // Before an update's offer: updating closes the app, and a pairing with it.
+        if self.questions.is_empty()
+            && let Screen::Settings(page) = &self.screen
+            && let Some(dialog) = page.pairing_box(self.look(), &self.devices)
+        {
+            return Some(dialog.map(Message::Settings));
+        }
         match (self.questions.front(), &self.tv_pairing, &self.update) {
             (Some(question), _, _) => Some(self.view_question(question)),
             (None, Some(pairing), _) => Some(pairing.view(self.look()).map(Message::TvPairing)),
@@ -1978,15 +1985,6 @@ impl Sidelight {
                 Some(offer.view(self.look()).map(Message::Update))
             }
             _ => match &self.screen {
-                Screen::Settings(page) if let Some(setup) = &page.enrollment => {
-                    let dialog = setup.view(self.look(), &self.devices);
-                    let dialog = dialog.map(settings::Message::Enrollment);
-                    Some(dialog.map(Message::Settings))
-                }
-                Screen::Settings(page) if let Some(sync) = &page.tv_sync => {
-                    let dialog = sync.view(self.look()).map(settings::Message::TvSync);
-                    Some(dialog.map(Message::Settings))
-                }
                 Screen::Settings(page) if let Some(guide) = page.guide => {
                     Some(guide::view(self.look(), guide).map(Message::Settings))
                 }

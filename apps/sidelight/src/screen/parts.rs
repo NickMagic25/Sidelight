@@ -175,11 +175,13 @@ pub(super) fn tall_box<'a, M: Clone + 'a>(
     actions: Element<'a, M>,
 ) -> Element<'a, M> {
     let edge = Padding::ZERO.right(12);
+    // The words get their height first, so they leave room for an error of four lines.
+    let most = if error.is_some() { 260.0 } else { 310.0 };
     let body = scrollable(container(body).padding(edge))
         .direction(scrollable::Direction::Vertical(style::scrollbar()));
     let content = column![
         container(title).padding(edge),
-        container(body).max_height(310)
+        container(body).max_height(most)
     ]
     .push(error.map(|e| container(e).padding(edge)))
     .push(container(actions).padding(edge))
@@ -577,6 +579,40 @@ mod tests {
     use iced::Size;
     use iced::advanced::layout::Limits;
     use iced::advanced::widget::Tree;
+
+    /// Every reason a tall box can give leaves its buttons in the smallest window, in every language.
+    #[test]
+    fn an_error_leaves_room_for_the_buttons() {
+        let look = super::Look::DARK;
+        for locale in rust_i18n::available_locales!() {
+            for key in [
+                "usb_bad_address",
+                "usb_bad_token",
+                "usb_bad_code",
+                "usb_check_device",
+                "usb_check_server",
+                "usb_interrupted",
+                "tv_sync_bad_server",
+                "tv_sync_disabled",
+                "tv_sync_missing",
+                "tv_sync_occupied",
+                "tv_sync_busy",
+                "tv_sync_bad_pairing",
+            ] {
+                let title = super::box_title(super::Symbol::Link, look.accent, "Title".into());
+                let words = iced::widget::space().height(1000).into();
+                let error = super::help(rust_i18n::t!(key, locale = locale), look.red);
+                let buttons = super::choices(look, ("A".into(), Some(1)), ("B".into(), Some(2)));
+                let shown = super::tall_box(look, title, words, Some(error), buttons);
+                let frame = format!("{locale} {key}");
+                assert_eq!(
+                    crate::appearance::pressed_in_smallest(&frame, shown),
+                    [1, 2],
+                    "{frame}"
+                );
+            }
+        }
+    }
 
     /// Scrolled to its end, a list's foot is on its window's, or its last box loses its border (iced goes by whole
     /// points); short of it, whole points still.
