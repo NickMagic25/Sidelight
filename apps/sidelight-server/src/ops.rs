@@ -6,7 +6,7 @@ mod schedule;
 mod tests;
 use crate::{
     AppState, Shared, assets, busy, catalog, devices, enabled, invalid, problem, storage_error,
-    valid_id, write_json,
+    unsaved, valid_id, write_json,
 };
 use anyhow::Result;
 use axum::{
@@ -517,8 +517,8 @@ async fn submit(State(s): State<Shared>, Json(req): Json<Submit>) -> Response {
     )
         .into_response();
     ledger.queue(op);
-    if ledger.save(&s).is_err() {
-        return storage_error();
+    if let Err(e) = ledger.save(&s) {
+        return unsaved(e);
     }
     response
 }
@@ -585,8 +585,8 @@ async fn manage(s: &AppState, target: Target, id: String, auto: Option<bool>) ->
         ledger.installations.remove(pos);
         StatusCode::NO_CONTENT.into_response()
     };
-    if ledger.save(s).is_err() {
-        return storage_error();
+    if let Err(e) = ledger.save(s) {
+        return unsaved(e);
     }
     result
 }

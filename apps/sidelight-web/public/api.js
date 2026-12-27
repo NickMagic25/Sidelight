@@ -26,7 +26,7 @@ export const isAbort = (error) => error?.name === 'AbortError';
 /** True when a request ended without the API's own answer, so what it asked for may still have happened. */
 export const isUnanswered = (error) => isAbort(error) || [0, 502, 504].includes(error?.status);
 /** True when a change may have been saved, or may yet be: no answer, or storage trouble on the server's side. */
-export const mayHaveHappened = (error) => isUnanswered(error) || error?.status >= 500;
+export const mayHaveHappened = (error) => isUnanswered(error) || (error?.status >= 500 && error.code !== 'no_space');
 const aborted = () => new DOMException('Cancelled', 'AbortError');
 const unreachable = () => new ApiError(0, 'unreachable',
   'Couldn’t reach the server. Check your connection and that Sidelight is running.');

@@ -138,11 +138,12 @@ pub(super) fn publish(dir: &Path, stage: TempDir, id: &str, bytes: &[u8]) -> Res
 
 // The atomic rename commits the deletion. A crash before cleanup leaves
 // only the copy under incoming, which the next startup reclaims. It makes
-// no folder of its own, as full storage would refuse one.
+// no folder of its own, as full storage would refuse one, and some
+// file systems need the spare room even for the rename.
 pub(super) fn remove(dir: &Path, id: &str) -> Result<()> {
     let trash = dir.join("incoming").join(crate::random_id());
     let apps = dir.join("apps");
-    fs::rename(apps.join(id), &trash)?;
+    crate::saving(&trash, || Ok(fs::rename(apps.join(id), &trash)?))?;
     if sync(&apps).is_err() || fs::remove_dir_all(trash).is_err() {
         eprintln!("Catalog deletion committed. Check storage before restarting.");
     }

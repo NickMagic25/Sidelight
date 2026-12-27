@@ -516,23 +516,49 @@ fn full_storage_is_said_however_deep_it_lies() {
     assert_eq!(crate::unsaved(deep(ErrorKind::NotFound)).status(), 503);
 }
 
-#[tokio::test]
-async fn a_refused_upload_is_read_to_the_end_so_the_answer_arrives() -> Result<()> {
+/// The answer to an upload of the wrong type that says it is `size` long and sends `sent` of it.
+async fn refused(size: u64, sent: usize, more: &str, stop: bool) -> Result<String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let tmp = tempfile::tempdir()?;
-    let app = crate::routes(crate::test_state(tmp.path()).await, "token".into());
+    let state = crate::test_state(tmp.path()).await;
+    let stopping = state.stop.clone();
+    let app = crate::routes(state, "token".into());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let mut client = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
     tokio::spawn(async move { axum::serve(listener, app).await });
-    let size = 32 << 20;
     let head = format!(
-        "POST /api/v1/apps HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer token\r\nContent-Type: text/plain\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+        "POST /api/v1/apps HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer token\r\nContent-Type: text/plain\r\nContent-Length: {size}\r\n{more}Connection: close\r\n\r\n"
     );
     client.write_all(head.as_bytes()).await?;
-    client.write_all(&vec![0; size]).await?;
+    client.write_all(&vec![0; sent]).await?;
     let mut answer = String::new();
-    client.read_to_string(&mut answer).await?;
+    if stop {
+        let wait = std::time::Duration::from_millis(200);
+        let early = tokio::time::timeout(wait, client.read_to_string(&mut answer)).await;
+        ensure!(early.is_err(), "answered before the rest arrived");
+        stopping.send_replace(true);
+    }
+    let wait = std::time::Duration::from_secs(10);
+    tokio::time::timeout(wait, client.read_to_string(&mut answer)).await??;
+    Ok(answer)
+}
+
+#[tokio::test]
+async fn a_refused_upload_is_read_to_the_end_so_the_answer_arrives() -> Result<()> {
+    let size = 32 << 20;
+    let answer = refused(size, size as usize, "", false).await?;
     assert!(answer.starts_with("HTTP/1.1 415"), "{answer}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_upload_is_not_waited_for_when_that_helps_nobody() -> Result<()> {
+    let expect = "Expect: 100-continue\r\n";
+    let long = crate::catalog::MAX_IPA + 1;
+    for (size, more, stop) in [(9, "", true), (9, expect, false), (long, "", false)] {
+        let answer = refused(size, 0, more, stop).await?;
+        assert!(answer.starts_with("HTTP/1.1 415"), "{answer}");
+    }
     Ok(())
 }
 
@@ -548,12 +574,12 @@ fn a_small_file_is_saved_by_giving_up_the_spare_room() -> Result<()> {
     };
     assert!(crate::saving(&file, save).is_ok());
     crate::keep_spare(tmp.path())?;
-    assert_eq!(fs::metadata(&spare)?.len(), 64 << 10);
+    assert_eq!(fs::metadata(&spare)?.len(), crate::SPARE_BYTES as u64);
     assert!(crate::saving(&file, save).is_ok());
     assert!(!spare.exists());
     // Another fault costs nothing.
     crate::keep_spare(tmp.path())?;
-    let other = || Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+    let other = || -> Result<()> { Err(std::io::Error::from(std::io::ErrorKind::NotFound).into()) };
     assert!(crate::saving(&file, other).is_err() && spare.exists());
     Ok(())
 }

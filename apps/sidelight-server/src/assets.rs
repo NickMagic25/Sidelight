@@ -126,9 +126,11 @@ async fn remove(State(s): State<Shared>, Param(id): Param<String>) -> Response {
     items.remove(index);
     if fs::remove_dir_all(s.state.join("assets").join(id))
         .is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
-        || write_json(&s.state.join("assets.json"), &items).is_err()
     {
         return storage_error();
+    }
+    if let Err(e) = write_json(&s.state.join("assets.json"), &items) {
+        return unsaved(e);
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -302,8 +304,8 @@ async fn add(State(s): State<Shared>, form: Multipart) -> Response {
         return storage_error();
     };
     let dest = folder.join(&asset.id);
-    if fs::rename(dir.path(), &dest).is_err() {
-        return storage_error();
+    if let Err(e) = fs::rename(dir.path(), &dest) {
+        return unsaved(e);
     }
     let response = (StatusCode::CREATED, Json(&asset)).into_response();
     assets.push(asset);

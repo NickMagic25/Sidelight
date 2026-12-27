@@ -625,6 +625,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Error403"
+          },
+          "507": {
+            "$ref": "#/components/responses/Error507"
           }
         }
       }
@@ -780,6 +783,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Error403"
+          },
+          "507": {
+            "$ref": "#/components/responses/Error507"
           }
         }
       },
@@ -814,6 +820,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Error403"
+          },
+          "507": {
+            "$ref": "#/components/responses/Error507"
           }
         }
       }
@@ -1032,6 +1041,9 @@
                 }
               }
             }
+          },
+          "507": {
+            "$ref": "#/components/responses/Error507"
           }
         }
       }
@@ -1090,6 +1102,9 @@
                 }
               }
             }
+          },
+          "507": {
+            "$ref": "#/components/responses/Error507"
           }
         }
       }
@@ -1309,6 +1324,9 @@
                 }
               }
             }
+          },
+          "507": {
+            "$ref": "#/components/responses/Error507"
           }
         }
       },
@@ -1357,6 +1375,9 @@
           },
           "503": {
             "$ref": "#/components/responses/StateUnavailable"
+          },
+          "507": {
+            "$ref": "#/components/responses/Error507"
           }
         }
       }
@@ -1492,6 +1513,9 @@
           },
           "503": {
             "$ref": "#/components/responses/StateUnavailable"
+          },
+          "507": {
+            "$ref": "#/components/responses/Error507"
           }
         },
         "requestBody": {
@@ -1880,6 +1904,9 @@
           },
           "503": {
             "$ref": "#/components/responses/StateUnavailable"
+          },
+          "507": {
+            "$ref": "#/components/responses/Error507"
           }
         }
       }
@@ -2063,7 +2090,7 @@
         }
       },
       "Error507": {
-        "description": "The server is out of space (no_space). Nothing was stored.",
+        "description": "The server is out of space (no_space). Free some, then try again.",
         "content": {
           "application/json": {
             "schema": {

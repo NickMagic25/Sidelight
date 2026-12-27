@@ -101,26 +101,49 @@ fn no_space(error: &anyhow::Error) -> Option<Response> {
         )
     })
 }
-/// A browser shows an answer only once its upload has all been taken. So take what is left before refusing one.
-async fn take_the_rest(req: Request, next: Next) -> Response {
+/// A browser shows an answer only once its upload has all been taken. So take what is left before refusing one,
+/// unless the server is stopping, it is over any limit, or the sender is still waiting to be told to begin.
+async fn take_the_rest(
+    State(stop): State<tokio::sync::watch::Sender<bool>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    use axum::http::header::{CONTENT_LENGTH, EXPECT};
     let (head, body) = req.into_parts();
-    let body = Arc::new(std::sync::Mutex::new(body.into_data_stream().fuse()));
+    let length = head.headers.get(CONTENT_LENGTH);
+    let length = length.and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    let too_long = length.is_some_and(|n| n > catalog::MAX_IPA);
+    let begun = !head.headers.contains_key(EXPECT);
+    let body = Arc::new(std::sync::Mutex::new((
+        body.into_data_stream().fuse(),
+        begun,
+    )));
     let shared = body.clone();
-    let mut rest = futures::stream::poll_fn(move |cx| body.lock().unwrap().poll_next_unpin(cx));
-    let body = futures::stream::poll_fn(move |cx| shared.lock().unwrap().poll_next_unpin(cx));
+    let given = futures::stream::poll_fn(move |cx| {
+        let mut body = shared.lock().unwrap();
+        body.1 = true;
+        body.0.poll_next_unpin(cx)
+    });
     let reply = next
-        .run(Request::from_parts(head, Body::from_stream(body)))
+        .run(Request::from_parts(head, Body::from_stream(given)))
         .await;
-    if !reply.status().is_success() && reply.status() != StatusCode::REQUEST_TIMEOUT {
-        let _ = tokio::time::timeout(catalog::TRANSFER_TIMEOUT, async {
-            let mut left = catalog::MAX_IPA;
-            while left > 0
-                && let Some(Ok(bytes)) = rest.next().await
-            {
-                left = left.saturating_sub(bytes.len() as u64);
-            }
-        })
-        .await;
+    let answered = reply.status().is_success() || reply.status() == StatusCode::REQUEST_TIMEOUT;
+    if answered || too_long || !body.lock().unwrap().1 {
+        return reply;
+    }
+    let mut rest = futures::stream::poll_fn(|cx| body.lock().unwrap().0.poll_next_unpin(cx));
+    let take = async {
+        let mut left = catalog::MAX_IPA;
+        while left > 0
+            && let Some(Ok(bytes)) = rest.next().await
+        {
+            left = left.saturating_sub(bytes.len() as u64);
+        }
+    };
+    let mut stop = stop.subscribe();
+    tokio::select! {
+        _ = tokio::time::timeout(catalog::TRANSFER_TIMEOUT, take) => (),
+        _ = stop.wait_for(|stopping| *stopping) => (),
     }
     reply
 }
@@ -188,7 +211,8 @@ fn private_dir(path: &Path) -> Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.recursive(true).create(path)?;
+    builder.recursive(true);
+    saving(path, || Ok(builder.create(path)?))?;
     let info = fs::symlink_metadata(path)?;
     ensure!(info.is_dir(), "expected directory at {}", path.display());
     #[cfg(unix)]
@@ -316,24 +340,22 @@ fn lock_volume(root: &Path, name: &str) -> Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let f = opts
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .read(true)
-        .open(root.join(name))?;
+    opts.create(true).truncate(false).write(true).read(true);
+    let path = root.join(name);
+    let f = saving(&path, || Ok(opts.open(&path)?))?;
     f.try_lock()
         .context("run only one server per data and device volume")?;
     Ok(f)
 }
 const SPARE: &str = ".spare";
+const SPARE_BYTES: usize = 512 << 10; // more than the longest job list
 /// A little room to give up, so the small files that let an owner free some can be saved when storage is full.
 fn keep_spare(dir: &Path) -> Result<()> {
     use rand::RngCore;
     if dir.join(SPARE).try_exists()? {
         return Ok(());
     }
-    let mut room = vec![0; 64 << 10]; // Random, as storage that compresses would keep next to nothing of zeros.
+    let mut room = vec![0; SPARE_BYTES]; // Random, as storage that compresses would keep next to nothing of zeros.
     rand::rngs::OsRng.fill_bytes(&mut room);
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(&room)?;
@@ -341,8 +363,8 @@ fn keep_spare(dir: &Path) -> Result<()> {
     tmp.persist(dir.join(SPARE))?;
     Ok(())
 }
-/// Saves a small file, once more if giving up the spare above it makes room.
-fn saving(path: &Path, save: impl Fn() -> Result<()>) -> Result<()> {
+/// Saves something small, once more if giving up the spare above it makes room.
+fn saving<T>(path: &Path, save: impl Fn() -> Result<T>) -> Result<T> {
     let first = save();
     let mut above = path.ancestors().skip(1).take(4);
     if first.as_ref().is_err_and(is_full)
@@ -381,6 +403,7 @@ async fn health(State(s): State<Shared>) -> Response {
     }
 }
 fn routes(s: Shared, token: String) -> Router {
+    let stop = s.stop.clone();
     Router::new()
         .route("/healthz", get(health))
         .route(
@@ -400,7 +423,7 @@ fn routes(s: Shared, token: String) -> Router {
         .merge(ops::routes())
         .merge(sources::routes())
         .with_state(s)
-        .layer(axum::middleware::from_fn(take_the_rest))
+        .layer(axum::middleware::from_fn_with_state(stop, take_the_rest))
         .layer(axum::middleware::from_fn_with_state(
             Arc::<str>::from(token),
             auth::protect,

@@ -728,6 +728,8 @@ docker compose stop
 docker compose start
 ```
 
+**Keep a copy of your `.env` file with them.** Without its settings, a restored server refreshes nothing.
+
 - **If `/data` is lost,** refreshes stop. With `/state` intact, choose **Install** for the exact version on the device, with the same
   install options, and the server takes the app back if its record matches. If the IPA was lost too, import the same file first.
 - **If `/state` is lost, the server can't refresh or update the apps it already installed.** You also have to pair every device and sign in
@@ -737,6 +739,7 @@ docker compose start
 - **`docker compose down --volumes` deletes all of them.**
 
 **To restore a backup,** put the same version of Sidelight or a newer one on the new server, with your `.env` file, and run `docker compose build`.
+If you use Tailscale's container, put a new auth key in place first, as the backup doesn't hold its sign-in.
 Then unpack both files **before you start it for the first time:**
 
 ```sh

@@ -3,7 +3,7 @@
 use super::{Slot, device, registry};
 use crate::{
     AppState, Shared, busy, lock_volume, ops, private_dir, problem, sources, storage_error,
-    write_json,
+    unsaved, write_json,
 };
 use anyhow::{Result, ensure};
 use axum::{
@@ -113,20 +113,20 @@ pub(super) async fn remove(State(s): State<Shared>, Path(id): Path<String>) -> R
         {
             return busy();
         }
-        Err(_) => return storage_error(),
+        Err(e) => return unsaved(e),
     };
     if !all[index].removing {
         if sources::check_removal(&s).is_err() {
             return storage_error();
         }
         all[index].removing = true;
-        if write_json(&s.state.join("devices.json"), &all).is_err() {
-            return storage_error();
+        if let Err(e) = write_json(&s.state.join("devices.json"), &all) {
+            return unsaved(e);
         }
     }
     let dir = device(&s, all[index].clone()).dir;
-    if finish(&s, all, index).is_err() {
-        return storage_error();
+    if let Err(e) = finish(&s, all, index) {
+        return unsaved(e);
     }
     s.control.forget_setup(&dir).await;
     StatusCode::NO_CONTENT.into_response()

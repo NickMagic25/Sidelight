@@ -3,7 +3,7 @@
 mod removal;
 use crate::{
     AppState, Shared, busy, catalog, enabled, helper, invalid, private_dir, problem, random_id,
-    storage_error, valid_id, write_json,
+    storage_error, unsaved, valid_id, write_json,
 };
 use anyhow::{Result, ensure};
 use axum::{
@@ -301,8 +301,9 @@ async fn add(State(s): State<Shared>, Json(req): Json<New>) -> Response {
     };
     let d = device(&s, item.clone());
     all.push(item);
-    if private_dir(&d.dir).is_err() || write_json(&s.state.join("devices.json"), &all).is_err() {
-        return storage_error();
+    let saved = private_dir(&d.dir).and_then(|()| write_json(&s.state.join("devices.json"), &all));
+    if let Err(e) = saved {
+        return unsaved(e);
     }
     (StatusCode::CREATED, Json(d.public(&selected(&s)))).into_response()
 }
