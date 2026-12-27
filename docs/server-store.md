@@ -295,10 +295,12 @@ It counts as `confirmReplace`, for this one run. The server checks all of it bef
 **Send a `transferId`,** which is optional: 64 random lowercase hex characters that you save before you send the request. It isn't secret.
 
 - The operation returns it, and so does the installation it creates, also after later refreshes and updates. The operations for those don't have it.
-- **If the reply is lost,** look for it in `GET /operations`. The history keeps 100 operations, so look in `installations` too.
+- **If the reply is lost,** look for it in `GET /operations`. The history keeps the last 100 operations, and the transfer of every app the server still manages.
+  Look in `installations` too.
 - The same request with an ID the server still has in its history gets that operation back, and nothing is installed twice. The same ID with another device, app, `takeOver`, `options` or `autoRefresh` gets
-  409 `transfer_conflict`.
-- **Don't send an old request again.** Once its operation has left the history, the server takes the ID for a new one. The desktop sends each
+  409 `transfer_conflict`, also after the operation has ended. For that, `operations.json` keeps a SHA-256 of the request, and drops the device's ID when the operation ends.
+- If an older server dropped the operation and still manages the app, the same request gets 409 `already_managed`.
+- **Don't send an old request again.** Once its operation has left the history and the app isn't managed any more, the server takes the ID for a new one. The desktop sends each
   request once and then only looks.
 
 ### Options and confirmations
