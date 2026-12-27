@@ -578,6 +578,8 @@ Sidelight began from [Impactor](https://github.com/claration/impactor) by CLARAT
 Thanks to [justacalico](https://github.com/justacalico) for the first Linux pull request, which got Sidelight on Linux
 started.
 
+Thanks to [NickMagic25](https://github.com/NickMagic25) for building the home server version.
+
 ## Licence
 
 GNU General Public License 3.0, see [LICENSE](../LICENSE). Versions up to 1.0.2 came out under the MIT licence, and
