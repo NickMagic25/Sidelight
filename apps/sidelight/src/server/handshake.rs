@@ -334,18 +334,28 @@ pub async fn link(
         expires: granted.expires_at,
     };
     let linked = Linked::new(record, token.clone());
-    if !matches!(cancelled.try_recv(), Ok(None)) {
-        if let Err(error) = super::api::unlink(&linked).await {
-            log::warn!("A cancelled link stays on the server: {error:?}");
-        }
-        return Err(Error::Denied);
+    // Asked as the last thing before it's written: a cancelled one never replaces the link of a later try.
+    let wanted = || matches!(cancelled.try_recv(), Ok(None));
+    let why = match vault.save_if(&linked.record, &token, wanted) {
+        Ok(true) => return Ok(linked),
+        Ok(false) => Error::Denied,
+        Err(_) => Error::Vault,
+    };
+    // Nobody could use it, so don't leave it in the server's list.
+    if let Err(error) = super::api::unlink(&linked).await {
+        log::warn!("A link nobody has stays on the server: {error:?}");
     }
-    if vault.save(&linked.record, &token).is_err() {
-        // Nobody could use it, so don't leave it in the server's list.
-        let _ = super::api::unlink(&linked).await;
-        return Err(Error::Vault);
+    Err(why)
+}
+
+/// Ends a link that was cancelled as it was saved, here and on the server. One made since stays.
+pub async fn disown(linked: &Linked, vault: &Vault) {
+    if let Err(error) = vault.forget(&linked.record) {
+        log::warn!("A cancelled link couldn't be removed: {error}");
     }
-    Ok(linked)
+    if let Err(error) = super::api::unlink(linked).await {
+        log::warn!("A cancelled link stays on the server: {error:?}");
+    }
 }
 
 /// Unlocks management for this link, for an hour at most.
@@ -370,10 +380,7 @@ pub async fn manage(
             send(origin, bearer, call).await.map_err(owner)?
         }
     };
-    Ok(Management {
-        token: granted.token()?,
-        expires: granted.expires_at,
-    })
+    Ok(Management::new(granted.token()?, granted.expires_at))
 }
 
 #[cfg(test)]
