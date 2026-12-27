@@ -1,5 +1,5 @@
 use super::*;
-use anyhow::{Context, ensure};
+use anyhow::Context;
 use std::sync::atomic::Ordering;
 use tokio::time::timeout;
 
@@ -253,12 +253,11 @@ pub(super) async fn step(s: &AppState) -> Result<()> {
 pub(super) async fn record(s: &AppState, job: &Job, result: Receipt, made: bool) -> Result<()> {
     let _guard = s.gate.lock().await;
     let mut l = load(s)?;
-    ensure!(
-        l.operations
-            .first()
-            .is_some_and(|j| j.id == job.id && j.status == "running"),
-        "operation record changed"
-    );
+    let first = l.operations.first();
+    if !first.is_some_and(|j| j.id == job.id && j.status == "running") {
+        // An earlier try did save it, and failed only after that.
+        return Ok(());
+    }
     l.finish(result, Utc::now());
     if made {
         l.sign_again(Utc::now());

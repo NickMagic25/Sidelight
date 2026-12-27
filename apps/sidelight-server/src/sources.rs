@@ -338,9 +338,8 @@ impl Subscription {
         out
     }
 
-    fn permits(&self, device_id: &str, generation: &str, app_id: &str) -> bool {
+    fn permits(&self, device_id: &str, generation: &str) -> bool {
         !generation.is_empty()
-            && self.info.app_id == app_id
             && self
                 .bindings
                 .get(device_id)
@@ -541,18 +540,27 @@ pub fn follow_for_test(s: &AppState, device_id: &str, generation: &str, app_id: 
     save(s, &[row]).unwrap();
 }
 
+/// The release the owner's consent for this installation now stands for.
 /// A failed read can be retried. Only a successful read may revoke consent.
+pub async fn agreed(
+    s: &AppState,
+    device_id: &str,
+    generation: &str,
+) -> std::result::Result<Option<String>, ()> {
+    let _lock = s.sources.mutations.lock().await;
+    let rows = load(s).await.map_err(|_| ())?;
+    let row = rows.into_iter().find(|r| r.permits(device_id, generation));
+    Ok(row.map(|r| r.info.app_id))
+}
+
 pub async fn authorized(
     s: &AppState,
     device_id: &str,
     generation: &str,
     app_id: &str,
 ) -> std::result::Result<bool, ()> {
-    let _lock = s.sources.mutations.lock().await;
-    load(s).await.map_err(|_| ()).map(|rows| {
-        rows.iter()
-            .any(|r| r.permits(device_id, generation, app_id))
-    })
+    let agreed = agreed(s, device_id, generation).await?;
+    Ok(agreed.as_deref() == Some(app_id))
 }
 
 #[derive(Deserialize)]
@@ -1141,12 +1149,9 @@ async fn finish(s: &AppState, prior: &Subscription, mut outcome: Result<Latest>)
                 if let Some(reason) = blocked {
                     row.info.code = reason.into();
                 } else {
-                    // Persist the new release with consent off before the
-                    // first queue write. Never replay a partially queued batch.
+                    // Until the save below, the stored row keeps the earlier release and
+                    // its consents, and the scheduler puts back what it doesn't name.
                     row.info.code = "update_paused".into();
-                    row.stopped = Some(row.info.code.clone());
-                    save(s, &rows)?;
-                    let row = &mut rows[index];
                     let (mut waiting, mut unsaved) = (false, false);
                     for (target, generation) in &prior.bindings {
                         match ops::upgrade(s, target, generation, &prior.info.app_id, &app.id).await
@@ -1160,23 +1165,20 @@ async fn finish(s: &AppState, prior: &Subscription, mut outcome: Result<Latest>)
                         }
                     }
                     if unsaved {
-                        // Storage says nothing about the owner's consent. Offer the release again
-                        // at the next check. Anything queued now names a release this row doesn't.
+                        // The next check offers the release again.
                         *row = prior.clone();
                         row.info.checked_at = now;
                         row.info.code = Error::Storage.details().1.into();
-                        save(s, &rows)?;
-                        return Ok(view(s, &rows[index]).await);
-                    }
-                    row.auto_update = !row.bindings.is_empty();
-                    if row.bindings.len() == prior.bindings.len() {
-                        row.stopped = prior.stopped.clone();
-                        row.info.code = if waiting {
-                            "update_waiting"
-                        } else {
-                            "update_queued"
+                    } else {
+                        row.auto_update = !row.bindings.is_empty();
+                        if row.bindings.len() == prior.bindings.len() {
+                            row.info.code = if waiting {
+                                "update_waiting"
+                            } else {
+                                "update_queued"
+                            }
+                            .into();
                         }
-                        .into();
                     }
                 }
             }

@@ -365,9 +365,7 @@ async fn due_legacy_mismatch_is_visible_without_sending_anything() {
 #[test]
 fn manual_failure_retains_the_skipped_release_for_the_next_check() {
     let now = Utc::now();
-    let mut l = Ledger::default();
-    l.queue(job("phone", "install"));
-    l.finish(success("installed", now), now);
+    let mut l = installed_on_phone(now);
     let mut next = job("phone", "update");
     next.app_id = "b".repeat(64);
     l.installations[0].pending_update = Some(Pending {
@@ -499,14 +497,19 @@ async fn a_removal_waits_for_every_operation_and_a_readable_ledger() {
     assert_eq!(fs::read(&ledger).unwrap(), b"broken");
 }
 
+fn installed_on_phone(now: DateTime<Utc>) -> Ledger {
+    let mut l = Ledger::default();
+    l.queue(job("phone", "install"));
+    l.finish(success("installed", now), now);
+    l
+}
+
 #[tokio::test]
 async fn a_restart_keeps_a_waiting_job_and_what_an_interrupted_one_did() {
     let tmp = tempfile::tempdir().unwrap();
     let s = test_state(tmp.path()).await;
     let now = Utc::now();
-    let mut l = Ledger::default();
-    l.queue(job("phone", "install"));
-    l.finish(success("installed", now), now);
+    let mut l = installed_on_phone(now);
     let mut waiting = job("tablet", "install");
     waiting.status = "queued".into();
     l.queue(waiting);
@@ -545,8 +548,38 @@ async fn a_result_waits_for_room_to_be_saved() {
     assert!(saved.is_err());
     std::fs::remove_dir(&ledger).unwrap();
     std::fs::rename(&aside, &ledger).unwrap();
-    dispatch::record(&s, &asked, result, false).await.unwrap();
-    assert_eq!(load(&s).unwrap().operations[0].status, "succeeded");
+    // The second time, it finds what the first one saved.
+    for _ in 0..2 {
+        let saved = dispatch::record(&s, &asked, result.clone(), false).await;
+        saved.unwrap();
+        assert_eq!(load(&s).unwrap().operations[0].status, "succeeded");
+    }
+}
+
+#[tokio::test]
+async fn an_update_queued_by_a_check_that_wasnt_saved_goes_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = test_state(tmp.path()).await;
+    let now = Utc::now();
+    let mut l = installed_on_phone(now);
+    let installed = l.installations[0].app_id.clone();
+    let [agreed, unsaved] = ["b", "c"].map(|c| c.repeat(64));
+    // Its consent stands for a release it was still waiting for, then for the one it has.
+    for (named, after) in [(&agreed, Some(&agreed)), (&installed, None)] {
+        let i = &mut l.installations[0];
+        i.pending_update = Some(Pending {
+            app_id: unsaved.clone(),
+            after: now,
+            skipped: false,
+        });
+        crate::sources::follow_for_test(&s, &i.device_id, &i.generation, named);
+        l.save(&s).unwrap();
+        schedule::schedule(&s).await.unwrap();
+        let l = load(&s).unwrap();
+        assert!(!l.active());
+        let pending = l.installations[0].pending_update.as_ref();
+        assert_eq!(pending.map(|p| &p.app_id), after);
+    }
 }
 
 #[tokio::test]
@@ -555,9 +588,7 @@ async fn an_update_that_cant_go_yet_isnt_looked_at_every_tick() {
     let s = test_state(tmp.path()).await;
     let now = Utc::now();
     for (skipped, attention) in [(true, None), (false, Some("app_conflict".to_owned()))] {
-        let mut l = Ledger::default();
-        l.queue(job("phone", "install"));
-        l.finish(success("installed", now), now);
+        let mut l = installed_on_phone(now);
         let app_id = "b".repeat(64);
         l.installations[0].attention = attention;
         l.installations[0].pending_update = Some(Pending {
@@ -594,11 +625,20 @@ async fn a_job_that_cant_be_saved_says_so() {
     l.save(&s).unwrap();
     for (unsaved, code) in [(false, ""), (true, "storage_error")] {
         s.unsaved.store(unsaved, Ordering::Relaxed);
-        let shown = history(State(s.clone())).await;
-        let shown = axum::body::to_bytes(shown.into_body(), 1 << 20)
-            .await
-            .unwrap();
-        let shown: Value = serde_json::from_slice(&shown).unwrap();
-        assert_eq!(shown["operations"][0]["code"].as_str().unwrap_or(""), code);
+        let id = load(&s).unwrap().operations[0].id.clone();
+        for (one, path) in [
+            (history(State(s.clone())).await, "/operations/0"),
+            (
+                super::job(State(s.clone()), axum::extract::Path(id)).await,
+                "",
+            ),
+        ] {
+            let shown = axum::body::to_bytes(one.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let shown: Value = serde_json::from_slice(&shown).unwrap();
+            let shown = shown.pointer(path).unwrap();
+            assert_eq!(shown["code"].as_str().unwrap_or(""), code);
+        }
     }
 }

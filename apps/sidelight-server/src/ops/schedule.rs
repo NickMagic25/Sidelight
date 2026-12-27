@@ -256,6 +256,10 @@ pub async fn upgrade(
     if generation.is_empty() || current_id == next_id {
         return Err("app_conflict".into());
     }
+    // What can't be read for a moment isn't a change of the owner's.
+    if !devices::available(s) || !s.catalog.ready().await {
+        return Err("storage_unavailable".into());
+    }
     let _guard = s.gate.lock().await;
     let mut l = load(s).map_err(|_| "storage_unavailable")?;
     let busy = l.active() || s.worker.available_permits() == 0;
@@ -268,7 +272,7 @@ pub async fn upgrade(
                 && (i.app_id == current_id
                     || i.pending_update
                         .as_ref()
-                        .is_some_and(|p| p.app_id == current_id))
+                        .is_some_and(|p| p.app_id == current_id || p.app_id == next_id))
         })
         .ok_or("app_missing")?;
     let d = devices::resolve(s, device_id).map_err(|_| "device_unavailable")?;
@@ -314,8 +318,8 @@ pub(super) async fn schedule(s: &AppState) -> Result<()> {
         if let Some(p) = i.pending_update
             && p.after <= now
         {
-            let valid = crate::sources::authorized(s, &i.device_id, &i.generation, &p.app_id).await;
-            bindings.push((i.device_id, i.generation, p.app_id, valid));
+            let agreed = crate::sources::agreed(s, &i.device_id, &i.generation).await;
+            bindings.push((i.device_id, i.generation, p.app_id, agreed));
         }
     }
     let _guard = s.gate.lock().await;
@@ -330,18 +334,26 @@ pub(super) async fn schedule(s: &AppState) -> Result<()> {
         let clear = i.attention.is_none()
             || i.attention.as_deref() == Some("target_changed") && i.next_refresh_at.is_none();
         if let Some(p) = i.pending_update.as_mut()
-            && let Some((_, _, id, authorized)) = bindings
+            && let Some((_, _, id, agreed)) = bindings
                 .iter()
                 .find(|(d, g, a, _)| d == &i.device_id && g == &i.generation && a == &p.app_id)
         {
-            if *authorized == Ok(false) {
-                i.pending_update = None;
+            if let Ok(agreed) = agreed
+                && agreed.as_ref() != Some(id)
+            {
+                // None is left, or a source check that couldn't be saved went back to another release.
+                let back = agreed.clone().filter(|app| *app != i.app_id);
+                i.pending_update = back.map(|app_id| Pending {
+                    app_id,
+                    after: now,
+                    skipped: false,
+                });
                 dirty = true;
             } else if p.skipped || !clear {
                 // It can't go yet. Its consent needn't be read again at every tick.
                 p.after = now + TimeDelta::minutes(5);
                 dirty = true;
-            } else if *authorized == Ok(true) && p.after <= now {
+            } else if agreed.is_ok() && p.after <= now {
                 update = Some(id.clone())
             }
         }

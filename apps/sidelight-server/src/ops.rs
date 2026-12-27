@@ -327,23 +327,21 @@ fn public_record(record: &impl Serialize) -> Value {
     }
     value
 }
+/// A job as the owner sees it. One that has ended but can't be saved yet says so.
+fn shown(s: &AppState, job: &Job) -> Value {
+    let mut row = public_record(job);
+    if job.status == "running" && s.unsaved.load(Ordering::Relaxed) {
+        row["code"] = "storage_error".into();
+    }
+    row
+}
 async fn history(State(s): State<Shared>) -> Response {
     match load(&s) {
-        Ok(mut l) => {
-            if s.unsaved.load(Ordering::Relaxed)
-                && let Some(job) = l
-                    .operations
-                    .first_mut()
-                    .filter(|job| job.status == "running")
-            {
-                job.code = Some("storage_error".into());
-            }
-            Json(json!({
-            "operations": l.operations.iter().map(public_record).collect::<Vec<_>>(),
+        Ok(l) => Json(json!({
+            "operations": l.operations.iter().map(|job| shown(&s, job)).collect::<Vec<_>>(),
             "installations":l.installations.iter().map(public_record).collect::<Vec<_>>()
-            }))
-            .into_response()
-        }
+        }))
+        .into_response(),
         Err(_) => storage_error(),
     }
 }
@@ -358,7 +356,7 @@ async fn job(State(s): State<Shared>, Param(id): Param<String>) -> Response {
         .operations
         .into_iter()
         .find(|op| op.id == id)
-        .map_or_else(missing, |op| Json(public_record(&op)).into_response())
+        .map_or_else(missing, |op| Json(shown(&s, &op)).into_response())
 }
 
 #[derive(Deserialize)]

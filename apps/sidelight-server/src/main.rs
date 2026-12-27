@@ -284,13 +284,15 @@ fn lock_volume(root: &Path, name: &str) -> Result<File> {
 }
 fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     let parent = path.parent().context("missing parent")?;
+    #[cfg(unix)]
+    let folder = File::open(parent)?; // before the new file is in place, when it could still fail
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer(&mut tmp, value)?;
     tmp.write_all(b"\n")?;
     tmp.as_file().sync_all()?;
     tmp.persist(path)?;
     #[cfg(unix)]
-    File::open(parent)?.sync_all()?;
+    folder.sync_all()?;
     Ok(())
 }
 

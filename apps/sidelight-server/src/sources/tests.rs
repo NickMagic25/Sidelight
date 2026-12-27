@@ -33,7 +33,7 @@ fn candidate() -> App {
 fn legacy_authorizations_never_select_devices_on_their_own() {
     let row = prior();
     assert_eq!(row.generation, "old-slot");
-    assert!(!row.permits("unrelated", "old-slot", &row.info.app_id));
+    assert!(!row.permits("unrelated", "old-slot"));
     assert_eq!(row.public()["autoUpdateDevices"], json!([]));
     assert!(!row.info.include_prereleases);
     assert!(!row.info.prerelease);
@@ -59,17 +59,15 @@ fn independent_consents_survive_restart_without_exposing_generations() {
     assert_eq!(view["autoUpdateDevices"], json!(["phone", "tablet"]));
     assert_eq!(view["autoUpdate"], true);
     assert!(!view.to_string().contains("private"));
-    let app = loaded.info.app_id.clone();
-    assert!(loaded.permits("phone", "private-a", &app));
-    assert!(loaded.permits("tablet", "private-b", &app));
-    assert!(!loaded.permits("phone", "private-b", &app));
-    assert!(!loaded.permits("phone", "private-a", &"e".repeat(64)));
-    assert!(!loaded.permits("phone", "new-installation", &app));
+    assert!(loaded.permits("phone", "private-a"));
+    assert!(loaded.permits("tablet", "private-b"));
+    assert!(!loaded.permits("phone", "private-b"));
+    assert!(!loaded.permits("phone", "new-installation"));
     loaded.bindings.remove("phone");
-    assert!(!loaded.permits("phone", "private-a", &app));
-    assert!(loaded.permits("tablet", "private-b", &app));
+    assert!(!loaded.permits("phone", "private-a"));
+    assert!(loaded.permits("tablet", "private-b"));
     loaded.disable();
-    assert!(!loaded.permits("tablet", "private-b", &app));
+    assert!(!loaded.permits("tablet", "private-b"));
     assert_eq!(loaded.public()["autoUpdate"], false);
 }
 
