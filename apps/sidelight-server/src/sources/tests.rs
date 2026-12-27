@@ -297,7 +297,8 @@ async fn legacy_consent_maps_one_installation_and_verified_updates_wait_per_devi
             "deviceId":target,"appId":old.info.app_id,"bundleId":old.info.bundle_id,
             "installedBundleId":"org.example.demo.ABCDE12345",
             "identity":d.identity().unwrap(),"autoRefresh":false,
-            "generation":if index==0{"old-slot"}else{"other-slot"}
+            "generation":if index==0{"old-slot"}else{"other-slot"},
+            "pendingUpdate":(index==1).then(||json!({"appId":"refused","after":"2026-01-01T00:00:00Z","skipped":true}))
         }));
     }
     let ledger = s.data.join("operations.json");
@@ -341,6 +342,10 @@ async fn legacy_consent_maps_one_installation_and_verified_updates_wait_per_devi
     assert_eq!(view["code"], "update_waiting");
     assert_eq!(view["autoUpdate"], true);
     let updated: Value = serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();
+    assert_eq!(
+        updated["installations"][1]["pendingUpdate"]["refused"],
+        "refused"
+    );
     for (i, target) in ids.iter().enumerate() {
         assert_eq!(
             updated["installations"][i]["pendingUpdate"]["appId"],

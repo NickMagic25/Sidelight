@@ -256,11 +256,11 @@ pub async fn upgrade(
     if generation.is_empty() || current_id == next_id {
         return Err("app_conflict".into());
     }
+    let _guard = s.gate.lock().await;
     // What can't be read for a moment isn't a change of the owner's.
     if !devices::available(s) || !s.catalog.ready().await {
         return Err("storage_unavailable".into());
     }
-    let _guard = s.gate.lock().await;
     let mut l = load(s).map_err(|_| "storage_unavailable")?;
     let busy = l.active() || s.worker.available_permits() == 0;
     let item = l
@@ -269,10 +269,7 @@ pub async fn upgrade(
         .find(|i| {
             i.device_id == device_id
                 && i.generation == generation
-                && (i.app_id == current_id
-                    || i.pending_update
-                        .as_ref()
-                        .is_some_and(|p| p.app_id == current_id || p.app_id == next_id))
+                && (i.app_id == current_id || i.pending_update.is_some())
         })
         .ok_or("app_missing")?;
     let d = devices::resolve(s, device_id).map_err(|_| "device_unavailable")?;
@@ -291,10 +288,10 @@ pub async fn upgrade(
     let waiting = busy || !d.reason().is_empty() || item.attention.is_some();
     // The source mutation commits its binding after this function returns.
     // The scheduler always reads back that binding before claiming a job.
+    let before = item.pending_update.take();
     item.pending_update = Some(Pending {
-        app_id: next_id.into(),
-        after: Utc::now(),
-        skipped: false,
+        refused: before.and_then(|p| if p.skipped { Some(p.app_id) } else { p.refused }),
+        ..Pending::new(next_id, Utc::now())
     });
     l.save(s).map_err(|_| "storage_unavailable")?;
     Ok(if waiting {
@@ -344,9 +341,8 @@ pub(super) async fn schedule(s: &AppState) -> Result<()> {
                 // None is left, or a source check that couldn't be saved went back to another release.
                 let back = agreed.clone().filter(|app| *app != i.app_id);
                 i.pending_update = back.map(|app_id| Pending {
-                    app_id,
-                    after: now,
-                    skipped: false,
+                    skipped: p.refused.as_ref() == Some(&app_id),
+                    ..Pending::new(&app_id, now)
                 });
                 dirty = true;
             } else if p.skipped || !clear {

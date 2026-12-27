@@ -29,6 +29,19 @@ struct Pending {
     after: DateTime<Utc>,
     #[serde(default)]
     skipped: bool,
+    /// The release the device had refused when this one took its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refused: Option<String>,
+}
+impl Pending {
+    fn new(app_id: &str, after: DateTime<Utc>) -> Self {
+        Self {
+            app_id: app_id.into(),
+            after,
+            skipped: false,
+            refused: None,
+        }
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

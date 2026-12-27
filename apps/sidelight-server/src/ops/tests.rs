@@ -150,11 +150,7 @@ async fn interrupted_job_is_never_replayed_or_followed_by_a_scheduled_write() {
     assert!(record.get("identity").is_none());
     assert!(record.get("confirmShareKey").is_none());
     l.queue(active);
-    l.installations[0].pending_update = Some(Pending {
-        app_id: "b".repeat(64),
-        after: now,
-        skipped: false,
-    });
+    l.installations[0].pending_update = Some(Pending::new(&"b".repeat(64), now));
     l.save(&s).unwrap();
     init(&s.data, &s.state).unwrap();
     dispatch::step(&s).await.unwrap();
@@ -369,9 +365,8 @@ fn manual_failure_retains_the_skipped_release_for_the_next_check() {
     let mut next = job("phone", "update");
     next.app_id = "b".repeat(64);
     l.installations[0].pending_update = Some(Pending {
-        app_id: next.app_id.clone(),
-        after: now,
         skipped: true,
+        ..Pending::new(&next.app_id, now)
     });
     l.queue(next);
     l.finish(Receipt::failure("needs_attention", "ipa_invalid"), now);
@@ -429,6 +424,7 @@ async fn removing_a_device_forgets_its_records_and_exports_alone() {
             app_id: if device == "tv" { "b" } else { "c" }.repeat(64),
             after: now,
             skipped: false,
+            refused: None,
         });
         let op = job(device, "export");
         let path = s.state.join("exports").join(format!("{}.ipa", op.id));
@@ -564,13 +560,16 @@ async fn an_update_queued_by_a_check_that_wasnt_saved_goes_back() {
     let mut l = installed_on_phone(now);
     let installed = l.installations[0].app_id.clone();
     let [agreed, unsaved] = ["b", "c"].map(|c| c.repeat(64));
-    // Its consent stands for a release it was still waiting for, then for the one it has.
-    for (named, after) in [(&agreed, Some(&agreed)), (&installed, None)] {
+    // Its consent stands for a release it was waiting for, then for one it had refused, then for the one it has.
+    for (named, refused, after) in [
+        (&agreed, None, Some((&agreed, false))),
+        (&agreed, Some(agreed.clone()), Some((&agreed, true))),
+        (&installed, None, None),
+    ] {
         let i = &mut l.installations[0];
         i.pending_update = Some(Pending {
-            app_id: unsaved.clone(),
-            after: now,
-            skipped: false,
+            refused,
+            ..Pending::new(&unsaved, now)
         });
         crate::sources::follow_for_test(&s, &i.device_id, &i.generation, named);
         l.save(&s).unwrap();
@@ -578,7 +577,7 @@ async fn an_update_queued_by_a_check_that_wasnt_saved_goes_back() {
         let l = load(&s).unwrap();
         assert!(!l.active());
         let pending = l.installations[0].pending_update.as_ref();
-        assert_eq!(pending.map(|p| &p.app_id), after);
+        assert_eq!(pending.map(|p| (&p.app_id, p.skipped)), after);
     }
 }
 
@@ -592,9 +591,8 @@ async fn an_update_that_cant_go_yet_isnt_looked_at_every_tick() {
         let app_id = "b".repeat(64);
         l.installations[0].attention = attention;
         l.installations[0].pending_update = Some(Pending {
-            app_id: app_id.clone(),
-            after: now,
             skipped,
+            ..Pending::new(&app_id, now)
         });
         let i = &l.installations[0];
         crate::sources::follow_for_test(&s, &i.device_id, &i.generation, &app_id);
