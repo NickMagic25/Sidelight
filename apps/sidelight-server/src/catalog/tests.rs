@@ -506,3 +506,32 @@ async fn icons_are_served_as_pictures() -> Result<()> {
     assert_eq!(list["apps"][0]["platform"], "ios");
     Ok(())
 }
+
+#[test]
+fn full_storage_is_said_however_deep_it_lies() {
+    use std::io::{Error, ErrorKind};
+    let deep = |kind| anyhow::Error::from(Error::from(kind)).context("could not store it");
+    assert_eq!(crate::unsaved(deep(ErrorKind::StorageFull)).status(), 507);
+    assert_eq!(crate::unsaved(deep(ErrorKind::QuotaExceeded)).status(), 507);
+    assert_eq!(crate::unsaved(deep(ErrorKind::NotFound)).status(), 503);
+}
+
+#[tokio::test]
+async fn a_refused_upload_is_read_to_the_end_so_the_answer_arrives() -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let tmp = tempfile::tempdir()?;
+    let app = crate::routes(crate::test_state(tmp.path()).await, "token".into());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mut client = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let size = 32 << 20;
+    let head = format!(
+        "POST /api/v1/apps HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer token\r\nContent-Type: text/plain\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+    );
+    client.write_all(head.as_bytes()).await?;
+    client.write_all(&vec![0; size]).await?;
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).await?;
+    assert!(answer.starts_with("HTTP/1.1 415"), "{answer}");
+    Ok(())
+}

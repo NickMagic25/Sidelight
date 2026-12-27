@@ -29,6 +29,7 @@ export const ASSET_WORDS = {
   entitlements_invalid: 'The entitlements file can’t be used.',
   icon_invalid: 'The icon can’t be used. Choose a square PNG.',
   asset_invalid: 'The file can’t be used.',
+  no_space: 'The server is out of space. Free some, then try again.',
   asset_missing: 'A signing file chosen for this app is no longer on the server.',
 };
 const why = (error) => ASSET_WORDS[error.code] ?? error.message;

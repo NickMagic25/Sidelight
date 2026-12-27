@@ -1,6 +1,7 @@
 //! Server-only signing assets. The browser can retrieve descriptions, never key material.
 use crate::{
-    AppState, Shared, helper, invalid, ops, problem, random_id, storage_error, valid_id, write_json,
+    AppState, Shared, helper, invalid, ops, problem, random_id, storage_error, unsaved, valid_id,
+    write_json,
 };
 use axum::{
     Json, Router,
@@ -184,13 +185,9 @@ async fn stage(mut form: Multipart, folder: &Path) -> Result<Asset, Box<Response
                 let (k, target, max) = file_spec(&name).ok_or_else(invalid)?;
                 format = k;
                 if target == "tweak.dylib" {
-                    let mut f = create(&folder.join("name"))
-                        .await
-                        .map_err(|_| storage_error())?;
-                    f.write_all(name.as_bytes())
-                        .await
-                        .map_err(|_| storage_error())?;
-                    f.sync_all().await.map_err(|_| storage_error())?;
+                    let mut f = create(&folder.join("name")).await.map_err(unsaved)?;
+                    f.write_all(name.as_bytes()).await.map_err(unsaved)?;
+                    f.sync_all().await.map_err(unsaved)?;
                 }
                 (target.to_owned(), max)
             }
@@ -205,18 +202,16 @@ async fn stage(mut form: Multipart, folder: &Path) -> Result<Asset, Box<Response
             }
             _ => return Err(invalid().into()),
         };
-        let mut f = create(&folder.join(target))
-            .await
-            .map_err(|_| storage_error())?;
+        let mut f = create(&folder.join(target)).await.map_err(unsaved)?;
         let mut total = 0;
         while let Some(chunk) = field.chunk().await.map_err(|_| invalid())? {
             total += chunk.len() as u64;
             if total > max {
                 return Err(problem(413, "too_large", "The signing file is too large.").into());
             }
-            f.write_all(&chunk).await.map_err(|_| storage_error())?;
+            f.write_all(&chunk).await.map_err(unsaved)?;
         }
-        f.sync_all().await.map_err(|_| storage_error())?;
+        f.sync_all().await.map_err(unsaved)?;
     }
     if name.is_empty()
         || kind.as_deref() != Some(format)
@@ -226,9 +221,7 @@ async fn stage(mut form: Multipart, folder: &Path) -> Result<Asset, Box<Response
         return Err(invalid().into());
     }
     if format == "certificate" && !password {
-        create(&folder.join("password"))
-            .await
-            .map_err(|_| storage_error())?;
+        create(&folder.join("password")).await.map_err(unsaved)?;
     }
     let out = tokio::time::timeout(
         Duration::from_secs(90),
@@ -286,11 +279,12 @@ async fn stage(mut form: Multipart, folder: &Path) -> Result<Asset, Box<Response
 }
 async fn add(State(s): State<Shared>, form: Multipart) -> Response {
     let folder = s.state.join("assets");
-    let Ok(dir) = tempfile::Builder::new()
+    let dir = match tempfile::Builder::new()
         .prefix(".upload-")
         .tempdir_in(&folder)
-    else {
-        return storage_error();
+    {
+        Ok(dir) => dir,
+        Err(e) => return unsaved(e),
     };
     #[cfg(unix)]
     {
@@ -313,9 +307,9 @@ async fn add(State(s): State<Shared>, form: Multipart) -> Response {
     }
     let response = (StatusCode::CREATED, Json(&asset)).into_response();
     assets.push(asset);
-    if write_json(&s.state.join("assets.json"), &assets).is_err() {
+    if let Err(e) = write_json(&s.state.join("assets.json"), &assets) {
         let _ = fs::remove_dir_all(dest);
-        return storage_error();
+        return unsaved(e);
     }
     response
 }

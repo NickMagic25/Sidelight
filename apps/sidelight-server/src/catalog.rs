@@ -25,7 +25,7 @@ pub use http::routes;
 pub use manifest::{inspect, valid_addons};
 pub const MAX_IPA: u64 = 1 << 30;
 const MAX_DOCUMENT: u64 = 4 << 20;
-const TRANSFER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+pub const TRANSFER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 type Defaults = BTreeMap<String, String>;
 type Records = BTreeMap<String, Record>;
 

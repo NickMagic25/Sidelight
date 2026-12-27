@@ -15,12 +15,15 @@ mod sources;
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
-    extract::State,
+    body::Body,
+    extract::{Request, State},
     http::StatusCode,
+    middleware::Next,
     response::{IntoResponse, Response},
     routing::get,
 };
 use bundle_id::valid_bundle_id;
+use futures::StreamExt;
 use serde_json::json;
 use std::{
     env,
@@ -77,8 +80,49 @@ fn storage_error() -> Response {
     problem(
         503,
         "storage_unavailable",
-        "Check server storage and try again.",
+        "The server couldn’t save or read its files. Check that its storage isn’t full, then try again.",
     )
+}
+fn unsaved(error: impl Into<anyhow::Error>) -> Response {
+    no_space(&error.into()).unwrap_or_else(storage_error)
+}
+/// The answer when storage is full, however deep in the error that is.
+fn no_space(error: &anyhow::Error) -> Option<Response> {
+    use std::io::{Error, ErrorKind::*};
+    let mut causes = error.chain().filter_map(|e| e.downcast_ref::<Error>());
+    causes
+        .any(|e| matches!(e.kind(), StorageFull | QuotaExceeded))
+        .then(|| {
+            eprintln!("The server's storage is full.");
+            problem(
+                507,
+                "no_space",
+                "The server is out of space. Free some, then try again.",
+            )
+        })
+}
+/// A browser shows an answer only once its upload has all been taken. So take what is left before refusing one.
+async fn take_the_rest(req: Request, next: Next) -> Response {
+    let (head, body) = req.into_parts();
+    let body = Arc::new(std::sync::Mutex::new(body.into_data_stream().fuse()));
+    let shared = body.clone();
+    let mut rest = futures::stream::poll_fn(move |cx| body.lock().unwrap().poll_next_unpin(cx));
+    let body = futures::stream::poll_fn(move |cx| shared.lock().unwrap().poll_next_unpin(cx));
+    let reply = next
+        .run(Request::from_parts(head, Body::from_stream(body)))
+        .await;
+    if !reply.status().is_success() && reply.status() != StatusCode::REQUEST_TIMEOUT {
+        let _ = tokio::time::timeout(catalog::TRANSFER_TIMEOUT, async {
+            let mut left = catalog::MAX_IPA;
+            while left > 0
+                && let Some(Ok(bytes)) = rest.next().await
+            {
+                left = left.saturating_sub(bytes.len() as u64);
+            }
+        })
+        .await;
+    }
+    reply
 }
 fn invalid() -> Response {
     problem(
@@ -287,7 +331,7 @@ fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     #[cfg(unix)]
     let folder = File::open(parent)?; // before the new file is in place, when it could still fail
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(&mut tmp, value)?;
+    serde_json::to_writer(&mut tmp, value).map_err(std::io::Error::from)?;
     tmp.write_all(b"\n")?;
     tmp.as_file().sync_all()?;
     tmp.persist(path)?;
@@ -327,6 +371,7 @@ fn routes(s: Shared, token: String) -> Router {
         .merge(ops::routes())
         .merge(sources::routes())
         .with_state(s)
+        .layer(axum::middleware::from_fn(take_the_rest))
         .layer(axum::middleware::from_fn_with_state(
             Arc::<str>::from(token),
             auth::protect,

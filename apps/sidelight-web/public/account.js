@@ -20,6 +20,7 @@ const WORDS = {
   anisette_unavailable: 'The server couldn’t reach the Anisette service that signing in needs. Check its internet connection and try again.',
   save_failed: 'The server couldn’t save the change. Check its storage, then try again.',
   no_space: 'The server is out of space. Free some, then try again.',
+  storage_unavailable: 'The server couldn’t save or read its files. Check that its storage isn’t full, then try again.',
   accounts_damaged: 'The server’s saved accounts can’t be read. Check its storage, or restore it from a backup.',
   // The code step
   code_refused: 'Apple didn’t accept that code. Check it and type it again.',

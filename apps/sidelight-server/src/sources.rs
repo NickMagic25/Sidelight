@@ -217,7 +217,7 @@ impl Error {
             Storage => (
                 500,
                 "storage_error",
-                "Could not read or save source settings. Check the library before trying again.",
+                "Could not read or save source settings. Check the library, and that the server’s storage isn’t full, before trying again.",
             ),
         }
     }

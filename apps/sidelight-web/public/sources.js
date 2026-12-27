@@ -38,7 +38,7 @@ const result = {
   unverified_release: 'The source didn’t provide a usable checksum. Check the library and update manually.',
   update_paused: 'Automatic updates paused. Check the installed version and the library.',
   busy: 'The server is already working. Try again when it finishes.',
-  storage_error: 'The server couldn’t save the change. Check the library and storage.',
+  storage_error: 'The server couldn’t save the change. Check the library, and that the server’s storage isn’t full.',
   not_found: 'This source is no longer followed.',
   limit: 'The server can’t follow any more apps. Stop following one or raise the server limit.',
   already_followed: 'You’re already following this app.',

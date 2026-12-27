@@ -108,7 +108,7 @@ fn receiver_socket(dir: &Path, set: Option<String>) -> Result<std::path::PathBuf
 
 // Server-side terminal commands run outside the API's worker semaphore.
 // Coordinate with removal and recheck the slot after taking the lock.
-fn terminal_lock(dir: &Path) -> Result<std::fs::File> {
+fn terminal_lock(dir: &Path) -> Result<execute::Held> {
     state::directory(dir)?;
     let lock = execute::lock(dir).map_err(|_| "cannot lock the device for setup")?;
     state::directory(dir)?;

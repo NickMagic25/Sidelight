@@ -537,6 +537,9 @@
                 }
               }
             }
+          },
+          "507": {
+            "$ref": "#/components/responses/Error507"
           }
         },
         "requestBody": {
@@ -1814,6 +1817,9 @@
           },
           "503": {
             "$ref": "#/components/responses/StateUnavailable"
+          },
+          "507": {
+            "$ref": "#/components/responses/Error507"
           }
         }
       }
@@ -2048,6 +2054,16 @@
       },
       "StateUnavailable": {
         "description": "Server storage could not be read or saved. Check it before trying again.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error507": {
+        "description": "The server is out of space (no_space). Nothing was stored.",
         "content": {
           "application/json": {
             "schema": {

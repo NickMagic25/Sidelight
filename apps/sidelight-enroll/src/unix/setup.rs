@@ -320,7 +320,12 @@ mod tests {
         assert_eq!(clear_stale(&socket), Err(Why::Busy));
         assert!(socket.exists());
         drop(listener);
-        assert_eq!(clear_stale(&socket), Ok(()));
+        // A program another test is starting can hold a copy for a moment.
+        let cleared = (0..500).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            clear_stale(&socket) == Ok(())
+        });
+        assert!(cleared);
         assert!(!socket.exists());
         std::fs::write(&socket, "a file").unwrap();
         assert_eq!(clear_stale(&socket), Err(Why::InternalError));

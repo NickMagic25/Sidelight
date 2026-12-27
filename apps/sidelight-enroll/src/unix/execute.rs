@@ -521,7 +521,7 @@ async fn certificate_kept(session: &DeveloperSession, config: &Config, team: &st
         .any(|cert| cert.public_key_data() == public))
 }
 
-async fn signing_turn(data: &Path) -> Run<std::fs::File> {
+async fn signing_turn(data: &Path) -> Run<Held> {
     for _ in 0..240 {
         match lock_file(&data.join("signing.lock")) {
             Err(Code::Busy) => tokio::time::sleep(Duration::from_millis(500)).await,
@@ -1054,11 +1054,19 @@ fn as_it_was(found: Option<&Installed>, owned: Option<&Proof>) -> Option<Install
     })
 }
 
-pub fn lock(dir: &Path) -> Run<std::fs::File> {
+/// A lock let go of at once. One that only closed its file would last while a program being started holds a copy.
+pub struct Held(std::fs::File);
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+pub fn lock(dir: &Path) -> Run<Held> {
     lock_file(&dir.join("execute.lock"))
 }
 
-fn lock_file(path: &Path) -> Run<std::fs::File> {
+fn lock_file(path: &Path) -> Run<Held> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
         .write(true)
@@ -1069,7 +1077,7 @@ fn lock_file(path: &Path) -> Run<std::fs::File> {
         .open(path)
         .map_err(|_| Code::InternalError)?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(Held(file)),
         Err(std::fs::TryLockError::WouldBlock) => Err(Code::Busy),
         Err(_) => Err(Code::InternalError),
     }

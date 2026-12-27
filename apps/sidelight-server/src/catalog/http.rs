@@ -66,14 +66,14 @@ fn failure(error: anyhow::Error) -> Response {
             "interrupted_upload",
             "The upload was interrupted. Try sending the IPA again.",
         ),
-        None => {
+        None => crate::no_space(&error).unwrap_or_else(|| {
             eprintln!("Could not access the catalog. Check storage and permissions.");
             problem(
                 500,
                 "storage_error",
                 "The server could not access its library.",
             )
-        }
+        }),
     }
 }
 
