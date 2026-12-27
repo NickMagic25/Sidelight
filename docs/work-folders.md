@@ -25,6 +25,7 @@ removal that fails is logged as a warning, `Couldn't remove the work folder <pat
 | `plume_tweak_<id>` | `Tweak::new` | the unpacked tweak |
 | `plume_ellekit_<id>` | `Tweak::install_ellekit` | `ellekit.deb` |
 | `plume_mac_stage_<id>` | `install_app_mac`, for an iOS app installed on an Apple silicon Mac | the wrapped app, until it moves to `/Applications/iOS`, in place of the copy with its bundle ID or under a name no other app has |
+| `plume_signed_<id>` | `exports::save`, for a signed file downloaded from a linked server | `signed.ipa`, which may hold the server's signing key |
 | `plume_device_service_<id>` | Set up of Apple's device service on Windows (`device_service_setup::set_up`) | the downloaded installer and Windows Installer's log |
 
 Impactor used the same names for the first four kinds, so the sweep below also finds the folders it left behind.
@@ -33,7 +34,7 @@ Impactor used the same names for the first four kinds, so the sweep below also f
 
 ### One type: `Stage`
 
-All five kinds use `Stage` (`crates/sidelight_utils/src/stage.rs`). `Stage::new(kind)` makes `plume_<kind>_<id>` in the
+Every kind uses `Stage` (`crates/sidelight_utils/src/stage.rs`). `Stage::new(kind)` makes `plume_<kind>_<id>` in the
 temp folder, where `<id>` is an upper-case UUID, and dropping the `Stage` removes the folder. Every exit path drops it:
 normal completion, an error returned with `?`, or a cancelled task.
 
@@ -84,7 +85,7 @@ whose name starts with `plume_`:
 - A plain file or a link named like a work folder (a symbolic link, or a junction on Windows) is skipped and never
   followed.
 - `plume_trash_<id>` is a removal that stopped partway, and is removed.
-- A folder of one of the five kinds:
+- A folder of a kind that `KINDS` (`stage.rs`) lists:
   - with an `.in-use` file whose lock can be taken: nothing holds it, so it is removed;
   - with an `.in-use` file that is locked: it is in use, so it stays;
   - without an `.in-use` file (left by Impactor, made where locks failed, or being made at that moment): it
@@ -117,6 +118,8 @@ In `apps/sidelight/src/screen/mod.rs`:
 - "Quit Sidelight" in the menu bar or tray menu, or beside Settings' Show in Menu Bar switch while the icon is hidden,
   drops the screens before calling `process::exit`, which runs no clean-up of its own. If an install is still running,
   its copy of the package keeps the folder, and the next sweep removes it.
+- It also stops a signed file on its way here from a linked server, and waits up to two seconds for its folder to go, as
+  that may hold a signing key.
 - A sign-in window closed with its own close button counts as a cancel (`window::Event::Closed` becomes
   `LoginCancel`), and a cancelled sign-in drops the install that was waiting for it.
 
@@ -168,7 +171,7 @@ kept. These Windows checks used the Windows release build. The macOS release bui
 the start screen and removed a planted leftover folder at start-up.
 
 The unit tests in `stage::tests` run on macOS and Linux (they backdate folders): `left_folders_go_and_used_ones_stay`
-and `set_ups_download_folder_left_by_a_quit_goes_too`. They sweep the real temp folder, as Sidelight does, so run them
+and `a_download_folder_left_by_a_quit_goes_too`. They sweep the real temp folder, as Sidelight does, so run them
 with `TMPDIR` set to an empty folder:
 
 ```sh
