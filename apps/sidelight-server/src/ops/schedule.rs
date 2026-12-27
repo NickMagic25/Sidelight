@@ -339,7 +339,7 @@ pub(super) async fn schedule(s: &AppState) -> Result<()> {
                 dirty = true;
             } else if p.skipped || !clear {
                 // It can't go yet. Its consent needn't be read again at every tick.
-                p.after = now + TimeDelta::minutes(if p.skipped { 30 } else { 5 });
+                p.after = now + TimeDelta::minutes(5);
                 dirty = true;
             } else if *authorized == Ok(true) && p.after <= now {
                 update = Some(id.clone())

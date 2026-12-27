@@ -3561,7 +3561,7 @@
           },
           "code": {
             "type": "string",
-            "description": "A result code. Check the device before retrying an uncertain operation. After replace_confirmation_required or share_key_confirmation_required, ask the owner before sending the request again with that confirmation."
+            "description": "A result code. storage_error on a running operation means it has finished and its result can't be saved yet. Check the device before retrying an uncertain operation. After replace_confirmation_required or share_key_confirmation_required, ask the owner before sending the request again with that confirmation."
           },
           "signingTeam": {
             "type": "string",

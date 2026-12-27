@@ -1,5 +1,6 @@
 use super::*;
 use anyhow::{Context, ensure};
+use std::sync::atomic::Ordering;
 use tokio::time::timeout;
 
 #[derive(Clone, Deserialize)]
@@ -238,6 +239,7 @@ pub(super) async fn step(s: &AppState) -> Result<()> {
         let done = record(s, &job, result.clone(), made).await;
         let fault = "Unable to save a finished job. Free some space. Trying again.";
         told(&mut saved, done.is_ok(), fault);
+        s.unsaved.store(!saved, Ordering::Relaxed);
         if done.is_ok() || *stop.borrow() {
             return done;
         }
@@ -412,7 +414,6 @@ async fn execute(
         .env("SIDELIGHT_DEVICE_PLATFORM", &d.platform)
         .env("SIDELIGHT_DEVICE_ADDRESS", &d.address)
         .env("SIDELIGHT_ASSETS_DIR", s.state.join("assets"))
-        .stderr(std::process::Stdio::inherit()) // only where it stopped, in fixed words
         .spawn()
     else {
         return Receipt::retry("worker_unavailable");

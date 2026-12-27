@@ -486,6 +486,7 @@ function buildDetail(app) {
 
 function noFleet() { return { known: false, error: '', devices: [], operations: [], installations: [] }; }
 
+const UNSAVED = 'This has finished, but the server can’t save the result. Free some space on the server. It keeps trying.';
 const isActive = (op) => op.status === 'queued' || op.status === 'running';
 const activeOp = () => fleet.operations.find(isActive);
 /** The first one until the owner picks. None while the one they saw is gone, so a button never turns to another device unseen. */
@@ -551,7 +552,7 @@ const ADVICE = {
   certificate_limit: 'Your Apple team has no room for another signing certificate. The server never revokes one by itself. Free a place under Apple ID, in the account’s details, then try again.',
   certificate_unconfirmed: 'The connection to Apple was lost while a signing certificate was being made, so check your Apple team’s certificates too.',
   signing_blocked: 'The app couldn’t be signed with this account.',
-  apple_refused: 'Apple refused the request. A free Apple ID’s limits on apps can cause this.',
+  apple_refused: 'Apple refused the request. A free Apple ID’s limits on apps can cause this, and so can an app identifier Apple doesn’t accept. You can choose another one under Install options.',
   apple_unavailable: 'Apple’s servers couldn’t be reached. Try again later.',
   // Signing files and choices
   ...ASSET_WORDS,
@@ -565,7 +566,7 @@ const ADVICE = {
   ipa_invalid: 'This IPA may be damaged, exceed server limits, or be made for another device. Check the archive and import a compatible copy.',
   ipa_mismatch: 'The file doesn’t match its details in your library. Import it again.',
   addons_unconfirmed: 'The server couldn’t check this version’s add-ons against your saved choices. The installed copy was left alone. Choose a version that lists its add-ons.',
-  archive_unavailable: 'The server couldn’t read this IPA from its library. Check the library’s storage, then try again.',
+  archive_unavailable: 'The server couldn’t read this IPA from its library. Check the library’s storage and try again, or import the same IPA again.',
   app_conflict: 'An app already uses this identifier on the device. The server left it alone. To keep both apps, choose a different identifier for the new one. To update a managed app, open it in the library and choose Update.',
   app_missing: 'The app isn’t on the device any more. To put it back, choose Stop managing, then Install.',
   version_mismatch: 'The device has a different version from the one the server has on record, so the server left it alone. If an update from here ended without a clear result, choose Update on the version that’s there. Otherwise choose Stop managing, and keep using whatever installed it.',
@@ -871,6 +872,7 @@ function renderFleet() {
     need ? el('div', { class: 'doubt' }, el('p', {}, need.text), el('button', { class: 'btn', type: 'button', 'data-key': 'signin', on: { click: () => accounts.open(need.account) } }, icon('person'), need.label)) : null,
     active ? el('p', {}, `${doing(active.action)} ${nameFor(active)}${several() ? ` ${active.action === 'export' ? 'for' : 'on'} ${deviceName(active.deviceId)}` : ''}${active.status === 'queued' ? ': waiting to start' : '…'}`) : null,
     active && !fleet.error ? bar('Working') : null,
+    active?.code === 'storage_error' ? el('p', { class: 'doubt' }, UNSAVED) : null,
     starting && !active ? el('p', {}, startingText(starting)) : null,
     paused ? el('p', { class: 'doubt' }, `Automatic refreshes are paused for ${paused === 1 ? 'one app' : `${paused} apps`} on a device this server no longer has.`) : null,
     troubles.length ? el('ul', { class: 'trouble' }, ...troubles.map(({ text, id }) => el('li', {}, appById(id)
@@ -945,6 +947,7 @@ function fillDevice() {
       ? `It expired on ${when(item.expiresAt, true)}, so it won’t open until it’s ${lasting ? 'installed again' : 'refreshed'}.` : `Works until ${when(item.expiresAt, true)}${lasting ? '' : ', then needs a refresh'}.`) : null,
     mine ? el('p', {}, `${doing(mine.action)} ${nameFor(mine)}${mine.status === 'queued' ? ': waiting to start' : '…'}`) : null,
     mine && !fleet.error ? bar(`${doing(mine.action)} ${app.name}`) : null,
+    mine?.code === 'storage_error' ? el('p', { class: 'doubt' }, UNSAVED) : null,
     asked ? el('p', { class: asked.phase === 'sending' ? '' : 'doubt' }, startingText(asked)) : null,
     !asked && last && (last.status === 'uncertain' || last.status === 'needs_attention') ? el('p', { class: 'doubt' }, outcome(last)) : null,
     taken ? el('p', { class: 'fine' }, 'To keep both apps, open Install options and give this one a different identifier.') : null,

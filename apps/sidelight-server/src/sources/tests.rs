@@ -749,12 +749,29 @@ async fn a_refused_release_is_read_once_until_the_owner_asks() {
     let row = load(&s).await.unwrap().pop().unwrap();
     let again = take(&s, &row, same.clone(), true).await;
     assert!(matches!(again, Ok(Latest::StillRefused)));
-    assert!(take(&s, &row, same.clone(), false).await.is_err());
+    let tried = |outcome| matches!(outcome, Ok(Latest::Refused(..)));
+    assert!(tried(take(&s, &row, same.clone(), false).await));
     let next = Choice {
         key: "d".repeat(64),
-        ..same
+        ..same.clone()
     };
-    assert!(take(&s, &row, next, true).await.is_err());
+    assert!(tried(take(&s, &row, next, true).await));
+
+    // One bad answer from the host isn't held against the release for good.
+    let now = Utc::now();
+    let mut later = row.clone();
+    for (error, hours) in [(Error::InvalidIpa, 24), (Error::Storage, 6)] {
+        for (ago, still) in [(hours - 1, true), (hours, false)] {
+            let at = now - chrono::Duration::hours(ago);
+            later.refused = Some(Refused::new(same.key.clone(), error, at));
+            let again = take(&s, &later, same.clone(), true).await;
+            assert_eq!(
+                matches!(again, Ok(Latest::StillRefused)),
+                still,
+                "{error:?}"
+            );
+        }
+    }
 
     // The reason is still there after a check that got no answer.
     finish(&s, &row, Err(Error::Unavailable)).await.unwrap();
@@ -784,7 +801,7 @@ async fn why_updates_stopped_stays_until_they_are_on_again() {
 async fn a_check_without_an_answer_is_due_again_in_minutes() {
     let mut row = followed();
     let ago = |minutes| Utc::now() - chrono::Duration::minutes(minutes);
-    for (code, unanswered, minutes, due) in [
+    for (code, tries, minutes, due) in [
         ("current", None, 359, false),
         ("current", None, 361, true),
         ("source_unavailable", None, 4, false),
@@ -796,8 +813,14 @@ async fn a_check_without_an_answer_is_due_again_in_minutes() {
     ] {
         row.info.code = code.into();
         row.info.checked_at = ago(minutes);
-        assert_eq!(row.due(unanswered.as_ref()), due, "{code} {unanswered:?}");
+        let pause = tries.map(|tries| Pause::after(tries, ago(minutes)));
+        assert_eq!(row.due(pause.as_ref()), due, "{code} {tries:?}");
     }
+    // A failed download, unlike an unread source, waits its turn.
+    let now = ago(6);
+    row.info.checked_at = now;
+    row.refused = Some(Refused::new("d".repeat(64), Error::Unavailable, now));
+    assert!(!row.due(None));
 
     // Another download never holds up a check, which gives way at once.
     let dir = tempfile::tempdir().unwrap();
@@ -806,4 +829,23 @@ async fn a_check_without_an_answer_is_due_again_in_minutes() {
     let choice = offer(&demo(dir.path(), "2.0").app, true);
     let gave_way = take(&s, &followed(), choice, false).await;
     assert!(matches!(gave_way, Err(Error::Busy)));
+}
+
+#[tokio::test]
+async fn full_storage_never_ends_the_owners_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = limited(dir.path(), 2, 1 << 40).await;
+    let old = followed();
+    save(&s, std::slice::from_ref(&old)).unwrap();
+    let new = demo(dir.path(), "2.0");
+    let app = retain(&s, &new).await.unwrap();
+    let choice = offer(&app, true);
+    let ledger = s.data.join("operations.json");
+    std::fs::remove_file(&ledger).unwrap();
+    std::fs::create_dir(&ledger).unwrap(); // no job can be saved there
+    let shown = finish(&s, &old, Ok(Latest::Imported(choice, app))).await;
+    assert_eq!(shown.unwrap()["code"], "storage_error");
+    let row = load(&s).await.unwrap().pop().unwrap();
+    assert_eq!((row.bindings, row.stopped), (old.bindings, None));
+    assert_eq!(row.info.key, old.info.key); // so it is offered again
 }

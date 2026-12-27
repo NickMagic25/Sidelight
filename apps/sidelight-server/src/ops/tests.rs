@@ -584,3 +584,21 @@ fn a_fault_is_said_once() {
     told(&mut worked, true, "never");
     assert!(worked);
 }
+
+#[tokio::test]
+async fn a_job_that_cant_be_saved_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = test_state(tmp.path()).await;
+    let mut l = Ledger::default();
+    l.queue(job("phone", "install"));
+    l.save(&s).unwrap();
+    for (unsaved, code) in [(false, ""), (true, "storage_error")] {
+        s.unsaved.store(unsaved, Ordering::Relaxed);
+        let shown = history(State(s.clone())).await;
+        let shown = axum::body::to_bytes(shown.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let shown: Value = serde_json::from_slice(&shown).unwrap();
+        assert_eq!(shown["operations"][0]["code"].as_str().unwrap_or(""), code);
+    }
+}

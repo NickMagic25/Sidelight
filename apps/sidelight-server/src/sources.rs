@@ -55,7 +55,7 @@ pub struct Sources {
     // Owner uploads and source metadata checks don't wait on this guard.
     automatic: Mutex<()>,
     /// By source: checks in a row that ended without an answer.
-    unanswered: StdMutex<BTreeMap<String, u32>>,
+    pauses: StdMutex<BTreeMap<String, Pause>>,
     max_apps: u64,
     // None if the owner's settings can't be read. Automatic imports then stop.
     limits: Option<Limits>,
@@ -67,7 +67,7 @@ impl Default for Sources {
             checking: StdMutex::default(),
             transfers: Semaphore::new(2),
             automatic: Mutex::new(()),
-            unanswered: StdMutex::default(),
+            pauses: StdMutex::default(),
             max_apps: retention::max_apps(),
             limits: retention::from_env(),
         }
@@ -118,9 +118,9 @@ impl Error {
         )
     }
 
-    /// Reading the same file again would end the same way.
-    fn refuses_file(self) -> bool {
-        self.doubts_release() || matches!(self, Self::InvalidIpa | Self::TooLarge)
+    /// The source itself didn't answer. That is cheap to ask again.
+    fn passes(code: &str) -> bool {
+        matches!(code, "source_unavailable" | "busy" | "storage_error")
     }
 
     fn details(self) -> (u16, &'static str, &'static str) {
@@ -288,6 +288,40 @@ struct Held {
 struct Refused {
     key: String,
     code: String,
+    /// When to download it again. None: the same file would be refused the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    until: Option<DateTime<Utc>>,
+}
+
+impl Refused {
+    fn new(key: String, error: Error, now: DateTime<Utc>) -> Self {
+        Self {
+            key,
+            code: error.details().1.into(),
+            until: match error {
+                Error::TooLarge => None,
+                _ if error.doubts_release() => None,
+                // The host may have sent a page in place of the file.
+                Error::InvalidIpa => Some(now + chrono::Duration::days(1)),
+                _ => Some(now + AGE),
+            },
+        }
+    }
+}
+
+/// Checks that got no answer, or couldn't be saved, since the server started.
+#[derive(Debug, Clone)]
+struct Pause {
+    tries: u32,
+    until: DateTime<Utc>,
+}
+
+impl Pause {
+    fn after(tries: u32, now: DateTime<Utc>) -> Self {
+        let wait = RETRY * (1 << tries.saturating_sub(1).min(7));
+        let until = now + wait.min(AGE);
+        Self { tries, until }
+    }
 }
 
 fn device(value: &str) -> bool {
@@ -318,15 +352,17 @@ impl Subscription {
         self.auto_update = false;
     }
 
+    /// The last check got no answer, and no download was wasted on it.
+    fn unanswered(&self) -> bool {
+        let code = &self.info.code;
+        Error::passes(code) && self.refused.as_ref().is_none_or(|r| r.code != *code)
+    }
+
     /// Whether the next check is due. One without an answer is tried again sooner.
-    fn due(&self, unanswered: Option<&u32>) -> bool {
-        let soon = matches!(
-            self.info.code.as_str(),
-            "source_unavailable" | "busy" | "storage_error"
-        );
-        let doubled = RETRY * (1 << unanswered.map_or(0, |n| n.saturating_sub(1).min(7)));
-        let wait = if soon { doubled.min(AGE) } else { AGE };
-        Utc::now() - self.info.checked_at >= wait
+    fn due(&self, pause: Option<&Pause>) -> bool {
+        let wait = if self.unanswered() { RETRY } else { AGE };
+        let until = pause.map_or(self.info.checked_at + wait, |p| p.until);
+        Utc::now() >= until
     }
 
     async fn set_device(
@@ -486,6 +522,7 @@ pub(crate) fn remove_device(s: &AppState, device_id: &str) -> anyhow::Result<()>
             row.generation.clear();
             row.disable();
             row.info.code = "update_paused".into();
+            row.stopped = Some(row.info.code.clone());
             changed = true;
         }
     }
@@ -911,13 +948,14 @@ async fn latest(s: &Shared, old: &Subscription, scheduled: bool) -> Result<Lates
 
 /// Reads a release not seen before, unless an earlier check has refused it.
 async fn take(s: &Shared, old: &Subscription, choice: Choice, scheduled: bool) -> Result<Latest> {
-    if scheduled && old.refused.as_ref().is_some_and(|r| r.key == choice.key) {
+    let refused = old.refused.as_ref().filter(|r| r.key == choice.key);
+    if scheduled && refused.is_some_and(|r| r.until.is_none_or(|until| until > Utc::now())) {
         return Ok(Latest::StillRefused);
     }
     // Another automatic download may take a quarter of an hour, and this check holds a transfer slot.
     let _reservation = s.sources.automatic.try_lock().map_err(|_| Error::Busy)?;
     match fetch(s, old, choice.clone()).await {
-        Err(error) if error.refuses_file() => Ok(Latest::Refused(error, choice.key)),
+        Err(error) if error.doubts_release() => Ok(Latest::Refused(error, choice.key)),
         other => other,
     }
 }
@@ -942,13 +980,16 @@ async fn fetch(s: &Shared, old: &Subscription, choice: Choice) -> Result<Latest>
                         None => Err(Error::Busy),
                     };
                 }
-                other => other?,
+                // Whatever stopped it, a download this large isn't repeated within minutes.
+                Err(error) => return Ok(Latest::Refused(error, choice.key)),
+                Ok(candidate) => candidate,
             };
             match retain(s, &candidate).await {
                 Err(error @ (Error::AppFull | Error::LibraryFull)) => {
                     return hold(error, candidate.app.size_bytes);
                 }
-                other => other?,
+                Err(error) => return Ok(Latest::Refused(error, choice.key)),
+                Ok(app) => app,
             }
         }
     };
@@ -980,8 +1021,8 @@ fn automatic_block(choice: &Choice, app: &App, apps: &[App]) -> Option<&'static 
 }
 
 fn due(s: &AppState, row: &Subscription) -> bool {
-    let unanswered = s.sources.unanswered.lock();
-    unanswered.is_ok_and(|n| row.due(n.get(&row.info.id)))
+    let pauses = s.sources.pauses.lock();
+    pauses.is_ok_and(|p| row.due(p.get(&row.info.id)))
 }
 
 async fn check(s: &Shared, key: &str, scheduled: bool) -> Result<Value> {
@@ -1012,35 +1053,44 @@ async fn check(s: &Shared, key: &str, scheduled: bool) -> Result<Value> {
     };
     let _claim = Claim(&s.sources, key);
     let outcome = latest(s, &prior, scheduled).await;
-    if let Ok(mut unanswered) = s.sources.unanswered.lock() {
-        match &outcome {
-            Err(Error::Unavailable | Error::Busy | Error::Storage) => {
-                *unanswered.entry(key.into()).or_default() += 1
-            }
-            _ => _ = unanswered.remove(key),
+    let downloaded = matches!(outcome, Ok(Latest::Refused(..)));
+    let done = finish(s, &prior, outcome).await;
+    // An unsaved check leaves the row due at once, so its wait is kept here.
+    let passing = done.as_ref().map_or(true, |shown| {
+        shown["code"].as_str().is_some_and(Error::passes)
+    });
+    if let Ok(mut pauses) = s.sources.pauses.lock() {
+        let tries = pauses.remove(key).map_or(1, |p| p.tries.saturating_add(1));
+        let now = Utc::now();
+        if downloaded && done.is_err() {
+            let until = now + AGE;
+            pauses.insert(key.into(), Pause { tries, until });
+        } else if passing && !downloaded {
+            pauses.insert(key.into(), Pause::after(tries, now));
         }
     }
-    finish(s, &prior, outcome).await
+    done
 }
 
-async fn finish(s: &AppState, prior: &Subscription, outcome: Result<Latest>) -> Result<Value> {
+async fn finish(s: &AppState, prior: &Subscription, mut outcome: Result<Latest>) -> Result<Value> {
     // The catalog may take a while to answer. Never wait for it under
     // the subscription lock. Always recheck the same record before saving.
-    let blocked = if prior.auto_update
+    let mut blocked = None;
+    if prior.auto_update
         && let Ok(Latest::Imported(choice, app)) = &outcome
     {
         match s.catalog.list().await {
-            Ok(all) => automatic_block(choice, app, &all),
-            Err(_) => Some("storage_error"),
+            Ok(all) => blocked = automatic_block(choice, app, &all),
+            // Offered again at the next check, which finds the file in the library.
+            Err(_) => outcome = Err(Error::Storage),
         }
-    } else {
-        None
-    };
+    }
     let _lock = s.sources.mutations.lock().await;
     let mut rows = load(s).await?;
     let index = rows.iter().position(|r| r == prior).ok_or(Error::Busy)?;
     let row = &mut rows[index];
-    row.info.checked_at = Utc::now();
+    let now = Utc::now();
+    row.info.checked_at = now;
     match outcome {
         Err(err) => {
             row.info.code = err.details().1.into();
@@ -1051,10 +1101,7 @@ async fn finish(s: &AppState, prior: &Subscription, outcome: Result<Latest>) -> 
         Ok(Latest::Refused(err, key)) => {
             row.info.code = err.details().1.into();
             row.held = None;
-            row.refused = Some(Refused {
-                key,
-                code: row.info.code.clone(),
-            });
+            row.refused = Some(Refused::new(key, err, now));
             if err.doubts_release() {
                 row.disable()
             }
@@ -1100,15 +1147,26 @@ async fn finish(s: &AppState, prior: &Subscription, outcome: Result<Latest>) -> 
                     row.stopped = Some(row.info.code.clone());
                     save(s, &rows)?;
                     let row = &mut rows[index];
-                    let mut waiting = false;
+                    let (mut waiting, mut unsaved) = (false, false);
                     for (target, generation) in &prior.bindings {
-                        if let Ok(status) =
-                            ops::upgrade(s, target, generation, &prior.info.app_id, &app.id).await
-                            && matches!(status.as_str(), "update_queued" | "update_waiting")
+                        match ops::upgrade(s, target, generation, &prior.info.app_id, &app.id).await
                         {
-                            row.bindings.insert(target.clone(), generation.clone());
-                            waiting |= status == "update_waiting";
+                            Ok(status) => {
+                                row.bindings.insert(target.clone(), generation.clone());
+                                waiting |= status == "update_waiting";
+                            }
+                            Err(code) if code == "storage_unavailable" => unsaved = true,
+                            Err(_) => (),
                         }
+                    }
+                    if unsaved {
+                        // Storage says nothing about the owner's consent. Offer the release again
+                        // at the next check. Anything queued now names a release this row doesn't.
+                        *row = prior.clone();
+                        row.info.checked_at = now;
+                        row.info.code = Error::Storage.details().1.into();
+                        save(s, &rows)?;
+                        return Ok(view(s, &rows[index]).await);
                     }
                     row.auto_update = !row.bindings.is_empty();
                     if row.bindings.len() == prior.bindings.len() {

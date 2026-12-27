@@ -48,6 +48,8 @@ struct AppState {
     gate: Mutex<()>,
     // The desktop signer and sign-in helper share account and key state.
     worker: Arc<Semaphore>,
+    /// A finished job's result can't be saved yet.
+    unsaved: std::sync::atomic::AtomicBool,
     stop: tokio::sync::watch::Sender<bool>,
 }
 
@@ -113,7 +115,7 @@ fn helper() -> Command {
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stderr(std::process::Stdio::inherit()); // only where it stopped, in fixed words
     for key in [
         "PATH",
         "HOME",
@@ -439,6 +441,7 @@ async fn main() -> Result<()> {
         worker: Arc::new(Semaphore::new(1)),
         control: Default::default(),
         sources: Default::default(),
+        unsaved: Default::default(),
         stop: tokio::sync::watch::channel(false).0,
     });
     // A failed cleanup leaves the slot fenced off by the durable marker.
@@ -494,6 +497,7 @@ async fn test_state(root: &Path) -> Shared {
         worker: Arc::new(Semaphore::new(1)),
         control: Default::default(),
         sources: Default::default(),
+        unsaved: Default::default(),
         stop: tokio::sync::watch::channel(false).0,
     })
 }

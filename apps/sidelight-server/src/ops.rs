@@ -20,7 +20,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 pub use schedule::{enable, source_device, upgrade};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, path::Path, time::Duration};
+use std::{fs, path::Path, sync::atomic::Ordering, time::Duration};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -329,11 +329,21 @@ fn public_record(record: &impl Serialize) -> Value {
 }
 async fn history(State(s): State<Shared>) -> Response {
     match load(&s) {
-        Ok(l) => Json(json!({
+        Ok(mut l) => {
+            if s.unsaved.load(Ordering::Relaxed)
+                && let Some(job) = l
+                    .operations
+                    .first_mut()
+                    .filter(|job| job.status == "running")
+            {
+                job.code = Some("storage_error".into());
+            }
+            Json(json!({
             "operations": l.operations.iter().map(public_record).collect::<Vec<_>>(),
             "installations":l.installations.iter().map(public_record).collect::<Vec<_>>()
-        }))
-        .into_response(),
+            }))
+            .into_response()
+        }
         Err(_) => storage_error(),
     }
 }

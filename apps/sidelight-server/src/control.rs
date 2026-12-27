@@ -102,7 +102,6 @@ impl Helper {
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
             .spawn()
             .map_err(|_| "worker_unavailable")?;
         let out = BufReader::new(child.stdout.take().ok_or(INTERNAL)?);
