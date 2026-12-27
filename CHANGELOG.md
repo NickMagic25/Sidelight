@@ -16,6 +16,7 @@ Newest first. Most entries link to the document that explains how the change wor
   inside, and App Updates keeps it on the newest build. ([sidestore.md](docs/sidestore.md))
 - **An optional server that installs and refreshes apps with your computers off** (experimental). It runs in Docker,
   looks after all your Apple devices, and is controlled from a web page. ([server-worker.md](docs/server-worker.md))
+  Built by [NickMagic25](https://github.com/NickMagic25), huge thanks!
 
 ### Changed
 - **Apps and Profiles is easier to get to.** It's now a box of its own near the top of Settings, under your Apple ID,
