@@ -210,7 +210,7 @@ fn hidden(prompt: &str, may_be_empty: bool) -> Result<String> {
     }
     loop {
         term.write_str(&format!("{prompt}: "))?;
-        // Git Bash has a terminal of its own kind, whose keys can't be read.
+        // Older Git Bash has a terminal of its own kind, whose keys can't be read.
         let typed = typed(|| term.read_key()).map_err(|_| {
             anyhow!("This terminal can't hide what you type. Use PowerShell or Command Prompt")
         })?;

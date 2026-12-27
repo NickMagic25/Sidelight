@@ -277,7 +277,7 @@ async fn the_schema_lists_every_route_and_method() {
     for (name, methods) in paths {
         let path = match name.as_str() {
             "/healthz" => name.clone(),
-            _ => format!("/api/v1{}", name.replace('{', "").replace('}', "")),
+            _ => format!("/api/v1{}", name.replace(['{', '}'], "")),
         };
         for method in ["GET", "POST", "PUT", "DELETE"] {
             let listed = methods.get(method.to_lowercase()).is_some();
