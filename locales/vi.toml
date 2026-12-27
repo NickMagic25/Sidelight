@@ -724,7 +724,6 @@ livecontainer_step_sign_in = "Đăng nhập SideStore bằng cùng Apple ID, r�
 livecontainer_step_certificate = "Mở lại LiveContainer. Trong Cài đặt, chạm “Nhập Chứng chỉ từ SideStore”."
 livecontainer_guide = "Hướng dẫn của LiveContainer"
 device_view_title = "Ứng dụng và hồ sơ"
-device_view_open = "Mở"
 device_view_open_help = "Những gì đã cài và khi nào mỗi hồ sơ hết hạn"
 device_view_tab_info = "Thông tin"
 device_view_tab_apps = "Ứng dụng"

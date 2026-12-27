@@ -724,7 +724,6 @@ livecontainer_step_sign_in = "سجّل الدخول إلى SideStore بمعرّ�
 livecontainer_step_certificate = "افتح LiveContainer مجددًا. في «الإعدادات»، اضغط «استيراد شهادة من SideStore»."
 livecontainer_guide = "دليل LiveContainer الرسمي"
 device_view_title = "التطبيقات وملفات التعريف"
-device_view_open = "فتح"
 device_view_open_help = "ما هو مثبّت، ومتى تنتهي صلاحية كل ملف تعريف"
 device_view_tab_info = "معلومات"
 device_view_tab_apps = "التطبيقات"

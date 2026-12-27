@@ -1,4 +1,4 @@
-//! Apps and Profiles, opened from Settings' This device: the device's details, its sideloaded apps and the
+//! Apps and Profiles, opened from Settings' card: the device's details, its sideloaded apps and the
 //! provisioning profiles on it, with when each runs out.
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};

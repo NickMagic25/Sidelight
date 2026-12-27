@@ -5,22 +5,22 @@ use std::collections::{BTreeMap, HashMap};
 use super::enrollment;
 use super::guide::Guide;
 use super::parts::{
-    group, headed, in_group, item_then_remove, line, menu, menu_row, middle, page_list, select,
-    setting, setting_with, small, words,
+    group, headed, in_group, item_then_remove, line, lined, menu, menu_row, middle, page_list,
+    select, setting, setting_with, small, words,
 };
 use super::remote::RemoteSection;
 use super::tv_sync;
 use super::utilities::{self, UtilitiesScreen};
 use super::wifi::Wifi;
 use crate::appearance::{
-    self, Align, HACK, Look, MENU_GAP_NEAR, Symbol, popover, radio, ringed, style, switch,
-    switch_unavailable,
+    self, Align, HACK, INTER_SEMIBOLD, Look, MENU_GAP_NEAR, Symbol, popover, radio, ringed, style,
+    switch, switch_unavailable, symbol, symbol_stroke,
 };
 use crate::remote::{PhoneState, Snapshot};
 use iced::Alignment::Center;
 use iced::Length::{Fill, Shrink};
 use iced::widget::{Column, button, column, container, row, scrollable, text};
-use iced::{Color, Element, Task, padding};
+use iced::{Color, Element, Task, border, padding};
 use rust_i18n::t;
 use sidelight_store::AccountStore;
 use sidelight_utils::Device;
@@ -382,6 +382,7 @@ impl SettingsScreen {
         let any_auto_refresh = store.refreshes().values().any(|d| !d.apps.is_empty());
         let mut page = column![
             self.accounts(look, store),
+            self.apps_card(look),
             self.certificates(look, certificates),
             self.general(look, locale, any_auto_refresh, self.any_updates, store),
             self.remote.view(look, store),
@@ -638,6 +639,34 @@ impl SettingsScreen {
         container(field).width(LANGUAGE_W).into()
     }
 
+    /// Opens Apps and Profiles: a whole card, for a chosen iPhone, iPad or Apple TV.
+    fn apps_card(&self, look: Look) -> Option<Element<'static, Message>> {
+        self.device.device.as_ref().filter(|d| !d.is_mac)?;
+        let tile = container(symbol(Symbol::Grid, 19.0, look.accent))
+            .center(38)
+            .style(move |_| container::Style {
+                background: Some(look.accent.scale_alpha(0.14).into()),
+                border: border::rounded(10),
+                ..container::Style::default()
+            });
+        let title = words(t!("device_view_title"), 14.0, look.text).font(INTER_SEMIBOLD);
+        let help = t!("device_view_open_help");
+        let help = words(help, appearance::TEXT_HELP, look.dim);
+        // Back's arrow turned round: it points on into the page, whichever way the window reads.
+        let turn = match crate::language::right_to_left() {
+            true => 0.0,
+            false => std::f32::consts::PI,
+        };
+        let on = symbol_stroke(Symbol::Back, 18.0, 2.0, look.dim).rotation(iced::Radians(turn));
+        let names = column![lined(title), lined(help)].width(Fill);
+        let card = button(row![tile, names, on].spacing(12).align_y(Center))
+            .width(Fill)
+            .padding(padding::top(11).bottom(11).left(12).right(15))
+            .style(move |_, status| style::card(look, status))
+            .on_press(Message::OpenApps);
+        Some(card.into())
+    }
+
     /// The chosen device's name, UDID (pressed, it is copied) and, for a phone, its Wi-Fi; for an Apple TV, Forget.
     fn this_device(&self, look: Look, wifi: &BTreeMap<String, Wifi>) -> Element<'_, Message> {
         let utilities = &self.device;
@@ -660,18 +689,6 @@ impl SettingsScreen {
             line(look),
             setting(look, t!("settings_udid"), None, udid),
         ];
-        if !device.is_mac {
-            let open = small(
-                look,
-                t!("device_view_open").into(),
-                None,
-                Some(Message::OpenApps),
-            );
-            let help = Some(t!("device_view_open_help").into());
-            body = body
-                .push(line(look))
-                .push(setting(look, t!("device_view_title"), help, open));
-        }
         if device.paired_tv() {
             let forget = small(
                 look,
@@ -840,6 +857,20 @@ mod tests {
             vec![team("Personal Team", "A1B2C3D4E5")],
         ));
         assert_eq!(screen.wants_teams(&store), None);
+    }
+
+    #[test]
+    fn apps_and_profiles_is_offered_for_a_phone_or_apple_tv_only() {
+        let offered = |device| {
+            let mut screen = SettingsScreen::new(None);
+            screen.device.device = device;
+            screen.apps_card(Look::DARK).is_some()
+        };
+        let device = |is_mac, apple_tv| Some(Device::saved("Test", "UDID", is_mac, apple_tv));
+        assert!(offered(device(false, false)));
+        assert!(offered(device(false, true)));
+        assert!(!offered(device(true, false)));
+        assert!(!offered(None));
     }
 
     #[test]
