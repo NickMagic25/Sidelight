@@ -2,6 +2,7 @@
 use std::path::PathBuf;
 
 use chrono::{Duration, Utc};
+use futures::channel::oneshot;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -17,6 +18,8 @@ pub enum Reply {
     Nothing,
     /// The whole request is read, and then the line goes dead.
     Dies,
+    /// The whole request is read, which is then said here, and never answered.
+    Stalls(oneshot::Sender<()>),
     /// The line goes dead part way through the request.
     DiesEarly,
 }
@@ -89,6 +92,14 @@ pub async fn serve(replies: Vec<Reply>) -> (Origin, JoinHandle<Vec<Asked>>) {
                 Reply::Raw(answer) => answer,
                 Reply::Nothing => "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".into(),
                 Reply::Dies | Reply::DiesEarly => continue,
+                Reply::Stalls(read) => {
+                    let _ = read.send(());
+                    tokio::spawn(async move {
+                        let _open = stream;
+                        std::future::pending::<()>().await;
+                    });
+                    continue;
+                }
             };
             stream.write_all(answer.as_bytes()).await.unwrap();
             stream.shutdown().await.unwrap();
@@ -120,10 +131,7 @@ pub fn linked(origin: Origin, mode: Mode) -> Linked {
 }
 
 pub fn management(minutes: i64) -> Management {
-    Management {
-        token: token(MANAGE),
-        expires: Utc::now() + Duration::minutes(minutes),
-    }
+    Management::new(token(MANAGE), Utc::now() + Duration::minutes(minutes))
 }
 
 /// An empty folder of the test's own.

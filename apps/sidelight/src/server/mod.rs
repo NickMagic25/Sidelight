@@ -14,6 +14,7 @@ pub mod vault;
 pub(crate) mod stand_in;
 
 use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
 use reqwest::Url;
@@ -160,20 +161,27 @@ impl fmt::Debug for Record {
     }
 }
 
-/// The management token, in memory only.
+/// The management token, in memory only. Its copies are one: locking takes it from whatever is under way too.
 #[derive(Clone, Debug)]
 pub struct Management {
-    pub(super) token: Private,
+    token: Arc<Mutex<Option<Private>>>,
     pub expires: DateTime<Utc>,
 }
 
 impl Management {
+    pub(super) fn new(token: Private, expires: DateTime<Utc>) -> Self {
+        let token = Arc::new(Mutex::new(Some(token)));
+        Self { token, expires }
+    }
+
+    fn token(&self) -> Option<Private> {
+        let held = self.token.lock().unwrap_or_else(PoisonError::into_inner);
+        held.clone().filter(|_| self.expires > Utc::now())
+    }
+
     /// For previews and tests, which ask no server.
     pub fn made_up(expires: DateTime<Utc>) -> Self {
-        Self {
-            token: "0".repeat(64).into(),
-            expires,
-        }
+        Self::new("0".repeat(64).into(), expires)
     }
 }
 
@@ -197,35 +205,43 @@ impl Linked {
     /// Calls go out through this. `ManageRequired` if management is locked, without asking the server.
     pub fn session(&self, access: Access) -> Result<Session> {
         let token = match access {
-            Access::Everyday => &self.token,
-            Access::Management => &self.management().ok_or(Error::ManageRequired)?.token,
+            Access::Everyday => self.token.clone(),
+            Access::Management => self.management_token().ok_or(Error::ManageRequired)?,
         };
-        Ok(Session::new(
-            self.record.origin.clone(),
-            access,
-            token.clone(),
-        ))
+        Ok(Session::new(self.record.origin.clone(), access, token))
     }
 
     /// The management token, while it lasts.
     pub fn management(&self) -> Option<&Management> {
         self.management
             .as_ref()
-            .filter(|held| held.expires > Utc::now())
+            .filter(|held| held.token().is_some())
     }
 
     /// Its token, for pairing a device: that has connections of its own.
     pub fn management_token(&self) -> Option<Private> {
-        self.management().map(|held| held.token.clone())
+        self.management.as_ref()?.token()
+    }
+
+    /// A copy whose management token outlives `lock`: for telling the server what ends with it.
+    pub fn apart(&self) -> Self {
+        let own = |held: &Management| Some(Management::new(held.token()?, held.expires));
+        Self {
+            management: self.management.as_ref().and_then(own),
+            ..self.clone()
+        }
     }
 
     pub fn unlock(&mut self, management: Management) {
         self.management = Some(management);
     }
 
-    /// Forgets the management token, wiping it from memory once no call is using it.
+    /// Forgets the management token, here and in every copy of this link, wiping it from memory once no call is using it.
     pub fn lock(&mut self) {
-        self.management = None;
+        if let Some(held) = self.management.take() {
+            let mut token = held.token.lock().unwrap_or_else(PoisonError::into_inner);
+            *token = None;
+        }
     }
 }
 

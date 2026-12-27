@@ -285,6 +285,10 @@ impl Server {
         self.record.is_some()
     }
 
+    pub fn record(&self) -> Option<&Record> {
+        self.record.as_ref()
+    }
+
     /// The link for a transfer, which goes on whatever page shows.
     pub fn for_transfer(&self) -> super::transfer::Link {
         super::transfer::Link {
@@ -530,10 +534,7 @@ impl Server {
                     Err(error) => self.form.refusal = Some(words::trouble(&error, false)),
                 }
             }
-            // Cancelled a moment too late: there's a link, so it's shown rather than left unseen.
-            Message::Linked(attempt, linked)
-                if attempt == self.attempt || linked.is_ok() && self.record.is_none() =>
-            {
+            Message::Linked(attempt, linked) if attempt == self.attempt => {
                 (self.busy, self.cancel) = (None, None);
                 self.form.token = Private::default();
                 match linked {
@@ -572,6 +573,15 @@ impl Server {
                     Ok(()) => self.say(t!("server_unlinked", server = name), false),
                     Err(_) => self.say(t!("server_unlinked_here", server = name), true),
                 }
+            }
+            // Cancelled a moment too late: nobody owns that link, so it ends again.
+            Message::Linked(_, Ok(linked)) if !self.fake => {
+                let vault = self.vault.clone();
+                return background::task(
+                    Threads::One,
+                    move || async move { handshake::disown(&linked, &vault).await },
+                    |()| Message::Menu(None),
+                );
             }
             Message::Looked(..)
             | Message::Linked(..)
