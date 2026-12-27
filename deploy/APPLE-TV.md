@@ -59,5 +59,5 @@ If the list is empty, check whether the container can see `_remotepairing-manual
 on the pairing screen. It also uses `_remotepairing._tcp.local.` after pairing. Check that the advertised address belongs
 to the attached subnet. A successful Tailscale connection to the web page only verifies the browser’s route.
 
-For an offline check, `python3 tools/test-tv-discovery.py` uses Docker, the local server image and a synthetic Bonjour
+For an offline check, `python3 tools/test-tv-discovery.py`, run in a copy of the code with the images built, uses Docker, the local server image and a synthetic Bonjour
 responder to exercise discovery, selection, cancellation and a refused pairing. It cannot verify your LAN or a real TV.

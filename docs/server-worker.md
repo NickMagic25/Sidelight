@@ -72,8 +72,8 @@ One Tailscale container carries the web page in and the connections to your devi
    with. Rules only add access, so while it's there these two restrict nothing: anyone on your Tailscale network can open the page, and the server
    can reach everything on it. First add rules for whatever else you use on your Tailscale network, or it will stop working. Nothing should reach
    the server's tag except on port 443.
-3. **Create an auth key** with the tag `tag:sidelight`. Leave **Reusable** and **Ephemeral** off. On the server, save it in a file outside the
-   repository. With ordinary Docker on Linux, the file should belong to `root` with mode `0600`. The key is needed for the first sign-in only.
+3. **Create an auth key** with the tag `tag:sidelight`. Leave **Reusable** and **Ephemeral** off. On the server, save it in a file outside
+   this folder. With ordinary Docker on Linux, the file should belong to `root` with mode `0600`. The key is needed for the first sign-in only.
    The server then stays connected, even after the key expires. Keep the file in place, because Compose looks for it on every `up`.
 
 Then tell Compose to use this connection, and where the key is. Make a file named `.env` in this folder with these lines. The last one is
@@ -203,12 +203,13 @@ reaches the TV through Tailscale.
 
 **To give the server a pairing of its own, use a pairing file.** On a Mac or Linux computer on the TV's network:
 
-1. Keep the TV on **Remote App and Devices**. In a checkout of this repository with the [build tools](../BUILDING.md) installed, run these. Choose the TV,
-   then type the code it shows. The code isn't shown as you type.
+1. Keep the TV on **Remote App and Devices**. Download `sidelight-cli` for that computer from the [latest release](https://github.com/second-light/sidelight/releases/latest),
+   the same version as the server, and run this in its folder, with the name of the file you downloaded. Choose the TV, then type the code it shows. The
+   code isn't shown as you type.
 
    ```sh
-   cargo build --locked --release -p sidelight-cli
-   target/release/sidelight-cli apple-tv pair --for-server TV.sltv
+   chmod +x sidelight-cli-linux-x86_64
+   ./sidelight-cli-linux-x86_64 apple-tv pair --for-server TV.sltv
    ```
 
 2. On the web page, open **Use a pairing file instead**, choose `TV.sltv`, then **Send pairing file**.
@@ -744,7 +745,9 @@ docker compose start
   devices stay paired.
 - **`docker compose down --volumes` deletes all of them.**
 
-**To restore a backup,** put the same version of Sidelight or a newer one on the new server, with your `.env` file, and run `docker compose pull`.
+**To restore a backup,** [get the server's files](#set-up-once) on the new server, add your `.env` file, and run `docker compose pull`.
+That gets the newest version, which can read an older one's backup. To go back to an older version, put `SIDELIGHT_VERSION=` and its number in `.env` first,
+and restore a backup made with that version or an older one.
 If you use Tailscale's container, put a new auth key in place first, as the backup doesn't hold its sign-in.
 Then unpack both files **before you start it for the first time:**
 
@@ -780,8 +783,11 @@ Get the code instead of the download, and use `docker compose build` wherever th
 ```sh
 git clone https://github.com/second-light/sidelight.git
 cd sidelight
+echo SIDELIGHT_VERSION=local >> .env
 docker compose build
 ```
+
+That line names your own images `local`, so a published one never replaces them.
 
 To update, wait and [back up](#back-up) as above, then run `git pull`, `docker compose build` and
 `docker compose up -d --no-build --wait`.
@@ -825,7 +831,8 @@ changed since then is lost.
 ## What has been tested
 
 **Nothing here has been tried with a real iPhone, iPad, Apple TV, Apple ID or Tailscale network.** The tests below use stand-ins for all
-of them, with their own temporary storage. Those without a note need the images built first.
+of them, with their own temporary storage. Those without a note need the images built first, in a copy of
+the code, with `docker compose --env-file /dev/null build`.
 
 | Command | What it checks |
 | --- | --- |

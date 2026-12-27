@@ -53,7 +53,7 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft -q .isDraft 2>/dev/null)" = false ]; then
-            echo "$GITHUB_REF_NAME is already published: its images stay as they are"; exit 1
+            echo "$GITHUB_REF_NAME is already published: its images stay as they are"; exit 0
           fi
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           for name in sidelight-server sidelight-web; do
@@ -81,25 +81,36 @@ jobs:
               --annotation "index:org.opencontainers.image.licenses=GPL-3.0-only" \
               "$IMAGES/$name:$version-amd64" "$IMAGES/$name:$version-arm64"
           done
+      # GitHub makes a new image private, and only its owner can change that (its page, Package settings, once). The
+      # first version stops here until then: make both public, then run the failed job again.
+      - name: Anyone can fetch them
+        run: |
+          docker logout ghcr.io
+          for name in sidelight-server sidelight-web; do
+            docker buildx imagetools inspect "$IMAGES/$name:${GITHUB_REF_NAME#v}"
+          done
 
   latest:
-    if: inputs.version || github.event_name == 'release' && !github.event.release.prerelease
+    if: inputs.version || github.event_name == 'release'
     runs-on: ubuntu-24.04
     permissions:
+      contents: read
       packages: write
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version || github.event.release.tag_name }}
         run: |
+          # A test version, or a fix to an older one, isn't what servers should fetch.
+          if [ "$GITHUB_EVENT_NAME" = release ]; then
+            newest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" -q .tag_name)
+            [ "$newest" = "$VERSION" ] || { echo "$newest is still the latest release"; exit 0; }
+          fi
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # Both are there before either moves, so the two can't end up from different versions.
+          for name in sidelight-server sidelight-web; do
+            docker buildx imagetools inspect "$IMAGES/$name:${VERSION#v}"
+          done
           for name in sidelight-server sidelight-web; do
             docker buildx imagetools create -t "$IMAGES/$name:latest" "$IMAGES/$name:${VERSION#v}"
-          done
-      # GitHub keeps a new image private until its owner makes it public (its page, Package settings, once).
-      - name: Anyone can fetch them
-        run: |
-          docker logout ghcr.io
-          for name in sidelight-server sidelight-web; do
-            docker buildx imagetools inspect "$IMAGES/$name:latest"
           done

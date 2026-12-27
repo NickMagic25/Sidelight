@@ -100,6 +100,10 @@ Supply a file containing 64 random hexadecimal characters via a read-only secret
 | `ghcr.io/second-light/sidelight-server` | One Rust program with the HTTP API on port 8080. Owns the library, Apple sign-ins, signing and device work. | Mount persistent storage at `/data` and `/state`. The process runs as UID and GID 65532. |
 | `ghcr.io/second-light/sidelight-web` | Static browser client and same-origin reverse proxy on port 8080. Has no access to either storage. | `SIDELIGHT_API_UPSTREAM` defaults to `api:8080`. Use a trusted API service name and port. |
 
+Each image holds the licences of what is built into it, in `/usr/share/doc/sidelight`. They start from the official Debian and
+Caddy (Alpine) images, whose source packages are at [sources.debian.org](https://sources.debian.org) and
+[git.alpinelinux.org/aports](https://git.alpinelinux.org/aports).
+
 The server image starts a separate process for signing and device work, and includes the Tailscale helper and `sidelight-cli`. A native client can use the server without the web image. To run the server alone, use separate named volumes. This example makes a **new** server that is independent of the Compose one.
 
 ```sh
@@ -273,6 +277,6 @@ func capabilities(api: URL, token: String) async throws -> Capabilities {
 
 ## Verify locally
 
-[Build the images](server-worker.md#build-it-yourself) first. Run `python3 tools/test-store.py` from the repository root to exercise the API alone and behind the proxy with synthetic archives. It creates its own randomly named Compose project on a loopback port, replaces both containers, checks persistence and removes only its test project and volume. It doesn't contact a real device.
+In a copy of the code, build the images with `docker compose --env-file /dev/null build` first. Run `python3 tools/test-store.py` from the repository root to exercise the API alone and behind the proxy with synthetic archives. It creates its own randomly named Compose project on a loopback port, replaces both containers, checks persistence and removes only its test project and volume. It doesn't contact a real device.
 
 Run `cargo test --locked -p sidelight-server` for the server's own tests, and `node --test tools/test-library.mjs` for how the page groups and orders versions.

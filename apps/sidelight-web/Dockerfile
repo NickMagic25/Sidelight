@@ -3,6 +3,7 @@ FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20f
 COPY Caddyfile /etc/caddy/Caddyfile
 COPY public/ /srv/
 COPY --from=root LICENSE /usr/share/doc/sidelight/
+COPY THIRD_PARTY_LICENSES.txt /usr/share/doc/sidelight/
 # Caddy's own image sets all of these to Caddy's.
 LABEL org.opencontainers.image.title="sidelight-web" \
     org.opencontainers.image.description="The web page of Sidelight's home server, served by Caddy" \
