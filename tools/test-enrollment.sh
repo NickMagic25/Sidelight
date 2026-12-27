@@ -19,6 +19,7 @@ docker run --rm --workdir /src \
     --mount "type=bind,source=$PWD/apps,target=/src/apps,readonly" \
     --mount "type=bind,source=$PWD/crates,target=/src/crates,readonly" \
     --mount "type=bind,source=$PWD/3rdparty,target=/src/3rdparty,readonly" \
+    --mount "type=bind,source=$PWD/.github/images,target=/src/.github/images,readonly" \
     --mount "type=bind,source=$out,target=/out" \
     -e CARGO_TARGET_DIR=/tmp/target -e CARGO_PROFILE_DEV_DEBUG=0 -e SIDELIGHT_TEST_SWITCHES=1 \
     "$image" sh -ec '

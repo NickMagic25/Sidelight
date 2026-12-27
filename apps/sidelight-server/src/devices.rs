@@ -201,10 +201,10 @@ impl Device {
     }
     pub fn reason(&self) -> &'static str {
         if self.identity().is_none() {
-            if self.platform == "tvos" {
-                "Pair your Apple TV to get started."
+            if enabled("SIDELIGHT_ALLOW_WEB_SETUP") {
+                "Pair this device with the server first."
             } else {
-                "Complete USB enrollment in desktop Settings."
+                "This device isn’t paired yet, and setup is turned off. The server guide shows how to turn it on."
             }
         } else if !self.external && !self.dir.join("approved-server.json").is_file() {
             "Link this device’s server connection to Tailscale."

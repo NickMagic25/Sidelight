@@ -111,6 +111,10 @@ console shows the full name. Sign in as **sidelight**, with the token as the pas
 **If the address doesn't open,** run `docker compose logs tailscale` on the server. The containers can start even when Tailscale couldn't sign in,
 for example because the key was already used or doesn't have the tag. The first certificate can also take a moment.
 
+**If the build can't find an address such as `github.com`** although the server itself can, Docker is using a DNS server that its containers can't
+reach. This happens in WSL with mirrored networking. Add your network's own DNS server to `/etc/docker/daemon.json`, for example
+`{"dns": ["192.168.1.1"]}`, and restart Docker.
+
 `SIDELIGHT_ALLOW_WEB_SETUP=1` allows setup from the web page. While it's on, **anyone with the owner token can pair a
 device**, so [turn it off](#4-allow-device-changes) when you finish. If you'd rather leave it
 off, [use a terminal](#set-up-in-a-terminal) instead.
@@ -732,6 +736,17 @@ docker compose start
   devices stay paired.
 - **`docker compose down --volumes` deletes all of them.**
 
+**To restore a backup,** put the same version of Sidelight or a newer one on the new server, with your `.env` file, and run `docker compose build`.
+Then unpack both files **before you start it for the first time:**
+
+```sh
+docker compose run --rm -T --entrypoint tar api -xpf - -C / < ~/sidelight-data.tar
+docker compose run --rm -T --entrypoint tar api -xpf - -C / < ~/sidelight-state.tar
+docker compose up -d --no-build --wait
+```
+
+Your token, library, devices and Apple sign-ins are as they were. Don't run the old server as well, or both will refresh the same apps.
+
 ### Update the server
 
 1. **Wait until nothing is queued or running** on the page, then [back up](#back-up).
@@ -794,7 +809,7 @@ of them, with their own temporary storage. Those without a note need the images 
 | `node --test tools/test-library.mjs` | Which versions the library page shows as one app, and which is the latest. It needs no images |
 | `python3 tools/test-store-migration.py` | An upgrade from the three old images, which must still be on the computer |
 | `python3 tools/test-compose.py --docker` | The Compose files, and switching between the two ways to connect, with a stand-in for Tailscale |
-| `python3 tools/test-tv-discovery.py` | Finding, choosing and cancelling a stand-in Apple TV on a Docker network, and a refused pairing |
+| `python3 tools/test-tv-discovery.py` | Finding, choosing and cancelling a stand-in Apple TV on a Docker network, and a refused pairing. It also needs the Rust image that `apps/sidelight-server/Dockerfile` names, so `docker pull` it first |
 | `tools/test-enrollment.sh` | The [offline rehearsal](server-enrollment.md#rehearse-without-a-device) of USB pairing. It needs no images |
 
 Before relying on the server, check these yourself on each kind of device, with a test app **and your computer off**:

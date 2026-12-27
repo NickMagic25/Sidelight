@@ -78,7 +78,7 @@ async fn external_proxies_skip_linking_but_still_require_a_pairing_and_a_routabl
     devices::set_address(&tv(), "100.90.0.10").unwrap();
     assert!(tv().reason().is_empty() || tv().reason().contains("Enable device changes"));
     fs::remove_file(tv().dir.join("ipad.plist")).unwrap();
-    assert!(tv().reason().contains("Pair"));
+    assert!(tv().reason().to_lowercase().contains("pair"));
 
     let proxy = "127.0.0.1:1055".parse().unwrap();
     Arc::get_mut(&mut s).unwrap().network = Some(Network::Socks5(proxy));
