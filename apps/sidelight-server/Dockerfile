@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# From the repository root: docker build -f apps/sidelight-server/Dockerfile -t sidelight-server:local .
+# From the repository root: docker compose build api
 # Keep the compiler in sync with rust-toolchain.toml and tools/test-enrollment.sh.
 FROM --platform=$BUILDPLATFORM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS rust-build
 WORKDIR /src
@@ -60,6 +60,9 @@ COPY --from=rust-build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 # sidelight-enroll resolves sidelight-tailnet beside its own executable.
 COPY --from=rust-build /out/ /usr/local/bin/
 COPY --from=tailnet /out/ /usr/local/bin/
+COPY THIRD_PARTY_LICENSES.txt /usr/share/doc/sidelight/
+LABEL org.opencontainers.image.source="https://github.com/second-light/sidelight" \
+    org.opencontainers.image.licenses="GPL-3.0-only"
 # Large temporary files need disk-backed space with a read-only root.
 ENV HOME=/state XDG_CONFIG_HOME=/state/config TMPDIR=/state/tmp \
     SIDELIGHT_ENROLL_SOCKET_PATH=/state/enroll.sock

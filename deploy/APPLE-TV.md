@@ -23,7 +23,7 @@ subnet or an mDNS reflector alone won't give the container a directly connected 
 Start with [Connect the server to Tailscale](../docs/server-worker.md#connect-the-server-to-tailscale). On Linux, choose a
 multicast-capable Docker network attached to the TV’s LAN, such as an existing
 [macvlan network](https://docs.docker.com/engine/network/drivers/macvlan/). A regular Docker bridge is isolated from LAN
-Bonjour. Use a Compose release that supports [`gw_priority`](https://docs.docker.com/reference/compose-file/services/#gw_priority).
+Bonjour. Use Docker 28 and Compose 2.33.1, or later, which support [`gw_priority`](https://docs.docker.com/reference/compose-file/services/#gw_priority).
 
 In the guide's `.env` file, replace the `COMPOSE_FILE` line with these two, using your own network's name.
 
@@ -59,5 +59,5 @@ If the list is empty, check whether the container can see `_remotepairing-manual
 on the pairing screen. It also uses `_remotepairing._tcp.local.` after pairing. Check that the advertised address belongs
 to the attached subnet. A successful Tailscale connection to the web page only verifies the browser’s route.
 
-For an offline check, `python3 tools/test-tv-discovery.py` uses Docker, the local server image and a synthetic Bonjour
+For an offline check, `python3 tools/test-tv-discovery.py`, run in a copy of the code after `docker compose --env-file /dev/null build`, uses Docker, the local server image and a synthetic Bonjour
 responder to exercise discovery, selection, cancellation and a refused pairing. It cannot verify your LAN or a real TV.

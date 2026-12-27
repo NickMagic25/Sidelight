@@ -19,8 +19,8 @@ off**. It reaches each device over Tailscale, and you control it from a web page
 
 ## What you need
 
-- A Linux server that stays on, with Docker and Compose. Docker Desktop on the computer you use for setup won't
-  do, because it stops with that computer.
+- A Linux server that stays on, with Docker and its Compose plugin, 2.24.4 or later (`docker compose version` shows it). Docker Desktop on
+  the computer you use for setup won't do, because it stops with that computer.
 - **A Tailscale network whose settings you can change.** It gives the server a private HTTPS address and a way to reach your devices.
   If you'd rather use your own gateway, see [Other ways to connect](#other-ways-to-connect).
 - For each device, the Tailscale app, signed in and connected.
@@ -35,12 +35,16 @@ off**. It reaches each device over Tailscale, and you control it from a web page
 
 ## Set up once
 
-Get the code on the server, then run every server command from this folder, in a private terminal that isn't being recorded.
+Get the server's Compose files, then run every server command from this folder, in a private terminal that isn't being recorded.
 
 ```sh
-git clone https://github.com/second-light/sidelight.git
-cd sidelight
+mkdir sidelight-server
+cd sidelight-server
+curl -fsSL https://github.com/second-light/sidelight/releases/latest/download/sidelight-server.tar.gz | tar xz
 ```
+
+Docker fetches the server itself, ready-made for x86_64 and 64-bit Arm. If you'd rather build it,
+[work from the code](#build-it-yourself).
 
 ### Connect the server to Tailscale
 
@@ -68,11 +72,11 @@ One Tailscale container carries the web page in and the connections to your devi
    with. Rules only add access, so while it's there these two restrict nothing: anyone on your Tailscale network can open the page, and the server
    can reach everything on it. First add rules for whatever else you use on your Tailscale network, or it will stop working. Nothing should reach
    the server's tag except on port 443.
-3. **Create an auth key** with the tag `tag:sidelight`. Leave **Reusable** and **Ephemeral** off. On the server, save it in a file outside the
-   repository. With ordinary Docker on Linux, the file should belong to `root` with mode `0600`. The key is needed for the first sign-in only.
+3. **Create an auth key** with the tag `tag:sidelight`. Leave **Reusable** and **Ephemeral** off. On the server, save it in a file outside
+   this folder. With ordinary Docker on Linux, the file should belong to `root` with mode `0600`. The key is needed for the first sign-in only.
    The server then stays connected, even after the key expires. Keep the file in place, because Compose looks for it on every `up`.
 
-Then tell Compose to use this connection, and where the key is. Make a file named `.env` in this folder with these lines. The last one is
+Then tell Compose to use this connection, and where the key is. Add these lines to a file named `.env` in this folder, making it if it isn't there. The last one is
 optional: it's the server's name in Tailscale.
 
 ```dotenv
@@ -100,7 +104,7 @@ The sidecar still needs normal Internet access. The server always verifies the p
 ### 1. Start the server
 
 ```sh
-docker compose build
+docker compose pull
 SIDELIGHT_ALLOW_WEB_SETUP=1 docker compose up -d --no-build --wait
 docker compose exec api sidelight-server token
 ```
@@ -110,10 +114,6 @@ console shows the full name. Sign in as **sidelight**, with the token as the pas
 
 **If the address doesn't open,** run `docker compose logs tailscale` on the server. The containers can start even when Tailscale couldn't sign in,
 for example because the key was already used or doesn't have the tag. The first certificate can also take a moment.
-
-**If the build can't find an address such as `github.com`** although the server itself can, Docker is using a DNS server that its containers can't
-reach. This happens in WSL with mirrored networking. Add your network's own DNS server to `/etc/docker/daemon.json`, for example
-`{"dns": ["192.168.1.1"]}`, and restart Docker.
 
 `SIDELIGHT_ALLOW_WEB_SETUP=1` allows setup from the web page. While it's on, **anyone with the owner token can pair a
 device**, so [turn it off](#4-allow-device-changes) when you finish. If you'd rather leave it
@@ -199,12 +199,13 @@ reaches the TV through Tailscale.
 
 **To give the server a pairing of its own, use a pairing file.** On a Mac or Linux computer on the TV's network:
 
-1. Keep the TV on **Remote App and Devices**. In a checkout of this repository with the [build tools](../BUILDING.md) installed, run these. Choose the TV,
-   then type the code it shows. The code isn't shown as you type.
+1. Keep the TV on **Remote App and Devices**. Download `sidelight-cli` for that computer from the [latest release](https://github.com/second-light/sidelight/releases/latest),
+   the same version as the server, and run this in its folder, with the name of the file you downloaded. Choose the TV, then type the code it shows. The
+   code isn't shown as you type.
 
    ```sh
-   cargo build --locked --release -p sidelight-cli
-   target/release/sidelight-cli apple-tv pair --for-server TV.sltv
+   chmod +x sidelight-cli-linux-x86_64
+   ./sidelight-cli-linux-x86_64 apple-tv pair --for-server TV.sltv
    ```
 
 2. On the web page, open **Use a pairing file instead**, choose `TV.sltv`, then **Send pairing file**.
@@ -740,7 +741,9 @@ docker compose start
   devices stay paired.
 - **`docker compose down --volumes` deletes all of them.**
 
-**To restore a backup,** put the same version of Sidelight or a newer one on the new server, with your `.env` file, and run `docker compose build`.
+**To restore a backup,** [get the server's files](#set-up-once) on the new server, add your `.env` file, and run `docker compose pull`.
+That gets the newest version, which can read an older one's backup. To go back to an older version, put its number in `.env` first, such as
+`SIDELIGHT_VERSION=1.5.0`, and restore a backup made with that version or an older one.
 If you use Tailscale's container, put a new auth key in place first, as the backup doesn't hold its sign-in.
 Then unpack both files **before you start it for the first time:**
 
@@ -756,15 +759,38 @@ Your token, library, devices and Apple sign-ins are as they were. Don't run the 
 
 1. **Wait until nothing is queued or running** on the page, then [back up](#back-up).
 2. **If you ever set anything with `export`,** put it in the [settings file](server-store.md#settings-file) first. A new terminal has forgotten it.
-3. Get the new version, build it and start it:
+3. Get the new version and start it:
 
    ```sh
-   git pull
-   docker compose build
+   curl -fsSL https://github.com/second-light/sidelight/releases/latest/download/sidelight-server.tar.gz | tar xz
+   docker compose pull
    docker compose up -d --no-build --wait
    ```
 
-Your settings, library and devices stay as they are.
+Your settings, library and devices stay as they are. Your `.env` file isn't in the download, so it isn't replaced.
+
+`docker compose pull` gets the newest release. To stay on one version, put its number, such as `SIDELIGHT_VERSION=1.5.0`, in the
+[settings file](server-store.md#settings-file).
+
+### Build it yourself
+
+Get the code instead of the download, and use `docker compose build` wherever this guide says `docker compose pull`:
+
+```sh
+git clone https://github.com/second-light/sidelight.git
+cd sidelight
+echo SIDELIGHT_VERSION=local >> .env
+docker compose build
+```
+
+That line names your own images `local`, so a published one never replaces them.
+
+**If the build can't find an address such as `github.com`** although the server itself can, Docker is using a DNS server that its containers can't
+reach. This happens in WSL with mirrored networking. Add your network's own DNS server to `/etc/docker/daemon.json`, for example
+`{"dns": ["192.168.1.1"]}`, and restart Docker.
+
+To update, wait and [back up](#back-up) as above, then run `git pull`, `docker compose build` and
+`docker compose up -d --no-build --wait`.
 
 ### Upgrade from three images
 
@@ -773,7 +799,7 @@ Earlier builds had separate `sidelight-api` and `sidelight-worker` images. The n
 1. **Wait until nothing is queued or running.** The new server doesn't read unfinished work from `/jobs`.
 2. Stop the old version with the same Compose files you started it with, and don't add `--volumes`.
 3. **Back up the `library`, `worker-state` and `jobs` volumes together.**
-4. Get the new version, then run `docker compose build`. Drop `-f compose.worker.yaml` from your commands, because that file is gone.
+4. Get the new version with `git pull`, then run `docker compose pull`. Drop `-f compose.worker.yaml` from your commands, because that file is gone.
 5. Put the settings you used in the [settings file](server-store.md#settings-file), leaving out any you didn't use.
    `SIDELIGHT_ALLOW_DEVICE_WRITES=1` has to be there, or refreshes stop. `SIDELIGHT_TEAM_ID` and `SIDELIGHT_DEVICE_ADDRESS` must be **exactly
    as they were before,** as the server needs the same team setting to recognize your device. Keep it until every app has been refreshed
@@ -805,7 +831,8 @@ changed since then is lost.
 ## What has been tested
 
 **Nothing here has been tried with a real iPhone, iPad, Apple TV, Apple ID or Tailscale network.** The tests below use stand-ins for all
-of them, with their own temporary storage. Those without a note need the images built first.
+of them, with their own temporary storage. Those without a note need the images built first, in a copy of
+the code, with `docker compose --env-file /dev/null build`.
 
 | Command | What it checks |
 | --- | --- |

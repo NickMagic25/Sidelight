@@ -103,7 +103,8 @@ packet capture, TPM and the peer API. The tag list is in `build.sh`. The helper 
 ## Licence notices
 After adding or updating a Rust library or a Go module, run `python3 tools/licences.py`. It rewrites
 `THIRD_PARTY_LICENSES.txt`, the licences of everything built into the downloads, and stops if a library has no licence
-text: add that to `tools/licences/`. It needs Go, and Rust's own files for Mac, Windows and Linux
+text: add that to `tools/licences/`. It writes the same for Caddy, which the server's web image is built on, in
+`apps/sidelight-web/`: run it after changing that image too. It needs Go, and Rust's own files for Mac, Windows and Linux
 (`rustup target add`). The release workflow doesn't publish while the file is out of date.
 
 ## Tests

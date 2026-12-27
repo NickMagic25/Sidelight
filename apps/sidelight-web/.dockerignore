@@ -1,4 +1,5 @@
 **
 !Caddyfile
+!THIRD_PARTY_LICENSES.txt
 !public/
 !public/**

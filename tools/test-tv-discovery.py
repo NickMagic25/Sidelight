@@ -131,7 +131,7 @@ def main():
 
         private = "size=32m,uid=65532,gid=65532,mode=0700"
         server = create("--tmpfs", "/state:" + private, "--tmpfs", "/data:" + private,
-                        "-e", "SIDELIGHT_ALLOW_WEB_SETUP=1", "sidelight-server:local")
+                        "-e", "SIDELIGHT_ALLOW_WEB_SETUP=1", "ghcr.io/second-light/sidelight-server:latest")
         docker("start", server)
         for attempt in range(20):
             try:

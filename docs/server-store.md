@@ -6,11 +6,12 @@ Keep several builds of an app, give other clients one authenticated download lin
 
 ## Start locally
 
-Get the code with `git clone https://github.com/second-light/sidelight.git`. Run these commands from the repository root with Docker and Compose available.
+With Docker and its Compose plugin (2.24.4 or later), make a folder for the server and run these commands in it.
 
 ```sh
-docker compose build
-docker compose up -d --no-build --pull never --wait
+curl -fsSL https://github.com/second-light/sidelight/releases/latest/download/sidelight-server.tar.gz | tar xz
+docker compose pull
+docker compose up -d --no-build --wait
 docker compose exec api sidelight-server token
 ```
 
@@ -21,7 +22,7 @@ The token grants full access, including deletion, and control of every device yo
 - To change the local port, put `SIDELIGHT_PORT=` and the port in the [settings file](#settings-file), then start Compose. Only the web port is published, on loopback.
 - Check health with `docker compose ps` and storage problems with `docker compose logs api`.
 - Stop with `docker compose down` to keep the volume. **Adding `--volumes` deletes both named volumes: the token, any local archives, device pairings, Apple sign-ins and signing keys.**
-- To update, see [Update the server](server-worker.md#update-the-server). The images are built on your server: no registry or public image is required.
+- To update, see [Update the server](server-worker.md#update-the-server). You can also [build the images yourself](server-worker.md#build-it-yourself).
 
 ### Settings file
 
@@ -59,7 +60,7 @@ Compose creates the named volume `library` by default. For a bind mount, create 
 
 ```sh
 sudo install -d -m 0700 -o 65532 -g 65532 /srv/sidelight-library
-docker compose up -d --no-build --pull never --wait
+docker compose up -d --no-build --wait
 ```
 
 Both choices mount at `/data`. Keep that folder private. It contains `catalog/library/`, the generated `api-token`, `operations.json`, the list of apps the server manages, and `sources.json`, the list of apps it follows. Use storage supporting file locks, hard links, atomic renames and directory sync. Stop the API before backing up the entire volume. For local recovery restore to a new directory, preserve ownership and modes, and verify both version downloads and the chosen default before switching clients.
@@ -96,28 +97,31 @@ Supply a file containing 64 random hexadecimal characters via a read-only secret
 
 | Image | Responsibilities | Configuration |
 | --- | --- | --- |
-| `sidelight-server:local` | One Rust program with the HTTP API on port 8080. Owns the library, Apple sign-ins, signing and device work. | Mount persistent storage at `/data` and `/state`. The process runs as UID and GID 65532. |
-| `sidelight-web:local` | Static browser client and same-origin reverse proxy on port 8080. Has no access to either storage. | `SIDELIGHT_API_UPSTREAM` defaults to `api:8080`. Use a trusted API service name and port. |
+| `ghcr.io/second-light/sidelight-server` | One Rust program with the HTTP API on port 8080. Owns the library, Apple sign-ins, signing and device work. | Mount persistent storage at `/data` and `/state`. The process runs as UID and GID 65532. |
+| `ghcr.io/second-light/sidelight-web` | Static browser client and same-origin reverse proxy on port 8080. Has no access to either storage. | `SIDELIGHT_API_UPSTREAM` defaults to `api:8080`. Use a trusted API service name and port. |
+
+Each image holds the licences of what is built into it, in `/usr/share/doc/sidelight`. They start from the official Debian and
+Caddy (Alpine) images, whose source packages are at [sources.debian.org](https://sources.debian.org) and
+[git.alpinelinux.org/aports](https://git.alpinelinux.org/aports).
 
 The server image starts a separate process for signing and device work, and includes the Tailscale helper and `sidelight-cli`. A native client can use the server without the web image. To run the server alone, use separate named volumes. This example makes a **new** server that is independent of the Compose one.
 
 ```sh
-docker compose build api
 docker run -d --name sidelight-server-only -p 127.0.0.1:8788:8080 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   -v sidelight-server-only-data:/data -v sidelight-server-only-state:/state \
-  sidelight-server:local
+  ghcr.io/second-light/sidelight-server
 docker exec sidelight-server-only sidelight-server token
 ```
 
-Build the web image separately with `docker build -t sidelight-web:local apps/sidelight-web`. Compose puts the two services on a private network. The API also has a network for outbound connections: to app downloads, Apple and Tailscale. Only the web service publishes a port, on this computer's loopback address. With [`compose.tailscale.yaml`](../compose.tailscale.yaml), both services and the Tailscale sidecar join the namespace held by `network`. No port is published. The page then opens only at its Tailscale address, not at `127.0.0.1:8787`. When using a different orchestrator, give the web container a writable temporary filesystem at `/tmp` if its root is read-only.
+Compose puts the two services on a private network. The API also has a network for outbound connections: to app downloads, Apple and Tailscale. Only the web service publishes a port, on this computer's loopback address. With [`compose.tailscale.yaml`](../compose.tailscale.yaml), both services and the Tailscale sidecar join the namespace held by `network`. No port is published. The page then opens only at its Tailscale address, not at `127.0.0.1:8787`. When using a different orchestrator, give the web container a writable temporary filesystem at `/tmp` if its root is read-only.
 
-To move local builds between trusted hosts without a registry, run `docker image save -o sidelight-images.tar sidelight-server:local sidelight-web:local` on the build host and `docker image load -i sidelight-images.tar` on the target. Use images matching the target architecture. Transfer the Compose files separately. The archive contains no library data.
+To move the images to a trusted host that can't download them, run `docker image save -o sidelight-images.tar ghcr.io/second-light/sidelight-server ghcr.io/second-light/sidelight-web` on the build host and `docker image load -i sidelight-images.tar` on the target. Use images matching the target architecture. Transfer the Compose files separately. The archive contains no library data.
 
 ### Preview the web page from a phone
 
-If you already run Tailscale on your Mac, you can try the two local images in a separate empty project. From the
-repository root, with port 8787 free, run these. `--env-file /dev/null` leaves your own server's settings out.
+If you already run Tailscale on your Mac, you can try the server in a separate empty project. From the
+server's folder, with port 8787 free, run these. `--env-file /dev/null` leaves your own server's settings out.
 
 ```sh
 docker compose --env-file /dev/null -f compose.yaml -p sidelight-preview up -d --no-build --wait
@@ -273,6 +277,6 @@ func capabilities(api: URL, token: String) async throws -> Capabilities {
 
 ## Verify locally
 
-Build the images first. Run `python3 tools/test-store.py` from the repository root to exercise the API alone and behind the proxy with synthetic archives. It creates its own randomly named Compose project on a loopback port, replaces both containers, checks persistence and removes only its test project and volume. It doesn't contact a real device.
+In a copy of the code, build the images with `docker compose --env-file /dev/null build` first. Run `python3 tools/test-store.py` from the repository root to exercise the API alone and behind the proxy with synthetic archives. It creates its own randomly named Compose project on a loopback port, replaces both containers, checks persistence and removes only its test project and volume. It doesn't contact a real device.
 
 Run `cargo test --locked -p sidelight-server` for the server's own tests, and `node --test tools/test-library.mjs` for how the page groups and orders versions.

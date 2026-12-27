@@ -75,7 +75,7 @@ The Mac selects a single trusted USB iPhone or iPad, checks its identity against
 
 5. **Close the SSH forward with Ctrl-C on every outcome**, including refusal, timeout or cancellation. Continue only if both programs confirm enrollment. The Linux record is named `ipad.plist` for an iPhone too. It contains the expected device ID and the server's pairing key. Keep it and the helper's `tailnet/` directory private. Never include them in an IPA, logs, Git, an image or a support bundle.
 
-   To use this pairing with the [Docker server](server-worker.md) instead of the separate binaries, copy it in from the repository root on the server. This won't replace a saved pairing. Then delete the first copy, because anyone who has it can use the server's pairing, and continue with [the link step in the server guide](server-worker.md#set-up-in-a-terminal). This fills the place for the server's first device.
+   To use this pairing with the [Docker server](server-worker.md) instead of the separate binaries, copy it in from the server's folder. This won't replace a saved pairing. Then delete the first copy, because anyone who has it can use the server's pairing, and continue with [the link step in the server guide](server-worker.md#set-up-in-a-terminal). This fills the place for the server's first device.
 
    ```sh
    docker compose exec -T api \

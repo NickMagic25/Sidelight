@@ -1,5 +1,6 @@
 # Use after compose.yaml and compose.tailscale.yaml on Linux for web pairing.
-# This existing network must be on the TV's LAN. See deploy/APPLE-TV.md.
+# This existing network must be on the TV's LAN. See
+# https://github.com/second-light/sidelight/blob/main/deploy/APPLE-TV.md.
 services:
   network:
     networks:

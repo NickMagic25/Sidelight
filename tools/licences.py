@@ -2,6 +2,7 @@
 """Writes THIRD_PARTY_LICENSES.txt, the licence notices that go out with every download: Sidelight's own, every Rust
 library built into its programs (the carried ones in 3rdparty/ too), Rust's standard library, every Go module built
 into the Tailscale helper, and the other parts listed in PARTS. Go comes from $GO, else the PATH, as in build.sh.
+The server's web image is Caddy's, so the same is written for Caddy beside that image's Dockerfile.
 
     python3 tools/licences.py            write the file (run after any change to the libraries)
     python3 tools/licences.py --check    fail if the file is out of date or a library's notice is missing
@@ -18,6 +19,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "THIRD_PARTY_LICENSES.txt")
+WEB = os.path.join(ROOT, "apps", "sidelight-web")
 HELPER = os.path.join(ROOT, "tools", "sidelight-tailnet")
 # What the release workflow builds, by Rust's names and by Go's.
 TARGETS = {
@@ -152,18 +154,17 @@ def repository_file(package):
     return f"tools/licences/{name}.txt"
 
 
-def go_modules():
-    """(module, file, text) for all the Go code the helper is built from, on every system: Go's own list, so nothing a
+def go_modules(source, tags, program, systems):
+    """(module, file, text) for all the Go code a program is built from, on every system: Go's own list, so nothing a
     system alone uses is missed. Each package's notices are those beside it and above it, up to its module's folder."""
     go = os.environ.get("GO", "go")
-    tags = re.search(r"^TAGS=(\S+)", read(os.path.join(HELPER, "build.sh")), re.M)[1]
     listed = "{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}\t{{.Dir}}\t{{$.Dir}}{{end}}{{end}}"
-    root = output([go, "env", "GOROOT"], HELPER).strip()
+    root = output([go, "env", "GOROOT"], source).strip()
     found = {("Go's own library", "LICENSE", read(os.path.join(root, "LICENSE")))}
-    for system in TARGETS.values():
+    for system in systems:
         goos, goarch = system.split("/")
         settings = {"GOOS": goos, "GOARCH": goarch, "CGO_ENABLED": "0", "GOTOOLCHAIN": "local"}
-        packages = output([go, "list", "-deps", "-tags", tags, "-f", listed, "."], HELPER, **settings)
+        packages = output([go, "list", "-deps", "-tags", tags, "-f", listed, program], source, **settings)
         for line in filter(None, packages.split("\n")):
             module, top, folder = line.split("\t")
             notices = []
@@ -217,7 +218,7 @@ def forgotten():
     """Licence files kept in the repository that went into nothing."""
     files = output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], ROOT).split("\0")
     # Those in 3rdparty/ come with their library.
-    elsewhere = re.compile(r"3rdparty/|THIRD_PARTY_LICENSES|(.*/)?tests/")
+    elsewhere = re.compile(r"3rdparty/|(.*/)?THIRD_PARTY_LICENSES|(.*/)?tests/")
     notice = re.compile(r"tools/licences/|.*(licen[cs]e|copying|notice)[^/]*$", re.I)
     ours = (f for f in files if notice.match(f) and not elsewhere.match(f) and not f.endswith(CODE))
     return sorted(f for f in ours if f not in used and os.path.isfile(os.path.join(ROOT, f)))
@@ -299,7 +300,8 @@ def write():
     if missing:
         fail("no licence notice for:\n  " + "\n  ".join(missing))
 
-    go, standard = go_modules(), standard_library(found)
+    tags = re.search(r"^TAGS=(\S+)", read(os.path.join(HELPER, "build.sh")), re.M)[1]
+    go, standard = go_modules(HELPER, tags, ".", TARGETS.values()), standard_library(found)
     out = [
         "Licences of Sidelight and of everything built into its downloads",
         "",
@@ -323,24 +325,53 @@ def write():
     return "\n".join(out + licence_sections(found + standard + go))
 
 
+def caddy():
+    """The web image's own file: Caddy, in the version its Dockerfile names, and the Go modules built into it."""
+    version = re.search(r"^FROM caddy:([\d.]+)-", read(os.path.join(WEB, "Dockerfile")), re.M)[1]
+    module = f"github.com/caddyserver/caddy/v2@v{version}"
+    source = json.loads(output([os.environ.get("GO", "go"), "mod", "download", "-json", module], WEB))["Dir"]
+    found = go_modules(source, "nobadger,nomysql,nopgx", "./cmd/caddy", ("linux/amd64", "linux/arm64"))
+    names = sorted({name for name, _, _ in found})
+    rust = output(["rustc", "--print", "sysroot"], ROOT).strip()
+    gpl = read(os.path.join(rust, "share", "doc", "rust", "licenses", "GPL-2.0-only.txt"))
+    return "\n".join(
+        [
+            f"Licences of Caddy {version}, which serves the web page, and of everything built into it",
+            "",
+            "Sidelight's own is in LICENSE, beside this file. Caddy's source code is at",
+            "https://github.com/caddyserver/caddy",
+            "",
+            "The rest of the image is Alpine Linux, as in Caddy's own image. /lib/apk/db/installed in it lists every package",
+            "with its version, web address and licence (the lines starting P, V, U and L). Their source code is at",
+            "https://git.alpinelinux.org/aports. Those under the GNU General Public License 2.0, such as BusyBox, are under",
+            "the terms printed first below.",
+            "",
+            RULE, "Alpine Linux's packages under the GNU General Public License 2.0", RULE, "", gpl, "",
+            RULE, f"The Go modules in Caddy ({len(names)})", RULE, "", *names, "",
+        ]
+        + licence_sections([("Caddy", "LICENSE", read(os.path.join(source, "LICENSE"))), *found])
+    )
+
+
 def main():
     workflow = read(os.path.join(ROOT, ".github", "workflows", "release.yml"))
     unknown = sorted(set(re.findall(r"\btarget: ([a-z0-9_]+-[\w-]+)", workflow)) - set(TARGETS))
     if unknown:
         fail("release.yml builds for targets this script doesn't know: " + ", ".join(unknown))
     one_rust()
-    text = write()
     home = os.path.expanduser("~")
-    if len(home) > 1 and home in text:
-        fail("the file would hold a folder of this computer")
-    if "--check" in sys.argv[1:]:
-        if not os.path.isfile(OUT) or read(OUT) != text.strip("\n"):
-            fail("THIRD_PARTY_LICENSES.txt is out of date: run python3 tools/licences.py and commit it")
-        print("THIRD_PARTY_LICENSES.txt is up to date")
-        return
-    with open(OUT, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text + "\n")
-    print(f"wrote {OUT}")
+    for path, text in ((OUT, write()), (os.path.join(WEB, "THIRD_PARTY_LICENSES.txt"), caddy())):
+        name = os.path.relpath(path, ROOT)
+        if len(home) > 1 and home in text:
+            fail("the file would hold a folder of this computer")
+        if "--check" not in sys.argv[1:]:
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text + "\n")
+            print(f"wrote {name}")
+        elif not os.path.isfile(path) or read(path) != text.strip("\n"):
+            fail(f"{name} is out of date: run python3 tools/licences.py and commit it")
+        else:
+            print(f"{name} is up to date")
 
 
 if __name__ == "__main__":
