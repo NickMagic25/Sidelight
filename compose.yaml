@@ -1,8 +1,8 @@
 name: sidelight
+# `docker compose pull` fetches the published images. `docker compose build` makes them from a checkout instead.
 services:
   api:
-    image: sidelight-server:local
-    pull_policy: never
+    image: "ghcr.io/second-light/sidelight-server:${SIDELIGHT_VERSION:-latest}"
     restart: unless-stopped
     build:
       context: .
@@ -28,10 +28,12 @@ services:
     stop_grace_period: 60s
     networks: [library, storage]
   web:
-    image: sidelight-web:local
-    pull_policy: never
+    image: "ghcr.io/second-light/sidelight-web:${SIDELIGHT_VERSION:-latest}"
     restart: unless-stopped
-    build: ./apps/sidelight-web
+    build:
+      context: ./apps/sidelight-web
+      additional_contexts:
+        root: .
     depends_on:
       api:
         condition: service_healthy

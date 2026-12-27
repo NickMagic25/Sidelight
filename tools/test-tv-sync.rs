@@ -1,5 +1,5 @@
 //! Exercise the desktop client against the local server image, including its real
-//! enrollment helper. Use a local Docker engine with sidelight-server:local
+//! enrollment helper. Use a local Docker engine with ghcr.io/second-light/sidelight-server:latest
 //! already loaded (override with SIDELIGHT_SERVER_IMAGE). From the workspace root:
 //! cargo test --locked --offline -p sidelight --bin sidelight tv_sync::integration::desktop_to_server -- --ignored --exact
 
@@ -220,8 +220,8 @@ async fn desktop_to_server() {
     let tv = &tvs[1];
     let copy =
         |details, target: &Target| send(details, desktop.0.clone(), tv.clone(), target.clone());
-    let image =
-        std::env::var("SIDELIGHT_SERVER_IMAGE").unwrap_or_else(|_| "sidelight-server:local".into());
+    let image = std::env::var("SIDELIGHT_SERVER_IMAGE")
+        .unwrap_or_else(|_| "ghcr.io/second-light/sidelight-server:latest".into());
     {
         let off = Server::start(&image, false).await;
         let slot = off.add("TV", "tvos").await;

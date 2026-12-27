@@ -20,6 +20,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 SERVER = "/usr/local/bin/sidelight-server"
+IMAGES = "ghcr.io/second-light/"
 
 
 def check_embedded(env):
@@ -115,15 +116,15 @@ def check_compose(setup, external=False):
     api, web = model["services"]["api"], model["services"]["web"]
     assert unlimited.items() <= api["environment"].items()
     assert api["environment"]["SIDELIGHT_FOLLOWED_APP_MAX_RELEASES"] == "5"
-    assert "ports" not in api and api["image"] == "sidelight-server:local"
-    assert web["image"] == "sidelight-web:local"
+    assert "ports" not in api and api["image"] == IMAGES + "sidelight-server:latest"
+    assert web["image"] == IMAGES + "sidelight-web:latest"
     assert {v["target"]: v["source"] for v in api["volumes"]} == {"/data": "library", "/state": "worker-state"}
     assert set(model["volumes"]) == ({"library", "worker-state", "tailscale-state"} if external
                                      else {"library", "worker-state"})
     assert not web.get("volumes") and web["depends_on"]["api"]["condition"] == "service_healthy"
     for c in model["services"].values():
         assert c["cap_drop"] == ["ALL"] and c["security_opt"] == ["no-new-privileges:true"]
-    assert all(c["pull_policy"] == "never" and c["read_only"] for c in (api, web))
+    assert all("pull_policy" not in c and c["read_only"] for c in (api, web))
     assert not model["networks"]["storage"].get("internal")
     if external:
         check_sidecar(model, env)
@@ -281,12 +282,12 @@ def smoke_compose(tag):
         fake = Path(tmp) / "namespace.yaml"
         isolated.write_text(yaml.safe_dump({
             "networks": {"storage": {"internal": True}},
-            "services": {"api": {"image": "sidelight-server:" + tag},
-                         "web": {"image": "sidelight-web:" + tag}},
+            "services": {"api": {"image": IMAGES + "sidelight-server:" + tag},
+                         "web": {"image": IMAGES + "sidelight-web:" + tag}},
         }))
         fake.write_text(yaml.safe_dump({"services": {
-            "network": {"image": "sidelight-web:" + tag, "pull_policy": "never"},
-            "tailscale": {"image": "sidelight-web:" + tag, "entrypoint": ["/bin/sleep", "600"],
+            "network": {"image": IMAGES + "sidelight-web:" + tag, "pull_policy": "never"},
+            "tailscale": {"image": IMAGES + "sidelight-web:" + tag, "entrypoint": ["/bin/sleep", "600"],
                           "healthcheck": {"disable": True}, "pull_policy": "never"},
         }}))
 
@@ -353,7 +354,7 @@ if __name__ == "__main__":
         raise SystemExit("Assertions required. Disable Python optimization.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--docker", action="store_true")
-    parser.add_argument("--tag", default="local", help="Use this local Docker image tag for both services")
+    parser.add_argument("--tag", default="latest", help="Use this local Docker image tag for both services")
     args = parser.parse_args()
     for external in (False, True):
         for setup in (False, True):

@@ -35,12 +35,16 @@ off**. It reaches each device over Tailscale, and you control it from a web page
 
 ## Set up once
 
-Get the code on the server, then run every server command from this folder, in a private terminal that isn't being recorded.
+Get the server's Compose files, then run every server command from this folder, in a private terminal that isn't being recorded.
 
 ```sh
-git clone https://github.com/second-light/sidelight.git
-cd sidelight
+mkdir sidelight-server
+cd sidelight-server
+curl -fsSL https://github.com/second-light/sidelight/releases/latest/download/sidelight-server.tar.gz | tar xz
 ```
+
+Docker fetches the server itself, ready-made for x86_64 and 64-bit Arm. If you'd rather build it,
+[work from the code](#build-it-yourself).
 
 ### Connect the server to Tailscale
 
@@ -100,7 +104,7 @@ The sidecar still needs normal Internet access. The server always verifies the p
 ### 1. Start the server
 
 ```sh
-docker compose build
+docker compose pull
 SIDELIGHT_ALLOW_WEB_SETUP=1 docker compose up -d --no-build --wait
 docker compose exec api sidelight-server token
 ```
@@ -740,7 +744,7 @@ docker compose start
   devices stay paired.
 - **`docker compose down --volumes` deletes all of them.**
 
-**To restore a backup,** put the same version of Sidelight or a newer one on the new server, with your `.env` file, and run `docker compose build`.
+**To restore a backup,** put the same version of Sidelight or a newer one on the new server, with your `.env` file, and run `docker compose pull`.
 If you use Tailscale's container, put a new auth key in place first, as the backup doesn't hold its sign-in.
 Then unpack both files **before you start it for the first time:**
 
@@ -756,15 +760,31 @@ Your token, library, devices and Apple sign-ins are as they were. Don't run the 
 
 1. **Wait until nothing is queued or running** on the page, then [back up](#back-up).
 2. **If you ever set anything with `export`,** put it in the [settings file](server-store.md#settings-file) first. A new terminal has forgotten it.
-3. Get the new version, build it and start it:
+3. Get the new version and start it:
 
    ```sh
-   git pull
-   docker compose build
+   curl -fsSL https://github.com/second-light/sidelight/releases/latest/download/sidelight-server.tar.gz | tar xz
+   docker compose pull
    docker compose up -d --no-build --wait
    ```
 
-Your settings, library and devices stay as they are.
+Your settings, library and devices stay as they are. Your `.env` file isn't in the download, so it isn't replaced.
+
+`docker compose pull` gets the newest release. To stay on one version, put `SIDELIGHT_VERSION=` and its number in the
+[settings file](server-store.md#settings-file).
+
+### Build it yourself
+
+Get the code instead of the download, and use `docker compose build` wherever this guide says `docker compose pull`:
+
+```sh
+git clone https://github.com/second-light/sidelight.git
+cd sidelight
+docker compose build
+```
+
+To update, wait and [back up](#back-up) as above, then run `git pull`, `docker compose build` and
+`docker compose up -d --no-build --wait`.
 
 ### Upgrade from three images
 
@@ -773,7 +793,7 @@ Earlier builds had separate `sidelight-api` and `sidelight-worker` images. The n
 1. **Wait until nothing is queued or running.** The new server doesn't read unfinished work from `/jobs`.
 2. Stop the old version with the same Compose files you started it with, and don't add `--volumes`.
 3. **Back up the `library`, `worker-state` and `jobs` volumes together.**
-4. Get the new version, then run `docker compose build`. Drop `-f compose.worker.yaml` from your commands, because that file is gone.
+4. Get the new version with `git pull`, then run `docker compose pull`. Drop `-f compose.worker.yaml` from your commands, because that file is gone.
 5. Put the settings you used in the [settings file](server-store.md#settings-file), leaving out any you didn't use.
    `SIDELIGHT_ALLOW_DEVICE_WRITES=1` has to be there, or refreshes stop. `SIDELIGHT_TEAM_ID` and `SIDELIGHT_DEVICE_ADDRESS` must be **exactly
    as they were before,** as the server needs the same team setting to recognize your device. Keep it until every app has been refreshed

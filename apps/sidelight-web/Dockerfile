@@ -2,6 +2,16 @@
 FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 COPY Caddyfile /etc/caddy/Caddyfile
 COPY public/ /srv/
+COPY --from=root LICENSE /usr/share/doc/sidelight/
+# Caddy's own image sets all of these to Caddy's.
+LABEL org.opencontainers.image.title="sidelight-web" \
+    org.opencontainers.image.description="The web page of Sidelight's home server, served by Caddy" \
+    org.opencontainers.image.url="https://github.com/second-light/sidelight" \
+    org.opencontainers.image.source="https://github.com/second-light/sidelight" \
+    org.opencontainers.image.documentation="https://github.com/second-light/sidelight/blob/main/docs/server-worker.md" \
+    org.opencontainers.image.vendor="Second Light" \
+    org.opencontainers.image.licenses="GPL-3.0-only" \
+    org.opencontainers.image.version=""
 ENV XDG_DATA_HOME=/tmp
 USER 65532:65532
 EXPOSE 8080

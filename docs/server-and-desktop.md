@@ -15,7 +15,8 @@ Follow the [setup guide](server-worker.md) to install it.
 
 ### Running it
 
-- **Two Sidelight images,** one for the web page and one for everything else. You build them yourself. None are published.
+- **Two Sidelight images,** one for the web page and one for everything else. Both are ready-made for x86_64 and 64-bit Arm, or you can
+  [build them yourself](server-worker.md#build-it-yourself).
 - Runs with [Docker Compose](server-worker.md#set-up-once), on a Linux machine that stays on.
 - **A web page** in English, light or dark, that also works from a phone.
 - **An [HTTP API](server-store.md)** that does everything the page does, for other apps to use.
