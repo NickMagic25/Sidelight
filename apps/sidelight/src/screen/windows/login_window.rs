@@ -4,7 +4,7 @@ use iced::{Element, Fill, Padding, Task, padding, window};
 use rust_i18n::t;
 use sidelight_core::AnisetteConfiguration;
 use sidelight_core::auth::anisette_data::AnisetteData;
-use sidelight_core::auth::{Account, TwoFactorAction, TwoFactorMethod, TwoFactorRequest};
+use sidelight_core::auth::{Account, TwoFactorAction, TwoFactorMethod, TwoFactorRequest, tidied};
 use sidelight_core::routes::Route;
 use sidelight_store::{AccountStore, GsaAccount};
 use std::path::Path;
@@ -336,8 +336,7 @@ impl LoginWindow {
         if self.waiting {
             return Task::none();
         }
-        let email = self.email.trim().to_string();
-        if email.is_empty() || self.password.is_empty() {
+        if tidied(&self.email).is_empty() || self.password.is_empty() {
             self.error = Some(t!("login_required").to_string());
             return Task::none();
         }
@@ -926,6 +925,15 @@ mod tests {
         assert!(super::too_short(size(360.0), size(398.0)));
         assert!(!super::too_short(size(397.4), size(398.0)));
         assert!(!super::too_short(size(700.0), size(398.0))); // maximised by the desktop
+    }
+
+    /// Nothing but characters that don't show is no address at all.
+    #[test]
+    fn an_address_that_cant_be_seen_is_asked_for() {
+        let (mut window, _) = LoginWindow::new();
+        (window.email, window.password) = (" \u{200b}".into(), "made-up".into());
+        let _ = window.update(Message::Next);
+        assert!(window.error.is_some() && !window.waiting);
     }
 
     #[test]

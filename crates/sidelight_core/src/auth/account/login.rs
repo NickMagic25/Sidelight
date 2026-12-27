@@ -17,7 +17,7 @@ use super::two_factor_auth::SmsSent;
 use crate::auth::anisette_data::AnisetteData;
 use crate::auth::{
     Account, LoginState, Said, TrustedPhoneNumber, TwoFactorAction, TwoFactorMethod,
-    TwoFactorRequest, VerifyBody,
+    TwoFactorRequest, VerifyBody, tidied,
 };
 use crate::routes::{Route, Routes, SavedAccounts};
 use crate::{AnisetteConfiguration, Error, asked_again, results, routes};
@@ -81,7 +81,8 @@ impl Account {
         searching: impl Fn(u32),
     ) -> Result<Account, Error> {
         let details = || {
-            appleid().map_err(|e| {
+            let typed = appleid().map(|(email, password)| (tidied(&email), password));
+            typed.map_err(|e| {
                 Error::AuthSrpWithMessage(0, format!("Failed to get Apple ID credentials: {e}"))
             })
         };

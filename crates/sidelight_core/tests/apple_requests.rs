@@ -1114,6 +1114,15 @@ fn a_mac_turned_away_isnt_a_wrong_address() {
     scenario("mac-turned-away", HELD, away, |dir| sign_in(dir, vec![]));
 }
 
+/// What Apple gets from an address pasted with characters that don't show is the same as without them.
+#[test]
+fn a_pasted_address_goes_to_apple_tidied() {
+    let wrong = entered_incorrectly(-80002);
+    scenario("wrong-address", HELD, wrong, |dir| {
+        sign_in_as(dir, format!("\u{202a}{EMAIL}\u{200b} "), vec![])
+    });
+}
+
 /// From a Mac Apple takes, -20970 stays what it says; so it does when Apple can't be asked about the Mac.
 #[test]
 fn a_wrong_address_is_still_called_one() {
