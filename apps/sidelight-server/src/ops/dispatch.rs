@@ -199,15 +199,16 @@ pub(super) async fn step(s: &AppState) -> Result<()> {
         return Ok(());
     }
     schedule::schedule(s).await?;
-    let Ok(_permit) = s.worker.try_acquire() else {
-        return Ok(());
-    };
-    let (job, prior, reserved) = {
+    // The permit is only for a job: held to look for one, it would tell someone "busy" with nothing running.
+    let (_permit, job, prior, reserved) = {
         let _guard = s.gate.lock().await;
         let mut l = load(s)?;
         if !l.active() {
             return Ok(());
         }
+        let Ok(permit) = s.worker.try_acquire() else {
+            return Ok(());
+        };
         if l.operations[0].status == "running" {
             // A stopped process may already have delivered an app. Never replay.
             let made = made_certificate(s, &l.operations[0]);
@@ -228,7 +229,7 @@ pub(super) async fn step(s: &AppState) -> Result<()> {
         } else {
             Vec::new()
         };
-        (job, prior, reserved)
+        (permit, job, prior, reserved)
     };
     let result = execute(s, &job, prior.as_ref(), &reserved).await;
     let made = made_certificate(s, &job);

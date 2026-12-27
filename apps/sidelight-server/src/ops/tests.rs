@@ -528,6 +528,25 @@ async fn a_restart_keeps_a_waiting_job_and_what_an_interrupted_one_did() {
 }
 
 #[tokio::test]
+async fn looking_for_a_job_never_makes_the_server_busy() {
+    use futures::FutureExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let s = test_state(tmp.path()).await;
+    let first = s.gate.lock().await;
+    let mut step = std::pin::pin!(dispatch::step(&s));
+    let mut second = std::pin::pin!(s.gate.lock());
+    // Both wait for the gate, the step first; then the step comes back for it behind the other.
+    assert!((&mut step).now_or_never().is_none());
+    assert!((&mut second).now_or_never().is_none());
+    drop(first);
+    assert!((&mut step).now_or_never().is_none());
+    let held = second.await;
+    assert_eq!(s.worker.available_permits(), 1);
+    drop(held);
+    step.await.unwrap();
+}
+
+#[tokio::test]
 async fn a_result_waits_for_room_to_be_saved() {
     let tmp = tempfile::tempdir().unwrap();
     let s = test_state(tmp.path()).await;
