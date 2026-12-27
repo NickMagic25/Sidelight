@@ -314,7 +314,7 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
     } catch (error) {
       warning = true;
       const uncertain = mayHaveHappened(error) || !error.status || error.code === 'unexpected_reply';
-      words = uncertain ? 'The server didn’t confirm the change. Check your library and followed apps before trying again.' : problem(error);
+      words = uncertain && error.code !== 'storage_error' ? 'The server didn’t confirm the change. Check your library and followed apps before trying again.' : problem(error);
       if (request.follow && ['already_followed', 'limit'].includes(error.code)) {
         words += ' Check the library for the imported copy.';
       }
