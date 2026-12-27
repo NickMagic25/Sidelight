@@ -350,7 +350,7 @@ def check_direct_pairing(request, compose, device, slot, other):
         found = tv("discover")
         ticket = found.get("setupId", "")
         check(ticket and ticket not in secrets and found == {"status": "choose", "setupId": ticket,
-              "devices": choices}, "invalid TV choices or reused setup ID")
+              "devices": choices}, f"invalid TV choices or reused setup ID ({action}): {found.get('code', found.get('status'))}")
         secrets.add(ticket)
         if action == "cancel":
             check(tv("discover", other) == refused("busy"), "parallel TV discovery allowed")
