@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 use sidelight_core::MobileProvision;
 use sidelight_utils::{Device, Error, signing_blocked};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 type Run<T> = Result<T, Code>;
@@ -30,7 +30,7 @@ pub enum Step {
 }
 
 #[derive(Clone, Default)]
-pub struct Progress(Arc<AtomicU8>);
+pub struct Progress(Arc<AtomicU8>, Arc<Mutex<&'static str>>);
 
 impl Progress {
     pub fn set(&self, step: Step) {
@@ -41,6 +41,15 @@ impl Progress {
         use Step::*;
         let all = [Safe, Certificate, Install, Profile, Verify];
         all[self.0.load(Ordering::SeqCst) as usize]
+    }
+
+    /// What is being done, in fixed words for the server's log.
+    pub fn doing(&self, what: &'static str) {
+        *self.1.lock().unwrap_or_else(PoisonError::into_inner) = what;
+    }
+
+    pub fn was_doing(&self) -> &'static str {
+        *self.1.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// What a run that stops now has to say: `safe` when nothing may have been written.

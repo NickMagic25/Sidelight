@@ -187,9 +187,7 @@ impl Tweak {
                 };
                 // The tweak is at fault here, not the app.
                 let program = framework.program().map_err(|e| match e {
-                    Error::PackageNotAsDescribed | Error::BundleInfoPlistMissing => {
-                        Error::TweakInvalidPath
-                    }
+                    Error::PackageNotAsDescribed => Error::TweakInvalidPath,
                     other => other,
                 })?;
                 match program {
@@ -338,15 +336,19 @@ mod tests {
         let framework = stage.path().join("T.framework");
         std::fs::create_dir(&framework).unwrap();
         std::fs::write(stage.path().join("Beside"), b"").unwrap();
-        for name in ["../Beside", "Gone"] {
+        let named = |name| {
             let info = format!(
                 "<plist><dict><key>CFBundleExecutable</key><string>{name}</string></dict></plist>"
             );
             std::fs::write(framework.join("Info.plist"), info).unwrap();
-            let put = Tweak::new(&framework, &app).await.unwrap().apply().await;
-            assert!(matches!(put, Err(Error::TweakInvalidPath)), "{put:?}");
-        }
-        // One with resources only is copied, and nothing loads it.
+        };
+        named("../Beside");
+        let put = Tweak::new(&framework, &app).await.unwrap().apply().await;
+        assert!(matches!(put, Err(Error::TweakInvalidPath)), "{put:?}");
+        // One without its program, or with resources only, is copied, and nothing loads it.
+        named("Gone");
+        let tweak = Tweak::new(&framework, &app).await.unwrap();
+        tweak.apply().await.unwrap();
         std::fs::write(framework.join("Info.plist"), "<plist><dict/></plist>").unwrap();
         let tweak = Tweak::new(&framework, &app).await.unwrap();
         tweak.apply().await.unwrap();

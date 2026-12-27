@@ -13,13 +13,14 @@ use sidelight_core::{AtTheLimit, CertificateIdentity};
 use sidelight_store::AccountStore;
 use sidelight_utils::own_certificate::{Choice, OwnCertificate};
 use sidelight_utils::{
-    Bundle, Device, Error, Package, PlistInfoTrait, Signer, SignerOptions, addons, ensure_room,
-    folder_bytes, server_archive, work_dir,
+    Bundle, Device, Error, MAX_PROGRAM, Package, PlistInfoTrait, Signer, SignerOptions, addons,
+    ensure_room, folder_bytes, server_archive, valid_bundle_id, work_dir,
 };
 use std::io::Read;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tokio::sync::oneshot;
 
 #[path = "options.rs"]
 mod options;
@@ -235,6 +236,7 @@ struct Request {
     reserved_bundle_ids: Vec<String>,
 }
 
+/// A bundle ID to give an app: only what Apple allows, unlike one it may come with.
 fn bundle_id_ok(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 255
@@ -258,17 +260,17 @@ impl Request {
         let valid = name_ok(&request.id)
             && request.app_id.len() == 64
             && request.app_id.bytes().all(hash)
-            && bundle_id_ok(&request.bundle_id)
+            && valid_bundle_id(&request.bundle_id)
             && !request.version.is_empty()
             && prior.is_some() != first
-            && prior.is_none_or(bundle_id_ok)
+            && prior.is_none_or(valid_bundle_id)
             && options.valid()
             && options.fits(request.expected_addons.as_deref(), first)
             && signing_fits
             && request
                 .reserved_bundle_ids
                 .iter()
-                .all(|id| bundle_id_ok(id))
+                .all(|id| valid_bundle_id(id))
             && (!request.automatic || !first && !request.confirm_share_key)
             && (!request.confirm_replace || first);
         valid.then_some(request).ok_or(Code::InvalidRequest)
@@ -460,7 +462,11 @@ fn open(ipa: &Path, request: &Request, device: Platform) -> Run<(Package, Bundle
     ensure_room(&[(&work_dir(), room.saturating_add(output))]).map_err(|e| package(&e))?;
     let opened = Package::new(ipa.into()).map_err(|e| package(&e))?;
     let hash = sha256(opened.package_file()).map_err(|_| Code::InternalError)?;
-    let text = |key| opened.info_string(key).unwrap_or_default();
+    // Trimmed, as in the library.
+    let text = |key| {
+        let text = opened.info_string(key).unwrap_or_default();
+        text.trim().to_owned()
+    };
     let version = Version::new(text("CFBundleShortVersionString"), text("CFBundleVersion"));
     if hash != request.app_id
         || opened.get_bundle_identifier().as_ref() != Some(&request.bundle_id)
@@ -472,7 +478,8 @@ fn open(ipa: &Path, request: &Request, device: Platform) -> Run<(Package, Bundle
         return Err(Code::PlatformMismatch);
     }
     let bundle = opened.get_package_bundle().map_err(|e| package(&e))?;
-    bundle.check_programs().map_err(|_| Code::IpaInvalid)?;
+    let checked = bundle.check_programs_within(MAX_PROGRAM);
+    checked.map_err(|_| Code::IpaInvalid)?;
     options::check_addons(&bundle, request.expected_addons.as_deref())?;
     Ok((opened, bundle))
 }
@@ -684,6 +691,7 @@ impl Job<'_> {
         share: bool,
     ) -> Run<Signer> {
         let (options, bundle) = (&self.request.options, &self.bundle);
+        self.progress.doing("changing the app");
         let mut settings = SignerOptions::default();
         self.opened.load_into_signer_options(&mut settings);
         options.apply(bundle, &mut settings);
@@ -759,6 +767,7 @@ impl Job<'_> {
     /// Signs and delivers over an open route to a device already known to be the enrolled one.
     async fn deliver(&self, route: &tailnet::Route, device: &Device) -> Run<Done> {
         let (request, bundle, progress) = (self.request, &self.bundle, self.progress);
+        progress.doing("looking at the device");
         let udid = &device.udid;
         options::check_device(bundle, device)?;
         let (id, team, choice) = self.target(device).await?;
@@ -810,6 +819,7 @@ impl Job<'_> {
         let mut profiles_only = false;
         let (mut app, certificate, signer) = match (&self.with, &choice) {
             (With::AppleId(_), _) => {
+                progress.doing("asking Apple");
                 let session = signed_in(self.config, team).await?;
                 let identity = identity(&session, self.config, team, progress).await?;
                 let serial = identity.serial_number.clone().ok_or(Code::InternalError)?;
@@ -847,29 +857,35 @@ impl Job<'_> {
             app.signed_as = chosen;
         }
         if let Some(signer) = signer.filter(|_| !profiles_only) {
+            progress.doing("signing the app");
             signer.sign_bundle(bundle).await.map_err(|e| package(&e))?;
         }
 
-        let transport = route.check().await.map_err(|_| Code::RouteUnconfirmed)?;
+        // Signing takes a while, and the app may have been opened since, or changed by something else. That is looked
+        // at afresh by the next run.
+        if waits && !profiles_only {
+            deliver::not_in_use(device, id).await?;
+        }
+        let now = device.installed(id).await;
+        if now.map_err(|_| Code::DeviceUnreachable)? != found {
+            return Err(Code::Interrupted);
+        }
+        let size = folder_bytes(&app.folder);
+        let way = match profiles_only || size <= RELAYED_LIMIT {
+            true => route.check().await,
+            false => route.settled().await,
+        };
+        let transport = way.map_err(|_| Code::RouteUnconfirmed)?;
+        progress.doing("sending it");
         let limit = match transport {
             "direct" | "external" => DIRECT_LIMIT,
             _ => RELAYED_LIMIT,
         };
-        let size = folder_bytes(&app.folder);
         if !profiles_only && size > limit {
             return Err(Code::TooLargeForRoute);
         }
         // Tailscale's container doesn't say whether it goes through a relay. How fast a bigger app goes does.
         let paced = transport == "external" && size > RELAYED_LIMIT;
-        // Signing takes a while, and the app may have been opened since.
-        if waits && !profiles_only {
-            deliver::not_in_use(device, id).await?;
-        }
-        // An app something else changed meanwhile is looked at afresh by the next run.
-        let now = device.installed(id).await;
-        if now.map_err(|_| Code::DeviceUnreachable)? != found {
-            return Err(Code::Interrupted);
-        }
 
         // The proof is on the disk before the device is asked for anything.
         let before = found.and_then(|app| app.copy);
@@ -911,6 +927,7 @@ impl Job<'_> {
             result?;
         }
         progress.set(Step::Verify);
+        progress.doing("checking the result");
         let there = deliver::verify(device, &app, sent).await?;
         proofs.confirmed = proofs.pending.take().map(|sent| Proof {
             copy: Copy::Is(there.copy),
@@ -1061,6 +1078,7 @@ fn lock_file(path: &Path) -> Run<std::fs::File> {
     }
 }
 
+/// The device is reached before the app is unpacked: most tries again find it away, or the app in use.
 async fn work(
     dir: &Path,
     request: &Path,
@@ -1068,6 +1086,7 @@ async fn work(
     get: impl Fn(&str) -> Option<String>,
     progress: &Progress,
 ) -> Run<Done> {
+    progress.doing("reading the request");
     let bytes = private_parent(request)
         .and_then(|(dir, name)| state::read_private(dir, name, REQUEST_LIMIT));
     let asked = Request::parse(&bytes.map_err(|_| Code::InvalidRequest)?)?;
@@ -1090,31 +1109,43 @@ async fn work(
     };
     let _held = lock(dir)?;
     sidelight_utils::remove_left_stages(); // a killed run's copies of an app
-    let (opened, bundle) = open(ipa, &asked, platform)?;
-    signing::check_share(&asked.options, &opened)?;
-    let job = Job {
-        dir,
-        request: &asked,
-        config: &config,
-        with,
-        files: asked.options.files(config.assets.as_ref())?,
-        opened,
-        bundle,
-        progress,
+    let files = asked.options.files(config.assets.as_ref())?;
+    let job = || {
+        progress.doing("opening the app");
+        let (opened, bundle) = open(ipa, &asked, platform)?;
+        signing::check_share(&asked.options, &opened)?;
+        Ok(Job {
+            dir,
+            request: &asked,
+            config: &config,
+            with,
+            files,
+            opened,
+            bundle,
+            progress,
+        })
     };
     if exports {
         let udid = enrolled.as_ref().map(|(udid, _)| udid.as_str());
-        return Box::pin(job.export(udid, platform, &out)).await;
+        return Box::pin(job()?.export(udid, platform, &out)).await;
     }
 
     let (udid, mut pairing) = enrolled.ok_or(Code::EnrollmentInvalid)?;
     let address = config.address.ok_or(Code::NotConfigured)?;
+    progress.doing("reaching the device");
     let way = tailnet::Route::open(dir, address).await.map_err(route)?;
     let done = async {
         let tunnel = probe::handshake(&way, &mut pairing).await.map_err(route)?;
         let device = probe::device(&udid, tunnel).await;
         let device = device.map_err(|_| Code::DeviceIdentityMismatch)?;
-        Box::pin(job.deliver(&way, &device)).await
+        // `deliver` looks again: only an update is sure to close the app.
+        if asked.action == Action::Update
+            && asked.automatic
+            && let Some(id) = &asked.installed_bundle_id
+        {
+            deliver::not_in_use(&device, id).await?;
+        }
+        Box::pin(job()?.deliver(&way, &device)).await
     }
     .await;
     let _ = way.stop().await;
@@ -1131,6 +1162,41 @@ fn private_parent(file: &Path) -> Result<(&Path, &str)> {
     Ok((dir, name))
 }
 
+/// What `working` ends with, or what one stopped by `stop` has to say. It has a thread of its own: unpacking and signing
+/// keep one busy, while this one hears a request to stop and keeps the device's tunnel open. The server ends a helper
+/// that says nothing for 25 seconds.
+async fn until<W: Future<Output = Run<Done>>>(
+    stop: impl Future<Output = Code>,
+    working: impl FnOnce() -> W + Send + 'static,
+    progress: &Progress,
+) -> Run<Done> {
+    let (cancel, cancelled) = oneshot::channel::<()>();
+    let (tell, mut told) = oneshot::channel();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        runtime.block_on(async {
+            tokio::select! {
+                biased;
+                done = working() => { let _ = tell.send(done); }
+                _ = cancelled => {}
+            }
+        });
+    });
+    let why = tokio::select! {
+        biased;
+        why = stop => why,
+        done = &mut told => {
+            return done.unwrap_or_else(|_| Err(progress.stopped(Code::InternalError)));
+        }
+    };
+    // It stops where it next waits for something, which is before anything is asked of Apple or the device.
+    drop(cancel);
+    match tokio::time::timeout(Duration::from_secs(5), told).await {
+        Ok(Ok(done)) => done,
+        _ => Err(progress.stopped(why)),
+    }
+}
+
 /// Runs the request and writes its answer to `result`, which mustn't exist yet. An error here means no answer was
 /// written.
 pub async fn run(dir: &Path, request: &Path, ipa: &Path, result: &Path) -> Result<()> {
@@ -1142,15 +1208,27 @@ pub async fn run(dir: &Path, request: &Path, ipa: &Path, result: &Path) -> Resul
     let mut terminate = signal(SignalKind::terminate()).map_err(|_| "cannot handle termination")?;
     let mut hangup = signal(SignalKind::hangup()).map_err(|_| "cannot handle hangup")?;
     let progress = Progress::default();
-    let get = |name: &str| std::env::var(name).ok();
-    let outcome = tokio::select! {
-        biased;
-        _ = terminate.recv() => Err(progress.stopped(Code::Interrupted)),
-        _ = hangup.recv() => Err(progress.stopped(Code::Interrupted)),
-        _ = tokio::signal::ctrl_c() => Err(progress.stopped(Code::Interrupted)),
-        done = tokio::time::timeout(TIME_LIMIT, work(dir, request, ipa, get, &progress)) =>
-            done.unwrap_or_else(|_| Err(progress.stopped(Code::TimeLimit))),
+    let stop = async {
+        tokio::select! {
+            _ = terminate.recv() => Code::Interrupted,
+            _ = hangup.recv() => Code::Interrupted,
+            _ = tokio::signal::ctrl_c() => Code::Interrupted,
+            _ = tokio::time::sleep(TIME_LIMIT) => Code::TimeLimit,
+        }
     };
+    let working = {
+        let paths = [dir, request, ipa].map(Path::to_owned);
+        let progress = progress.clone();
+        move || async move {
+            let [dir, request, ipa] = &paths;
+            let get = |name: &str| std::env::var(name).ok();
+            work(dir, request, ipa, get, &progress).await
+        }
+    };
+    let outcome = until(stop, working, &progress).await;
+    if let Err(code) = outcome {
+        eprintln!("Stopped while {}: {code:?}", progress.was_doing());
+    }
     let reply =
         serde_json::to_vec(&Reply::from(outcome)).map_err(|_| "could not write a result")?;
     state::write_once(folder, name, &reply)
@@ -1977,5 +2055,36 @@ mod tests {
             json!({"status": "needs_attention", "code": "writes_not_allowed"})
         );
         assert!(run().await.is_err(), "an earlier answer is never replaced");
+    }
+
+    #[tokio::test]
+    async fn a_run_stopped_while_signing_says_it_can_be_tried_again() {
+        let stopped = async |step| {
+            let progress = Progress::default();
+            progress.set(step);
+            let working = async || {
+                std::thread::sleep(Duration::from_millis(300)); // signing waits for nothing
+                std::future::pending().await
+            };
+            let stop = async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                Code::Interrupted
+            };
+            until(stop, working, &progress).await.unwrap_err()
+        };
+        assert_eq!(stopped(Step::Safe).await, Code::Interrupted);
+        assert_eq!(stopped(Step::Install).await, Code::InstallUnconfirmed);
+        let faulty = async || panic!("made up");
+        let done = until(std::future::pending(), faulty, &Progress::default()).await;
+        assert_eq!(done.unwrap_err(), Code::InternalError);
+    }
+
+    #[test]
+    fn an_app_may_come_with_an_underscore_but_not_be_given_one() {
+        let mut asked = request("install", None);
+        asked["bundleId"] = "org.my_app.demo".into();
+        assert!(parse(&asked).is_ok());
+        asked["options"] = json!({"identifier": "org.my_app.demo"});
+        assert!(parse(&asked).is_err()); // not one to give an app
     }
 }

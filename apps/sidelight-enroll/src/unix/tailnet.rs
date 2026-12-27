@@ -23,7 +23,7 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::{Child, Command},
-    time::sleep,
+    time::{Instant, sleep},
 };
 
 pub(super) const HELPER: &str = "could not start the dedicated sidelight-tailnet helper";
@@ -40,6 +40,8 @@ pub(super) const ABSENT: &str = "Device address absent from the tailnet";
 pub(super) const OFFLINE: &str = "Device is offline";
 const APPROVAL: &str = "approved-server.json";
 const HELPER_STATE: &str = "tailscaled.state";
+/// How long the server's own node has to start.
+const START: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 
 #[derive(Deserialize)]
 struct Hello {
@@ -240,10 +242,9 @@ impl Helper {
             .spawn()
             .map_err(|_| HELPER)?;
         let mut line = String::new();
-        BufReader::new(child.stdout.take().ok_or(HELPER)?.take(4096))
-            .read_line(&mut line)
-            .await
-            .map_err(|_| HELPER)?;
+        let mut out = BufReader::new(child.stdout.take().ok_or(HELPER)?.take(4096));
+        let read = tokio::time::timeout(START, out.read_line(&mut line)).await;
+        read.map_err(|_| HELPER)?.map_err(|_| HELPER)?;
         let hello: Hello = serde_json::from_str(&line).map_err(|_| HELPER)?;
         if !hello.addr.ip().is_loopback()
             || hello.localapi_cred.is_empty()
@@ -291,16 +292,22 @@ impl Helper {
     /// Waits for the node to run. Where it needs a sign-in, `show` is given the page for it, once; none: it fails.
     async fn ready(&self, show: Option<Show<'_>>) -> Result<Status> {
         let mut shown = false;
+        let mut starting = Instant::now();
         loop {
             match self.status().await? {
                 Snapshot::Running(status) => {
                     status.server()?;
                     return Ok(status);
                 }
+                // Without the internet it stays there, and every other device's jobs would wait for it.
+                Snapshot::NoState | Snapshot::Starting if starting.elapsed() > START => {
+                    return Err(STATUS);
+                }
                 Snapshot::NoState | Snapshot::Starting => (),
                 Snapshot::NeedsMachineAuth => return Err(NOT_APPROVED),
                 Snapshot::NeedsLogin { auth_url } => {
                     let show = show.ok_or(SIGN_IN)?;
+                    starting = Instant::now(); // a person takes as long as they need
                     if !shown && let Some(url) = auth_url.as_deref().filter(|u| !u.is_empty()) {
                         if !login_page(url) {
                             return Err(ADDRESS);
@@ -376,12 +383,30 @@ impl Route {
         }
     }
 
+    /// `check`, given a few seconds to go direct again: a link nothing went through for a while says nothing, and one
+    /// to a device that dozed goes through a relay at first. Ask right after using it.
+    pub async fn settled(&self) -> Result<&'static str> {
+        settled(|| self.check()).await
+    }
+
     pub async fn stop(self) -> Result<()> {
         match self {
             Self::Linked(route) => route.stop().await,
             Self::External(_) => Ok(()),
         }
     }
+}
+
+async fn settled(check: impl AsyncFn() -> Result<&'static str>) -> Result<&'static str> {
+    let mut way = check().await?;
+    for _ in 0..10 {
+        if matches!(way, "direct" | "external") {
+            break;
+        }
+        sleep(Duration::from_secs(1)).await;
+        way = check().await?;
+    }
+    Ok(way)
 }
 
 pub struct Linked {
@@ -622,6 +647,32 @@ mod tests {
         let unapproved = json!({"BackendState":"NeedsMachineAuth","Self":{"ID":"a","UserID":42}});
         let asked = signing_in(&[unapproved], true).await;
         assert_eq!(asked, (Err(NOT_APPROVED), vec![]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_link_has_time_to_go_direct_again() {
+        for (ways, expected) in [
+            (&["direct"][..], "direct"),
+            (&["unknown", "relayed", "direct"], "direct"),
+            (&["external"], "external"),
+            (&["unknown", "relayed"], "relayed"),
+        ] {
+            let asked = std::cell::Cell::new(0);
+            let check = async || {
+                let way = ways[asked.get().min(ways.len() - 1)];
+                asked.set(asked.get() + 1);
+                Ok(way)
+            };
+            assert_eq!(settled(check).await, Ok(expected));
+        }
+        assert_eq!(settled(async || Err(OWNER)).await, Err(OWNER));
+    }
+
+    #[tokio::test]
+    async fn a_node_that_never_starts_gives_up() {
+        let starting = json!({"BackendState":"Starting"});
+        let statuses = vec![starting; 10];
+        assert_eq!(signing_in(&statuses, false).await, (Err(STATUS), vec![]));
     }
 
     #[tokio::test]

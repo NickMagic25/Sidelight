@@ -96,7 +96,7 @@ pub(super) fn write_once(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     const FAILED: &str = "cannot create a private record without replacing data";
     let tmp = written(dir, bytes)?;
     tmp.persist_noclobber(dir.join(name)).map_err(|_| FAILED)?;
-    Ok(())
+    sync(dir)
 }
 
 /// Puts a record in the place of an earlier one: a crash leaves one or the other.

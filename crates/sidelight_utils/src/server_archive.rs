@@ -93,8 +93,12 @@ impl<R: Seek> Seek for Budget<R> {
 // Bound allocations before opening the archive and compare the number of
 // indexed entries with the count in the end-of-central-directory record.
 pub fn entry_count(file: &mut File, size: u64) -> Result<u64, Refused> {
+    entries_within(file, size, LIMITS.entries)
+}
+
+fn entries_within(file: &mut File, size: u64, most: u64) -> Result<u64, Refused> {
     let (count, bytes) = directory(file, size).map_err(|_| UNREADABLE)?;
-    within(count <= LIMITS.entries, "too many entries")?;
+    within(count <= most, "too many entries")?;
     within(
         count > 0 && bytes <= DIRECTORY && bytes <= size && bytes >= count * 46,
         "file list",
@@ -139,8 +143,7 @@ pub fn check(file: &mut File) -> Result<u64, Refused> {
 
 fn check_within(file: &mut File, limits: &Limits) -> Result<u64, Refused> {
     let size = file.metadata().map_err(|_| UNREADABLE)?.len();
-    let count = entry_count(file, size)?;
-    within(count <= limits.entries, "too many entries")?;
+    let count = entries_within(file, size, limits.entries)?;
     file.rewind().map_err(|_| UNREADABLE)?;
     // A small buffer, as it is filled anew for each entry's own header.
     let reader = Budget {

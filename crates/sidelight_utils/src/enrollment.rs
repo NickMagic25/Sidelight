@@ -3,23 +3,22 @@
 //! limit and can cancel by dropping the futures. Nothing is saved here.
 
 use std::future::Future;
-use std::pin::Pin;
 use std::time::Duration;
 
 use idevice::core_device_proxy::CoreDeviceProxy;
 use idevice::lockdown::LockdownClient;
 use idevice::provider::{IdeviceProvider, UsbmuxdProvider};
 use idevice::remote_pairing::errors::RemotePairingError;
-use idevice::remote_pairing::{RemotePairingClient, RpPairingFile, RpPairingSocketProvider};
+use idevice::remote_pairing::{RemotePairingClient, RpPairingFile};
 use idevice::rsd::RsdHandshake;
 use idevice::tcp::handle::{AdapterHandle, StreamHandle};
 use idevice::usbmuxd::{Connection, UsbmuxdAddr};
 use idevice::{IdeviceError, IdeviceService, ReadWrite, RemoteXpcClient};
 use plist::Value;
-use serde::Serialize;
 use tokio::time::timeout;
 
 use crate::device::CONNECTION_LABEL;
+use crate::remote::PairingXpc;
 use sidelight_core::developer::Platform;
 
 /// The UDID formats accepted by the server, including older Apple TVs.
@@ -269,7 +268,7 @@ where
     // The library's `connect` isn't used: it pairs after any failure to verify, so over the second connection it would
     // pair again rather than say the first pairing didn't hold.
     // The first connection stays open to the end: the service sees it still there while it confirms.
-    let first = Channel::over(first)
+    let first = channel(first)
         .await
         .map_err(|_| Error("Could not open the first pairing stream"))?;
     let mut enrolling = RemotePairingClient::new(first, &host, &mut pairing);
@@ -292,7 +291,7 @@ where
             _ => Error("Pairing failed before confirmation"),
         })?;
 
-    let second = Channel::over(second().await?)
+    let second = channel(second().await?)
         .await
         .map_err(|_| Error("Could not open the confirmation stream"))?;
     let mut confirming = RemotePairingClient::new(second, &host, &mut pairing);
@@ -309,56 +308,12 @@ where
     Ok(pairing)
 }
 
-/// The pairing service's messages over one connection. The library's own reader panics when the connection ends, which
-/// would end the whole program in a release build; this one gives the error.
-#[derive(Debug)]
-struct Channel<S: ReadWrite>(RemoteXpcClient<S>);
-
-impl<S: ReadWrite> Channel<S> {
-    /// Past the opening handshake, and the service's own first message.
-    async fn over(stream: S) -> Result<Self, Error> {
-        let mut xpc = RemoteXpcClient::new(stream).await?;
-        xpc.do_handshake().await?;
-        xpc.recv_root().await?;
-        Ok(Self(xpc))
-    }
-}
-
-type Sending<'a> = Pin<Box<dyn Future<Output = Result<(), IdeviceError>> + Send + 'a>>;
-type Receiving<'a> = Pin<Box<dyn Future<Output = Result<Value, IdeviceError>> + Send + 'a>>;
-
-impl<S: ReadWrite> RpPairingSocketProvider for Channel<S> {
-    fn send_plain(&mut self, value: impl Serialize, seq: usize) -> Sending<'_> {
-        self.0.send_plain(value, seq)
-    }
-
-    fn send_encrypted(&mut self, ciphertext: Vec<u8>, seq: usize) -> Sending<'_> {
-        self.0.send_encrypted(ciphertext, seq)
-    }
-
-    fn recv_plain<'a>(&'a mut self) -> Receiving<'a> {
-        Box::pin(async move {
-            let message = self.0.recv_root().await?;
-            let value = message
-                .into_dictionary()
-                .and_then(|mut message| message.remove("value"))
-                .ok_or_else(|| {
-                    IdeviceError::UnexpectedResponse("no value in the pairing message".into())
-                })?;
-            let plain = ["message", "plain", "_0"]
-                .iter()
-                .try_fold(&value, |at, key| at.as_dictionary()?.get(key));
-            Ok(plain.cloned().unwrap_or(value)) // whole when encrypted, as the library expects
-        })
-    }
-
-    fn serialize_bytes(bytes: &[u8]) -> Value {
-        RemoteXpcClient::<S>::serialize_bytes(bytes)
-    }
-
-    fn deserialize_bytes(value: Value) -> Option<Vec<u8>> {
-        RemoteXpcClient::<S>::deserialize_bytes(value)
-    }
+/// The pairing service over one connection, past the opening handshake and the service's own first message.
+async fn channel<S: ReadWrite>(stream: S) -> Result<PairingXpc<S>, IdeviceError> {
+    let mut xpc = RemoteXpcClient::new(stream).await?;
+    xpc.do_handshake().await?;
+    xpc.recv_root().await?;
+    Ok(PairingXpc(xpc))
 }
 
 #[cfg(test)]

@@ -39,12 +39,15 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
         .mode(0o600)
         .open(path)
         .map_err(|_| SAVE)?;
-    if file.metadata().map_err(|_| SAVE)?.permissions().mode() & 0o777 != 0o600 {
+    let private = file
+        .metadata()
+        .is_ok_and(|meta| meta.permissions().mode() & 0o777 == 0o600);
+    if !private || file.write_all(bytes).and_then(|_| file.sync_all()).is_err() {
+        // Part of a pairing is no use, and would stand in the next try's way.
+        let _ = std::fs::remove_file(path);
         return Err(SAVE);
     }
-    file.write_all(bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|_| SAVE)
+    Ok(())
 }
 
 fn label(tv: &Waiting) -> String {
@@ -90,7 +93,7 @@ pub async fn pair(
     .ok_or("cancelled")?;
     let cancelled = tokio::sync::Notify::new();
     let prompt = || async {
-        while let Some(pin) = code("Six-digit code shown on this TV") {
+        while let Some(pin) = code("Six-digit code shown on this TV (within 3 minutes)") {
             if six_digits(&pin) {
                 return pin;
             }
