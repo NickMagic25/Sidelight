@@ -182,18 +182,18 @@ impl AccountStore {
         self
     }
 
-    /// The accounts in the file at `path` still signed in, if any; a file that can't be read may have some.
+    /// The accounts in the file at `path` still signed in, if any; a file that can't be read may have some, on any route.
     pub fn accounts_saved(path: &Path) -> Option<SavedAccounts> {
         let written = || std::fs::metadata(path).and_then(|m| m.modified());
-        let active = || active_beside(path).unwrap_or_else(|| Routes::default().active());
+        let any = || Routes::load(path.parent().unwrap_or(Path::new(""))).candidates();
         let routes: Vec<Route> = match Self::load_sync(&Some(path.into())) {
             Ok(store) => store
                 .accounts
                 .keys()
                 .filter(|e| !store.sign_in_ended(e))
-                .map(|e| store.route(e).cloned().unwrap_or_else(active))
+                .flat_map(|e| store.route(e).map_or_else(any, |own| vec![own.clone()]))
                 .collect(),
-            Err(_) => vec![active()],
+            Err(_) => any(),
         };
         (!routes.is_empty()).then(|| SavedAccounts {
             at: written().unwrap_or_else(|_| SystemTime::now()),
@@ -845,13 +845,18 @@ mod tests {
         let new = on("https://ani.stikstore.app");
         assert!(AccountStore::save_sign_in(&file, made("b@example.com"), &new).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), before);
-        // Nor used: only that sign-in waits, and its set-up counts as in use
+        // Nor used: only that sign-in waits, and every set-up counts as in use
+        let own = on("https://ani.sidestore.zip");
+        let in_use = || AccountStore::accounts_saved(&file).unwrap().routes;
         let store = || AccountStore::load_sync(&Some(file.clone())).unwrap();
         assert_eq!(store().accounts().len(), 1);
         assert!(store().sign_in("a@example.com").is_err());
-        assert!(AccountStore::accounts_saved(&file).is_some());
+        assert!(in_use().contains(&own));
         allow(0o600);
-        let own = on("https://ani.sidestore.zip");
+        assert_eq!(in_use(), [own.clone()]);
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o200)).unwrap();
+        assert!(in_use().contains(&own) && in_use().contains(&new));
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
         assert_eq!(store().sign_in("a@example.com").unwrap().unwrap().1, &own);
         AccountStore::save_sign_in(&file, made("b@example.com"), &new).unwrap();
         let _ = std::fs::remove_dir_all(dir);
