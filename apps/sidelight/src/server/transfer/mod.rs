@@ -2,7 +2,8 @@
 //!
 //! `subject` says what the app is and how it was signed, `run` does the transfer, and this file keeps what must outlive
 //! a quit: one record per transfer, saved before anything is asked of the server. While a record holds its app, Auto
-//! Refresh and App Updates leave that app alone. Both let go of it only once the server says it has it.
+//! Refresh and App Updates leave that app alone. Both let go of it only right after the server said that it has it and
+//! refreshes it: what it said before a restart or a wait doesn't count.
 //!
 //! Once the order went out, a record goes away only when the outcome is known and saved here, or when the person has been
 //! told that it isn't known (`told`).
@@ -21,7 +22,7 @@ use sha2::{Digest, Sha256};
 use sidelight_core::replace_file;
 use sidelight_store::{AccountStore, AppUpdates, FollowedApp, RefreshApp};
 
-use crate::busy::{self, Holder};
+use crate::busy::{self, Held, Holder};
 use run::End;
 use subject::Subject;
 
@@ -52,8 +53,12 @@ pub enum Stage {
     Sent,
     /// The server's operation for it.
     Working { job: String },
-    /// The server has the app. What's left is to take it off the lists here.
+    /// The server had the app and was refreshing it when last asked. The lists here still have it: before it goes from
+    /// them, the server is asked again, however soon that is.
     Done,
+    /// It's off both lists here, and that's saved. The person has to be told, and a kept copy or a reminder has to go
+    /// (`gone`). Nothing is asked of the server any more.
+    Saved,
     /// It's off the lists, and the person knows. A kept copy or a reminder is still to go (`gone`).
     Tidying,
 }
@@ -88,11 +93,17 @@ pub struct Pending {
     /// Signing files went to the server, or were about to.
     #[serde(default)]
     files: bool,
+    /// Those that arrived, by the server's IDs.
+    #[serde(default)]
+    assets: Vec<String>,
     /// This computer put a copy of its own on the device after the order went out.
     #[serde(default)]
     resigned: bool,
-    /// Taken off the lists here, with the files and reminders still to go.
+    /// Taken off the lists here, or about to be, with the files and reminders still to go.
     gone: Option<Settled>,
+    /// What App Updates had, from just before it goes until both lists are saved: to put back if that stops half way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unfollowed: Option<FollowedApp>,
     pub stage: Stage,
 }
 
@@ -150,8 +161,10 @@ impl Pending {
             told: false,
             silent: false,
             files: false,
+            assets: Vec::new(),
             resigned: false,
             gone: None,
+            unfollowed: None,
             stage: Stage::Preparing,
         }
     }
@@ -160,8 +173,7 @@ impl Pending {
     /// corrected by a moment doesn't end it).
     pub fn holds(&self, now: DateTime<Utc>) -> bool {
         match self.stage {
-            Stage::Done => true, // the server has it: only saving that is left
-            Stage::Tidying => false,
+            Stage::Saved | Stage::Tidying => false,
             _ => now < self.held_until && self.held_until - now <= HOLD + Duration::minutes(5),
         }
     }
@@ -169,7 +181,7 @@ impl Pending {
     /// The app would stop working before long, and nobody can say what the server does, so Auto Refresh goes first. Both
     /// sign it the same way, so the server can still install over it. While the server says it's at work, it goes first.
     fn yields(&self, now: DateTime<Utc>) -> bool {
-        matches!(self.stage, Stage::Sent | Stage::Working { .. })
+        self.unsettled()
             && self.silent
             && now - self.since > CHANCE
             && now - (self.held_until - HOLD) > QUIET
@@ -184,6 +196,14 @@ impl Pending {
     /// The order went out, so the server may have the app.
     pub fn sent(&self) -> bool {
         self.stage != Stage::Preparing
+    }
+
+    /// The order went out, and the lists here still have the app.
+    fn unsettled(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Sent | Stage::Working { .. } | Stage::Done
+        )
     }
 
     fn is_app(&self, udid: &str, installed_id: &str) -> bool {
@@ -266,7 +286,7 @@ fn save(data: &Path, transfer: &Pending) -> std::io::Result<()> {
     })
 }
 
-/// The server says it's at work on it, so the app stays held.
+/// The server says it's at work on it, or has it, so the app stays held.
 fn keep_holding(data: &Path, transfer: &mut Pending) {
     let until = Utc::now() + HOLD;
     if transfer.held_until + RENEW > until && transfer.holds(Utc::now()) {
@@ -377,13 +397,11 @@ pub fn holds_install(data: &Path, udid: &str, installed_id: &str) -> bool {
 }
 
 /// This computer is about to put a copy it signed on the device `udid` as `installed_id`, with the device held. If a
-/// transfer of that app has gone out, the server may already have installed its own, and refuses to refresh another. (New
+/// transfer of that app has gone out and isn't settled here, the server may already have installed its own, and refuses to refresh another. (New
 /// profiles alone leave the copy as it is.) If this can't be saved, the copy mustn't go on.
 pub fn installing(data: &Path, udid: &str, installed_id: &str) -> std::io::Result<()> {
     let ours = |p: &Pending| {
-        matches!(p.stage, Stage::Sent | Stage::Working { .. })
-            && p.udid == udid
-            && p.installed_id.eq_ignore_ascii_case(installed_id)
+        p.unsettled() && p.udid == udid && p.installed_id.eq_ignore_ascii_case(installed_id)
     };
     if !pending(data).iter().any(ours) {
         return Ok(());
@@ -437,85 +455,181 @@ impl std::fmt::Debug for Settled {
     }
 }
 
-/// The server has the app: Auto Refresh and App Updates are turned off for it, on that device, and for nothing else.
-/// `None` if it was installed, signed again or followed anew here since the person confirmed the transfer: then both stay
-/// as they are.
+/// The server has just been seen to have the app and to refresh it: Auto Refresh and App Updates are turned off for it, on
+/// that device, and for nothing else. `None` if it was installed, signed again or followed anew here since the person
+/// confirmed the transfer: then both stay as they are.
 ///
-/// The record stays, now `Done`, until the caller has done the rest. So whatever can't be saved is tried again.
-pub fn settle(data: &Path, transfer: &mut Pending) -> Result<Option<Settled>, String> {
-    let failed = |error: &dyn std::fmt::Display| {
-        log::error!("A finished transfer couldn't be saved: {error}");
-        error.to_string()
-    };
-    if pending(data)
-        .iter()
-        .any(|p| p.id == transfer.id && p.resigned)
-    {
+/// The device stays held meanwhile, so no copy signed here can come between. The record stays, now `Saved`, until the
+/// caller has done the rest. What couldn't be saved leaves both lists as they were.
+pub fn settle(
+    data: &Path,
+    transfer: &mut Pending,
+    _device: &Held,
+) -> Result<Option<Settled>, String> {
+    let saved = pending(data).into_iter().find(|p| p.id == transfer.id);
+    if saved.is_some_and(|p| p.resigned) {
         return Ok(None);
     }
+    match take_both(data, transfer) {
+        Ok(false) => return Ok(None),
+        Ok(true) => {}
+        Err(error) => {
+            log::error!("A finished transfer couldn't be saved: {error}");
+            if off_both(data, transfer).is_none() {
+                put_back(data, transfer);
+                return Err(error);
+            }
+        }
+    }
+    Ok(Some(finished(data, transfer)))
+}
+
+/// Takes the app off both lists, noting first what goes. `false` if they have another than the person confirmed.
+fn take_both(data: &Path, transfer: &mut Pending) -> Result<bool, String> {
     let accounts = data.join("accounts.json");
     let list = data.join("app_updates.json");
-    // One that can't be read may still have the app.
-    if list.exists() && AppUpdates::known(&list).is_none() {
-        return Err(failed(&"app_updates.json can't be read"));
+    let mut followed = None;
+    if list.exists() {
+        // One that can't be read may still have the app.
+        let known = AppUpdates::known(&list).ok_or("app_updates.json can't be read")?;
+        let ours = |app: &FollowedApp| transfer.is_app(&app.udid, &app.installed_id);
+        followed = known.apps.into_iter().find(ours);
     }
+    let (udid, installed_id) = (transfer.udid.clone(), transfer.installed_id.clone());
+    let confirmed = transfer.kept.clone();
+    let mut note = |phone: String, kept: Vec<RefreshApp>| {
+        let mut next = transfer.clone();
+        next.gone = Some(Settled { phone, kept });
+        // One an earlier try took off, and couldn't put back, stays noted.
+        next.unfollowed = followed.take().or(next.unfollowed);
+        save(data, &next)?;
+        *transfer = next;
+        unfollow(&list, transfer)
+    };
     if !accounts.exists() {
-        let mut released = None;
-        let same = unfollow(&list, transfer, &mut released).map_err(|e| failed(&e))?;
-        clear_followed(data, released);
-        return Ok(same.then(Settled::default));
+        return note(String::new(), Vec::new()).map_err(|e| e.to_string());
     }
-    let mut released = None;
-    let same = AccountStore::change(&accounts, |store| {
-        let ours = |app: &RefreshApp| is_kept(app, &transfer.installed_id);
-        let phone = store.get_refresh_device(&transfer.udid);
+    AccountStore::change(&accounts, |store| {
+        let ours = |app: &RefreshApp| is_kept(app, &installed_id);
+        let phone = store.get_refresh_device(&udid);
         let kept: Vec<RefreshApp> = phone
             .iter()
             .flat_map(|phone| phone.apps.iter().filter(|app| ours(app)).cloned())
             .collect();
-        if kept
-            .iter()
-            .any(|app| Some(&app.path) != transfer.kept.as_ref())
-        {
+        if kept.iter().any(|app| Some(&app.path) != confirmed.as_ref()) {
             return Ok(false);
         }
         // Both lists are looked at before either is changed. Nothing here changes the accounts with this list held.
-        if !kept.is_empty() {
-            let phone = phone.map(|p| p.shown_name().to_owned()).unwrap_or_default();
-            let mut next = transfer.clone();
-            next.gone = Some(Settled { phone, kept });
-            save(data, &next)?;
-            transfer.gone = next.gone;
-        }
-        if !unfollow(&list, transfer, &mut released)? {
+        let phone = phone.map(|p| p.shown_name().to_owned()).unwrap_or_default();
+        if !note(phone, kept)? {
             return Ok(false);
         }
-        crate::refresh::take_off(store, &transfer.udid, ours)?;
+        crate::refresh::take_off(store, &udid, ours)?;
         Ok(true)
-    });
-    clear_followed(data, released);
-    let same = same.map_err(|e| failed(&e))?;
-    Ok(same.then(|| transfer.gone.clone().unwrap_or_default()))
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// What went, if an earlier try got as far as taking the app off both lists: the server had been asked then, and there's
+/// nothing left here to let go of.
+fn off_both(data: &Path, transfer: &Pending) -> Option<Settled> {
+    let gone = transfer.gone.clone()?;
+    let accounts = data.join("accounts.json");
+    if accounts.exists() {
+        let store = AccountStore::load_sync(&Some(accounts)).ok()?;
+        let mut phone = store.get_refresh_device(&transfer.udid).into_iter();
+        if phone.any(|p| p.apps.iter().any(|a| is_kept(a, &transfer.installed_id))) {
+            return None;
+        }
+    }
+    let list = data.join("app_updates.json");
+    if list.exists() {
+        let known = AppUpdates::known(&list)?;
+        let ours = |app: &FollowedApp| transfer.is_app(&app.udid, &app.installed_id);
+        if known.apps.iter().any(ours) {
+            return None;
+        }
+    }
+    Some(gone)
+}
+
+/// The app is off both lists: that's saved, so nothing about it depends on the server any more.
+fn finished(data: &Path, transfer: &mut Pending) -> Settled {
+    let unfollowed = transfer.unfollowed.take();
+    if let Err(error) = advance(data, transfer, Stage::Saved, false) {
+        // The next start sees it from the lists (`off_both`).
+        log::error!("A finished transfer couldn't be noted: {error}");
+    }
+    clear_followed(data, unfollowed);
+    transfer.gone.clone().unwrap_or_default()
+}
+
+/// A transfer taken up again: what went, if it had only that left to tell. Else both lists are whole again, for the
+/// server to be asked.
+pub fn settled_before(data: &Path, transfer: &mut Pending) -> Option<Settled> {
+    match transfer.stage {
+        Stage::Saved => Some(transfer.gone.clone().unwrap_or_default()),
+        Stage::Done if off_both(data, transfer).is_some() => Some(finished(data, transfer)),
+        Stage::Done => {
+            put_back(data, transfer);
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Undoes a settling that stopped half way: App Updates follows the app again. If that can't be saved, it's still noted
+/// for the next try.
+pub fn put_back(data: &Path, transfer: &mut Pending) {
+    if transfer.gone.is_none() {
+        return;
+    }
+    if let Some(app) = &transfer.unfollowed {
+        let there = |list: &AppUpdates| {
+            let same =
+                |a: &FollowedApp| a.id == app.id || transfer.is_app(&a.udid, &a.installed_id);
+            list.apps.iter().any(same)
+        };
+        let list = data.join("app_updates.json");
+        let back = match AppUpdates::known(&list) {
+            Some(known) if there(&known) => Ok(()),
+            Some(_) => AppUpdates::change(&list, |list| {
+                if !there(list) {
+                    list.apps.push(app.clone());
+                }
+            }),
+            None => return,
+        };
+        if let Err(error) = back {
+            return log::error!("An app's updates couldn't be put back: {error}");
+        }
+    }
+    let mut next = transfer.clone();
+    (next.gone, next.unfollowed) = (None, None);
+    match save(data, &next) {
+        Ok(()) => *transfer = next,
+        Err(error) => log::warn!("A transfer's record couldn't be saved: {error}"),
+    }
 }
 
 /// Takes the app off App Updates' list, unless what's there isn't what the person confirmed (`false`).
-fn unfollow(
-    list: &Path,
-    transfer: &Pending,
-    released: &mut Option<FollowedApp>,
-) -> Result<bool, sidelight_core::Error> {
+fn unfollow(list: &Path, transfer: &mut Pending) -> Result<bool, sidelight_core::Error> {
     if !list.exists() {
         return Ok(true);
     }
-    let mut same = true;
+    let (mut same, mut released) = (true, None);
     AppUpdates::change(list, |list| {
         let ours = |app: &FollowedApp| transfer.is_app(&app.udid, &app.installed_id);
         same = (list.apps.iter().filter(|app| ours(app)))
             .all(|app| Some(mark(app)) == transfer.followed);
         if same && let Some(at) = list.apps.iter().position(ours) {
-            *released = Some(list.apps.remove(at));
+            released = Some(list.apps.remove(at));
         }
     })?;
+    // As it was at that moment: a look at its page may have changed it since it was noted.
+    if released.is_some() {
+        transfer.unfollowed = released;
+    }
     Ok(same)
 }
 
