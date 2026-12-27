@@ -344,7 +344,8 @@ def smoke_compose(tag):
                 print(err.stderr.decode()[-1200:])
             raise
         finally:
-            compose(True, "down", "--volumes", "--remove-orphans")
+            for external in (True, False):  # each knows networks and volumes the other doesn't
+                compose(external, "down", "--volumes", "--remove-orphans")
 
 
 if __name__ == "__main__":
