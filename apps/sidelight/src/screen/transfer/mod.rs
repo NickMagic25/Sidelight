@@ -178,9 +178,7 @@ impl Transfer {
 
     /// An app whose transfer still needs the server's answer.
     pub fn under_way(&self) -> Option<String> {
-        let mut runs = self.runs.iter();
-        let run = runs.find(|run| !matches!(run.step, Step::Unsaved(_)));
-        run.map(|run| run.name.clone())
+        self.runs.first().map(|run| run.name.clone())
     }
 
     fn next(&mut self) -> u64 {
@@ -415,10 +413,11 @@ impl Transfer {
             };
             let id = left.id.clone();
             let work = async {
-                // Only one that asked something of the server needs the link.
+                // Only one that asked something of the server and isn't settled here needs the link.
+                use transfer::Stage;
                 let linked = match left.stage {
-                    transfer::Stage::Sent | transfer::Stage::Working { .. } => link.read(),
-                    _ => None,
+                    Stage::Sent | Stage::Working { .. } | Stage::Done => link.read(),
+                    Stage::Preparing | Stage::Saved | Stage::Tidying => None,
                 };
                 run::resume(&data, linked.as_ref(), left, step).await
             };
