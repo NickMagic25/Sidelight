@@ -15,9 +15,13 @@ use crate::{Error, results};
 const DEFAULT_USER_AGENT: &str = "akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0";
 /// The client info's app part, as Apple's own sign-in daemon gives it.
 const AKD: &str = "com.apple.AuthKit/1 (com.apple.akd/1.0)";
+/// The app a sign-in is for: Xcode, whose token it ends with.
+pub(crate) const APP_NAME: &str = "Xcode";
 /// Added for GrandSlam's client data (`cpd`).
-const CPD: [(&str, &str); 6] = [
+const CPD: [(&str, &str); 7] = [
     ("bootstrap", "true"),
+    // Without an app's name Apple calls every Apple ID wrong, -20970 (docs/apple-changes.md)
+    ("capp", APP_NAME),
     ("icscrec", "true"),
     ("loc", "en_GB"),
     ("pbe", "false"),

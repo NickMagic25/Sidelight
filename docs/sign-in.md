@@ -91,6 +91,9 @@ address, which it knew at once from a Mac on 27.2.1; by 21:29 GMT that day it tr
 26 December 26.6 was turned away once more, as was 26.2.2 (measured then without a real account). Why is unknown. A made-up
 address can't show this. Sending no address can: a Mac Apple accepts gets -80002, one it turns away still gets -20970.
 
+Since that evening Apple also gives this answer to everyone when the request names no app
+([apple-changes.md](apple-changes.md), "A request that names no app").
+
 The user agent travels with the anisette data. `AnisetteData::with_route`
 (`crates/sidelight_core/src/auth/anisette_data.rs`) takes it out of the provider's headers into
 `AnisetteData::user_agent`, and it is sent with the password step (`login.rs`), the app token (`token.rs`) and every
@@ -155,7 +158,7 @@ most once in a sign-in, when (-29004 has its own rule, below):
   tools report that resetting anisette data fixes it), or -45061 (the identity hasn't been set up with Apple);
 - Apple accepts a second code and still asks for a new one.
 
-Apple also refuses most new machine identities outright, with -29004: then Sidelight tries others, several at once and
+Apple also refuses some new machine identities outright, with -29004: then Sidelight tries others, several at once and
 up to 90 in a sign-in, until Apple accepts one ([apple-changes.md](apple-changes.md), "A refused machine identity").
 
 Only the route in use loses its identity (`routes::forget`): its `state.plist`, in the data folder for the original

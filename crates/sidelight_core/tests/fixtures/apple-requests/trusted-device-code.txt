@@ -42,6 +42,8 @@ asked for the Apple ID and password
   | 			<string>00000000-0000-4000-A000-0000000000AA</string>
   | 			<key>bootstrap</key>
   | 			<string>true</string>
+  | 			<key>capp</key>
+  | 			<string>Xcode</string>
   | 			<key>icscrec</key>
   | 			<string>true</string>
   | 			<key>loc</key>
@@ -110,6 +112,8 @@ asked for the Apple ID and password
   | 			<string>00000000-0000-4000-A000-0000000000AA</string>
   | 			<key>bootstrap</key>
   | 			<string>true</string>
+  | 			<key>capp</key>
+  | 			<string>Xcode</string>
   | 			<key>icscrec</key>
   | 			<string>true</string>
   | 			<key>loc</key>
@@ -140,6 +144,7 @@ asked for the Apple ID and password
   Loc: en_US
   User-Agent: akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
   X-Apple-App-Info: com.apple.gs.xcode.auth
+  X-Apple-Client-App-Name: Xcode
   X-Apple-I-Client-Time: 2026-01-01T12:00:00Z
   X-Apple-I-Md: TWFkZS11cCBvbmUtdGltZQ==
   X-Apple-I-Md-Lu: 4D414445555041
@@ -163,6 +168,7 @@ asked for the Apple ID and password
   Loc: en_US
   User-Agent: akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
   X-Apple-App-Info: com.apple.gs.xcode.auth
+  X-Apple-Client-App-Name: Xcode
   X-Apple-I-Client-Time: 2026-01-01T12:00:00Z
   X-Apple-I-Md: TWFkZS11cCBvbmUtdGltZQ==
   X-Apple-I-Md-Lu: 4D414445555041
@@ -187,6 +193,7 @@ asked for a code: TwoFactorRequest { method: Device, trusted_phone_numbers: [Tru
   Security-Code: 12345
   User-Agent: akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
   X-Apple-App-Info: com.apple.gs.xcode.auth
+  X-Apple-Client-App-Name: Xcode
   X-Apple-I-Client-Time: 2026-01-01T12:00:00Z
   X-Apple-I-Md: TWFkZS11cCBvbmUtdGltZQ==
   X-Apple-I-Md-Lu: 4D414445555041
@@ -211,6 +218,7 @@ asked for a code: TwoFactorRequest { method: Device, trusted_phone_numbers: [Tru
   Security-Code: 123456
   User-Agent: akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
   X-Apple-App-Info: com.apple.gs.xcode.auth
+  X-Apple-Client-App-Name: Xcode
   X-Apple-I-Client-Time: 2026-01-01T12:00:00Z
   X-Apple-I-Md: TWFkZS11cCBvbmUtdGltZQ==
   X-Apple-I-Md-Lu: 4D414445555041
@@ -267,6 +275,8 @@ asked for a code: TwoFactorRequest { method: Device, trusted_phone_numbers: [Tru
   | 			<string>00000000-0000-4000-A000-0000000000AA</string>
   | 			<key>bootstrap</key>
   | 			<string>true</string>
+  | 			<key>capp</key>
+  | 			<string>Xcode</string>
   | 			<key>icscrec</key>
   | 			<string>true</string>
   | 			<key>loc</key>
@@ -335,6 +345,8 @@ asked for a code: TwoFactorRequest { method: Device, trusted_phone_numbers: [Tru
   | 			<string>00000000-0000-4000-A000-0000000000AA</string>
   | 			<key>bootstrap</key>
   | 			<string>true</string>
+  | 			<key>capp</key>
+  | 			<string>Xcode</string>
   | 			<key>icscrec</key>
   | 			<string>true</string>
   | 			<key>loc</key>

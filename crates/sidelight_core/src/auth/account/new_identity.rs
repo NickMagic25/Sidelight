@@ -1,5 +1,6 @@
-//! A new machine identity Apple accepts, after -29004. About one new one in twenty is (`docs/apple-changes.md`), so
-//! several are set up and tried at once, each in its own folder, with a made-up address.
+//! A new machine identity Apple accepts, after -29004. One set up with the serial number nearly always is, one without
+//! about 1 time in 20 (`docs/apple-changes.md`). So a couple are tried with it, then many without, several at once,
+//! each in its own folder, with a made-up address.
 
 use std::cell::Cell;
 use std::fs;
@@ -19,9 +20,14 @@ use crate::{AnisetteConfiguration, Error, replace_file, results};
 /// accepted, 7 in 100 at 3 in 100.
 pub const MOST: u32 = 90;
 const AT_ONCE: usize = 6;
+/// After this many are refused, new ones are set up without the serial number: Apple has stopped taking it. Until then
+/// no more than this go at once either, as the first is nearly always accepted.
+const REFUSED_WITH_SERIAL: u32 = 2;
 /// Under way on one anisette server, so no free server takes the whole load.
 const PER_SERVER: usize = 2;
 const TIME: Duration = Duration::from_secs(150);
+/// While the serial number is sent, one more goes at once each time this passes: a server may be hanging.
+const SLOW: Duration = Duration::from_secs(5);
 /// Set-ups a server fails in a row before it's left out.
 const SERVER_FAILS: u32 = 2;
 /// Answers in a row that are neither yes nor no, before Apple is left alone.
@@ -48,28 +54,37 @@ pub(crate) struct Limits {
     pub most: u32,
     pub at_once: usize,
     pub time: Duration,
+    pub slow: Duration,
+    /// The first are set up with the serial number
+    pub serial: bool,
 }
 
-/// Runs `trial` (given a server's number) several at a time until one is accepted, then drops the rest. `wanted` errs
+/// Runs `trial` (given a server's number, and whether to set up with the serial number) several at a time until one is accepted, then drops the rest. `wanted` errs
 /// once the sign-in is no longer wanted; `refused` is told of each refusal.
 pub(crate) async fn race<T, F: Future<Output = Answer<T>>>(
     servers: usize,
     limits: Limits,
-    trial: impl Fn(usize) -> F,
+    trial: impl Fn(usize, bool) -> F,
     wanted: impl Fn() -> Result<(), Error>,
     mut refused: impl FnMut(),
 ) -> Result<(usize, T), Error> {
     let began = Instant::now();
     // Per server: under way, started, and set-ups failed in a row
     let mut load = vec![(0, 0, 0); servers];
-    let (mut started, mut unsure) = (0, 0);
+    let (mut started, mut unsure, mut refusals) = (0, 0, 0);
     let mut no = None;
     let mut why = Error::SignInRefused("no anisette server to set up with".into());
     let mut running = FuturesUnordered::new();
     loop {
         wanted()?;
         let late = began.elapsed() >= limits.time;
-        while !late && running.len() < limits.at_once && started < limits.most {
+        let serial = limits.serial && refusals < REFUSED_WITH_SERIAL;
+        let few = REFUSED_WITH_SERIAL + began.elapsed().div_duration_f32(limits.slow) as u32;
+        let at_once = match serial {
+            true => limits.at_once.min(few as usize),
+            false => limits.at_once,
+        };
+        while !late && running.len() < at_once && started < limits.most {
             // The server with the fewest under way, then the fewest started
             let free = (0..servers)
                 .filter(|&s| load[s].0 < PER_SERVER && load[s].2 < SERVER_FAILS)
@@ -77,7 +92,7 @@ pub(crate) async fn race<T, F: Future<Output = Answer<T>>>(
             let Some(server) = free else { break };
             (load[server].0, load[server].1) = (load[server].0 + 1, load[server].1 + 1);
             started += 1;
-            let answer = trial(server);
+            let answer = trial(server, serial);
             running.push(async move { (server, answer.await) });
         }
         if late || running.is_empty() {
@@ -92,6 +107,7 @@ pub(crate) async fn race<T, F: Future<Output = Answer<T>>>(
             Answer::Refused(words) => {
                 (load[server].2, unsure) = (0, 0);
                 no = Some(words);
+                refusals += 1;
                 refused();
             }
             Answer::NotSetUp(e) => {
@@ -130,14 +146,20 @@ pub async fn find(
         most,
         at_once: at_once_told().unwrap_or(AT_ONCE),
         time: TIME,
+        slow: SLOW,
+        serial: config.sends_set_up_serial(),
     };
     let (count, mut no) = (Cell::new(0), 0);
     let found = race(
         routes.len(),
         limits,
-        |server| {
+        |server, serial| {
             count.set(count.get() + 1);
             let folder = scratch.0.join(count.get().to_string());
+            let config = match serial {
+                true => config.clone(),
+                false => config.clone().without_set_up_serial(),
+            };
             try_one(config, &routes[server], folder)
         },
         wanted,
@@ -173,12 +195,12 @@ fn at_once_told() -> Option<usize> {
 
 /// One new identity, set up in `folder` and tried with an address nobody has.
 async fn try_one(
-    config: &AnisetteConfiguration,
+    config: AnisetteConfiguration,
     route: &Route,
     folder: PathBuf,
 ) -> Answer<(AnisetteData, PathBuf)> {
-    let applied = routes::apply(config, route).set_configuration_path(folder.clone());
-    let data = match AnisetteData::made(applied, config.clone(), route.clone()).await {
+    let applied = routes::apply(&config, route).set_configuration_path(folder.clone());
+    let data = match AnisetteData::made(applied, config, route.clone()).await {
         Ok(data) => data,
         Err(e) => return Answer::NotSetUp(e),
     };
@@ -249,6 +271,8 @@ mod tests {
         most: 60,
         at_once: 6,
         time: Duration::from_secs(20),
+        slow: Duration::from_secs(20),
+        serial: false,
     };
 
     fn run<T>(work: impl Future<Output = T>) -> T {
@@ -356,7 +380,7 @@ mod tests {
         let found = run(race(
             5,
             LIMITS,
-            |server| {
+            |server, _| {
                 n.set(n.get() + 1);
                 let (wait, answer) = match n.get() {
                     3 => (10, Answer::Accepted(7)),
@@ -382,7 +406,7 @@ mod tests {
         let failed = run(race(
             5,
             Limits { most: 20, ..LIMITS },
-            |server| seen.trial(server, 5, refused()),
+            |server, _| seen.trial(server, 5, refused()),
             || Ok(()),
             || told.set(told.get() + 1),
         ));
@@ -394,11 +418,74 @@ mod tests {
         let _ = run(race(
             1,
             Limits { most: 9, ..LIMITS },
-            |server| seen.trial(server, 5, refused()),
+            |server, _| seen.trial(server, 5, refused()),
             || Ok(()),
             || {},
         ));
         assert_eq!((seen.started.get(), seen.most.get()), (9, 2), "one server");
+    }
+
+    /// Two at a time with the serial number, until two are refused; then the rest, six at once, without it.
+    #[test]
+    fn the_serial_is_dropped_once_two_are_refused() {
+        let seen = Seen::default();
+        let sent = RefCell::new(vec![]);
+        let limits = Limits {
+            most: 20,
+            serial: true,
+            ..LIMITS
+        };
+        let _ = run(race(
+            5,
+            limits,
+            |server, serial| {
+                sent.borrow_mut()
+                    .push((serial, seen.now.borrow().iter().sum::<u32>()));
+                seen.trial(server, 5, refused())
+            },
+            || Ok(()),
+            || {},
+        ));
+        let sent = sent.into_inner();
+        let with = sent.iter().take_while(|(serial, _)| *serial).count();
+        assert!((2..=3).contains(&with), "{sent:?}");
+        assert!(sent[with..].iter().all(|(serial, _)| !serial), "{sent:?}");
+        assert!(
+            sent[..with].iter().all(|(_, others)| *others < 2),
+            "{sent:?}"
+        );
+        assert_eq!((sent.len(), seen.most.get()), (20, 6));
+    }
+
+    /// The serial number isn't to blame for a server that hangs or fails, and others aren't kept waiting by it.
+    #[test]
+    fn slow_servers_are_joined_by_others_still_with_the_serial() {
+        let sent = RefCell::new(vec![]);
+        let seen = Seen::default();
+        let limits = Limits {
+            slow: Duration::from_millis(100),
+            serial: true,
+            ..LIMITS
+        };
+        let began = std::time::Instant::now();
+        let found = run(race(
+            5,
+            limits,
+            |server, serial| {
+                sent.borrow_mut().push(serial);
+                let (wait, answer) = match server {
+                    0 | 1 => (60_000, refused()),
+                    2 => (5, Answer::NotSetUp(Error::Parse)),
+                    _ => (5, Answer::Accepted(7)),
+                };
+                seen.trial(server, wait, answer)
+            },
+            || Ok(()),
+            || {},
+        ));
+        assert!(matches!(found, Ok((3 | 4, 7))));
+        assert!(began.elapsed() < Duration::from_secs(10));
+        assert!(sent.borrow().iter().all(|serial| *serial));
     }
 
     #[test]
@@ -408,7 +495,7 @@ mod tests {
         let failed = run(race(
             2,
             Limits { most: 20, ..LIMITS },
-            |server| {
+            |server, _| {
                 if server == 0 {
                     dead.set(dead.get() + 1);
                 }
@@ -430,7 +517,7 @@ mod tests {
         let failed = run(race(
             2,
             LIMITS,
-            |server| seen.trial(server, 5, Answer::NotSetUp(Error::Parse)),
+            |server, _| seen.trial(server, 5, Answer::NotSetUp(Error::Parse)),
             || Ok(()),
             || {},
         ));
@@ -444,7 +531,7 @@ mod tests {
         let failed = run(race(
             5,
             LIMITS,
-            |server| seen.trial(server, 5, Answer::Unsure(Error::Parse)),
+            |server, _| seen.trial(server, 5, Answer::Unsure(Error::Parse)),
             || Ok(()),
             || {},
         ));
@@ -460,7 +547,7 @@ mod tests {
         let failed = run(race(
             5,
             LIMITS,
-            |server| seen.trial(server, 60_000, refused()),
+            |server, _| seen.trial(server, 60_000, refused()),
             || {
                 asked.set(asked.get() + 1);
                 match asked.get() {
@@ -484,7 +571,7 @@ mod tests {
                 time: Duration::from_millis(300),
                 ..LIMITS
             },
-            |server| seen.trial(server, 100, refused()),
+            |server, _| seen.trial(server, 100, refused()),
             || Ok(()),
             || {},
         ));

@@ -24,16 +24,15 @@ Newest first. Most entries link to the document that explains how the change wor
 - **Less to set up in SideStore.** A new SideStore, on its own or inside LiveContainer, is ready to use WireGuard and to
   sign in when it first opens, and the finished page has a second QR code that gives WireGuard its settings.
   ([sidestore.md](docs/sidestore.md#what-sidelight-sets-up-for-you))
+- **A first sign-in keeps trying if Apple turns new computers away again** (-29004, "possible environment mismatch"). It
+  tries up to 90 newly set-up computers rather than ten, several at once, says so while it does, and doesn't send your
+  Apple ID again until one is accepted. ([apple-changes.md](docs/apple-changes.md#a-refused-machine-identity--29004))
 
 ### Removed
 - **Force Liquid Glass, Force iPad Fullscreen and Force Pro Motion**, which did little or nothing for most apps. An app
   installed with one of them keeps it through Auto Refresh, and loses it when it's next updated or installed again.
 
 ### Fixed
-- **First sign-ins get through again.** Since 25 December Apple refuses about 19 of every 20 newly set-up computers
-  (-29004, "possible environment mismatch"), so ten tries were rarely enough. Sidelight now tries up to 90, several at
-  once, says so while it does, and doesn't send your Apple ID again until one is accepted.
-  ([apple-changes.md](docs/apple-changes.md#a-refused-machine-identity--29004))
 - **On a Mac, Sidelight opens again after updating itself** when Launch on Startup had started it. The update to this
   version can still leave it closed, once: open it yourself.
 - **On Linux, Sidelight opens again after updating itself on older systems too**, such as Ubuntu 22.04, when Launch on
@@ -136,6 +135,15 @@ Newest first. Most entries link to the document that explains how the change wor
   installed there.
 - **QR codes on ordinary screens**, above all in a small window, were drawn with some squares wider than others, which
   can stop a camera reading them. Every square is now the same size, on every screen and in every window.
+
+## [1.4.3] - 2026-12-27
+
+### Fixed
+- **Signing in works again.** Since the evening of 26 December Apple calls every Apple ID and password wrong ("Your
+  account information was entered incorrectly") when a sign-in doesn't name an app. Sidelight now names one.
+  ([apple-changes.md](docs/apple-changes.md#a-request-that-names-no-app--20970-for-everyone))
+- **A first sign-in gets past -29004** ("possible environment mismatch") at the first try. Apple had come to refuse nearly
+  every newly set-up computer. ([apple-changes.md](docs/apple-changes.md#a-refused-machine-identity--29004))
 
 ## [1.4.2] - 2026-12-23
 

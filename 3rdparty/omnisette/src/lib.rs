@@ -55,6 +55,7 @@ pub struct AnisetteConfiguration {
     configuration_path: PathBuf,
     macos_serial: String,
     client_identity: Option<(String, String)>,
+    set_up_serial: bool,
 }
 
 impl Default for AnisetteConfiguration {
@@ -71,6 +72,7 @@ impl AnisetteConfiguration {
             configuration_path: PathBuf::new(),
             macos_serial: "0".to_string(),
             client_identity: None,
+            set_up_serial: true,
         }
     }
 
@@ -103,6 +105,16 @@ impl AnisetteConfiguration {
         self
     }
 
+    /// New identities are set up without the serial number, once Apple has refused some made with it.
+    pub fn without_set_up_serial(mut self) -> AnisetteConfiguration {
+        self.set_up_serial = false;
+        self
+    }
+
+    pub fn sends_set_up_serial(&self) -> bool {
+        self.set_up_serial
+    }
+
     pub fn set_configuration_path(mut self, configuration_path: PathBuf) -> AnisetteConfiguration {
         self.configuration_path = configuration_path;
         self
@@ -118,14 +130,18 @@ impl AnisetteHeaders {
         configuration: AnisetteConfiguration,
     ) -> Result<AnisetteHeadersProviderRes, AnisetteError> {
         #[cfg(feature = "remote-anisette-v3")]
-        return Ok(AnisetteHeadersProviderRes {
-            provider: Box::new(remote_anisette_v3::RemoteAnisetteProviderV3::new(
+        {
+            let mut provider = remote_anisette_v3::RemoteAnisetteProviderV3::new(
                 configuration.anisette_url_v3,
                 configuration.configuration_path,
                 configuration.macos_serial,
                 configuration.client_identity,
-            )),
-        });
+            );
+            provider.set_up_serial = configuration.set_up_serial;
+            return Ok(AnisetteHeadersProviderRes {
+                provider: Box::new(provider),
+            });
+        }
     }
 }
 

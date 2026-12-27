@@ -24,9 +24,10 @@ The sign-in breakages of 2026, and what fixed each:
 | November | Apple refused anisette header values written in lower case (403) | header letters kept as sent | headers |
 | December | 403 on the code endpoints to the server's old Mac; 503 to any system written `macOS` | a current Mac, written `Mac OS X` | identity |
 | 22 December | -29004 to about half of all newly set-up computers | a refused machine identity is thrown away and another made | machine identity |
-| 25 December | -29004 to about 19 of every 20 | new ones are tried several at once, up to 90 | machine identity |
+| 25 December | -29004 to about 19 of every 20 | new ones are set up with a serial number; if refused, up to 90 are tried, several at once | machine identity |
+| 26 December | every Apple ID called wrong, -20970 | the request names the app it signs in for | request |
 
-All but two were fixed by changing only the anisette server used or the identity presented. A route is that pair, and
+Most were fixed by changing only the anisette server used or the identity presented. A route is that pair, and
 a sign-in that is refused through one route can move on to the next, as long as a working one is already in the list.
 
 ## Routes
@@ -74,6 +75,18 @@ asked up to three times within about ten seconds (`server_json` in `remote_anise
 nothing sent to Apple and the machine identity kept, and the next call asks again. Auto Refresh tries the app again
 later.
 
+### A request that names no app (-20970 for everyone)
+
+Since the evening of 26 December 2026 Apple answers the password step's first request with -20970, "Your account
+information was entered incorrectly", whoever signs in, unless the request names an app. So 1.4.2 and earlier call every
+Apple ID wrong. `"capp": "Xcode"` in the request's client data (`CPD` in `anisette_data.rs`) puts it right, as does the
+header `X-Apple-Client-App-Name`; iloader sends both. Sidelight sends the first in both password requests and the app
+token's, and the second in the two-factor requests, which carry no client data. Xcode is named because its token is what
+the sign-in ends with. A computer already set up keeps working: only the request had to change.
+
+So -20970 alone doesn't show that a request gets through. Asked with an empty address, Apple answers one it takes with
+-80002, and one it turns away with -20970 again.
+
 ### A refused machine identity (-29004)
 
 Since 22 December 2026 Apple answers the password step's first request with -29004, "This action could not be completed
@@ -87,15 +100,26 @@ identities on three servers:
   a row at one address didn't lock it.
 - The anisette server, the Mac presented, the headers sent at sign-in and the letters' case make no difference. The answer
   belongs to the machine record Apple issues when the computer is set up (`X-Apple-I-MD-M`); setting the same device ID
-  up again gets a new one, with a new chance.
-- The one thing found to change the odds is a serial number in Apple's own form in the set-up's requests. Sidelight doesn't
-  send one: an invented serial could be a real person's Mac.
+  up again gets a new one, with a new, even chance.
+- The one thing found to change the odds is a serial number in Apple's own form in the set-up's requests.
 
-So `another_identity` (`login.rs`) throws the refused identity away and `new_identity.rs` looks for one Apple accepts:
+On 26 December new identities were set up in turn with the serial number
+`C02000000000`, as iloader began to send, and without: 43 of 43 accepted with it, 0 of 26 without. So a new identity's
+set-up sends that one value (`SET_UP_SERIAL` in `remote_anisette_v3.rs`). An invented serial could be a real person's Mac,
+but not this one: the fourth character of a 12-character serial is always a letter. The sign-in itself sends `0`, as
+before.
 
-- Six new ones are set up at a time, at most two on one anisette server, each in a folder of its own under
-  `anisette/.trial-…/`. Each is tried with Apple's first password step, a made-up address and a random password: an
-  answer about that account (it doesn't exist) means the identity got through.
+Apple can stop taking the value at any time, as everyone sends the same one. Then a set-up Apple refuses is tried again
+without it, and so are identities it refuses at the sign-in, which takes many tries.
+
+`another_identity` (`login.rs`) throws the refused identity away and `new_identity.rs` looks for one Apple accepts:
+
+- New ones are set up with the serial number, two at a time (one more for each 5 seconds that pass, as a server may be
+  hanging). The refused one may have been made before the number was sent, so the first of these is nearly always taken.
+- Once two of them are refused (`REFUSED_WITH_SERIAL`), the rest are set up without the number, six at a time.
+- At most two are under way on one anisette server, each in a folder of its own under `anisette/.trial-…/`. Each is tried
+  with Apple's first password step, a made-up address and a random password: an answer about that account (it doesn't
+  exist) means the identity got through.
 - The first one accepted ends the search. The rest are dropped at once, their folders go, and the accepted one becomes
   its route's identity. Only then does the sign-in go on with the person's own address and password.
 - It stops after 90 refused in one sign-in or two and a half minutes. At 1 in 20 accepted, 90 are all refused about 1
@@ -255,7 +279,7 @@ lists when it has none. Each line reads `<server> <Mac> <verdict> <detail>`:
 
 | Verdict | Meaning |
 |---|---|
-| `accepted` | Apple answered about the fake account (-20970, "Your account information was entered incorrectly", or -20209, locked): this route gets through |
+| `accepted` | Apple answered about the fake account (-20970, "Your account information was entered incorrectly", or -20209, locked): this route gets through. If `--email ""` gets `accepted` too, Apple is turning everyone away (above) |
 | `refused` | Apple turned the route away (an HTTP status or a web page): a sign-in would move on from it |
 | `server failed` | the anisette server didn't give data |
 | `apple <code>` | some other answer from Apple, worth reading; -29004 means every new identity tried was refused |

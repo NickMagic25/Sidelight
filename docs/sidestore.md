@@ -98,9 +98,12 @@ before it runs out, as it does every app.
   Settings › User Customizations, turn On-Device Anisette off, then use Reset adi.pb, close it, open it again and sign in.
   If it then says 503, or -20970 as below, change the Mac it says it is.
 - **SideStore won't sign in, with error -20970** ("Your account information was entered incorrectly"), though the email and
-  password are right: Apple gives this answer to a Mac on version 26.6, the one SideStore says it is unless told otherwise. In its
-  Settings › User Customizations, open Anisette Client Configuration, put this line in Client Info, tap Save Overrides and
-  sign in again: `<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>`
+  password are right: since the evening of 26 December 2026 Apple gives this answer to every sign-in that doesn't name an app
+  ([apple-changes.md](apple-changes.md#a-request-that-names-no-app--20970-for-everyone)), and SideStore 0.7.0 doesn't. Nothing in
+  its settings puts that right: it needs a newer SideStore. Sidelight can refresh your apps meanwhile. If a newer one still
+  says it, Apple may be turning away the Mac it says it is, version 26.6 unless told otherwise. In its Settings › User
+  Customizations, open Anisette Client Configuration, put this line in Client Info, tap Save Overrides and sign in again:
+  `<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>`
 - **Refresh All in LiveContainer's SideStore works for LiveContainer but not for SideStore:** you also have SideStore as an app of its
   own, signed with another certificate. The two share one list, so it shows in both. Nothing is lost: refresh that one in Sidelight.
 - **SideStore wants you to sign in again after you opened another one:** you have SideStore as an app of its own and inside

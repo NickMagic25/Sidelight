@@ -8,6 +8,7 @@ use serde::Deserialize;
 
 use super::check_error;
 use crate::Error;
+use crate::auth::anisette_data::APP_NAME;
 use crate::auth::{Account, LoginState, Said, TrustedPhoneNumber, VerifyBody, VerifyCode};
 
 /// What came of asking Apple to text a code.
@@ -280,6 +281,10 @@ impl Account {
         headers.insert(ACCEPT, kind);
         headers.insert(USER_AGENT, value(&anisette.user_agent)?);
         headers.insert(ACCEPT_LANGUAGE, HeaderValue::from_static("en-us"));
+        headers.insert(
+            "X-Apple-Client-App-Name",
+            HeaderValue::from_static(APP_NAME),
+        );
         headers.append("X-Apple-Identity-Token", value(&identity)?);
         if let Ok(locale) = anisette.get_header("x-apple-locale") {
             headers.insert("Loc", value(&locale)?);
