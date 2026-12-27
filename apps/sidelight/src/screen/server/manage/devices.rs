@@ -82,6 +82,13 @@ impl State {
         }
     }
 
+    /// Giving a device to someone is an admin's.
+    pub(super) fn no_longer_admin(&mut self) {
+        for page in self.pages.values_mut() {
+            page.giving = None;
+        }
+    }
+
     /// Every step begun here ends, as management does. Returns what the server has to let go of.
     pub(super) fn let_go(&mut self) -> Vec<(String, Held)> {
         let mut held = Vec::new();

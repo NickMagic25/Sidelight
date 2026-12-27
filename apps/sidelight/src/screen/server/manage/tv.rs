@@ -6,6 +6,7 @@ use std::time::Duration;
 use sidelight_utils::apple_tv::{self, PairedTv};
 
 use super::devices::{Act as Devices, Page};
+use super::tv_file;
 use super::*;
 use crate::defaults::get_data_path;
 use crate::enrollment::Private;
@@ -47,6 +48,8 @@ pub enum Act {
     /// The Apple TVs paired with this computer.
     FromHere,
     Copied(u64, Result<(), tv_sync::Error>),
+    /// With a file made on another computer.
+    File(tv_file::Act),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,11 +76,12 @@ pub struct State {
     code: Private,
     here: Option<Vec<PairedTv>>,
     copying: Option<Wait>,
+    pub(super) file: tv_file::State,
 }
 
 impl State {
     pub(super) fn active(&self) -> bool {
-        self.run.is_some() || self.copying.is_some()
+        self.run.is_some() || self.copying.is_some() || self.file.active()
     }
 
     pub(super) fn wipe(&mut self) {
@@ -154,15 +158,22 @@ pub(super) async fn pair(
     if paired != Err(Error::Unknown) {
         return paired;
     }
-    loop {
-        match ask::setup(&linked, &device, &AskSetup::Look).await {
-            Ok(now) if now.enrolled => return Ok(()),
-            _ if tokio::time::Instant::now() > until => break,
-            _ => tokio::time::sleep(Duration::from_secs(3)).await,
-        }
+    if settled(&linked, &device, until).await {
+        return Ok(());
     }
     let _ = ask::cancel_tv(&linked, &device, &setup).await;
     Err(Error::Unknown)
+}
+
+/// Whether the server says, by then, that it has a pairing.
+pub(super) async fn settled(linked: &Linked, device: &str, until: tokio::time::Instant) -> bool {
+    loop {
+        match ask::setup(linked, device, &AskSetup::Look).await {
+            Ok(now) if now.enrolled => return true,
+            _ if tokio::time::Instant::now() > until => return false,
+            _ => tokio::time::sleep(Duration::from_secs(3)).await,
+        }
+    }
 }
 
 impl Linked {
@@ -174,7 +185,7 @@ impl Linked {
 }
 
 impl Server {
-    fn why_tv(&self, device: &str, error: &Error) -> String {
+    pub(super) fn why_tv(&self, device: &str, error: &Error) -> String {
         self.why(error, |code| {
             coded("manage_tv_", CODES, code).or_else(|| self.setup_words(device, code))
         })
@@ -212,6 +223,7 @@ impl Server {
     pub(super) fn leave_tv(&mut self, device: &str) {
         let tv = &mut self.manage.devices.page(device).tv;
         (tv.code, tv.here) = (Private::default(), None);
+        tv.file.leave();
         let Some(run) = &mut tv.run else {
             return;
         };
@@ -260,7 +272,7 @@ impl Server {
     }
 
     /// It's over. What the server has on record decides, whatever became of the answers.
-    fn tv_over(&mut self, device: &str, said: String, warns: bool) -> Tasks {
+    pub(super) fn tv_over(&mut self, device: &str, said: String, warns: bool) -> Tasks {
         let page = self.manage.devices.page(device);
         (page.tv.run, page.tv.code) = (None, Private::default());
         page.setup.settle = Some(SetupStep::Receive);
@@ -491,6 +503,7 @@ impl Server {
                 };
                 return self.tv_over(&device, said, warns);
             }
+            Act::File(act) => return self.on_tv_file(device, act),
             Act::Find => {}
         }
         Task::none()
@@ -559,6 +572,9 @@ impl Server {
         let send = |act| Devices::Pair(device.id.clone(), act);
         if page.tv.copying.is_some() {
             return vec![fine(t!("manage_tv_copying"), look.dim)];
+        }
+        if page.tv.file.active() {
+            return vec![fine(t!("manage_tv_file_sending"), look.dim)];
         }
         let Some(run) = &page.tv.run else {
             return if on {
@@ -640,12 +656,12 @@ impl Server {
         }
     }
 
-    fn view_find_tv(
-        &self,
+    fn view_find_tv<'a>(
+        &'a self,
         look: Look,
         device: &Device,
-        page: &Page,
-    ) -> Vec<Element<'_, super::super::Message>> {
+        page: &'a Page,
+    ) -> Vec<Element<'a, super::super::Message>> {
         let send = |act| Devices::Pair(device.id.clone(), act);
         let trust = match self.is_admin() {
             true => t!("manage_pair_trust"),
@@ -667,6 +683,12 @@ impl Server {
                     t!("manage_tv_from_here").into(),
                     None,
                     Some(send(Act::FromHere).into())
+                ),
+                small(
+                    look,
+                    t!("manage_tv_file_use").into(),
+                    None,
+                    Some(send(Act::File(tv_file::Act::Show)).into())
                 ),
             ]
             .spacing(8)
@@ -690,6 +712,7 @@ impl Server {
                 }
             }
         }
+        inside.extend(self.view_tv_file(look, device, page));
         inside
     }
 }

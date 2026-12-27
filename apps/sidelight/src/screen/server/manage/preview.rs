@@ -46,8 +46,16 @@ impl Server {
             "links" => Area::Links,
             "add_device" => Area::AddDevice,
             "versions" => Area::App("com.example.pixelarcade".into()),
+            "options" => {
+                let edit = options::Act::Edit("a2".into(), "phone".into());
+                return vec![edit.into()];
+            }
+            "export" => {
+                let export = options::Act::Export("a2".into(), "phone".into());
+                return vec![export.into()];
+            }
             "phone" | "usb" | "tailscale" => device("phone"),
-            "tv" | "tv_choose" | "tv_code" => device("tv"),
+            "tv" | "tv_choose" | "tv_code" | "tv_file" => device("tv"),
             "remove_device" => {
                 let sure = Message::Ask(Sure::RemoveDevice("phone".into()));
                 return vec![Message::Open(device("phone")).into(), sure.into()];
@@ -136,7 +144,9 @@ impl Server {
                         class: "iPhone",
                     });
                 }
-                if said.starts_with("tv_") {
+                if said == "tv_file" {
+                    page.tv.file.made_up();
+                } else if said.starts_with("tv_") {
                     let seen = made(json!({"setupId": "1", "devices": [
                         {"id": "t1", "name": "Living Room"}, {"id": "t2", "name": "Bedroom"},
                     ]}));
@@ -153,7 +163,18 @@ impl Server {
                     })));
                 }
             }
-            Some(Area::AddDevice | Area::App(_)) | None => {}
+            Some(Area::Options | Area::App(_)) => {
+                let list = made(json!([
+                    {"id": "f1", "name": "Example Person", "kind": "certificate", "expiresAt": at(200)},
+                    {"id": "f3", "name": "Old Studio", "kind": "certificate", "expiresAt": at(-20)},
+                    {"id": "f2", "name": "Better Maps.deb", "kind": "tweak"},
+                    {"id": "f4", "name": "Quiet Mode.dylib", "kind": "tweak"},
+                    {"id": "f5", "name": "Night Icon.png", "kind": "icon"},
+                    {"id": "f6", "name": "Shared Keychain.plist", "kind": "entitlements"},
+                ]));
+                manage.options.made_up(list);
+            }
+            Some(Area::AddDevice) | None => {}
         }
     }
 }

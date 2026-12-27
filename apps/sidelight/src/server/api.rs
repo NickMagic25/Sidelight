@@ -8,6 +8,7 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::request::download::{Cut, Got};
 use super::request::{Call, Form, Outgoing};
 use super::{Access, Linked, Result, safe_id};
 
@@ -59,6 +60,8 @@ pub struct Capabilities {
     pub take_over: bool,
     /// Devices can be set up from here.
     pub web_setup: bool,
+    /// It can sign a file without installing it.
+    pub export: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -79,6 +82,23 @@ pub struct App {
     /// The version other clients get.
     #[serde(default)]
     pub is_default: bool,
+    /// What it's made for. `None` if the server doesn't say, as an older one never does.
+    #[serde(default, deserialize_with = "known_platform")]
+    pub platform: Option<Platform>,
+    /// The server has its icon.
+    #[serde(default)]
+    pub has_icon: bool,
+}
+
+/// A platform this app doesn't know is no reason to call a copy one for iPhones.
+fn known_platform<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> std::result::Result<Option<Platform>, D::Error> {
+    Ok(match Value::deserialize(from)?.as_str() {
+        Some("ios") => Some(Platform::Phone),
+        Some("tvos") => Some(Platform::Tv),
+        _ => None,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -151,6 +171,9 @@ pub struct Job {
     /// The transfer it was asked for with (`TakeOver::transfer_id`).
     #[serde(default)]
     pub transfer_id: Option<String>,
+    /// How long the server keeps the file an export made.
+    #[serde(default)]
+    pub export_until: Option<DateTime<Utc>>,
 }
 
 impl Job {
@@ -203,33 +226,60 @@ impl std::fmt::Debug for Options {
     }
 }
 
+const ADMINS: [&str; 5] = [
+    "certificateId",
+    "entitlementsId",
+    "iconId",
+    "tweaks",
+    "shareKey",
+];
+
 impl Options {
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// A text option, or nothing.
+    pub fn text(&self, key: &str) -> &str {
+        self.0.get(key).and_then(Value::as_str).unwrap_or_default()
+    }
+
+    pub fn on(&self, key: &str) -> bool {
+        self.0.get(key) == Some(&Value::Bool(true))
+    }
+
+    pub fn list(&self, key: &str) -> Vec<&str> {
+        let list = self.0.get(key).and_then(Value::as_array);
+        list.into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect()
+    }
+
+    pub fn set(&mut self, key: &str, value: impl Into<Value>) {
+        self.0.insert(key.to_owned(), value.into());
     }
 
     /// The options that use an admin's files or key.
     fn for_admins(&self) -> bool {
-        [
-            "certificateId",
-            "entitlementsId",
-            "iconId",
-            "tweaks",
-            "shareKey",
-        ]
-        .iter()
-        .any(|key| self.0.contains_key(*key))
+        ADMINS.iter().any(|key| self.0.contains_key(*key))
+    }
+
+    /// Leaves out what only an admin may choose.
+    pub fn drop_admins(&mut self) {
+        for key in ADMINS.iter().chain(&["signing"]) {
+            self.0.remove(*key);
+        }
     }
 
     /// Apple renews what an Apple Account signs. Nothing else can be refreshed.
     pub fn renewable(&self) -> bool {
-        let text = |key| self.0.get(key).and_then(Value::as_str).unwrap_or_default();
-        text("certificateId").is_empty() && !matches!(text("signing"), "adhoc" | "keep")
+        self.text("certificateId").is_empty() && !matches!(self.text("signing"), "adhoc" | "keep")
     }
 
     /// The app gets a copy of the signing key, which a person has to agree to each time.
     pub fn shares_key(&self) -> bool {
-        self.0.get("shareKey") == Some(&Value::Bool(true))
+        self.on("shareKey")
     }
 }
 
@@ -339,6 +389,31 @@ pub async fn work(linked: &Linked) -> Result<Work> {
     work.installations
         .retain(|held| safe_id(&held.app_id) && safe_id(&held.device_id));
     Ok(work)
+}
+
+/// The largest icon a server sends.
+const ICON_LIMIT: usize = 256 * 1024;
+
+/// An app's icon, a PNG. The code `no_icon` says that it has none.
+pub async fn icon(linked: &Linked, app: &str) -> Result<Vec<u8>> {
+    linked
+        .session(Access::Everyday)?
+        .bytes(Call::get(&["apps", app, "icon"]), "image/png", ICON_LIMIT)
+        .await
+}
+
+/// Downloads the file an export made into `file`, which has to be empty.
+pub async fn exported(
+    linked: &Linked,
+    job: &str,
+    file: &mut tokio::fs::File,
+    got: &Got,
+) -> std::result::Result<(), Cut> {
+    let call = Call::get(&["operations", job, "ipa"]).timeout(UPLOAD);
+    linked
+        .session(Access::Management)?
+        .download(call, file, got)
+        .await
 }
 
 /// Asks for an install, refresh or update. It's sent once and never again by itself.

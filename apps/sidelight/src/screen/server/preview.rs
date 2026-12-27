@@ -33,6 +33,9 @@ impl Server {
             "0".repeat(64).into(),
         ));
         self.fleet = Some(fleet());
+        for (id, colour) in [("a2", [232, 92, 74]), ("b1", [52, 74, 160])] {
+            self.icons.made_up(id, &made_up_icon(colour));
+        }
     }
 
     pub fn preview_board(&mut self, board: u8) {
@@ -56,7 +59,8 @@ impl Server {
         let pressed = match (board, said.as_str()) {
             (29, "question") => vec![Message::Go(Action::Update, app, phone)],
             (29, "token") => vec![Message::Unlock],
-            (29, _) => vec![Message::Choose(app), Message::On(tv)],
+            (29, "tv") => vec![Message::Choose(app), Message::On(tv)],
+            (29, "") => vec![Message::Choose(app), Message::On(phone)],
             (24, "menu") => vec![Message::Menu(Some(("a1".into(), phone)))],
             (28, _) => vec![Message::Address(
                 "https://sidelight.example.net".to_owned().into(),
@@ -67,11 +71,27 @@ impl Server {
     }
 }
 
+/// A picture with a lighter middle.
+fn made_up_icon([r, g, b]: [u8; 3]) -> Vec<u8> {
+    let picture = image::RgbImage::from_fn(128, 128, |x, y| {
+        let away = x.abs_diff(64).max(y.abs_diff(64));
+        match away < 26 {
+            true => image::Rgb([250, 250, 250]),
+            false => image::Rgb([r, g, b]),
+        }
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    let _ = picture.write_to(&mut png, image::ImageFormat::Png);
+    png.into_inner()
+}
+
 pub(super) fn fleet() -> Fleet {
     let at = |hours: i64| Utc::now() + Duration::hours(hours);
     let app = |id: &str, name: &str, bundle: &str, version: &str, mb: u64, hours: i64| {
         json!({"id": id, "name": name, "bundleId": bundle, "version": version, "build": "12",
-            "sizeBytes": mb * 1_000_000, "uploadedAt": at(hours), "isDefault": false})
+            "sizeBytes": mb * 1_000_000, "uploadedAt": at(hours), "isDefault": id == "a1",
+            "platform": if id == "a3" { "tvos" } else { "ios" }, "hasIcon": id == "a2" || id == "b1",
+            "addons": if id == "a2" { vec!["PlugIns/Scores.appex", "Watch/Arcade.app"] } else { vec![] }})
     };
     let apps = json!([
         app(
@@ -89,6 +109,14 @@ pub(super) fn fleet() -> Fleet {
             "2.5",
             86,
             -20
+        ),
+        app(
+            "a3",
+            "Pixel Arcade",
+            "com.example.pixelarcade.tvos",
+            "2.4.9",
+            71,
+            -30
         ),
         app("b1", "Star Maps", "com.example.starmaps", "3.0.2", 41, -400),
         app("c1", "Tune Box", "com.example.tunebox", "1.8", 23, -300),
@@ -113,6 +141,9 @@ pub(super) fn fleet() -> Fleet {
         "operations": [
             job("1", "install", "a1", "com.example.pixelarcade", "succeeded", "", -70),
             job("2", "refresh", "b1", "com.example.starmaps", "needs_attention", "device_unreachable", -5),
+            {"id": "e1", "action": "export", "deviceId": "phone", "appId": "a2", "bundleId": "com.example.pixelarcade",
+                "createdAt": at(0), "status": "succeeded", "options": {"name": "Arcade", "shareKey": true},
+                "exportUntil": at(1)},
             job("3", "install", "c1", "com.example.tunebox", "needs_attention",
                 "replace_confirmation_required", -1),
         ],
@@ -132,6 +163,7 @@ pub(super) fn fleet() -> Fleet {
             install: true,
             refresh: true,
             update: true,
+            export: true,
             ..Default::default()
         },
         devices: serde_json::from_value(devices).expect("devices"),

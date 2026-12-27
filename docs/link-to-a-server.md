@@ -23,7 +23,7 @@ Once linked, a link button beside the cogwheel on the main page opens the server
 | Tab | What it's for |
 | --- | --- |
 | **Installed** | The apps the server looks after on each device: how long they work, their next refresh and any problem. The **…** menu refreshes or updates an app, turns automatic refresh on or off, or stops managing it |
-| **Library** | The server's apps. **Install** asks for the version and device. Admins can also import an `.ipa` or `.tipa` file, and manage an app's versions |
+| **Library** | The server's apps with their icons, each app once: its iPhone and Apple TV versions share a row. **Install** asks for the version, device and [signing options](#choose-signing-options). Admins can also import an `.ipa` or `.tipa` file, manage an app's versions and [export a signed file](#export-a-signed-file) |
 | **Activity** | What the server did lately, and why something didn't finish. If it stopped because another copy of an app is there, you can replace that copy here |
 | **Server** | Who is signed in, the server's devices and what's on them, **Management** and **Unlink** |
 
@@ -31,6 +31,33 @@ Once linked, a link button beside the cogwheel on the main page opens the server
 - **Let only one place refresh each app.** If the server does, keep Auto Refresh off for that app on your computers.
 - If an answer from the server is lost, Sidelight looks for the request in the server's list. It never sends it again by itself.
 - Accounts, users, signing files, sources and device setup are under [Management](#management).
+
+## Choose signing options
+
+Choose **Install** on an app, then **Change…** beside **Signing Options**. They apply when the server installs, updates or refreshes the app. The
+copy in the library stays as it is.
+
+- **Everyone** can change the name, identifier and version, choose which add-ons to keep, and turn on switches such as **Only Register Main Bundle**
+  or **Force File Sharing**.
+- **Admins** can also choose who signs (the server's Apple Account, one of its certificates, or the signature the app came with), and use an icon,
+  entitlements and tweaks from the server's signing files. These need [management](#management) unlocked. If it's locked, the rest still works and
+  your choices stay.
+- **Share the Signing Key** shows only for SideStore, AltStore and LiveContainer, to admins. Sidelight asks again before each install.
+- **To keep two copies of an app,** give the new one a different identifier.
+
+Once the app is installed, its options can't be changed: the server goes on using them. If an install may have worked, the next try uses the same
+options.
+
+## Export a signed file
+
+An admin can have the server sign an app and download the file, without installing it.
+
+1. Unlock [management](#management), then open **Library → Versions**.
+2. Under **Export Signed IPA**, choose the device it's signed for. The device doesn't have to be reachable.
+3. Choose **Export…** on a version, check the options and choose **Sign**.
+4. When it's signed, choose **Download Signed IPA** and where to save it. The server deletes the file after 15 minutes.
+
+**If you shared the signing key, keep the file private.** Anyone who has it can sign apps as you.
 
 ## Transfer an app to the server
 
@@ -108,12 +135,13 @@ Once unlocked, these are in Sidelight too:
 | **Signing Files** | Add and delete certificates, tweaks, entitlements and icons | Admins |
 | **Sources** | Import an app from a link, follow it, check now, update a device automatically and stop following | Admins |
 | **Devices** | Add, set up and remove a device. Admins can also say whose it is | Everyone, for their own devices |
-| **Library → Versions** | Choose the default version or delete one | Admins |
+| **Library → Versions** | Choose the default version, delete one or export a signed file | Admins |
 | **Linked Computers** | See your linked computers and remove one. The list needs no unlocking, removing does | Everyone, for their own |
 
-Signing options for an install, and sending an Apple TV pairing file, are only on the web page.
-
 **If the hour runs out while you're typing,** Sidelight keeps what you typed, except passwords and codes, and asks you to unlock again.
+
+**If you stop being an admin,** the admin screens close here the next time Sidelight looks at the server. A change that was on its way may still have
+been made.
 
 **Lock** ends management here at once, and tells the server to end it too. If the server can't be told, Sidelight says so, and it ends there within
 the hour. Closing Sidelight forgets it on this computer only, so choose **Lock** first if you want it ended on the server as well.
@@ -125,7 +153,8 @@ Under **Server → Devices**, choose **Add Device**, then follow the steps on it
 
 - **iPhone or iPad:** connect it to this computer with a cable, and choose it on the device's page. There's no code or token to copy.
 - **Apple TV:** type the code the TV shows. If the server can't find the TV and this computer is already paired with it, choose **Copy This Computer's
-  Pairing**. Both then [share that pairing](server-worker.md#copy-the-pairing-from-the-desktop-app).
+  Pairing**. Both then [share that pairing](server-worker.md#copy-the-pairing-from-the-desktop-app). For a pairing of the server's own, choose **Use a
+  Pairing File** and follow [these steps](server-worker.md#if-the-server-cant-find-the-apple-tv).
 - **Tailscale:** Sidelight opens `login.tailscale.com` in your browser when you choose **Open Tailscale**. It opens no other address a server sends.
 
 Without a link, you can still pair from **Settings → Self-hosted library** with a token.
@@ -153,8 +182,10 @@ computers** on the web page.
   when you leave the screen or lock management.
 - A transfer that isn't finished is noted in `server-transfers.json` in the data folder: the app, the device, the server's address and how far it got. The
   note goes once that's saved here, or once you've been told that it isn't known.
+- The apps' icons stay in memory only, 200 at most.
+- A signed file is downloaded to a temporary folder first, and moved to the place you chose once it's complete. If you cancel, it's deleted.
 - Sidelight contacts the server when you link, while the Server page is open, and for a transfer: when you choose it and until it ends, also after a
-  restart. An import you started continues if you leave the page.
+  restart. An import or download you started continues if you leave the page.
 
 ## If it doesn't work
 
