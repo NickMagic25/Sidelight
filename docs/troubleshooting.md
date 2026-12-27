@@ -153,23 +153,22 @@ The line under it says why:
   as a last resort.
 - Sidelight makes that reset at most once in a sign-in ([sign-in.md](sign-in.md), "Automatic anisette reset").
 
+### "Authentication SRP error -20970: Your account information was entered incorrectly."
+- Cause: the email or password is wrong. In 1.4.2 and earlier, everyone gets this since 26 December 2026, a right password
+  included: Apple began to turn away sign-ins that don't name an app.
+- What to do: update to 1.4.3 or later and sign in again. If it still shows, check the email and password at
+  account.apple.com ([apple-changes.md](apple-changes.md), "A request that names no app").
+
 ### "Authentication SRP error -22410: This action could not be completed. Try again."
 - Cause: Apple refused the computer's anisette data at the password step. Sidelight resets that route's anisette data
   and signs in again (Apple may ask for a code); the message shows only when Apple refuses after the reset
   too, with "Sidelight has already reset this computer's Anisette data; try again later." The same goes for -45061.
 - "This action could not be completed due to possible environment mismatch" (-29004) says nothing about the account or
-  password: since 22 December 2026 Apple refuses about half of all newly set-up computers. Sidelight sets the computer
+  password: since 22 December 2026 Apple refuses many newly set-up computers. Sidelight sets the computer
   up again, up to ten times, before it shows this (with accounts saved, on another Anisette server; if none answers,
   it shows this at once). In 1.4.1 and earlier: press "Reset Anisette Data" and sign in again, a few times if needed
   ([apple-changes.md](apple-changes.md), "A refused machine identity").
 - What to do: try again later; "Reset Anisette Data" in Settings is the last resort.
-
-### "Authentication SRP error -20970: Your account information was entered incorrectly."
-- Cause: in 1.4.2 and earlier, usually not the email or password: since 25 December 2026 Apple gives this answer to
-  every sign-in that doesn't name the app it comes from, before it checks the password. Later versions name Sidelight
-  ([apple-changes.md](apple-changes.md#a-sign-in-that-names-no-app--20970)). There, it means Apple doesn't know the email.
-- What to do: update Sidelight, and check the email for a typo. Don't keep trying, as many attempts can lock an Apple ID,
-  and don't change the password for this.
 
 ### "The sign-in has expired. Sign in again for a new code."
 - Cause: the sign-in waited too long on the code screen, and Apple's session for it ran out (Apple answered the code

@@ -259,6 +259,10 @@ fn answer(request: &Request) -> (u16, &'static str, Vec<u8>) {
         }
     };
     let (status, kind, body, label) = match step {
+        _ if gsa.as_ref().is_some_and(names_no_app) => {
+            let label = "(turned away: the request names no app)".to_string();
+            (200, "text/x-xml-plist", turned_away(), label)
+        }
         Step::Init => {
             let (body, label) = init(script, gsa.as_ref().unwrap());
             (200, "text/x-xml-plist", body, label)
@@ -376,6 +380,18 @@ fn gsa_request(body: &[u8]) -> Dictionary {
         .and_then(Value::as_dictionary)
         .cloned()
         .unwrap_or_default()
+}
+
+/// Apple turns such a request away, whoever signs in (docs/apple-changes.md).
+fn names_no_app(request: &Dictionary) -> bool {
+    let cpd = request.get("cpd").and_then(Value::as_dictionary);
+    cpd.is_none_or(|cpd| !cpd.contains_key("capp"))
+}
+
+fn turned_away() -> Vec<u8> {
+    let words = "Your account information was entered incorrectly.";
+    let status = dict([("ec", (-20970).into()), ("em", words.into())]);
+    response(dict([("Status", Value::Dictionary(status))]))
 }
 
 fn verifier(held: Held, username: &str) -> Vec<u8> {
@@ -1154,6 +1170,34 @@ mod refused_identity {
                 ])
             },
         );
+    }
+
+    /// The first refused may have been set up without it, so the next still gets it.
+    #[test]
+    fn two_refused_and_new_ones_are_set_up_without_the_serial() {
+        scenario("set-up-serial", HELD, vec![], |dir| async move {
+            let (route, state) = server(&dir, "127.0.0.1");
+            for refusals in [1, 2] {
+                set_up(&state, 1);
+                let refused = (1..=refusals)
+                    .flat_map(|n| [mismatch()].into_iter().chain(new_identity(&state, n + 1)));
+                let then = refused.chain(password(code_status(&[]))).collect();
+                apple().now.lock().unwrap().as_mut().unwrap().steps = then;
+                let data = AnisetteData {
+                    route: route.clone(),
+                    ..anisette(&dir)
+                };
+                let details = || Ok((EMAIL.into(), PASSWORD.into()));
+                let never = |_| Err("never asked".into());
+                let account = Account::login_with_anisette(details, never, data, None).await;
+                let account = account.map_err(|e| error(&e)).unwrap();
+                let sent = account.anisette.lock().await.config.sends_set_up_serial();
+                note(format!(
+                    "after {refusals} refused, the serial is sent: {sent}"
+                ));
+                assert_eq!(sent, refusals < 2);
+            }
+        });
     }
 
     /// The only server there is gives all ten.

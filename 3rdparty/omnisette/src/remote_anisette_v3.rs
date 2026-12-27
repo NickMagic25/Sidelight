@@ -31,6 +31,10 @@ use crate::{
 const LOOKUP_CLIENT_INFO: &str =
     "<MacBookPro13,2> <macOS;13.1;22C65> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
 
+/// Sent as a new identity's serial number, or Apple refuses most of them at sign-in (-29004). Nobody's: the fourth
+/// character of a real one this long is a letter.
+const SET_UP_SERIAL: &str = "C02000000000";
+
 fn plist_to_string<T: serde::Serialize>(value: &T) -> Result<String, plist::Error> {
     plist_to_buf(value).map(|val| String::from_utf8(val).unwrap())
 }
@@ -315,6 +319,15 @@ async fn server_json<T: serde::de::DeserializeOwned>(
     Err(anyhow!("Anisette server, {what}: {why} ({TRIES} tries); try again in a minute").into())
 }
 
+/// How a set-up that failed with `e` is tried again, as its try number and whether with the serial number: after a fault
+/// of the server's up to `TRIES` times, after Apple's refusal once without the serial. `None`: it isn't.
+fn again(e: &AnisetteError, attempt: u32, serial: bool) -> Option<(u32, bool)> {
+    match servers_fault(e) {
+        true => (attempt < TRIES).then_some((attempt + 1, serial)),
+        false => (serial && !e.unreachable()).then_some((attempt, false)),
+    }
+}
+
 impl AnisetteClient {
     pub async fn new(
         url: String,
@@ -347,8 +360,13 @@ impl AnisetteClient {
         state: &AnisetteState,
         builder: RequestBuilder,
         client_info: &str,
+        serial: bool,
     ) -> RequestBuilder {
         let dt: DateTime<Utc> = Utc::now().round_subsecs(0);
+        let builder = match serial {
+            true => builder.header("X-Apple-I-SRL-NO", SET_UP_SERIAL),
+            false => builder,
+        };
 
         builder
             .header("X-Mme-Client-Info", client_info)
@@ -425,37 +443,44 @@ impl AnisetteClient {
     /// Registers this computer with Apple through the server, giving up after a minute. A set-up the server fails
     /// partway (`servers_fault`) starts again from the top, up to `TRIES` times: its steps belong to one session, so
     /// can't be asked again one by one, and nothing is kept until the last succeeds. Apple's own refusals are final at
-    /// once, so an outage there isn't met with a burst of set-ups.
-    pub async fn provision(&self, state: &mut AnisetteState) -> Result<(), AnisetteError> {
+    /// once, so an outage there isn't met with a burst of set-ups, but one with the `serial` is tried without it.
+    pub async fn provision(
+        &self,
+        state: &mut AnisetteState,
+        serial: bool,
+    ) -> Result<(), AnisetteError> {
         let tries = async {
-            let mut attempt = 1;
-            loop {
-                match self.provision_steps(state).await {
-                    Ok(()) => return Ok(()),
-                    Err(e) if attempt < TRIES && servers_fault(&e) => {
-                        attempt += 1;
-                        log::warn!(
-                            "Anisette server, set-up: {e}; starting again ({attempt} of {TRIES})"
-                        );
-                        tokio::time::sleep(PAUSE * 2u32.pow(attempt - 2)).await;
-                    }
-                    Err(e) => return Err(e),
+            let (mut attempt, mut serial) = (1, serial);
+            while let Err(e) = self.provision_steps(state, serial).await {
+                let Some(next) = again(&e, attempt, serial) else {
+                    return Err(e);
+                };
+                log::warn!("Anisette set-up: {e}; again (try, serial number sent: {next:?})");
+                if next.0 > attempt {
+                    tokio::time::sleep(PAUSE * 2u32.pow(attempt - 1)).await;
                 }
+                (attempt, serial) = next;
             }
+            Ok(())
         };
         tokio::time::timeout(Duration::from_secs(60), tries)
             .await
             .map_err(|_| anyhow!("The anisette server took too long to set this computer up"))?
     }
 
-    async fn provision_steps(&self, state: &mut AnisetteState) -> Result<(), AnisetteError> {
-        debug!("Provisioning Anisette");
+    async fn provision_steps(
+        &self,
+        state: &mut AnisetteState,
+        serial: bool,
+    ) -> Result<(), AnisetteError> {
+        debug!("Provisioning Anisette, serial number sent: {serial}");
         let http_client = make_reqwest()?;
         let resp = self
             .build_apple_request(
                 &state,
                 http_client.get("https://gsa.apple.com/grandslam/GsService2/lookup"),
                 LOOKUP_CLIENT_INFO,
+                serial,
             )
             .send()
             .await?;
@@ -526,6 +551,7 @@ impl AnisetteClient {
                                 state,
                                 http_client.post(start_provisioning_url),
                                 &self.client_info.client_info,
+                                serial,
                             )
                             .body(plist_to_string(&body_data)?)
                             .send()
@@ -558,6 +584,7 @@ impl AnisetteClient {
                                 state,
                                 http_client.post(end_provisioning_url),
                                 &self.client_info.client_info,
+                                serial,
                             )
                             .body(plist_to_string(&body_data)?)
                             .send()
@@ -657,6 +684,39 @@ mod set_up {
     }
 
     #[test]
+    fn a_set_up_apple_refuses_is_tried_once_without_the_serial() {
+        let refused = anyhow!("Apple's provisioning answer has no Response/spim").into();
+        assert_eq!(again(&refused, 1, true), Some((1, false)));
+        assert_eq!(again(&refused, 1, false), None);
+        // The server's fault says nothing about the serial
+        let hung_up = anyhow!(HUNG_UP).into();
+        assert_eq!(again(&hung_up, 1, true), Some((2, true)));
+        assert_eq!(again(&hung_up, 2, false), Some((3, false)));
+        assert_eq!(again(&hung_up, 3, true), None);
+    }
+
+    #[test]
+    fn the_set_up_sends_the_serial_only_when_asked() {
+        let mac = |s: &str| s.to_string();
+        let client = AnisetteClient {
+            client_info: AnisetteClientInfo {
+                client_info: mac(CURRENT_MAC_CLIENT_INFO),
+                user_agent: mac(CURRENT_MAC_USER_AGENT),
+            },
+            url: String::new(),
+        };
+        let sent = |serial| {
+            let builder = make_reqwest().unwrap().get("https://localhost/");
+            let state = AnisetteState::new();
+            let request = client.build_apple_request(&state, builder, "", serial);
+            let headers = request.build().unwrap().headers().clone();
+            headers.get("X-Apple-I-SRL-NO").cloned()
+        };
+        assert_eq!(sent(true).unwrap(), "C02000000000");
+        assert_eq!(sent(false), None);
+    }
+
+    #[test]
     fn a_server_that_answers_badly_was_reached() {
         use tokio_tungstenite::tungstenite::{Error, http};
         let gateway = http::Response::builder().status(502).body(None).unwrap();
@@ -699,6 +759,8 @@ pub struct RemoteAnisetteProviderV3 {
     configuration_path: PathBuf,
     serial: String,
     identity: Option<(String, String)>,
+    /// Whether a new identity's set-up sends `SET_UP_SERIAL`
+    pub set_up_serial: bool,
 }
 
 impl RemoteAnisetteProviderV3 {
@@ -715,6 +777,7 @@ impl RemoteAnisetteProviderV3 {
             configuration_path,
             serial,
             identity,
+            set_up_serial: true,
         }
     }
 }
@@ -742,7 +805,7 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
             plist::from_file(&config_path).unwrap_or_else(|_| AnisetteState::new())
         });
         if !state.is_provisioned() {
-            client.provision(state).await?;
+            client.provision(state, self.set_up_serial).await?;
             save_state(&config_path, state)?;
         }
         let data = match client.get_headers(&state).await {
@@ -750,7 +813,7 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
             Err(err) => {
                 if matches!(err, AnisetteError::AnisetteNotProvisioned) {
                     state.adi_pb = None;
-                    client.provision(state).await?;
+                    client.provision(state, self.set_up_serial).await?;
                     save_same_identity(&config_path, state)?;
                     client.get_headers(&state).await?
                 } else {
