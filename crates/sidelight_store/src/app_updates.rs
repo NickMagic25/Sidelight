@@ -69,6 +69,10 @@ pub struct RefusedRelease {
 pub struct FollowedApp {
     /// 16 hex letters; its folder is `app_updates/<id>/`.
     pub id: String,
+    /// New with every install and every choice to follow, and left alone by a look at its page or a refresh. Empty until
+    /// the first install since this was kept.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub generation: String,
     pub udid: String,
     pub device_name: DeviceName,
     /// The device is an Apple TV: only tvOS apps go on it.

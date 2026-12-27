@@ -425,7 +425,7 @@ impl Kind {
         Self::Icon,
     ];
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Certificate => "certificate",
             Self::Tweak => "tweak",

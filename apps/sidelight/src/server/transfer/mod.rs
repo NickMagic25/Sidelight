@@ -27,6 +27,7 @@ use subject::Subject;
 
 /// In the data folder, beside the two lists it's about.
 const FILE: &str = "server-transfers.json";
+const DAMAGED: &str = "server-transfers-damaged.json";
 /// How long an app is held after a transfer starts, after its order goes out, and after the server last said that it's
 /// at work: it gives up on an install after 30 minutes, and on an upload after 15.
 const HOLD: Duration = Duration::hours(2);
@@ -34,9 +35,12 @@ const HOLD: Duration = Duration::hours(2);
 const RENEW: Duration = Duration::minutes(10);
 /// How long a server that can't be asked is still tried.
 const KEEP: Duration = Duration::days(7);
-/// An app with less time left than this is refreshed here all the same, once the server has had `CHANCE`.
+/// An app with less time left than this is refreshed here all the same, once the server has had `CHANCE` from the order
+/// on, can't be asked, and hasn't said for `QUIET` that it's at work: an install is over by then, one way or the other,
+/// also with `RENEW` between what it says and what's saved.
 const NEAR: Duration = Duration::hours(3);
 const CHANCE: Duration = Duration::hours(1);
+const QUIET: Duration = Duration::minutes(45);
 
 /// How far a transfer got. Each is saved before the step after it is taken.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +54,8 @@ pub enum Stage {
     Working { job: String },
     /// The server has the app. What's left is to take it off the lists here.
     Done,
+    /// It's off the lists, and the person knows. A kept copy or a reminder is still to go (`gone`).
+    Tidying,
 }
 
 /// One transfer, with no secret in it. The device's UDID is here as it is in the two lists, and nowhere else.
@@ -60,7 +66,6 @@ pub struct Pending {
     pub id: String,
     pub udid: String,
     pub installed_id: String,
-    pub original_id: String,
     pub name: String,
     /// The device, as the server calls it.
     pub device: String,
@@ -77,6 +82,15 @@ pub struct Pending {
     followed: Option<String>,
     /// The person knows that there's no link to ask the server through.
     pub told: bool,
+    /// The server couldn't be asked when last tried.
+    #[serde(default)]
+    silent: bool,
+    /// Signing files went to the server, or were about to.
+    #[serde(default)]
+    files: bool,
+    /// This computer put a copy of its own on the device after the order went out.
+    #[serde(default)]
+    resigned: bool,
     /// Taken off the lists here, with the files and reminders still to go.
     gone: Option<Settled>,
     pub stage: Stage,
@@ -94,15 +108,18 @@ pub fn new_id() -> String {
     half() + &half()
 }
 
-/// Tells an app App Updates follows from one installed later in its place. What a look at its page notes doesn't count.
+/// Tells an app App Updates follows from one installed or followed later in its place. What a look at its page notes
+/// doesn't count. An entry of an older version has no generation yet, so there it's what an install would change.
 fn mark(app: &FollowedApp) -> String {
-    let same = (
-        &app.id,
+    let known = app.generation.is_empty().then_some((
+        &app.page,
+        &app.source,
         &app.installed,
         &app.typed_version,
         &app.signer,
         &app.options,
-    );
+    ));
+    let same = (&app.id, &app.generation, known);
     // Plain values always make JSON.
     hex::encode(Sha256::digest(
         serde_json::to_vec(&same).unwrap_or_default(),
@@ -121,7 +138,6 @@ impl Pending {
             id,
             udid: subject.udid.clone(),
             installed_id: subject.installed_id.clone(),
-            original_id: subject.original_id.clone(),
             name: subject.name.clone(),
             device,
             origin,
@@ -132,6 +148,9 @@ impl Pending {
             kept: subject.kept.clone(),
             followed: subject.followed.as_deref().map(mark),
             told: false,
+            silent: false,
+            files: false,
+            resigned: false,
             gone: None,
             stage: Stage::Preparing,
         }
@@ -142,15 +161,18 @@ impl Pending {
     pub fn holds(&self, now: DateTime<Utc>) -> bool {
         match self.stage {
             Stage::Done => true, // the server has it: only saving that is left
+            Stage::Tidying => false,
             _ => now < self.held_until && self.held_until - now <= HOLD + Duration::minutes(5),
         }
     }
 
-    /// The app would stop working before long and the server has had its chance, so Auto Refresh goes first. Both sign it
-    /// the same way, so the server can still install over it.
+    /// The app would stop working before long, and nobody can say what the server does, so Auto Refresh goes first. Both
+    /// sign it the same way, so the server can still install over it. While the server says it's at work, it goes first.
     fn yields(&self, now: DateTime<Utc>) -> bool {
-        self.stage != Stage::Done
+        matches!(self.stage, Stage::Sent | Stage::Working { .. })
+            && self.silent
             && now - self.since > CHANCE
+            && now - (self.held_until - HOLD) > QUIET
             && self.expires.is_some_and(|ends| ends - now < NEAR)
     }
 
@@ -183,8 +205,20 @@ pub fn pending(data: &Path) -> Vec<Pending> {
     })
 }
 
+/// A file that can't be read is about to be written over: a copy of it stays, as it may be all that's known of a transfer.
+fn keep_damaged(data: &Path) -> std::io::Result<()> {
+    let file = data.join(FILE);
+    match std::fs::read(&file) {
+        Ok(text) if serde_json::from_slice::<Vec<Pending>>(&text).is_err() => {
+            std::fs::copy(&file, data.join(DAMAGED)).map(|_| ())
+        }
+        _ => Ok(()),
+    }
+}
+
 fn change<T>(data: &Path, edit: impl FnOnce(&mut Vec<Pending>) -> T) -> std::io::Result<T> {
     let _held = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
+    keep_damaged(data)?;
     let mut all = pending(data);
     let done = edit(&mut all);
     replace_file(&data.join(FILE), &serde_json::to_vec_pretty(&all)?)?;
@@ -221,7 +255,12 @@ fn advance(data: &Path, to: &mut Pending, stage: Stage, renew: bool) -> std::io:
 fn save(data: &Path, transfer: &Pending) -> std::io::Result<()> {
     change(data, |all| {
         match all.iter_mut().find(|p| p.id == transfer.id) {
-            Some(saved) => saved.clone_from(transfer),
+            Some(saved) => {
+                // Noted by whoever installs, which the transfer itself doesn't hear of.
+                let resigned = saved.resigned || transfer.resigned;
+                saved.clone_from(transfer);
+                saved.resigned = resigned;
+            }
             None => all.push(transfer.clone()),
         }
     })
@@ -241,6 +280,18 @@ fn keep_holding(data: &Path, transfer: &mut Pending) {
     }
 }
 
+/// Whether the server could be asked just now. Saved, as Auto Refresh goes by it.
+fn heard(data: &Path, transfer: &mut Pending, silent: bool) {
+    if transfer.silent == silent {
+        return;
+    }
+    transfer.silent = silent;
+    if let Err(error) = save(data, transfer) {
+        log::warn!("Whether the server answers couldn't be noted: {error}");
+        transfer.silent = !silent; // the next look tries again
+    }
+}
+
 /// Ends a transfer: its app is the desktop's again, or gone from the lists.
 pub fn end(data: &Path, id: &str) -> std::io::Result<()> {
     if !pending(data).iter().any(|p| p.id == id) {
@@ -250,19 +301,56 @@ pub fn end(data: &Path, id: &str) -> std::io::Result<()> {
 }
 
 /// The person has been told how a transfer ended, so its record goes. Without a link it stays, for a new link to the
-/// same server. After `End::Done` the caller removes the kept copy first, then calls `end`.
+/// same server. After `End::Done` it stays until the caller has removed the kept copy and the reminder (`tidied`).
 pub fn told(data: &Path, id: &str, how: &End) {
+    let ours = |edit: &dyn Fn(&mut Pending)| {
+        change(data, |all| {
+            all.iter_mut().filter(|p| p.id == id).for_each(edit)
+        })
+    };
     let saved = match how {
-        End::Done(_) => return,
-        End::NoLink { told: true } => return,
-        End::NoLink { .. } | End::LinkEnded { sent: true, .. } => change(data, |all| {
-            let ours = all.iter_mut().filter(|p| p.id == id);
-            ours.for_each(|p| p.told = true);
+        End::Done(settled) => ours(&|p| {
+            p.stage = Stage::Tidying;
+            p.gone = Some(settled.clone());
+        }),
+        End::NoLink { .. } | End::LinkEnded { sent: true, .. } => ours(&|p| {
+            (p.told, p.silent) = (true, true);
         }),
         _ => end(data, id),
     };
     if let Err(error) = saved {
         log::error!("A transfer's end couldn't be saved: {error}");
+    }
+}
+
+/// The finished transfers whose kept copy or reminder is still here, by their IDs.
+pub fn untidy(data: &Path) -> Vec<(String, Settled)> {
+    let all = pending(data).into_iter();
+    all.filter(|p| p.stage == Stage::Tidying)
+        .map(|p| (p.id, p.gone.unwrap_or_default()))
+        .collect()
+}
+
+/// The files and reminders of a finished transfer were removed, but for `left`: that's tried again at the next start, and
+/// given up after a week.
+pub fn tidied(data: &Path, id: &str, left: Vec<RefreshApp>) {
+    let now = Utc::now();
+    let saved = change(data, |all| {
+        all.retain_mut(|p| {
+            if p.id != id {
+                return true;
+            }
+            if left.is_empty() || p.over(now) {
+                return false;
+            }
+            if let Some(gone) = &mut p.gone {
+                gone.kept = left.clone();
+            }
+            true
+        });
+    });
+    if let Err(error) = saved {
+        log::error!("A finished transfer couldn't be removed: {error}");
     }
 }
 
@@ -279,11 +367,31 @@ pub fn holds_kept(data: &Path, udid: &str, app: &RefreshApp) -> bool {
     })
 }
 
-/// Whether installing the app that came as `original_id` on the device `udid` waits for a transfer under way: what it
-/// put there would be the server's a moment later, or the other way round. Asked with the device held, as `its_turn`
-/// waits for it.
-pub fn holds_install(data: &Path, udid: &str, original_id: &str) -> bool {
-    held(data, |p| p.udid == udid && p.original_id == original_id)
+/// Whether installing an app that will be `installed_id` on the device `udid` waits for a transfer under way: what it put
+/// there would be the server's a moment later, or the other way round. Asked with the device held, as `its_turn` waits
+/// for it.
+pub fn holds_install(data: &Path, udid: &str, installed_id: &str) -> bool {
+    held(data, |p| {
+        p.udid == udid && p.installed_id.eq_ignore_ascii_case(installed_id)
+    })
+}
+
+/// This computer is about to put a copy it signed on the device `udid` as `installed_id`, with the device held. If a
+/// transfer of that app has gone out, the server may already have installed its own, and refuses to refresh another. (New
+/// profiles alone leave the copy as it is.) If this can't be saved, the copy mustn't go on.
+pub fn installing(data: &Path, udid: &str, installed_id: &str) -> std::io::Result<()> {
+    let ours = |p: &Pending| {
+        matches!(p.stage, Stage::Sent | Stage::Working { .. })
+            && p.udid == udid
+            && p.installed_id.eq_ignore_ascii_case(installed_id)
+    };
+    if !pending(data).iter().any(ours) {
+        return Ok(());
+    }
+    change(data, |all| {
+        let ours = all.iter_mut().filter(|p| ours(p));
+        ours.for_each(|p| p.resigned = true);
+    })
 }
 
 /// Whether App Updates leaves `app` to a transfer under way.
@@ -330,7 +438,8 @@ impl std::fmt::Debug for Settled {
 }
 
 /// The server has the app: Auto Refresh and App Updates are turned off for it, on that device, and for nothing else.
-/// `None` if it was installed or followed anew here since the person confirmed the transfer: then both stay as they are.
+/// `None` if it was installed, signed again or followed anew here since the person confirmed the transfer: then both stay
+/// as they are.
 ///
 /// The record stays, now `Done`, until the caller has done the rest. So whatever can't be saved is tried again.
 pub fn settle(data: &Path, transfer: &mut Pending) -> Result<Option<Settled>, String> {
@@ -338,6 +447,12 @@ pub fn settle(data: &Path, transfer: &mut Pending) -> Result<Option<Settled>, St
         log::error!("A finished transfer couldn't be saved: {error}");
         error.to_string()
     };
+    if pending(data)
+        .iter()
+        .any(|p| p.id == transfer.id && p.resigned)
+    {
+        return Ok(None);
+    }
     let accounts = data.join("accounts.json");
     let list = data.join("app_updates.json");
     // One that can't be read may still have the app.

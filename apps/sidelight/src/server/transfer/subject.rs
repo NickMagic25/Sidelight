@@ -12,7 +12,7 @@ use sidelight_store::{AccountStore, AppUpdates, AppVersion, FollowedApp, Signer}
 use sidelight_utils::github_releases::{Asset, page_from_link, shape, tag_is_installed};
 use sidelight_utils::{Package, PlistInfoTrait, SignerApp, SignerMode, SignerOptions, addons};
 
-use super::super::api::{App, Options};
+use super::super::api::{App, Options, Platform};
 
 /// Why an app can't be transferred as it is. Nothing was asked of the server.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -370,13 +370,14 @@ impl Subject {
 
     /// Still the same app, signed the same way. What App Updates notes at each look doesn't count, nor does a refresh.
     pub fn same(&self, other: &Self) -> bool {
+        let followed = |subject: &Self| subject.followed.as_deref().map(super::mark);
         let plain = |subject: &Self| Self {
             followed: None,
             sha256: None,
             expires: None,
             ..subject.clone()
         };
-        plain(self) == plain(other)
+        plain(self) == plain(other) && followed(self) == followed(other)
     }
 
     /// Its signing options for `app` in the server's library, but for the files, which come with IDs of their own.
@@ -407,18 +408,28 @@ impl Subject {
         Ok(options)
     }
 
-    /// Its original in the library: the very file where its checksum is known, else the same app and version. One that
-    /// may hold tweaks of the person's needs its file looked at first.
+    /// Its original in the library: the very file where its checksum is known, else the same app and version for the same
+    /// kind of device. Where the server doesn't say the kind, only a file that's the one candidate will do. One that may
+    /// hold tweaks of the person's needs its file looked at first.
     pub fn in_library<'a>(&self, apps: &'a [App]) -> Option<&'a App> {
         let mut same = apps.iter().filter(|app| app.bundle_id == self.original_id);
         if let Some(sum) = &self.sha256 {
             return same.find(|app| app.id == *sum);
         }
-        same.find(|app| {
-            !self.tweaked
-                && app.version == self.version.short
+        if self.tweaked {
+            return None;
+        }
+        let fits = |app: &&App| {
+            app.version == self.version.short
                 && (app.build.is_empty() || app.build == self.version.build)
-        })
+                && (app.platform).is_none_or(|kind| (kind == Platform::Tv) == self.apple_tv)
+        };
+        let fitting: Vec<&App> = same.filter(fits).collect();
+        let known = fitting.iter().find(|app| app.platform.is_some());
+        match (known, &fitting[..]) {
+            (Some(app), _) | (None, [app]) => Some(app),
+            _ => None,
+        }
     }
 
     /// Whether its page or source may still have the file it came from.
