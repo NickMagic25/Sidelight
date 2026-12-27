@@ -468,7 +468,7 @@ impl LoginWindow {
         Some(help(words, look.red).width(Fill).align_x(Center).into())
     }
 
-    /// The main button of the first step. Update once only that helps, until a password is typed for another try.
+    /// The main button of the first step, and Return in its fields. Update once only that helps, until a password is typed for another try.
     fn go(&self, newer: bool) -> (String, Option<Message>) {
         let turned_away = matches!(self.error, Some(Refusal::TurnedAway { .. }));
         match self.waiting {
@@ -496,7 +496,7 @@ impl LoginWindow {
                 .id(id)
                 .secure(id == PASSWORD)
                 .on_input_maybe((!self.waiting).then_some(on_input))
-                .on_submit_maybe((!self.waiting).then_some(Message::Next));
+                .on_submit_maybe(self.go(newer).1);
             // Faded while signing in; the focus is kept for another try.
             let input = match self.waiting {
                 true => appearance::ringed(false, look, appearance::RADIUS, input),

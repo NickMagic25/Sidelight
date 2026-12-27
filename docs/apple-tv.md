@@ -68,7 +68,8 @@ the TV and the computer on the same Wi-Fi.
   saved so are put right when the TV is next in reach (`remote::known_apple_tv`).
 - **Not listed twice.** A TV in reach both ways is shown once. While a TV shows its pairing page, the device service also
   lists it under a made-up number built from its network address; nothing can be installed through that entry, so
-  Sidelight leaves it out of the device menu (`device_watch::left_out`).
+  Sidelight leaves it out of the device menu (`device_watch::left_out`). Add an Apple TV shows one row for each TV,
+  whatever this computer hears it on, and tries each of its addresses until one answers (`apple_tv::connect_first`).
 
 ## Limits and known issues
 

@@ -140,10 +140,7 @@ where
     let mut pairing = RpPairingFile::generate(&format!("sidelight-{unique}"));
     let stream = connect_first(&tv.addresses)
         .await
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::TimedOut => Error::Other(format!("{} didn't answer", tv.name)),
-            _ => e.into(),
-        })?;
+        .map_err(|e| Error::Other(format!("{} didn't answer ({e})", tv.name)))?;
     let ip = stream.peer_addr()?.ip();
     let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), HOST, &mut pairing);
     client.connect(|()| code(), ()).await?;
@@ -344,6 +341,7 @@ fn addresses_of(service: &ResolvedService) -> Vec<SocketAddr> {
         let made_up = matches!(ip, IpAddr::V4(v4) if v4.is_link_local());
         (ip.is_ipv6(), made_up, *ip)
     });
+    addresses.dedup(); // an IPv6 one comes once for each of this computer's connections
     let port = service.get_port();
     addresses
         .into_iter()
@@ -459,6 +457,27 @@ mod tests {
         assert_eq!(lounge, likeliest_first);
     }
 
+    /// The network library gives an IPv6 address once for each connection it was heard on.
+    #[test]
+    fn an_address_heard_on_two_connections_is_tried_once() {
+        let ServiceEvent::ServiceResolved(mut tv) = announced("Lounge", "192.168.4.30") else {
+            unreachable!()
+        };
+        let mut heard_on = if_addrs::get_if_addrs().unwrap().remove(0);
+        heard_on.addr = if_addrs::IfAddr::V6(if_addrs::Ifv6Addr {
+            ip: "fd00::30".parse().unwrap(),
+            netmask: std::net::Ipv6Addr::UNSPECIFIED,
+            prefixlen: 64,
+            broadcast: None,
+        });
+        for connection in [1, 2] {
+            heard_on.index = Some(connection);
+            tv.addresses.insert((&heard_on).into());
+        }
+        assert_eq!(tv.addresses.len(), 3);
+        assert_eq!(addresses_of(&tv).len(), 2);
+    }
+
     #[tokio::test]
     async fn a_tv_out_of_reach_on_one_address_is_reached_on_another() {
         let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -469,7 +488,14 @@ mod tests {
         let stream = connect_first(&[out_of_reach, there]).await.unwrap();
         assert_eq!(stream.peer_addr().unwrap(), there);
         assert!(socket2::SockRef::from(&stream).keepalive().unwrap());
-        assert!(connect_first(&[out_of_reach]).await.is_err());
+        let gone = Waiting {
+            name: "Attic".into(),
+            model: String::new(),
+            addresses: vec![out_of_reach],
+        };
+        let said = pair(&gone, Path::new(""), || async { String::new() }).await;
+        let said = said.unwrap_err().to_string();
+        assert!(said.contains("Attic didn't answer"), "{said}");
     }
 
     #[test]
