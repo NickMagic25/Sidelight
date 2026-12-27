@@ -19,7 +19,8 @@ pub enum Act {
     Add(Kind),
     /// Choose the file, or a certificate's profiles (`true`).
     Pick(bool),
-    Picked(bool, Vec<PathBuf>),
+    /// The same, by the number of the form it was chosen for.
+    Picked(u64, bool, Vec<PathBuf>),
     Password(Private),
     Send,
     Sent(u64, Result<Asset, Error>),
@@ -28,6 +29,8 @@ pub enum Act {
 }
 
 struct Adding {
+    /// Another form has another number.
+    no: u64,
     kind: Kind,
     file: Option<PathBuf>,
     profiles: Vec<PathBuf>,
@@ -73,6 +76,13 @@ impl State {
         self.adding = adding.map(Adding::new);
     }
 
+    /// The open form's number, and how many profiles it has.
+    #[cfg(test)]
+    pub(super) fn form(&self) -> Option<(u64, usize)> {
+        let adding = self.adding.as_ref()?;
+        Some((adding.no, adding.profiles.len()))
+    }
+
     #[cfg(test)]
     pub(super) fn typed(&self) -> Option<(&str, bool)> {
         let adding = self.adding.as_ref()?;
@@ -83,6 +93,7 @@ impl State {
 impl Adding {
     fn new(kind: Kind) -> Self {
         Self {
+            no: next_id(),
             kind,
             file: None,
             profiles: Vec::new(),
@@ -220,15 +231,16 @@ impl Server {
                     true => t!("manage_files_profiles").into(),
                     false => kind_words(adding.kind)[3].clone(),
                 };
+                let no = adding.no;
                 return Task::perform(choose(title, kinds, profiles), move |picked| {
-                    Act::Picked(profiles, picked).into()
+                    Act::Picked(no, profiles, picked).into()
                 });
             }
-            Act::Picked(profiles, picked) => {
+            Act::Picked(no, profiles, picked) => {
                 let adding = state
                     .adding
                     .as_mut()
-                    .filter(|adding| adding.sending.is_none());
+                    .filter(|adding| adding.no == no && adding.sending.is_none());
                 if let Some(adding) = adding.filter(|_| !picked.is_empty()) {
                     adding.problem = None;
                     match profiles {
@@ -320,7 +332,10 @@ impl Server {
             kind: adding.kind,
             file,
             password: std::mem::take(&mut adding.password),
-            profiles: adding.profiles.clone(),
+            profiles: match certificate {
+                true => adding.profiles.clone(),
+                false => Vec::new(),
+            },
         };
         let before: Option<Vec<String>> = self
             .manage

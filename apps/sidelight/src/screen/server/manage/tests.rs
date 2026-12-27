@@ -104,9 +104,10 @@ fn secrets_never_outstay_their_use() {
     open(&mut page, Area::Files);
     press(&mut page, files::Act::Add(Kind::Certificate));
     press(&mut page, files::Act::Password("sesame".to_owned().into()));
+    let (form, _) = page.manage.files.form().unwrap();
     press(
         &mut page,
-        files::Act::Picked(false, vec!["/tmp/mine.p12".into()]),
+        files::Act::Picked(form, false, vec!["/tmp/mine.p12".into()]),
     );
     page.lock_here();
     assert_eq!(page.manage.files.typed(), Some(("", true)));
@@ -165,6 +166,7 @@ fn what_cant_be_undone_goes_out_once_for_each_yes() {
     page.lock_here();
     press(&mut page, Page::Yes);
     assert_eq!(page.manage.devices.waits(), None);
+    assert_eq!(note(&page), t!("manage_ran_out"));
 
     page.preview_unlock();
     say_yes(&mut page, Sure::RemoveDevice("phone".into()));
