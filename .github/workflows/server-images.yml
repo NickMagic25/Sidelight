@@ -61,7 +61,8 @@ jobs:
             docker push "$IMAGES/$name:${GITHUB_REF_NAME#v}-$ARCH"
           done
 
-  # One name for both kinds of computer: Docker picks the right one.
+  # One name for both kinds of computer: Docker picks the right one. No annotations: they need the images turned into the
+  # OCI format, which drops their health checks.
   version:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
@@ -76,9 +77,6 @@ jobs:
           version=${GITHUB_REF_NAME#v}
           for name in sidelight-server sidelight-web; do
             docker buildx imagetools create -t "$IMAGES/$name:$version" \
-              --annotation "index:org.opencontainers.image.source=https://github.com/second-light/sidelight" \
-              --annotation "index:org.opencontainers.image.description=Sidelight's home server. Use both images, from the same version." \
-              --annotation "index:org.opencontainers.image.licenses=GPL-3.0-only" \
               "$IMAGES/$name:$version-amd64" "$IMAGES/$name:$version-arm64"
           done
       # GitHub makes a new image private, and only its owner can change that (its page, Package settings, once). The
