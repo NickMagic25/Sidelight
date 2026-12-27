@@ -115,10 +115,6 @@ console shows the full name. Sign in as **sidelight**, with the token as the pas
 **If the address doesn't open,** run `docker compose logs tailscale` on the server. The containers can start even when Tailscale couldn't sign in,
 for example because the key was already used or doesn't have the tag. The first certificate can also take a moment.
 
-**If the build can't find an address such as `github.com`** although the server itself can, Docker is using a DNS server that its containers can't
-reach. This happens in WSL with mirrored networking. Add your network's own DNS server to `/etc/docker/daemon.json`, for example
-`{"dns": ["192.168.1.1"]}`, and restart Docker.
-
 `SIDELIGHT_ALLOW_WEB_SETUP=1` allows setup from the web page. While it's on, **anyone with the owner token can pair a
 device**, so [turn it off](#4-allow-device-changes) when you finish. If you'd rather leave it
 off, [use a terminal](#set-up-in-a-terminal) instead.
@@ -746,8 +742,8 @@ docker compose start
 - **`docker compose down --volumes` deletes all of them.**
 
 **To restore a backup,** [get the server's files](#set-up-once) on the new server, add your `.env` file, and run `docker compose pull`.
-That gets the newest version, which can read an older one's backup. To go back to an older version, put `SIDELIGHT_VERSION=` and its number in `.env` first,
-and restore a backup made with that version or an older one.
+That gets the newest version, which can read an older one's backup. To go back to an older version, put its number in `.env` first, such as
+`SIDELIGHT_VERSION=1.5.0`, and restore a backup made with that version or an older one.
 If you use Tailscale's container, put a new auth key in place first, as the backup doesn't hold its sign-in.
 Then unpack both files **before you start it for the first time:**
 
@@ -773,7 +769,7 @@ Your token, library, devices and Apple sign-ins are as they were. Don't run the 
 
 Your settings, library and devices stay as they are. Your `.env` file isn't in the download, so it isn't replaced.
 
-`docker compose pull` gets the newest release. To stay on one version, put `SIDELIGHT_VERSION=` and its number in the
+`docker compose pull` gets the newest release. To stay on one version, put its number, such as `SIDELIGHT_VERSION=1.5.0`, in the
 [settings file](server-store.md#settings-file).
 
 ### Build it yourself
@@ -788,6 +784,10 @@ docker compose build
 ```
 
 That line names your own images `local`, so a published one never replaces them.
+
+**If the build can't find an address such as `github.com`** although the server itself can, Docker is using a DNS server that its containers can't
+reach. This happens in WSL with mirrored networking. Add your network's own DNS server to `/etc/docker/daemon.json`, for example
+`{"dns": ["192.168.1.1"]}`, and restart Docker.
 
 To update, wait and [back up](#back-up) as above, then run `git pull`, `docker compose build` and
 `docker compose up -d --no-build --wait`.

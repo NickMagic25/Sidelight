@@ -332,6 +332,8 @@ def caddy():
     source = json.loads(output([os.environ.get("GO", "go"), "mod", "download", "-json", module], WEB))["Dir"]
     found = go_modules(source, "nobadger,nomysql,nopgx", "./cmd/caddy", ("linux/amd64", "linux/arm64"))
     names = sorted({name for name, _, _ in found})
+    rust = output(["rustc", "--print", "sysroot"], ROOT).strip()
+    gpl = read(os.path.join(rust, "share", "doc", "rust", "licenses", "GPL-2.0-only.txt"))
     return "\n".join(
         [
             f"Licences of Caddy {version}, which serves the web page, and of everything built into it",
@@ -339,6 +341,12 @@ def caddy():
             "Sidelight's own is in LICENSE, beside this file. Caddy's source code is at",
             "https://github.com/caddyserver/caddy",
             "",
+            "The rest of the image is Alpine Linux, as in Caddy's own image. /lib/apk/db/installed in it lists every package",
+            "with its version, web address and licence (the lines starting P, V, U and L). Their source code is at",
+            "https://git.alpinelinux.org/aports. Those under the GNU General Public License 2.0, such as BusyBox, are under",
+            "the terms printed first below.",
+            "",
+            RULE, "Alpine Linux's packages under the GNU General Public License 2.0", RULE, "", gpl, "",
             RULE, f"The Go modules in Caddy ({len(names)})", RULE, "", *names, "",
         ]
         + licence_sections([("Caddy", "LICENSE", read(os.path.join(source, "LICENSE"))), *found])
