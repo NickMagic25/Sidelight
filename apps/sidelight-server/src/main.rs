@@ -1,6 +1,8 @@
 //! HTTP API and single, persistent job scheduler for Sidelight.
 mod assets;
 mod auth;
+#[path = "../../../crates/sidelight_utils/src/bundle_id.rs"]
+mod bundle_id;
 mod catalog;
 mod control;
 mod devices;
@@ -18,6 +20,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use bundle_id::valid_bundle_id;
 use serde_json::json;
 use std::{
     env,

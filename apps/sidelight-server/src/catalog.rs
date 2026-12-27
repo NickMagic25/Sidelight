@@ -361,19 +361,19 @@ impl Catalog {
 
     async fn reload_defaults(&self) -> Result<()> {
         let data = disk::read_if_exists(&self.0.dir.join("defaults.json"))?;
-        let values: Defaults = match data {
+        let mut values: Defaults = match data {
             Some(bytes) => serde_json::from_slice(&bytes)?,
             None => Defaults::new(),
         };
         let mut idx = self.0.index.write().await;
-        for (bundle, id) in &values {
-            ensure!(
-                idx.records
-                    .get(id)
-                    .is_some_and(|r| r.app.bundle_id == *bundle),
-                "stored default does not match a library release"
-            );
-        }
+        values.retain(|bundle, id| {
+            let app = idx.records.get(id);
+            let there = app.is_some_and(|r| r.app.bundle_id == *bundle);
+            if !there {
+                eprintln!("The default version of {bundle} isn't in the library. Choose another.");
+            }
+            there
+        });
         idx.defaults = Some(values);
         Ok(())
     }
@@ -485,12 +485,10 @@ impl Catalog {
     }
 
     async fn read_again(&self, app: &App) -> Result<()> {
-        // Bounds the scratch files together with uploads.
-        let permit = self.0.uploads.clone().acquire_owned().await?;
+        // One at a time (`fill_in`), so it takes no upload's place.
         let mut file = self.open_download(app).await?.into_std().await;
         let (id, size) = (app.id.clone(), app.size_bytes);
         let found = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
             ensure!(manifest::digest(&mut file)? == (id, size), Damaged);
             // An older version may have let in what this one refuses.
             Ok(manifest::parse(file, size).map_err(|_| Damaged)?)
@@ -728,47 +726,16 @@ impl Catalog {
         Ok(())
     }
 
-    /// Publish a checked private file only once, after the complete digest
-    /// matches. On interruption the temporary path is removed by its owner.
-    pub async fn copy_to(&self, id: &str, dest: &Path) -> Result<()> {
-        let app = self.get(id).await?;
-        let (file, path) =
-            tempfile::NamedTempFile::new_in(dest.parent().ok_or_else(|| anyhow!("no parent"))?)?
-                .into_parts();
-        let mut file = File::from_std(file);
-        self.checked_copy(&app, &mut file).await?;
-        file.sync_all().await?;
-        drop(file);
-        path.persist_noclobber(dest)?;
-        Ok(())
-    }
-
-    async fn checked_copy(&self, app: &App, out: &mut File) -> Result<()> {
-        use sha2::{Digest, Sha256};
-        let mut hash = Sha256::new();
-        let mut count = 0u64;
-        let mut stream = disk::stream(&self.0.dir, &app.id).await?;
-        use futures::TryStreamExt;
-        while let Some(bytes) = stream.try_next().await? {
-            count += bytes.len() as u64;
-            ensure!(count <= app.size_bytes, Damaged);
-            hash.update(&bytes);
-            out.write_all(&bytes).await?;
-        }
-        ensure!(
-            count == app.size_bytes && hex::encode(hash.finalize()) == app.id,
-            Damaged
-        );
-        out.flush().await?;
-        Ok(())
+    /// The stored archive itself, for the signing helper, which checks the copy it makes.
+    pub async fn file(&self, id: &str) -> Result<PathBuf> {
+        ensure!(self.ready().await, Rejected::Unavailable);
+        disk::file(&self.0.dir, id)
     }
 
     async fn open_download(&self, app: &App) -> Result<File> {
         disk::open_archive(&self.0.dir, app).await
     }
 }
-
-type Stream = futures::stream::BoxStream<'static, Result<bytes::Bytes>>;
 
 struct Change(Arc<Library>);
 impl Change {

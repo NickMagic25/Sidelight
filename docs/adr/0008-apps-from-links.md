@@ -34,7 +34,9 @@ never sends the owner token, and never logs or shows the address a download was 
 - an app that doesn't contain the signing key, because [each copy of the key needs a person's yes](0012-full-signing-features.md)
 
 **When in doubt, device updates turn off.** This happens if a release changes, doesn't match or can't be compared. The owner
-checks it and turns them on again. A source that can't be reached is tried again later.
+checks it and turns them on again, and the page gives the reason until then. A source that can't be reached is tried again within
+minutes, then ever later. One with nothing to use yet, such as a release whose files are still uploading, is waited for. A release that was
+read and refused isn't downloaded again unless the owner checks for updates.
 
 **Followed apps are listed in the API's data folder,** like the managed apps in [0005](0005-headless-device-worker.md#decision), and
 for the same reason.

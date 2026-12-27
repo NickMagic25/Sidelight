@@ -49,8 +49,9 @@ itself.
 
 ## Tradeoffs
 
-- Every version takes its full size. Nothing is removed automatically, and a version the server manages on a device can't
-  be deleted until the owner stops managing it.
+- Every version takes its full size. Nothing you add is removed automatically, only older versions of
+  [apps you follow](0008-apps-from-links.md), to stay within your limits. A version the server manages on a device can't be
+  deleted until the owner stops managing it.
 - The API can't run as several replicas. An upgrade must stop the old process before starting the new one, which means a
   short outage.
 - A volume shared over a network must support file locks for the lock to work.

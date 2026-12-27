@@ -8,7 +8,6 @@ use axum::{
 use std::{
     fs,
     io::{Cursor, Write},
-    os::unix::fs::PermissionsExt,
 };
 use tower::ServiceExt;
 use zip::{ZipWriter, write::SimpleFileOptions};
@@ -65,7 +64,7 @@ fn ipa(version: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn reopen_previous_disk_format_and_verify_private_job_copies() -> Result<()> {
+async fn reopen_previous_disk_format() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("input.ipa");
     fs::write(&path, ipa("1"))?;
@@ -100,15 +99,7 @@ async fn reopen_previous_disk_format_and_verify_private_job_copies() -> Result<(
     let old = store.get(id).await?;
     assert!(old.is_default && old.addons.is_none());
     assert_eq!(store.add(&path).await?, old);
-    let dest = tmp.path().join("job.ipa");
-    store.copy_to(id, &dest).await?;
-    assert_eq!(fs::metadata(&dest)?.permissions().mode() & 0o777, 0o600);
-    assert_eq!(fs::read(&dest)?, fs::read(&path)?);
-    assert!(store.copy_to(id, &dest).await.is_err());
-    let edited = tmp.path().join("changed.ipa");
-    fs::write(item.join("app.ipa"), vec![0; app.size_bytes as usize])?;
-    assert!(store.copy_to(id, &edited).await.is_err());
-    assert!(!edited.exists());
+    assert_eq!(fs::read(store.file(id).await?)?, fs::read(&path)?);
     assert!(store.remove(id, false).await.is_err());
     store.choose(id, true).await?;
     assert!(store.remove(id, true).await.is_err());
@@ -145,8 +136,37 @@ async fn reject_invalid_archives_and_symlinks() -> Result<()> {
     fs::remove_file(&file)?;
     std::os::unix::fs::symlink(&path, &file)?;
     assert!(store.open_download(&app).await.is_err());
+    assert!(store.file(&app.id).await.is_err());
     store.close().await?;
     assert!(Catalog::open(tmp.path()).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_damaged_app_is_left_out_until_it_is_added_again() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = Catalog::open(tmp.path()).await?;
+    let mut apps = Vec::new();
+    for version in ["1", "2", "3"] {
+        let path = tmp.path().join(format!("{version}.ipa"));
+        fs::write(&path, ipa(version))?;
+        apps.push((store.add(&path).await?.id, path));
+    }
+    store.choose(&apps[0].0, false).await?;
+    let dir = store.0.dir.join("apps");
+    store.close().await?;
+    fs::remove_file(dir.join(&apps[0].0).join("app.json"))?;
+    fs::remove_file(dir.join(&apps[1].0).join("app.ipa"))?;
+
+    let store = Catalog::open(tmp.path()).await?;
+    let there: Vec<_> = store.list().await?.into_iter().map(|a| a.id).collect();
+    assert_eq!(there, [apps[2].0.as_str()]);
+    for (id, path) in &apps[..2] {
+        assert_eq!(store.add(path).await?.id, *id);
+        assert!(!store.get(id).await?.is_default);
+    }
+    store.close().await?;
+    assert_eq!(Catalog::open(tmp.path()).await?.list().await?.len(), 3);
     Ok(())
 }
 

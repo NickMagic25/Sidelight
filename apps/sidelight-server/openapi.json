@@ -527,6 +527,16 @@
           },
           "403": {
             "$ref": "#/components/responses/Error403"
+          },
+          "408": {
+            "description": "The upload was interrupted or timed out. Check the library before trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -1907,6 +1917,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
           }
         }
       }
@@ -1922,12 +1935,12 @@
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Private server access token"
+        "description": "The server’s owner token"
       }
     },
     "responses": {
       "Error401": {
-        "description": "Missing or invalid access token",
+        "description": "Missing or invalid owner token",
         "content": {
           "application/json": {
             "schema": {

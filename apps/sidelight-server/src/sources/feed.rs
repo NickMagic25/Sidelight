@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Error::*, Result, network};
 
-#[derive(Default, Debug, Serialize)]
+#[derive(Clone, Default, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Choice {
     pub key: String,
@@ -31,13 +31,6 @@ pub(super) struct Choice {
 
 fn hash(parts: &[&str]) -> String {
     hex::encode(Sha256::digest(parts.join("\0").as_bytes()))
-}
-
-pub(super) fn bundle(id: &str) -> bool {
-    (1..=255).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 fn text(s: &str) -> bool {
@@ -141,14 +134,13 @@ pub(super) async fn preview(address: &str, tests: bool) -> Result<(&'static str,
     Ok((kind, choices))
 }
 
-fn identify(address: &str, tests: bool, choices: &mut [Choice]) -> Result<()> {
+/// Leaves out what can't be offered, so one bad entry doesn't take the others' updates away.
+fn identify(address: &str, tests: bool, choices: &mut Vec<Choice>) -> Result<()> {
+    choices.retain(|c| text(&c.name) && c.digest.len() <= 128 && !c.digest.contains('\0'));
     if choices.is_empty() {
         return Err(NoApps);
     }
     for c in choices {
-        if !text(&c.name) || c.digest.len() > 128 || c.digest.contains('\0') {
-            return Err(InvalidSource);
-        }
         c.key = hash(&[
             address,
             &c.name,
@@ -369,11 +361,11 @@ fn feed(raw: &RawValue) -> Result<Vec<Choice>> {
         let Ok(entry) = serde_json::from_str::<Entry<'_>>(item.get()) else {
             continue;
         };
-        if !bundle(&entry.id) || entry.beta == Some(true) {
+        if !crate::valid_bundle_id(&entry.id) || entry.beta == Some(true) {
             continue;
         }
         let mut candidates = Vec::new();
-        for channel in array(entry.channels, 128)? {
+        for channel in array(entry.channels, 128).unwrap_or_default() {
             let Ok(ch) = serde_json::from_str::<Channel<'_>>(channel.get()) else {
                 continue;
             };
@@ -381,10 +373,10 @@ fn feed(raw: &RawValue) -> Result<Vec<Choice>> {
                 .track
                 .is_none_or(|s| s.is_empty() || s.eq_ignore_ascii_case("stable"))
             {
-                candidates.extend(array(ch.releases, 10_000)?);
+                candidates.extend(array(ch.releases, 10_000).unwrap_or_default());
             }
         }
-        candidates.extend(array(entry.versions, 10_000)?);
+        candidates.extend(array(entry.versions, 10_000).unwrap_or_default());
         if entry.channels.is_none() && entry.versions.is_none() {
             candidates.push(item)
         }
@@ -446,6 +438,15 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].link, "https://a.example/phone.ipa");
         assert_eq!(list[1].version, "1.00.1");
+        // An entry that can't be read or offered takes no other app's updates away.
+        let spoilt = data.get().replacen(
+            '[',
+            r#"[{"bundleIdentifier":"a","versions":"none"},{"bundleIdentifier":"b","version":"1","downloadURL":"https://a.example/b.ipa","sha256":"LONG"},"#,
+            1,
+        );
+        let mut list = feed(raw(&spoilt.replace("LONG", &"0".repeat(129)))).unwrap();
+        identify("https://a.example/feed.json", false, &mut list).unwrap();
+        assert_eq!(list.len(), 2);
         assert!(matches!(
             array(Some(raw("[1,2,3]")), 2),
             Err(SourceTooLarge)

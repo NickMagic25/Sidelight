@@ -115,13 +115,7 @@ fn describe(mut file: File, size: u64) -> Result<(App, Option<Bytes>)> {
         program::check(&mut zip, &root, name)?;
     }
     let bundle = info.bundle.as_deref().ok_or(Rejected::Invalid)?;
-    ensure!(
-        (1..=255).contains(&bundle.len())
-            && bundle
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
-        Rejected::Invalid
-    );
+    ensure!(crate::valid_bundle_id(bundle), Rejected::Invalid);
     let name = [
         info.display.as_deref().unwrap_or_default(),
         info.name.as_deref().unwrap_or_default(),

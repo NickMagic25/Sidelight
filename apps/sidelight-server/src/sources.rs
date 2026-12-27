@@ -40,6 +40,8 @@ use feed::Choice;
 
 pub(crate) use feed::higher;
 const AGE: chrono::Duration = chrono::Duration::hours(6);
+/// After a check that couldn't reach the source, or had to give way. Doubles each time, up to `AGE`.
+const RETRY: chrono::Duration = chrono::Duration::minutes(5);
 const DOWNLOAD: Duration = Duration::from_secs(15 * 60);
 const MAX_DOCUMENT: u64 = 4 << 20;
 
@@ -52,6 +54,8 @@ pub struct Sources {
     // Reserve the remaining automatic allowance for one download at a time.
     // Owner uploads and source metadata checks don't wait on this guard.
     automatic: Mutex<()>,
+    /// By source: checks in a row that ended without an answer.
+    unanswered: StdMutex<BTreeMap<String, u32>>,
     max_apps: u64,
     // None if the owner's settings can't be read. Automatic imports then stop.
     limits: Option<Limits>,
@@ -63,6 +67,7 @@ impl Default for Sources {
             checking: StdMutex::default(),
             transfers: Semaphore::new(2),
             automatic: Mutex::new(()),
+            unanswered: StdMutex::default(),
             max_apps: retention::max_apps(),
             limits: retention::from_env(),
         }
@@ -104,6 +109,20 @@ impl From<Full> for Error {
 type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
+    /// The release isn't what the owner agreed to: device updates stop until they look.
+    fn doubts_release(self) -> bool {
+        use Error::*;
+        matches!(
+            self,
+            AssetChanged | BundleMismatch | VersionMismatch | DigestMismatch | VersionConflict
+        )
+    }
+
+    /// Reading the same file again would end the same way.
+    fn refuses_file(self) -> bool {
+        self.doubts_release() || matches!(self, Self::InvalidIpa | Self::TooLarge)
+    }
+
     fn details(self) -> (u16, &'static str, &'static str) {
         use Error::*;
         match self {
@@ -249,6 +268,12 @@ struct Subscription {
     // there is room for it. Older records have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     held: Option<Held>,
+    /// A release read and refused. Only the owner's own check reads it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refused: Option<Refused>,
+    /// Why the server stopped a device's updates, shown until the owner turns them on again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stopped: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -257,6 +282,12 @@ struct Held {
     key: String,
     // At least this large. Exact once the whole file has been read.
     bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct Refused {
+    key: String,
+    code: String,
 }
 
 fn device(value: &str) -> bool {
@@ -285,6 +316,17 @@ impl Subscription {
     fn disable(&mut self) {
         self.bindings.clear();
         self.auto_update = false;
+    }
+
+    /// Whether the next check is due. One without an answer is tried again sooner.
+    fn due(&self, unanswered: Option<&u32>) -> bool {
+        let soon = matches!(
+            self.info.code.as_str(),
+            "source_unavailable" | "busy" | "storage_error"
+        );
+        let doubled = RETRY * (1 << unanswered.map_or(0, |n| n.saturating_sub(1).min(7)));
+        let wait = if soon { doubled.min(AGE) } else { AGE };
+        Utc::now() - self.info.checked_at >= wait
     }
 
     async fn set_device(
@@ -319,6 +361,7 @@ impl Subscription {
             }
             self.bindings.insert(target, generation);
             self.info.code = "current".into();
+            self.stopped = None;
         } else {
             self.bindings.remove(&target);
         }
@@ -338,13 +381,14 @@ fn parse(bytes: &[u8]) -> Result<Vec<Subscription>> {
             || row.selector.is_empty()
             || info.version.is_empty()
             || network::link(&info.url, true).is_err()
-            || !feed::bundle(&info.bundle_id)
+            || !crate::valid_bundle_id(&info.bundle_id)
             || !matches!(info.kind.as_str(), "feed" | "github")
             || info.include_prereleases && info.kind != "github"
             || info.prerelease && !info.include_prereleases
             || !ids.insert(&info.id)
             || !bundles.insert(&info.bundle_id)
             || row.held.as_ref().is_some_and(|h| !id(&h.key))
+            || row.refused.as_ref().is_some_and(|r| !id(&r.key))
             || row.auto_update != (!row.bindings.is_empty() || !row.generation.is_empty())
             || !row.bindings.is_empty() && !row.generation.is_empty()
             || row
@@ -386,6 +430,7 @@ async fn load(s: &AppState) -> Result<Vec<Subscription>> {
             } else {
                 row.disable();
                 row.info.code = "update_paused".into();
+                row.stopped = Some(row.info.code.clone());
             }
         }
     }
@@ -448,6 +493,15 @@ pub(crate) fn remove_device(s: &AppState, device_id: &str) -> anyhow::Result<()>
         save(s, &rows).map_err(|_| anyhow::anyhow!("cannot save source subscriptions"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub fn follow_for_test(s: &AppState, device_id: &str, generation: &str, app_id: &str) {
+    let mut row = tests::prior();
+    row.generation.clear();
+    row.info.app_id = app_id.into();
+    row.bindings.insert(device_id.into(), generation.into());
+    save(s, &[row]).unwrap();
 }
 
 /// A failed read can be retried. Only a successful read may revoke consent.
@@ -607,6 +661,8 @@ async fn submit(State(s): State<Shared>, req: Request) -> Result<Response> {
                     auto_update: false,
                     bindings: BTreeMap::new(),
                     held: None,
+                    refused: None,
+                    stopped: None,
                 };
                 let _lock = s.sources.mutations.lock().await;
                 let mut rows = load(&s).await?;
@@ -762,6 +818,10 @@ enum Latest {
     Imported(Choice, App),
     /// Nothing was added. The library has no room for this release.
     Full(Error, Held),
+    /// The release with this key was read and can't be used.
+    Refused(Error, String),
+    /// Refused by an earlier check, and still the newest.
+    StillRefused,
 }
 
 /// What may happen with a new release before any of it is downloaded.
@@ -831,13 +891,14 @@ async fn retain(s: &Shared, candidate: &Candidate) -> Result<App> {
     Ok(app)
 }
 
-async fn latest(s: &Shared, old: &Subscription) -> Result<Latest> {
+async fn latest(s: &Shared, old: &Subscription, scheduled: bool) -> Result<Latest> {
     let prior = &old.info;
     let (kind, choices) = feed::preview(&prior.url, prior.include_prereleases).await?;
     let mut matched = choices
         .into_iter()
         .filter(|c| c.selector == old.selector && kind == prior.kind);
-    let choice = matched.next().ok_or(Error::AssetChanged)?;
+    // A new release can be out before its files are.
+    let choice = matched.next().ok_or(Error::NoApps)?;
     if matched.next().is_some() {
         return Err(Error::AssetChanged);
     }
@@ -845,11 +906,28 @@ async fn latest(s: &Shared, old: &Subscription) -> Result<Latest> {
     if choice.key == prior.key {
         return Ok(Latest::Current(choice));
     }
+    take(s, old, choice, scheduled).await
+}
+
+/// Reads a release not seen before, unless an earlier check has refused it.
+async fn take(s: &Shared, old: &Subscription, choice: Choice, scheduled: bool) -> Result<Latest> {
+    if scheduled && old.refused.as_ref().is_some_and(|r| r.key == choice.key) {
+        return Ok(Latest::StillRefused);
+    }
+    // Another automatic download may take a quarter of an hour, and this check holds a transfer slot.
+    let _reservation = s.sources.automatic.try_lock().map_err(|_| Error::Busy)?;
+    match fetch(s, old, choice.clone()).await {
+        Err(error) if error.refuses_file() => Ok(Latest::Refused(error, choice.key)),
+        other => other,
+    }
+}
+
+async fn fetch(s: &Shared, old: &Subscription, choice: Choice) -> Result<Latest> {
+    let prior = &old.info;
     let hold = |error, bytes| {
         let key = choice.key.clone();
         Ok(Latest::Full(error, Held { key, bytes }))
     };
-    let _reservation = s.sources.automatic.lock().await;
     let app = match plan(s, old, &choice).await? {
         Plan::Stored(app) => app,
         Plan::Full(error, bytes) => return hold(error, bytes),
@@ -901,6 +979,11 @@ fn automatic_block(choice: &Choice, app: &App, apps: &[App]) -> Option<&'static 
     None
 }
 
+fn due(s: &AppState, row: &Subscription) -> bool {
+    let unanswered = s.sources.unanswered.lock();
+    unanswered.is_ok_and(|n| row.due(n.get(&row.info.id)))
+}
+
 async fn check(s: &Shared, key: &str, scheduled: bool) -> Result<Value> {
     if !id(key) {
         return Err(Error::InvalidSource);
@@ -913,7 +996,7 @@ async fn check(s: &Shared, key: &str, scheduled: bool) -> Result<Value> {
             .into_iter()
             .find(|r| r.info.id == key)
             .ok_or(Error::NotFound)?;
-        if scheduled && Utc::now() - selected.info.checked_at < AGE {
+        if scheduled && !due(s, &selected) {
             return Err(Error::Busy);
         }
         if !s
@@ -928,7 +1011,15 @@ async fn check(s: &Shared, key: &str, scheduled: bool) -> Result<Value> {
         selected
     };
     let _claim = Claim(&s.sources, key);
-    let outcome = latest(s, &prior).await;
+    let outcome = latest(s, &prior, scheduled).await;
+    if let Ok(mut unanswered) = s.sources.unanswered.lock() {
+        match &outcome {
+            Err(Error::Unavailable | Error::Busy | Error::Storage) => {
+                *unanswered.entry(key.into()).or_default() += 1
+            }
+            _ => _ = unanswered.remove(key),
+        }
+    }
     finish(s, &prior, outcome).await
 }
 
@@ -953,11 +1044,24 @@ async fn finish(s: &AppState, prior: &Subscription, outcome: Result<Latest>) -> 
     match outcome {
         Err(err) => {
             row.info.code = err.details().1.into();
-            if !matches!(
-                err,
-                Error::Unavailable | Error::Storage | Error::Busy | Error::RetentionInvalid
-            ) {
+            if err.doubts_release() {
                 row.disable()
+            }
+        }
+        Ok(Latest::Refused(err, key)) => {
+            row.info.code = err.details().1.into();
+            row.held = None;
+            row.refused = Some(Refused {
+                key,
+                code: row.info.code.clone(),
+            });
+            if err.doubts_release() {
+                row.disable()
+            }
+        }
+        Ok(Latest::StillRefused) => {
+            if let Some(refused) = &row.refused {
+                row.info.code = refused.code.clone();
             }
         }
         // A pause, not a doubt about the source. Keep the offer unseen, so it
@@ -967,7 +1071,7 @@ async fn finish(s: &AppState, prior: &Subscription, outcome: Result<Latest>) -> 
             row.held = Some(held);
         }
         Ok(Latest::Current(offer)) => {
-            row.held = None;
+            (row.held, row.refused) = (None, None);
             row.info.prerelease = offer.prerelease;
             row.info.code = "current".into();
             if row.auto_update && row.info.key != offer.key && offer.digest.is_empty() {
@@ -977,7 +1081,7 @@ async fn finish(s: &AppState, prior: &Subscription, outcome: Result<Latest>) -> 
             row.info.key = offer.key;
         }
         Ok(Latest::Imported(choice, app)) => {
-            row.held = None;
+            (row.held, row.refused) = (None, None);
             row.info.key = choice.key.clone();
             row.info.prerelease = choice.prerelease;
             row.info.name = app.name.clone();
@@ -993,6 +1097,7 @@ async fn finish(s: &AppState, prior: &Subscription, outcome: Result<Latest>) -> 
                     // Persist the new release with consent off before the
                     // first queue write. Never replay a partially queued batch.
                     row.info.code = "update_paused".into();
+                    row.stopped = Some(row.info.code.clone());
                     save(s, &rows)?;
                     let row = &mut rows[index];
                     let mut waiting = false;
@@ -1007,6 +1112,7 @@ async fn finish(s: &AppState, prior: &Subscription, outcome: Result<Latest>) -> 
                     }
                     row.auto_update = !row.bindings.is_empty();
                     if row.bindings.len() == prior.bindings.len() {
+                        row.stopped = prior.stopped.clone();
                         row.info.code = if waiting {
                             "update_waiting"
                         } else {
@@ -1017,6 +1123,14 @@ async fn finish(s: &AppState, prior: &Subscription, outcome: Result<Latest>) -> 
                 }
             }
         }
+    }
+    let row = &mut rows[index];
+    if row.bindings.len() < prior.bindings.len() {
+        row.stopped = Some(row.info.code.clone());
+    } else if row.info.code == "current"
+        && let Some(why) = &row.stopped
+    {
+        row.info.code = why.clone();
     }
     save(s, &rows)?;
     Ok(view(s, &rows[index]).await)
@@ -1036,9 +1150,7 @@ pub async fn run(s: Shared) {
             continue;
         };
         for row in rows {
-            if Utc::now() - row.info.checked_at >= AGE
-                && matches!(check(&s, &row.info.id, true).await, Err(Error::Storage))
-            {
+            if due(&s, &row) && matches!(check(&s, &row.info.id, true).await, Err(Error::Storage)) {
                 eprintln!("Cannot save source check.")
             }
         }

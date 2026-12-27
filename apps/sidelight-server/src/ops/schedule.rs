@@ -327,7 +327,9 @@ pub(super) async fn schedule(s: &AppState) -> Result<()> {
     let mut next = None;
     for i in &mut l.installations {
         let mut update = None;
-        if let Some(p) = i.pending_update.as_ref()
+        let clear = i.attention.is_none()
+            || i.attention.as_deref() == Some("target_changed") && i.next_refresh_at.is_none();
+        if let Some(p) = i.pending_update.as_mut()
             && let Some((_, _, id, authorized)) = bindings
                 .iter()
                 .find(|(d, g, a, _)| d == &i.device_id && g == &i.generation && a == &p.app_id)
@@ -335,13 +337,11 @@ pub(super) async fn schedule(s: &AppState) -> Result<()> {
             if *authorized == Ok(false) {
                 i.pending_update = None;
                 dirty = true;
-            } else if *authorized == Ok(true)
-                && !p.skipped
-                && (i.attention.is_none()
-                    || i.attention.as_deref() == Some("target_changed")
-                        && i.next_refresh_at.is_none())
-                && p.after <= now
-            {
+            } else if p.skipped || !clear {
+                // It can't go yet. Its consent needn't be read again at every tick.
+                p.after = now + TimeDelta::minutes(if p.skipped { 30 } else { 5 });
+                dirty = true;
+            } else if *authorized == Ok(true) && p.after <= now {
                 update = Some(id.clone())
             }
         }

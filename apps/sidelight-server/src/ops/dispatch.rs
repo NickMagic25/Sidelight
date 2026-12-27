@@ -2,7 +2,7 @@ use super::*;
 use anyhow::{Context, ensure};
 use tokio::time::timeout;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Receipt {
     pub status: String,
@@ -12,6 +12,7 @@ pub(super) struct Receipt {
     pub installed_bundle_id: String,
 }
 
+/// A bundle ID to give an app: only what Apple allows.
 pub(super) fn bundle(s: &str) -> bool {
     (1..=255).contains(&s.len())
         && s.bytes()
@@ -44,7 +45,7 @@ impl Receipt {
                         | ("update", "updated")
                         | ("refresh", "refreshed")
                         | ("export", "exported")
-                ) && bundle(&self.installed_bundle_id)
+                ) && crate::valid_bundle_id(&self.installed_bundle_id)
                     && (op.action == "export"
                         || self.expires_at.is_some_and(|t| t > Utc::now())
                         || !by_account(&op.options))
@@ -207,6 +208,7 @@ pub(super) async fn step(s: &AppState) -> Result<()> {
             return Ok(());
         }
         if l.operations[0].status == "running" {
+            // A stopped process may already have delivered an app. Never replay.
             let made = made_certificate(s, &l.operations[0]);
             l.finish(Receipt::uncertain("worker_interrupted"), Utc::now());
             if made {
@@ -228,6 +230,25 @@ pub(super) async fn step(s: &AppState) -> Result<()> {
         (job, prior, reserved)
     };
     let result = execute(s, &job, prior.as_ref(), &reserved).await;
+    let made = made_certificate(s, &job);
+    let mut stop = s.stop.subscribe();
+    let mut saved = true;
+    // A full disk mustn't turn what is known into a guess.
+    loop {
+        let done = record(s, &job, result.clone(), made).await;
+        let fault = "Unable to save a finished job. Free some space. Trying again.";
+        told(&mut saved, done.is_ok(), fault);
+        if done.is_ok() || *stop.borrow() {
+            return done;
+        }
+        tokio::select! {
+            _=stop.changed()=>(),
+            _=tokio::time::sleep(Duration::from_secs(5))=>(),
+        }
+    }
+}
+
+pub(super) async fn record(s: &AppState, job: &Job, result: Receipt, made: bool) -> Result<()> {
     let _guard = s.gate.lock().await;
     let mut l = load(s)?;
     ensure!(
@@ -237,7 +258,7 @@ pub(super) async fn step(s: &AppState) -> Result<()> {
         "operation record changed"
     );
     l.finish(result, Utc::now());
-    if made_certificate(s, &job) {
+    if made {
         l.sign_again(Utc::now());
     }
     l.save(s)
@@ -340,15 +361,11 @@ async fn execute(
     if stage(dir, job, &app, prior, reserved).is_err() {
         return Receipt::retry("internal_error");
     }
-    let ipa = dir.join("app.ipa");
+    // The helper copies it and checks the copy.
+    let Ok(ipa) = s.catalog.file(&app.id).await else {
+        return Receipt::retry("archive_unavailable");
+    };
     let mut stop = s.stop.subscribe();
-    if *stop.borrow() {
-        return Receipt::retry("interrupted");
-    }
-    tokio::select! {
-        _=stop.changed()=>return Receipt::retry("interrupted"),
-        copied=s.catalog.copy_to(&app.id,&ipa)=>if copied.is_err(){return Receipt::retry("archive_unavailable")}
-    }
     if job.automatic && job.action == "update" {
         let Some(i) = prior else {
             return Receipt::refused("app_missing");
@@ -395,6 +412,7 @@ async fn execute(
         .env("SIDELIGHT_DEVICE_PLATFORM", &d.platform)
         .env("SIDELIGHT_DEVICE_ADDRESS", &d.address)
         .env("SIDELIGHT_ASSETS_DIR", s.state.join("assets"))
+        .stderr(std::process::Stdio::inherit()) // only where it stopped, in fixed words
         .spawn()
     else {
         return Receipt::retry("worker_unavailable");

@@ -1,12 +1,10 @@
-use super::{App, MAX_DOCUMENT, Records, Stream, is_id, record};
+use super::{App, MAX_DOCUMENT, Record, Records, is_id, record};
 use anyhow::{Result, ensure};
-use futures::{StreamExt, TryStreamExt};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
-use tokio_util::io::ReaderStream;
 
 fn ensure_dir(dir: &Path) -> Result<()> {
     match fs::DirBuilder::new().mode(0o700).create(dir) {
@@ -71,14 +69,28 @@ pub(super) fn load(dir: &Path) -> Result<Records> {
             continue;
         }
         ensure!(item.file_type()?.is_dir(), "invalid library folder");
-        let file = item.path().join("app.ipa").symlink_metadata()?;
-        ensure!(file.is_file(), "invalid archive");
-        let bytes = read_if_exists(&item.path().join("app.json"))?
-            .ok_or_else(|| anyhow::anyhow!("missing archive metadata"))?;
-        let rec = record(&bytes, &id, file.len())?;
-        records.insert(id, rec);
+        if let Some(rec) = load_one(&item.path(), &id)? {
+            records.insert(id, rec);
+        } else {
+            // The others, and every device's refreshes, go on without it.
+            eprintln!(
+                "Stored app {} is damaged and left out. Import it again.",
+                &id[..12]
+            );
+        }
     }
     Ok(records)
+}
+
+/// None: a file is missing, or they disagree. An error: a link, or storage that can't be read.
+fn load_one(folder: &Path, id: &str) -> Result<Option<Record>> {
+    let file = match folder.join("app.ipa").symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    ensure!(file.is_file(), "invalid archive");
+    let details = read_if_exists(&folder.join("app.json"))?;
+    Ok(details.and_then(|bytes| record(&bytes, id, file.len()).ok()))
 }
 
 pub(super) async fn create(path: &Path) -> Result<tokio::fs::File> {
@@ -110,6 +122,10 @@ pub(super) fn publish(dir: &Path, stage: TempDir, id: &str, bytes: &[u8]) -> Res
     sync(stage.path())?;
     let apps = dir.join("apps");
     let dest = apps.join(id);
+    // Only a damaged one, left out of the library, can be there still.
+    if dest.symlink_metadata().is_ok() {
+        remove(dir, id)?;
+    }
     fs::rename(stage.path(), &dest)?;
     if let Err(error) = sync(&apps) {
         fs::rename(dest, stage.path())?;
@@ -130,7 +146,8 @@ pub(super) fn remove(dir: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-async fn open(dir: &Path, id: &str) -> Result<tokio::fs::File> {
+/// Where an archive is, never through a link.
+pub(super) fn file(dir: &Path, id: &str) -> Result<PathBuf> {
     let parent = dir.join("apps").join(id);
     ensure!(
         parent.symlink_metadata()?.is_dir(),
@@ -138,26 +155,18 @@ async fn open(dir: &Path, id: &str) -> Result<tokio::fs::File> {
     );
     let path = parent.join("app.ipa");
     ensure!(path.symlink_metadata()?.is_file(), "invalid archive");
-    Ok(tokio::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .await?)
+    Ok(path)
 }
 
 pub(super) async fn open_archive(dir: &Path, app: &App) -> Result<tokio::fs::File> {
-    let file = open(dir, &app.id).await?;
+    let file = tokio::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(file(dir, &app.id)?)
+        .await?;
     ensure!(
         file.metadata().await?.len() == app.size_bytes,
         "archive changed"
     );
     Ok(file)
-}
-
-pub(super) async fn stream(dir: &Path, id: &str) -> Result<Stream> {
-    Ok(
-        ReaderStream::with_capacity(open(dir, id).await?, 128 * 1024)
-            .map_err(anyhow::Error::from)
-            .boxed(),
-    )
 }

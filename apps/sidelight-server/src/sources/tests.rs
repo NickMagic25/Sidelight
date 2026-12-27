@@ -1,6 +1,6 @@
 use super::*;
 
-fn prior() -> Subscription {
+pub(super) fn prior() -> Subscription {
     let row = json!({
         "id":"a".repeat(64), "url":"https://download.example/feed.json", "kind":"feed",
         "key":"b".repeat(64),"name":"Demo", "bundleId":"org.example.demo", "version":"1.0",
@@ -704,4 +704,106 @@ async fn installed_pending_and_active_releases_cannot_be_rotated() {
         assert!(s.catalog.get(&candidate.app.id).await.is_ok());
     }
     assert!(s.catalog.get(&three.app.id).await.is_err());
+}
+
+#[tokio::test]
+async fn only_doubts_about_the_release_stop_device_updates() {
+    use Error::*;
+    let dir = tempfile::tempdir().unwrap();
+    let s = crate::test_state(dir.path()).await;
+    let row = followed();
+    for (error, stops) in [
+        (NoApps, false),
+        (InvalidSource, false),
+        (InvalidLink, false),
+        (SourceTooLarge, false),
+        (InvalidIpa, false),
+        (TooLarge, false),
+        (AssetChanged, true),
+        (BundleMismatch, true),
+        (VersionMismatch, true),
+        (DigestMismatch, true),
+        (VersionConflict, true),
+    ] {
+        for outcome in [Err(error), Ok(Latest::Refused(error, "d".repeat(64)))] {
+            save(&s, std::slice::from_ref(&row)).unwrap();
+            let shown = finish(&s, &row, outcome).await.unwrap();
+            assert_eq!(shown["autoUpdate"], !stops, "{error:?}");
+            assert_eq!(shown["code"], error.details().1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_refused_release_is_read_once_until_the_owner_asks() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = limited(dir.path(), 2, 1 << 40).await;
+    let old = followed();
+    save(&s, std::slice::from_ref(&old)).unwrap();
+    let mut same = offer(&demo(dir.path(), "1.0").app, true);
+    same.link = "https://127.0.0.1/app.ipa".into(); // never answers: only a download needs it
+    let key = same.key.clone();
+    let shown = finish(&s, &old, Ok(Latest::Refused(Error::VersionConflict, key)));
+    assert_eq!(shown.await.unwrap()["code"], "version_conflict");
+
+    let row = load(&s).await.unwrap().pop().unwrap();
+    let again = take(&s, &row, same.clone(), true).await;
+    assert!(matches!(again, Ok(Latest::StillRefused)));
+    assert!(take(&s, &row, same.clone(), false).await.is_err());
+    let next = Choice {
+        key: "d".repeat(64),
+        ..same
+    };
+    assert!(take(&s, &row, next, true).await.is_err());
+
+    // The reason is still there after a check that got no answer.
+    finish(&s, &row, Err(Error::Unavailable)).await.unwrap();
+    let row = load(&s).await.unwrap().pop().unwrap();
+    let shown = finish(&s, &row, Ok(Latest::StillRefused)).await.unwrap();
+    assert_eq!(shown["code"], "version_conflict");
+}
+
+#[tokio::test]
+async fn why_updates_stopped_stays_until_they_are_on_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = crate::test_state(dir.path()).await;
+    let old = followed();
+    save(&s, std::slice::from_ref(&old)).unwrap();
+    let new = demo(dir.path(), "2.0");
+    let choice = offer(&new.app, false);
+    let shown = finish(&s, &old, Ok(Latest::Imported(choice.clone(), new.app)));
+    assert_eq!(shown.await.unwrap()["code"], "unverified_release");
+    for _ in 0..2 {
+        let row = load(&s).await.unwrap().pop().unwrap();
+        let shown = finish(&s, &row, Ok(Latest::Current(choice.clone())));
+        assert_eq!(shown.await.unwrap()["code"], "unverified_release");
+    }
+}
+
+#[tokio::test]
+async fn a_check_without_an_answer_is_due_again_in_minutes() {
+    let mut row = followed();
+    let ago = |minutes| Utc::now() - chrono::Duration::minutes(minutes);
+    for (code, unanswered, minutes, due) in [
+        ("current", None, 359, false),
+        ("current", None, 361, true),
+        ("source_unavailable", None, 4, false),
+        ("source_unavailable", Some(1), 6, true),
+        ("busy", Some(3), 19, false),
+        ("busy", Some(3), 21, true),
+        ("source_unavailable", Some(99), 359, false),
+        ("source_unavailable", Some(99), 361, true),
+    ] {
+        row.info.code = code.into();
+        row.info.checked_at = ago(minutes);
+        assert_eq!(row.due(unanswered.as_ref()), due, "{code} {unanswered:?}");
+    }
+
+    // Another download never holds up a check, which gives way at once.
+    let dir = tempfile::tempdir().unwrap();
+    let s = limited(dir.path(), 2, 1 << 40).await;
+    let _reservation = s.sources.automatic.lock().await;
+    let choice = offer(&demo(dir.path(), "2.0").app, true);
+    let gave_way = take(&s, &followed(), choice, false).await;
+    assert!(matches!(gave_way, Err(Error::Busy)));
 }

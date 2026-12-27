@@ -46,7 +46,23 @@ pub fn init(root: &Path) -> anyhow::Result<()> {
             fs::remove_dir_all(entry.path())?;
         }
     }
-    load(root)?;
+    let listed = load(root)?;
+    let mut unlisted = vec![];
+    for entry in fs::read_dir(root.join("assets"))? {
+        let entry = entry?;
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if valid_id(&id) && !listed.iter().any(|a| a.id == id) {
+            unlisted.push(entry.path());
+        }
+    }
+    if root.join("assets.json").exists() {
+        // Stored, but the server stopped before listing it: a key nobody could see or remove.
+        unlisted.iter().try_for_each(fs::remove_dir_all)?;
+    } else if unlisted.is_empty() {
+        write_json(&root.join("assets.json"), &listed)?;
+    } else {
+        eprintln!("The list of signing files is missing. Restore assets.json, or add them again.");
+    }
     Ok(())
 }
 
@@ -302,4 +318,31 @@ async fn add(State(s): State<Shared>, form: Multipart) -> Response {
         return storage_error();
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stored_file_nobody_can_see_goes_at_the_next_start() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = |id: &str| root.path().join("assets").join(id);
+        let (listed, stranded) = ("a".repeat(64), "b".repeat(64));
+        fs::create_dir_all(folder(".upload-1")).unwrap();
+        init(root.path()).unwrap();
+        assert!(!folder(".upload-1").exists());
+
+        fs::create_dir(folder(&listed)).unwrap();
+        fs::create_dir(folder(&stranded)).unwrap();
+        let list = json!([{"id":listed,"name":"Demo","kind":"icon"}]);
+        write_json(&root.path().join("assets.json"), &list).unwrap();
+        init(root.path()).unwrap();
+        assert!(folder(&listed).exists() && !folder(&stranded).exists());
+
+        // Without its list, nothing says what is wanted.
+        fs::remove_file(root.path().join("assets.json")).unwrap();
+        init(root.path()).unwrap();
+        assert!(folder(&listed).exists());
+    }
 }

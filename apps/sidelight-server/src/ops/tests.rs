@@ -157,6 +157,7 @@ async fn interrupted_job_is_never_replayed_or_followed_by_a_scheduled_write() {
     });
     l.save(&s).unwrap();
     init(&s.data, &s.state).unwrap();
+    dispatch::step(&s).await.unwrap();
     let l = load(&s).unwrap();
     assert!(!l.active());
     assert_eq!(l.operations[0].status, "uncertain");
@@ -258,6 +259,54 @@ async fn only_read_probes_and_the_schema_bypass_authentication() {
                 "{method} {path}"
             );
             assert_eq!(res.headers()["cache-control"], "no-store");
+        }
+    }
+}
+
+/// What `openapi.json` lists is what the server answers: nothing missing, nothing left over.
+#[tokio::test]
+async fn the_schema_lists_every_route_and_method() {
+    use axum::{body::Body, extract::Request};
+    use tower::ServiceExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let app = crate::routes(test_state(tmp.path()).await, "fixture".into());
+    let schema: Value = serde_json::from_str(include_str!("../../openapi.json")).unwrap();
+    let paths = schema["paths"].as_object().unwrap();
+    let ask = async |method: &str, path: &str| {
+        let ask = Request::builder().method(method).uri(path);
+        let ask = ask.header("authorization", "Bearer fixture");
+        let answer = app.clone().oneshot(ask.body(Body::empty()).unwrap());
+        answer.await.unwrap().status()
+    };
+    for (name, methods) in paths {
+        let path = match name.as_str() {
+            "/healthz" => name.clone(),
+            _ => format!("/api/v1{}", name.replace('{', "").replace('}', "")),
+        };
+        for method in ["GET", "POST", "PUT", "DELETE"] {
+            let listed = methods.get(method.to_lowercase()).is_some();
+            assert_eq!(ask(method, &path).await != 405, listed, "{method} {name}");
+        }
+    }
+    let shape = |path: &str| {
+        let parts = path.split('/');
+        let parts = parts.map(|p| if p.starts_with('{') { "{}" } else { p });
+        parts.collect::<Vec<_>>().join("/")
+    };
+    let listed: Vec<_> = paths.keys().map(|path| shape(path)).collect();
+    for source in [
+        include_str!("../main.rs"),
+        include_str!("../assets.rs"),
+        include_str!("../catalog/http.rs"),
+        include_str!("../control.rs"),
+        include_str!("../devices.rs"),
+        include_str!("../ops.rs"),
+        include_str!("../sources.rs"),
+    ] {
+        for route in source.split(".route(").skip(1) {
+            let path = route.split('"').nth(1).unwrap();
+            let path = path.strip_prefix("/api/v1").unwrap_or(path);
+            assert!(listed.contains(&shape(path)), "{path}");
         }
     }
 }
@@ -448,4 +497,90 @@ async fn a_removal_waits_for_every_operation_and_a_readable_ledger() {
     assert!(check_removal(&s).is_err());
     assert!(remove_device(&s, "phone").is_err());
     assert_eq!(fs::read(&ledger).unwrap(), b"broken");
+}
+
+#[tokio::test]
+async fn a_restart_keeps_a_waiting_job_and_what_an_interrupted_one_did() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = test_state(tmp.path()).await;
+    let now = Utc::now();
+    let mut l = Ledger::default();
+    l.queue(job("phone", "install"));
+    l.finish(success("installed", now), now);
+    let mut waiting = job("tablet", "install");
+    waiting.status = "queued".into();
+    l.queue(waiting);
+    l.save(&s).unwrap();
+    init(&s.data, &s.state).unwrap();
+    assert_eq!(load(&s).unwrap().operations[0].status, "queued");
+
+    // Apple had made a new certificate when the server stopped.
+    let mut l = load(&s).unwrap();
+    l.operations[0].status = "running".into();
+    l.save(&s).unwrap();
+    let keys = s.state.join("config/Sidelight/keys/ABCDE12345");
+    std::fs::create_dir_all(&keys).unwrap();
+    std::fs::write(keys.join("key.pem"), "made up").unwrap();
+    init(&s.data, &s.state).unwrap();
+    dispatch::step(&s).await.unwrap();
+    let l = load(&s).unwrap();
+    assert_eq!(l.operations[0].status, "uncertain");
+    assert!(l.installations[0].next_refresh_at.unwrap() <= Utc::now());
+}
+
+#[tokio::test]
+async fn a_result_waits_for_room_to_be_saved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = test_state(tmp.path()).await;
+    let asked = job("phone", "install");
+    let mut l = Ledger::default();
+    l.queue(asked.clone());
+    l.save(&s).unwrap();
+    let ledger = s.data.join("operations.json");
+    let aside = tmp.path().join("aside.json");
+    std::fs::rename(&ledger, &aside).unwrap();
+    std::fs::create_dir(&ledger).unwrap(); // nothing can be saved there
+    let result = success("installed", Utc::now());
+    let saved = dispatch::record(&s, &asked, result.clone(), false).await;
+    assert!(saved.is_err());
+    std::fs::remove_dir(&ledger).unwrap();
+    std::fs::rename(&aside, &ledger).unwrap();
+    dispatch::record(&s, &asked, result, false).await.unwrap();
+    assert_eq!(load(&s).unwrap().operations[0].status, "succeeded");
+}
+
+#[tokio::test]
+async fn an_update_that_cant_go_yet_isnt_looked_at_every_tick() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = test_state(tmp.path()).await;
+    let now = Utc::now();
+    for (skipped, attention) in [(true, None), (false, Some("app_conflict".to_owned()))] {
+        let mut l = Ledger::default();
+        l.queue(job("phone", "install"));
+        l.finish(success("installed", now), now);
+        let app_id = "b".repeat(64);
+        l.installations[0].attention = attention;
+        l.installations[0].pending_update = Some(Pending {
+            app_id: app_id.clone(),
+            after: now,
+            skipped,
+        });
+        let i = &l.installations[0];
+        crate::sources::follow_for_test(&s, &i.device_id, &i.generation, &app_id);
+        l.save(&s).unwrap();
+        schedule::schedule(&s).await.unwrap();
+        let l = load(&s).unwrap();
+        assert!(!l.active());
+        let pending = l.installations[0].pending_update.as_ref().unwrap();
+        assert!(pending.after > now + TimeDelta::minutes(4));
+    }
+}
+
+#[test]
+fn a_fault_is_said_once() {
+    let mut worked = true;
+    told(&mut worked, false, "once");
+    assert!(!worked);
+    told(&mut worked, true, "never");
+    assert!(worked);
 }

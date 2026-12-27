@@ -190,13 +190,6 @@ pub fn init(data: &Path, state: &Path) -> Result<()> {
         !ledger.operations.iter().skip(1).any(Job::active),
         "inconsistent operation history"
     );
-    if ledger.active() {
-        // A stopped process may already have delivered an app. Never replay.
-        ledger.finish(
-            dispatch::Receipt::uncertain("worker_interrupted"),
-            Utc::now(),
-        );
-    }
     for i in &mut ledger.installations {
         if i.signing_team.is_empty() && by_account(&i.options) {
             i.signing_team = i
@@ -206,13 +199,7 @@ pub fn init(data: &Path, state: &Path) -> Result<()> {
                 .unwrap_or_default();
         }
     }
-    if !path.exists()
-        || ledger
-            .operations
-            .first()
-            .is_some_and(|j| j.code.as_deref() == Some("worker_interrupted"))
-        || ledger.installations.iter().any(|i| i.identity.is_empty())
-    {
+    if !path.exists() || ledger.installations.iter().any(|i| i.identity.is_empty()) {
         write_json(&path, &ledger)?;
     }
     dispatch::clean(state, &ledger, true)?;
@@ -583,11 +570,19 @@ async fn manage(s: &AppState, target: Target, id: String, auto: Option<bool>) ->
     result
 }
 
+/// Says a fault once, however often what failed is tried again.
+fn told(worked: &mut bool, works: bool, fault: &str) {
+    if std::mem::replace(worked, works) && !works {
+        eprintln!("{fault}")
+    }
+}
+
 pub async fn run(s: Shared) {
     let mut stop = s.stop.subscribe();
     let mut ticks = tokio::time::interval(Duration::from_millis(450));
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut sweep = tokio::time::interval(Duration::from_secs(30));
+    let (mut swept, mut stepped) = (true, true);
     loop {
         if *stop.borrow() {
             break;
@@ -595,10 +590,12 @@ pub async fn run(s: Shared) {
         tokio::select! {
             _=stop.changed()=>break,
             _=sweep.tick()=>{
-                if load(&s).and_then(|l|dispatch::clean(&s.state,&l,false)).is_err(){eprintln!("Unable to remove expired exports.")}
+                let done=load(&s).and_then(|l|dispatch::clean(&s.state,&l,false)).is_ok();
+                told(&mut swept,done,"Unable to remove expired exports.")
             }
             _=ticks.tick()=>{
-                if dispatch::step(&s).await.is_err(){eprintln!("Unable to persist server job state. Check storage.")}
+                let done=dispatch::step(&s).await.is_ok();
+                told(&mut stepped,done,"Unable to persist server job state. Check storage.")
             }
         }
     }
