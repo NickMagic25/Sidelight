@@ -35,16 +35,19 @@ a sign-in that is refused through one route can move on to the next, as long as 
 A route is an anisette server plus the Mac identity presented to Apple: the `X-MMe-Client-Info` line and the user
 agent that goes with it (`Route` and `Identity` in `crates/sidelight_core/src/routes.rs`). The built-in list:
 
-- Servers, in order: `https://mac-ani.jkcoxson.com` (the default), `https://ani.sidestore.zip`,
-  `https://ani.stikstore.app`, `https://ani.npeg.us`, `https://ani.iloader.app`.
+- Servers, in order: `https://mac-ani.jkcoxson.com` (the original), then `https://ani.stikstore.app`,
+  `https://ani.iloader.app`, `https://ani.sidestore.zip` and `https://ani.npeg.us`. These four, the shared servers, give
+  the same data for the same set-up, so one can stand in for another ("When a server is down", below). The original
+  can't: it is a real Mac, its set-ups work on no other server and theirs don't work on it (measured on 27 December
+  2026 with all five).
 - Identities: one, the current Mac (`CURRENT_MAC_CLIENT_INFO` and `CURRENT_MAC_USER_AGENT` in
   `3rdparty/omnisette/src/lib.rs`).
 
 ### Moving on
 
 1. `Routes::candidates` lists the active route first, then every server with every identity in order, skipping
-   repeats, at most six (`MOST`), so an outage at Apple isn't met with a burst of attempts. With the built-in lists that
-   is five routes.
+   repeats, with the original server moved to the end, at most six (`MOST`), so an outage at Apple isn't met with a
+   burst of attempts. With the built-in lists that is five routes.
 2. `AnisetteData::first_answering` takes the first candidate whose anisette server gives data. A server that doesn't
    answer, or fails to set the computer up, is passed over and noted in the result log.
 3. The password step's first request (SRP init) goes to Apple. If Apple answers with any HTTP error status, or with
@@ -77,10 +80,24 @@ made under.
 The third is a machine identity Apple refuses, below. Beyond those, a server that fails to set the computer up again is
 passed over for the next.
 
-So when the anisette server fails during a developer-service call (a 502, or an answer without `X-Apple-I-MD-M`), it is
-asked up to three times within about ten seconds (`server_json` in `remote_anisette_v3.rs`); then the call fails, with
-nothing sent to Apple and the machine identity kept, and the next call asks again. Auto Refresh tries the app again
-later.
+### When a server is down
+
+An anisette server that fails (a 502, or an answer without `X-Apple-I-MD-M`) is asked up to three times within about ten
+seconds (`server_json` in `remote_anisette_v3.rs`). Then, for a saved sign-in (installs, refreshes, everything on the
+developer service), `AnisetteData::already_set_up` asks the other shared servers in turn with the same set-up. Each gets
+15 seconds while another is left. Apple sees the same computer, so the sign-in carries on.
+
+- **It never sets the computer up again**, as that ends the saved sign-in. A server that says the set-up is missing
+  (-45061) is passed over like one that is down. When every server says so the sign-in can't be used, and Sidelight asks
+  for a new one, as when Apple ends it.
+- **When none answers**, nothing is sent to Apple, the sign-in is kept, and the message says so. Auto Refresh tries the
+  app again later.
+- **A sign-in through the original server has no stand-in.** Sidelight asks each such Apple ID once to sign in again, in
+  a box with Later (`AccountStore::asks_to_move`, `signed_out.rs`); after Later, a line in Settings stays. The old
+  sign-in is kept until the new one is saved.
+
+A new sign-in uses the same path when its route has a set-up already, and sets the computer up only if there is none or
+no server knows it.
 
 ### A request that names no app (-20970 for everyone)
 
@@ -139,12 +156,12 @@ The sign-in window says that it is still trying and how many were refused, and C
 identity made for any other reason, as after a second accepted code ([sign-in.md](sign-in.md)) or Reset Anisette Data,
 goes the same way when Apple refuses it.
 
-Only one refused identity is kept. When an account is saved and its sign-in hasn't ended, the active route's identity is
-the one it signs in with, and the developer service may still take it: it is left alone, and the search uses the other
-servers, also when the refused identity was one of theirs. With no other server to use, the sign-in ends there. One made
-since the accounts were last saved, as after Reset Anisette Data, belongs to none of them and is thrown away like any
-other (`routes::in_use`). An identity the server asks to set up again (-45061) keeps its file's age, as it is still the
-accounts' own.
+Only a refused identity that a saved account signs in with is kept. While that sign-in hasn't ended, the developer
+service may still take it: it is left alone, and the search uses the other servers, also when the refused identity was
+one of theirs. The first server is searched only when the sign-in had already come down to it, as no other can stand in
+for it. With no other server to use, the sign-in ends there. One made since the accounts were last saved, as after Reset
+Anisette Data, belongs to none of them and is thrown away like any other (`routes::in_use`). An identity the server asks
+to set up again (-45061) keeps its file's age, as it is still the accounts' own.
 
 A route's own identity is set up or replaced one at a time (`SET_UP` in `anisette_data.rs`), so a cancelled sign-in still making an identity can't
 replace the one the next sign-in is using.
@@ -154,11 +171,11 @@ replace the one the next sign-in is using.
 `Routes::keep` makes the sign-in's route the active one, and only once the new account is saved (`save_sign_in` in
 `crates/sidelight_store/src/store.rs`), after its app token and team list have loaded (`account_from_session` in
 `account.rs`). A sign-in that fails later, can't be saved or is closed never replaces a working route. From then on,
-refreshes and every developer-service call use the active route (`AnisetteData::new`).
+new sign-ins start there.
 
-One limit stays: there is one active route for every saved Apple ID. When a sign-in with a second Apple ID only gets
-through on a fallback route, the first one's refreshes move to that route's machine identity too, and Apple may end its
-saved sign-in; Sidelight then asks for it again.
+Each Apple ID keeps the route it signed in through (`GsaAccount::route` in `accounts.json`), which its installs and
+refreshes use (`AnisetteData::new`), so a second Apple ID on another route changes nothing for the first. Accounts saved
+by 1.4.3 and earlier have none: they use the active route, and are given it when another Apple ID signs in.
 
 ### One machine identity per route
 
@@ -191,10 +208,10 @@ when Reset Anisette Data runs while it exists, each time through a `.new` file t
   },
   "servers": [
     "https://mac-ani.jkcoxson.com",
-    "https://ani.sidestore.zip",
     "https://ani.stikstore.app",
-    "https://ani.npeg.us",
-    "https://ani.iloader.app"
+    "https://ani.iloader.app",
+    "https://ani.sidestore.zip",
+    "https://ani.npeg.us"
   ],
   "identities": [
     {
@@ -206,7 +223,8 @@ when Reset Anisette Data runs while it exists, each time through a `.new` file t
 ```
 
 A maintainer can edit it to put a proven server first, add a server, or add an identity proven with
-`sidelight-cli check sign-in` (below), without a new build. With `"active": null` sign-ins start from the first server
+`sidelight-cli check sign-in` (below), without a new build. A `"shared"` list, when there is one, replaces the servers
+that stand in for each other. With `"active": null` sign-ins start from the first server
 with the first identity. SideStore keeps a public list of anisette servers, `https://servers.sidestore.io/servers.json`,
 a good place to find candidates.
 
@@ -363,7 +381,7 @@ sources (`crates/sidelight_utils/src/app_sources.rs`). Devices are reached throu
 | Apple's sign-in service, `gsa.apple.com` | signing in, codes, app tokens, setting up the anisette identity | the Apple ID's email and an SRP proof of the password (the password itself is never sent), the codes, the anisette data and the Mac identity |
 | Apple's developer service, `developerservices2.apple.com` | adding an account, installing, refreshing | requests about the user's own certificates, App IDs, registered devices (each device's ID) and profiles |
 | Apple's list of its newest systems, `gdmf.apple.com` | only while Remind Me to Update My Devices is on (Settings, off by default): when a device connects, once a day at most | one request for the list Apple publishes for everyone, with nothing about the user or their devices; which versions fit which device is worked out on the computer |
-| The anisette server: `mac-ani.jkcoxson.com`, or the next in the route list if it fails | signing in, and before developer-service calls when the data is over a minute old | a random identifier made on this computer, the anisette state Apple issued for it, Apple's provisioning messages during set-up, and, like any server, the computer's IP address; never the Apple ID, password, codes or tokens |
+| The anisette server the Apple ID signed in through, or another in the route list if it fails | signing in, and before developer-service calls when the data is over a minute old | a random identifier made on this computer, the anisette state Apple issued for it, Apple's provisioning messages during set-up, and, like any server, the computer's IP address; never the Apple ID, password, codes or tokens |
 | The user's own iPhone or iPad | installing and refreshing | the app and its profile, by cable or Wi-Fi through Apple's device service, or through Tailscale when refreshing from anywhere |
 | Tailscale's servers | only while "Refresh from anywhere" is on | the helper `sidelight-tailnet` (Tailscale's own `tsnet`) joins the user's own tailnet as a device of its own and talks only to Tailscale's coordination and relay servers; log upload is left out of the build (`ts_omit_logtail` in `build.sh`) and switched off at run time ([refresh-from-anywhere.md](refresh-from-anywhere.md)); while Install from your phone is on, the helper also serves that page on its tailnet address, to the user's own devices only ([install-from-your-phone.md](install-from-your-phone.md)) |
 | Reminders, macOS only | only when "Also remind me in the Reminders app" is ticked | reminders written to a list called "Sidelight" in the Mac's Reminders; macOS's own iCloud sync carries them to the phone, and Sidelight sends nothing to iCloud itself |
@@ -383,8 +401,6 @@ Nothing else is contacted: there is no usage counting or crash reporting.
   October 2026's 403 on `/auth*`), the app token or the developer service still needs a new version.
 - The built-in list has one identity. When Apple refuses that identity itself, every route is refused alike, and a new
   identity is needed in `sign-in-routes.json` or a new version. The list mainly covers servers that fail.
-- The active route is shared by every saved Apple ID. After a fallback, another account saved through the old route may
-  be asked to sign in again.
 - Once `sign-in-routes.json` exists, its lists replace the built-in ones, including those of a later version. Reset
   Anisette Data keeps the lists; delete the file to go back to the built-in ones.
 - Developer error 1100, "Your session has expired", is not handled automatically: the user signs in again.
@@ -398,7 +414,9 @@ Nothing else is contacted: there is no usage counting or crash reporting.
 
 - Unit tests, `cargo test -p sidelight_core`, in `routes.rs`: `only_the_original_route_uses_the_data_folder`,
   `reset_starts_again_from_the_original_route` (with the original server moved down the list first) and
-  `candidates_start_with_the_active_route`.
+  `new_sign_ins_try_the_first_server_last` and `all_but_the_first_server_answer_for_each_other`.
+- A server down, silent or without the set-up, on a saved sign-in: `saved_sign_in` in `tests/apple_requests.rs`. Each
+  test checks that the set-up is untouched. Updates from 1.4.3: `an_update_keeps_everyone_signed_in` in the store.
 - `sidelight-cli check sign-in` through every built-in route, run repeatedly in December 2026. Apple accepted the routes
   through `mac-ani.jkcoxson.com`, `ani.stikstore.app` and `ani.iloader.app` at its first step; `ani.sidestore.zip`
   and `ani.npeg.us` answered but failed to give anisette data (`server failed`), which a sign-in passes over in the

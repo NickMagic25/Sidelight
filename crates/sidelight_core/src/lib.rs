@@ -151,8 +151,12 @@ pub async fn asked_again<T>(mut step: impl AsyncFnMut() -> Result<T, Error>) -> 
     step().await
 }
 
-/// Whether an error, as words, is Apple ending the saved sign-in (`SIGN_IN_ENDED`).
+/// Whether an error, as words, is Apple ending the saved sign-in (`SIGN_IN_ENDED`), or no anisette server knowing the
+/// computer it was made on, which comes to the same.
 pub fn sign_in_ended(error: &str) -> bool {
+    if error.contains(&omnisette::AnisetteError::AnisetteNotProvisioned.to_string()) {
+        return true;
+    }
     let code = format!("Developer API error {SIGN_IN_ENDED}");
     error
         .match_indices(&code)

@@ -16,6 +16,9 @@ pub struct GsaAccount {
     /// The team apps are signed for, empty for none; missing in the oldest files.
     #[serde(default)]
     pub(crate) team_id: String,
+    /// The route it signed in through; none in older files, whose accounts all use the active one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) route: Option<Route>,
 }
 
 impl GsaAccount {
@@ -32,6 +35,7 @@ impl GsaAccount {
             adsid,
             xcode_gs_token,
             team_id,
+            route: None,
         }
     }
 
@@ -53,6 +57,10 @@ impl GsaAccount {
 
     pub fn team_id(&self) -> &String {
         &self.team_id
+    }
+
+    pub fn route(&self) -> Option<&Route> {
+        self.route.as_ref()
     }
 }
 

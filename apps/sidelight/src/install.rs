@@ -24,22 +24,31 @@ use sidelight_utils::{
 use crate::certificate_reset::Asked;
 use crate::defaults::get_data_path;
 use crate::picker::{self, Choose};
-use crate::screen::plain_error::package_error;
+use crate::screen::plain_error::{self, package_error};
+
+/// In a failure's words, ahead of its technical ones: the server didn't answer, and no other can stand in for it.
+pub(crate) const FIRST_SERVER_DOWN: &str = "The first Anisette server failed";
 
 /// Signed in to Apple's developer services as `account`; Apple ending its sign-in marks the Apple ID.
 pub(crate) async fn signed_in(account: &GsaAccount) -> Result<DeveloperSession, String> {
     let anisette = AnisetteConfiguration::default().set_configuration_path(get_data_path());
+    let saved = get_data_path().join("accounts.json");
+    let first = AccountStore::load_sync(&Some(saved.clone()))
+        .is_ok_and(|store| store.asks_to_move(account.email()));
     let adsid = account.adsid().clone();
-    let session = DeveloperSession::new(adsid, account.xcode_gs_token().clone(), anisette)
+    let (token, route) = (account.xcode_gs_token().clone(), account.route().cloned());
+    let session = DeveloperSession::new(adsid, token, anisette, route)
         .await
         .map_err(|e| e.to_string());
     // A sign-in that works again (the ended one came from a passing fault) is unmarked.
     let ended = match &session {
         Ok(_) => false,
         Err(e) if sidelight_core::sign_in_ended(e) => true,
+        Err(e) if first && plain_error::server_down(e) => {
+            return Err(format!("{FIRST_SERVER_DOWN}: {e}"));
+        }
         Err(_) => return session,
     };
-    let saved = get_data_path().join("accounts.json");
     crate::refresh::note_sign_in_ended(&saved, account.email(), ended);
     session
 }

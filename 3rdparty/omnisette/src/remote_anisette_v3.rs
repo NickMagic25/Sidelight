@@ -795,7 +795,7 @@ impl RemoteAnisetteProviderV3 {
 impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
     async fn get_anisette_headers(
         &mut self,
-        _skip_provisioning: bool,
+        skip_provisioning: bool,
     ) -> Result<HashMap<String, String>, AnisetteError> {
         // Read before the server is asked, so it's the state the caller found there
         let config_path = self.configuration_path.join("state.plist");
@@ -814,14 +814,14 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
             self.state = saved_state(&config_path)?;
         }
         let state = self.state.get_or_insert_with(AnisetteState::new);
-        if !state.is_provisioned() {
+        if !state.is_provisioned() && !skip_provisioning {
             client.provision(state, self.set_up_serial).await?;
             save_state(&config_path, state)?;
         }
         let data = match client.get_headers(&state).await {
             Ok(data) => data,
             Err(err) => {
-                if matches!(err, AnisetteError::AnisetteNotProvisioned) {
+                if matches!(err, AnisetteError::AnisetteNotProvisioned) && !skip_provisioning {
                     state.adi_pb = None;
                     client.provision(state, self.set_up_serial).await?;
                     save_same_identity(&config_path, state)?;

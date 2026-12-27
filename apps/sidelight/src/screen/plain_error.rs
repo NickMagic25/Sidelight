@@ -3,6 +3,8 @@ use rust_i18n::t;
 use sidelight_core::auth::Said;
 use sidelight_core::results;
 
+use crate::install::FIRST_SERVER_DOWN;
+
 /// What the failed screen shows: its title, the words in the box, and any apps it names (bundle IDs).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlainError {
@@ -48,6 +50,11 @@ const SIGNED_OTHERWISE: &str = "MismatchedApplicationIdentifierEntitlement";
 /// The device is locked, as pairing and the device itself word it.
 const LOCKED: [&str; 2] = ["device is locked", "device locked"];
 
+/// No Anisette server would give a saved sign-in its data; the sign-in itself is still good.
+pub fn server_down(raw: &str) -> bool {
+    raw.contains("Anisette error: ") && !sidelight_core::sign_in_ended(raw)
+}
+
 /// A failure inside a notice's sentence, in plain words where Sidelight has short ones.
 pub fn notice_error(raw: &str) -> String {
     if connection_lost(raw) {
@@ -58,6 +65,12 @@ pub fn notice_error(raw: &str) -> String {
     }
     if LOCKED.iter().any(|words| raw.contains(words)) {
         return t!("device_view_no_answer").to_string();
+    }
+    if raw.contains(FIRST_SERVER_DOWN) {
+        return t!("notice_older_server_down").to_string();
+    }
+    if server_down(raw) {
+        return t!("notice_server_down").to_string();
     }
     match raw.contains(SIGNED_OTHERWISE) || raw == t!("progress_signed_otherwise") {
         true => t!("notice_signed_otherwise").to_string(),
@@ -159,6 +172,12 @@ fn plain_error(raw: &str) -> PlainError {
     }
     if sidelight_core::sign_in_ended(raw) {
         return plain("progress_sign_in_ended");
+    }
+    if raw.contains(FIRST_SERVER_DOWN) {
+        return plain("progress_older_server_down");
+    }
+    if server_down(raw) {
+        return plain("progress_server_down");
     }
     if raw.contains(&format!("error {}:", sidelight_core::ACCOUNT_LOCKED)) {
         return plain("login_locked");
@@ -515,6 +534,21 @@ mod tests {
         let words = "Sidelight couldn't reach an Anisette server, which signing in needs. Check the internet \
             connection and try again.";
         assert_eq!(sign_in_error(&failed.unwrap_err()), words);
+    }
+
+    /// The same on every way in: an install's page, a refresh's notice.
+    #[test]
+    fn a_server_down_says_the_sign_in_is_kept() {
+        let raw = "Failed to create session: Anisette error: Request Error error sending request";
+        assert_eq!(plain_error(raw).body, t!("progress_server_down"));
+        assert_eq!(notice_error(raw), t!("notice_server_down"));
+        let first = format!("Failed to create session: {FIRST_SERVER_DOWN}: Anisette error: x");
+        assert_eq!(plain_error(&first).body, t!("progress_older_server_down"));
+        assert_eq!(notice_error(&first), t!("notice_older_server_down"));
+        // No server knowing the computer is a sign-in that has ended, as Apple's 1100 is
+        let forgotten = "Anisette error: Anisette not provisioned!";
+        assert_eq!(plain_error(forgotten).body, t!("progress_sign_in_ended"));
+        assert!(!server_down(forgotten));
     }
 
     #[test]

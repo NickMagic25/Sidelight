@@ -33,6 +33,11 @@ Newest first. Most entries link to the document that explains how the change wor
   installed with one of them keeps it through Auto Refresh, and loses it when it's next updated or installed again.
 
 ### Fixed
+- **Installs and Auto Refresh carry on when an Anisette server is down.** Until now only signing in could move to another
+  server; everything after it stayed with one and failed. Four of the five built-in servers can stand in for each other
+  without a new sign-in, and new sign-ins now go through them. The first one can't, so an Apple ID signed in through it
+  is asked once to sign in again. ([apple-changes.md](docs/apple-changes.md#when-a-server-is-down))
+- **Each Apple ID keeps its own server.** Signing in with a second one no longer changes the first one's.
 - **A right Apple ID isn't called wrong when it's the computer Apple refuses.** Apple can answer "entered incorrectly"
   to everyone from a Mac version it no longer takes. Sidelight now checks which it is, and says so.
   ([apple-changes.md](docs/apple-changes.md#moving-on))

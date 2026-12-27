@@ -500,10 +500,10 @@ $ sidelight-cli check routes --data {dir}/none
 exit 0
 out| active	https://mac-ani.jkcoxson.com	<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>||akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
 out| server	https://mac-ani.jkcoxson.com
-out| server	https://ani.sidestore.zip
 out| server	https://ani.stikstore.app
-out| server	https://ani.npeg.us
 out| server	https://ani.iloader.app
+out| server	https://ani.sidestore.zip
+out| server	https://ani.npeg.us
 out| mac	<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>||akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
 $ sidelight-cli check routes --data {dir}/saved
 exit 0
@@ -516,10 +516,10 @@ $ sidelight-cli check routes --data {dir}/saved
 exit 0
 out| active	https://mac-ani.jkcoxson.com	<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>||akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
 out| server	https://mac-ani.jkcoxson.com
-out| server	https://ani.sidestore.zip
 out| server	https://ani.stikstore.app
-out| server	https://ani.npeg.us
 out| server	https://ani.iloader.app
+out| server	https://ani.sidestore.zip
+out| server	https://ani.npeg.us
 out| mac	<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>||akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0
 ## mach-o
 $ sidelight-cli mach-o UpdateTest --list-dylibs

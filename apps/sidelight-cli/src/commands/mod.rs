@@ -156,7 +156,8 @@ pub async fn signed_in() -> Result<DeveloperSession> {
     })?;
     log::info!("Restoring session for {}...", account.email());
     let (email, token) = (account.email().clone(), account.xcode_gs_token().clone());
-    let session = DeveloperSession::new(account.adsid().clone(), token, anisette()).await;
+    let route = account.route().cloned();
+    let session = DeveloperSession::new(account.adsid().clone(), token, anisette(), route).await;
     // Marked as the app marks it (read again: Auto Refresh may have written meanwhile), so the app asks too.
     let ended = matches!(&session, Err(e) if sidelight_core::sign_in_ended(&e.to_string()));
     if ended || session.is_ok() {

@@ -62,13 +62,15 @@ impl DeveloperSession {
         })
     }
 
-    /// For a saved sign-in, through the active route, and checked by listing the account's teams.
+    /// For a saved sign-in, through its route (the active one if none was saved with it), and checked by listing the
+    /// account's teams.
     pub async fn new(
         adsid: String,
         xcode_gs_token: String,
         config: AnisetteConfiguration,
+        route: Option<Route>,
     ) -> Result<Self, Error> {
-        let anisette = Arc::new(Mutex::new(AnisetteData::new(config).await?));
+        let anisette = Arc::new(Mutex::new(AnisetteData::new(config, route).await?));
         let session = DeveloperSession {
             anisette,
             client: crate::client()?,

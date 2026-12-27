@@ -1,7 +1,7 @@
 //! The sign-in: the password step (SRP, as Apple's own sign-in does it), then the two-factor codes, with the sign-in
 //! fix's ways round Apple turning this computer away (`docs/sign-in.md`): another route, or new anisette data.
 
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use aes::cipher::BlockModeDecrypt;
 use cbc::cipher::{KeyIvInit, block_padding::Pkcs7};
@@ -19,7 +19,7 @@ use crate::auth::{
     Account, LoginState, Said, TrustedPhoneNumber, TwoFactorAction, TwoFactorMethod,
     TwoFactorRequest, VerifyBody,
 };
-use crate::routes::{Route, Routes};
+use crate::routes::{Route, Routes, SavedAccounts};
 use crate::{AnisetteConfiguration, Error, asked_again, results, routes};
 
 /// Apple's answers at the password step that mean stale anisette data: -22410 ("could not be completed"), -45061.
@@ -33,8 +33,7 @@ pub(super) const ENTERED_WRONG: i64 = -20970;
 const SEARCHES: u32 = 4;
 
 struct Tries<'a> {
-    /// When the saved accounts were last written, if there are any
-    accounts_saved: Option<SystemTime>,
+    accounts_saved: Option<SavedAccounts>,
     reset: bool,
     faults: u32,
     refused: u32,
@@ -45,15 +44,15 @@ struct Tries<'a> {
 
 impl Account {
     /// A sign-in with the anisette data fetched `ahead`, else through the first route whose anisette server answers
-    /// (after the one that failed ahead), its outcome added to the result log. `accounts_saved`: when the file of saved
-    /// accounts was last written, if it has any, so the machine identity they sign in with isn't thrown away.
-    /// `searching` is told how many new identities Apple has refused so far.
+    /// (after the one that failed ahead), its outcome added to the result log. `accounts_saved`: the accounts still signed
+    /// in, if any, so a machine identity they sign in with isn't thrown away. `searching` is told how many new identities
+    /// Apple has refused so far.
     pub async fn login(
         appleid: impl Fn() -> Result<(String, String), String>,
         code: impl Fn(TwoFactorRequest) -> Result<TwoFactorAction, String>,
         config: AnisetteConfiguration,
         ahead: Option<Result<AnisetteData, Route>>,
-        accounts_saved: Option<SystemTime>,
+        accounts_saved: Option<SavedAccounts>,
         searching: impl Fn(u32),
     ) -> Result<Account, Error> {
         let anisette = match ahead {
@@ -78,7 +77,7 @@ impl Account {
         appleid: impl Fn() -> Result<(String, String), String>,
         code: impl Fn(TwoFactorRequest) -> Result<TwoFactorAction, String>,
         anisette: AnisetteData,
-        accounts_saved: Option<SystemTime>,
+        accounts_saved: Option<SavedAccounts>,
         searching: impl Fn(u32),
     ) -> Result<Account, Error> {
         let details = || {
@@ -294,11 +293,11 @@ impl Account {
         let tried = self.anisette.lock().await.clone();
         // Not the saved accounts' own, whichever was refused: the new one would take its place
         let kept = |route: &Route| {
-            let saved = tries.accounts_saved;
+            let saved = tries.accounts_saved.as_ref();
             saved.is_some_and(|saved| routes::in_use(&tried.config, route, saved))
         };
-        let mut open = Routes::load(tried.config.configuration_path()).candidates();
-        open.retain(|route| !kept(route));
+        let routes = Routes::load(tried.config.configuration_path());
+        let open = routes.to_search(&tried.route, kept);
         if !kept(&tried.route) {
             routes::forget(&tried.config, &tried.route);
         }

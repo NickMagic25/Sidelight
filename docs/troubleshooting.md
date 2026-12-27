@@ -204,6 +204,14 @@ The line under it says why:
   again later.
 - Any other fault of a server keeps its technical words ("Anisette error: ..."), such as "answered 502 Bad Gateway".
 
+### "Sidelight couldn't reach an Anisette server, which this sign-in needs." or "The older server this sign-in uses isn't answering."
+- Cause: an install or refresh needs an Anisette server. The first message means that none of those that can stand in
+  for each other answered, usually because the computer is offline. The second is an Apple ID signed in through the
+  first server Sidelight used, which no other can stand in for.
+  ([apple-changes.md](apple-changes.md#when-a-server-is-down))
+- What to do: the sign-in is kept, so try again later. For the second, or to avoid it, press "Sign in again" beside the
+  Apple ID in Settings: that moves it to the servers that can stand in for each other.
+
 ### "Apple accepted the code, then refused the sign-in (...)."
 - Cause: Apple's sign-in service failed just after the code, three times in a row, or turned the sign-in away (HTTP
   429: too many requests). Other servers aren't tried, as the code belongs to this one.

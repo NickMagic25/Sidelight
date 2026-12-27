@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
-use sidelight_core::routes::{Route, Routes};
+use sidelight_core::routes::{Route, Routes, SavedAccounts};
 use sidelight_core::{
     Error, Saved, read_or_set_aside, read_saved, read_whole, replace_file, results,
 };
@@ -58,6 +58,9 @@ pub struct AccountStore {
     /// only when there are some).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     sign_in_ended: BTreeSet<String>,
+    /// Apple IDs whose move off the first server (`asks_to_move`) was answered Later (written only when there are some).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    move_put_off: BTreeSet<String>,
     /// What each device signs with, by UDID ("no-device" for a file saved with none): "apple-id" or
     /// "certificate:<fingerprint>" (written only when there are some).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -68,6 +71,9 @@ pub struct AccountStore {
     /// Where it was read from and is saved to; none for one that is never saved.
     #[serde(skip)]
     path: Option<PathBuf>,
+    /// The active route beside the file when it was read, which accounts saved without one use.
+    #[serde(skip)]
+    active: Option<Route>,
 }
 
 /// The main window's place: its edges when not maximised, and whether it was. On Linux in points, inside the frame.
@@ -91,6 +97,11 @@ pub fn damaged(why: &Error) -> bool {
         Error::Io(e) => e.kind() == std::io::ErrorKind::InvalidData,
         _ => false,
     }
+}
+
+/// The active route kept in the folder of the accounts' `file`.
+fn active_beside(file: &Path) -> Route {
+    Routes::load(file.parent().unwrap_or(Path::new(""))).active()
 }
 
 fn switched_on() -> bool {
@@ -129,9 +140,11 @@ impl Default for AccountStore {
             show_icon: switched_on(),
             signing_blocked: BTreeSet::new(),
             sign_in_ended: BTreeSet::new(),
+            move_put_off: BTreeSet::new(),
             sign_with: BTreeMap::new(),
             window: None,
             path: None,
+            active: None,
         }
     }
 }
@@ -152,17 +165,31 @@ impl AccountStore {
             Some(store) => store,
             None => serde_json::from_slice(&read_whole(file)?)?, // for what's wrong with it
         };
-        store.path = path.clone();
+        store.read_from(file);
         Ok(store)
     }
 
-    /// When the file at `path` was last written, if it holds an account still signed in; one that can't be read may.
-    pub fn accounts_saved(path: &Path) -> Option<SystemTime> {
-        let any = read_saved::<Self>(path).map_or(true, |found| {
-            found.is_none_or(|s| s.accounts.keys().any(|e| !s.sign_in_ended(e)))
-        });
+    fn read_from(&mut self, file: &Path) {
+        self.path = Some(file.into());
+        self.active = Some(active_beside(file));
+    }
+
+    /// The accounts in the file at `path` still signed in, if any; a file that can't be read may have some.
+    pub fn accounts_saved(path: &Path) -> Option<SavedAccounts> {
         let written = || std::fs::metadata(path).and_then(|m| m.modified());
-        any.then(|| written().unwrap_or_else(|_| SystemTime::now()))
+        let routes: Vec<Route> = match Self::load_sync(&Some(path.into())) {
+            Ok(store) => store
+                .accounts
+                .keys()
+                .filter(|e| !store.sign_in_ended(e))
+                .filter_map(|e| store.route(e).cloned())
+                .collect(),
+            Err(_) => vec![active_beside(path)],
+        };
+        (!routes.is_empty()).then(|| SavedAccounts {
+            at: written().unwrap_or_else(|_| SystemTime::now()),
+            routes,
+        })
     }
 
     /// Empty settings for a file that can't be read: a change still goes to the file, or says why not.
@@ -177,7 +204,7 @@ impl AccountStore {
     pub fn load_or_set_aside(path: &Path) -> Result<Saved<Self>, Error> {
         let mut found = read_or_set_aside::<Self>(path)?;
         if let Saved::Good(store) = &mut found {
-            store.path = Some(path.into());
+            store.read_from(path);
         }
         Ok(found)
     }
@@ -245,10 +272,22 @@ impl AccountStore {
         self.save_sync()
     }
 
-    /// Saves a new sign-in's account in the file at `path` and puts it in use, the outcome added to the result log. Only
-    /// then is its route kept: every account's refreshes change to it.
-    pub fn save_sign_in(path: &Path, account: GsaAccount, route: &Route) -> Result<(), Error> {
-        let saved = Self::change(path, |store| store.accounts_add_sync(account));
+    /// The route an account signs in through.
+    pub fn route(&self, email: &str) -> Option<&Route> {
+        let own = self.accounts.get(email)?.route.as_ref();
+        own.or(self.active.as_ref())
+    }
+
+    /// Saves a new sign-in's account in the file at `path` with its route and puts it in use, the outcome added to the
+    /// result log. The others keep theirs, though the active route is then this one.
+    pub fn save_sign_in(path: &Path, mut account: GsaAccount, route: &Route) -> Result<(), Error> {
+        account.route = Some(route.clone());
+        let saved = Self::change(path, |store| {
+            for other in store.accounts.values_mut().filter(|a| a.route.is_none()) {
+                other.route.clone_from(&store.active);
+            }
+            store.accounts_add_sync(account)
+        });
         let outcome = saved
             .as_ref()
             .map_or_else(results::outcome, |_| "ok".into());
@@ -270,6 +309,7 @@ impl AccountStore {
             }
         }
         self.sign_in_ended.remove(&account.email);
+        self.move_put_off.remove(&account.email);
         if !self.accounts.contains_key(&account.email) || self.selected_account.is_none() {
             self.selected_account = Some(account.email.clone());
         }
@@ -286,6 +326,7 @@ impl AccountStore {
         self.accounts.remove(email);
         self.signing_blocked.remove(email);
         self.sign_in_ended.remove(email);
+        self.move_put_off.remove(email);
         if self.selected_account.as_deref() == Some(email) {
             self.selected_account = None;
         }
@@ -423,6 +464,23 @@ impl AccountStore {
             self.save_sync()?;
         }
         Ok(changed)
+    }
+
+    /// Signed in through the first server, which no other can stand in for: signing in again moves it to those that can.
+    pub fn asks_to_move(&self, email: &str) -> bool {
+        !self.sign_in_ended(email) && self.route(email).is_some_and(Route::on_first_server)
+    }
+
+    pub fn move_put_off(&self, email: &str) -> bool {
+        self.move_put_off.contains(email)
+    }
+
+    /// Later: the box asking an account to move isn't shown for it again.
+    pub fn put_off_move_sync(&mut self, email: &str) -> Result<(), Error> {
+        if self.accounts.contains_key(email) && mark(&mut self.move_put_off, email, true) {
+            self.save_sync()?;
+        }
+        Ok(())
     }
 
     /// Nothing happens (and nothing is written) for a phone not in the list.
@@ -585,6 +643,80 @@ mod tests {
         assert!(AccountStore::accounts_saved(&file).is_some());
         std::fs::write(&file, "{").unwrap();
         assert!(AccountStore::accounts_saved(&file).is_some());
+        let _ = std::fs::remove_file(file);
+    }
+
+    /// Files as 1.4.2 and 1.4.3 left them, with no server beside each Apple ID: each keeps the one it signed in through,
+    /// and with it its set-up, whatever a later sign-in goes through.
+    #[test]
+    fn an_update_keeps_everyone_signed_in() {
+        let first = Routes::default().active();
+        let on = |server: &str| Route {
+            server: server.into(),
+            ..first.clone()
+        };
+        let made = |email: &str| {
+            GsaAccount::new(email.into(), "N".into(), "1".into(), "t".into(), "".into())
+        };
+        let (stik, side) = (
+            on("https://ani.stikstore.app"),
+            on("https://ani.sidestore.zip"),
+        );
+        for (active, asked) in [
+            (None, true),
+            (Some(first.clone()), true),
+            (Some(side), false),
+        ] {
+            let dir = scratch("update");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("accounts.json");
+            for email in ["a@example.com", "b@example.com"] {
+                AccountStore::change(&file, |s| s.accounts_add_sync(made(email))).unwrap();
+            }
+            assert!(!std::fs::read_to_string(&file).unwrap().contains("route"));
+            if let Some(route) = &active {
+                Routes::remember(&dir, route).unwrap();
+            }
+            let old = active.unwrap_or_else(|| first.clone());
+            let store = || AccountStore::load_sync(&Some(file.clone())).unwrap();
+            assert_eq!(store().route("a@example.com"), Some(&old));
+            assert_eq!(store().asks_to_move("a@example.com"), asked);
+
+            AccountStore::save_sign_in(&file, made("b@example.com"), &stik).unwrap();
+            assert_eq!(store().route("b@example.com"), Some(&stik));
+            assert!(!store().asks_to_move("b@example.com"));
+            assert_eq!(store().route("a@example.com"), Some(&old));
+            assert_eq!(
+                store().get_account("a@example.com").unwrap().route(),
+                Some(&old)
+            );
+            assert_eq!(store().asks_to_move("a@example.com"), asked);
+            let saved = AccountStore::accounts_saved(&file).unwrap();
+            assert!(saved.routes.contains(&old) && saved.routes.contains(&stik));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// Asked once: Later is remembered, Settings goes on saying so, and a new sign-in or removal forgets it.
+    #[test]
+    fn later_is_remembered() {
+        let file = scratch("later");
+        let email = "name@example.com";
+        let made = || GsaAccount::new(email.into(), "N".into(), "1".into(), "t".into(), "".into());
+        let store = || AccountStore::load_sync(&Some(file.clone())).unwrap();
+        AccountStore::change(&file, |s| s.accounts_add_sync(made())).unwrap();
+        assert!(store().asks_to_move(email) && !store().move_put_off(email));
+        AccountStore::change(&file, |s| s.put_off_move_sync(email)).unwrap();
+        assert!(store().asks_to_move(email) && store().move_put_off(email));
+        // Apple having ended it, that is what it says
+        AccountStore::change(&file, |s| s.set_sign_in_ended_sync(email, true)).unwrap();
+        assert!(!store().asks_to_move(email));
+        AccountStore::change(&file, |s| s.accounts_add_sync(made())).unwrap();
+        assert!(!store().move_put_off(email));
+        AccountStore::change(&file, |s| s.put_off_move_sync(email)).unwrap();
+        AccountStore::change(&file, |s| s.accounts_remove_sync(email)).unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains(email));
         let _ = std::fs::remove_file(file);
     }
 

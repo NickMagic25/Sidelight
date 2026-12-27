@@ -382,15 +382,20 @@ impl SettingsScreen {
                 body = body.push(line(look));
             }
             let on = chosen == Some(email);
-            // Why Auto Refresh leaves this Apple ID's apps alone, under its email.
+            // Under its email: why Auto Refresh leaves its apps alone, or that it's still on the first server.
             let ended = store.sign_in_ended(email);
+            let to_move = store.asks_to_move(email);
             let why = match (ended, store.signing_blocked(email)) {
                 (true, _) => Some("settings_sign_in_ended"),
                 (false, true) => Some("settings_signing_blocked"),
-                (false, false) => None,
+                (false, false) => to_move.then_some("settings_older_server"),
             };
             let noted = why.is_some();
-            let why = why.map(|key| words(t!(key), appearance::TEXT_HELP, look.amber_text));
+            let shade = match why {
+                Some("settings_older_server") => look.dim,
+                _ => look.amber_text,
+            };
+            let why = why.map(|key| words(t!(key), appearance::TEXT_HELP, shade));
             let name = column![words(email.as_str(), appearance::TEXT, look.text)]
                 .push(why)
                 .spacing(2);
@@ -403,7 +408,7 @@ impl SettingsScreen {
             if on && let Some(teams) = self.teams.get(email.as_str()).filter(|t| t.len() > 1) {
                 row = row.push(self.team_picker(look, email, account.team_id(), teams));
             }
-            if ended {
+            if ended || to_move {
                 let again = Message::AppleIdAgain(email.clone());
                 row = row.push(small(
                     look,

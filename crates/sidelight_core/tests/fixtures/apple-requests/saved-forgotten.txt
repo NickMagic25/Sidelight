@@ -1,0 +1,14 @@
+> GET https://another-server/v3/client_info
+  Accept: */*
+  Accept-Encoding: gzip
+  Host: another-server
+< 200
+> POST https://another-server/v3/get_headers
+  Accept: */*
+  Accept-Encoding: gzip
+  Content-Length: (the body's length)
+  Content-Type: application/json
+  Host: another-server
+  | {"identifier":"BwcHBwcHBwcHBwcHBwcHBw==","adi_pb":"AQID"}
+< 500
+results.log: {"mac":"MacBookPro17,1 Mac OS X;27.2.1;26B131","outcome":"anisette server failed","server":"another-server","step":"anisette"}

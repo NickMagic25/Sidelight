@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use sidelight_core::auth::anisette_data::AnisetteData;
 use sidelight_core::auth::{Account, TwoFactorAction};
 use sidelight_core::developer::{DeveloperSession, Platform};
-use sidelight_core::routes::{Identity, Route, Routes};
+use sidelight_core::routes::{Identity, Route, Routes, SavedAccounts};
 use sidelight_core::{AnisetteConfiguration, Error};
 use srp::groups::G2048;
 
@@ -640,6 +640,7 @@ where
         active: Some(route()),
         servers: vec![route().server],
         identities: vec![route().identity],
+        ..Routes::default()
     };
     std::fs::write(
         dir.join("sign-in-routes.json"),
@@ -821,7 +822,7 @@ async fn sign_in_with(
     anisette: AnisetteData,
     email: String,
     answers: Vec<Result<TwoFactorAction, String>>,
-    accounts_saved: Option<SystemTime>,
+    accounts_saved: Option<SavedAccounts>,
 ) {
     let answers = Mutex::new(VecDeque::from(answers));
     let result = Account::login_with_anisette(
@@ -1146,6 +1147,7 @@ fn a_mac_turned_away_moves_on() {
             active: Some(route()),
             servers: vec![second.server.clone()],
             identities: vec![route().identity, second.identity.clone()],
+            ..Routes::default()
         };
         let file = dir.join("sign-in-routes.json");
         std::fs::write(file, serde_json::to_vec(&routes).unwrap()).unwrap();
@@ -1203,11 +1205,15 @@ mod refused_identity {
             if on > 0 {
                 set_up(&states[on], 9);
             }
-            let accounts_saved = accounts_saved.then(SystemTime::now);
+            let accounts_saved = accounts_saved.then(|| SavedAccounts {
+                at: SystemTime::now(),
+                routes: vec![routes[0].clone()],
+            });
             let list = Routes {
                 active: Some(routes[0].clone()),
                 servers: routes.iter().map(|r| r.server.clone()).collect(),
                 identities: vec![routes[0].identity.clone()],
+                ..Routes::default()
             };
             let file = dir.join("sign-in-routes.json");
             std::fs::write(file, serde_json::to_vec(&list).unwrap()).unwrap();
@@ -1281,6 +1287,7 @@ mod refused_identity {
                     active: Some(route.clone()),
                     servers: vec![route.server.clone()],
                     identities: vec![route.identity.clone()],
+                    ..Routes::default()
                 };
                 let file = dir.join("sign-in-routes.json");
                 std::fs::write(file, serde_json::to_vec(&list).unwrap()).unwrap();
@@ -2026,6 +2033,168 @@ fn developer_call_while_the_anisette_server_fails() {
     });
 }
 
+/// A saved sign-in while anisette servers fail. (Not on Windows: no folder there can be named after a server with a port.)
+#[cfg(not(windows))]
+mod saved_sign_in {
+    use super::*;
+    use omnisette::AnisetteError::AnisetteNotProvisioned;
+
+    /// The mock under one of its names.
+    fn mock(host: &str) -> String {
+        format!("https://{}", apple().address.replace("127.0.0.1", host))
+    }
+
+    fn teams() -> Step {
+        fixture(
+            "POST /services/QH65B2/listTeams.action",
+            "qh-listTeams.plist",
+        )
+    }
+
+    /// The server answers, but doesn't know this computer.
+    fn forgotten() -> [Step; 2] {
+        let [info, _] = anisette_answers("");
+        let words = r#"{"result":"GetHeadersError","message":"ADI error -45061"}"#;
+        [info, json_answer("POST /v3/get_headers", 500, words)]
+    }
+
+    /// A computer set up through the first of `servers`, all answering for each other; `body` gets the configuration.
+    fn with_servers<Fut: Future<Output = ()>>(
+        name: &str,
+        steps: Vec<Step>,
+        servers: fn() -> Vec<String>,
+        body: impl FnOnce(AnisetteConfiguration) -> Fut,
+    ) {
+        scenario(name, HELD, steps, |dir| async move {
+            let servers = servers();
+            let active = Route {
+                server: servers[0].clone(),
+                ..route()
+            };
+            let config = AnisetteConfiguration::new().set_configuration_path(dir.clone());
+            let state = sidelight_core::routes::apply(&config, &active);
+            set_up(state.configuration_path(), 7);
+            let file = state.configuration_path().join("state.plist");
+            let before = std::fs::read(&file).unwrap();
+            let routes = Routes {
+                active: Some(active),
+                servers: servers.clone(),
+                identities: vec![route().identity],
+                shared: servers,
+            };
+            let list = serde_json::to_vec(&routes).unwrap();
+            std::fs::write(dir.join("sign-in-routes.json"), list).unwrap();
+            body(config).await;
+            assert_eq!(std::fs::read(&file).unwrap(), before, "the set-up changed");
+        });
+    }
+
+    async fn session(config: AnisetteConfiguration) -> Result<DeveloperSession, Error> {
+        let (id, token) = ("000000-00-made-up-dsid", "made-up-xcode-token");
+        DeveloperSession::new(id.into(), token.into(), config, None).await
+    }
+
+    fn down_then_mock() -> Vec<String> {
+        vec![route().server, mock("127.0.0.1")]
+    }
+
+    /// Another server answers for the same computer, and again once the data is a minute old.
+    #[test]
+    fn another_server_stands_in() {
+        let answers = || Vec::from(anisette_answers("X-Apple-I-MD-M"));
+        let steps = steps([answers(), vec![teams()], answers(), answers()]);
+        with_servers("saved-stand-in", steps, down_then_mock, |config| async {
+            assert!(session(config.clone()).await.is_ok());
+            let data = AnisetteData::new(config, None).await.unwrap();
+            let again = data.refresh().await.unwrap();
+            assert_eq!(again.route.server, route().server, "its own route is kept");
+        });
+    }
+
+    /// One server forgetting the computer (or having a bad moment) doesn't end the sign-in: another still knows it.
+    #[test]
+    fn another_server_remembers() {
+        let known = Vec::from(anisette_answers("X-Apple-I-MD-M"));
+        let steps = steps([Vec::from(forgotten()), known, vec![teams()]]);
+        let servers = || vec![mock("127.0.0.1"), mock("localhost")];
+        with_servers("saved-forgotten-by-one", steps, servers, |config| async {
+            assert!(session(config).await.is_ok());
+        });
+    }
+
+    /// A new set-up would end the sign-in, so none is made; with every server sure, it's as good as ended.
+    #[test]
+    fn never_set_up_again() {
+        let servers = || vec![mock("127.0.0.1")];
+        with_servers(
+            "saved-forgotten",
+            forgotten().into(),
+            servers,
+            |config| async {
+                let failed = session(config).await.err().unwrap();
+                assert!(matches!(failed, Error::Anisette(AnisetteNotProvisioned)));
+                assert!(sidelight_core::sign_in_ended(&failed.to_string()));
+            },
+        );
+        // Not while one of them can't be asked
+        let servers = || vec![mock("127.0.0.1"), route().server];
+        with_servers(
+            "saved-forgotten-one-down",
+            forgotten().into(),
+            servers,
+            |config| async {
+                let failed = session(config).await.err().unwrap();
+                assert!(!sidelight_core::sign_in_ended(&failed.to_string()));
+            },
+        );
+    }
+
+    /// A server that shares with none is asked alone, whatever else is on the list.
+    #[test]
+    fn no_other_is_asked_for_a_server_of_its_own() {
+        scenario("saved-alone", HELD, vec![], |dir| async move {
+            another_server(&dir);
+            let config = AnisetteConfiguration::new().set_configuration_path(dir.clone());
+            assert!(session(config).await.is_err());
+            assert_eq!(results(&dir).len(), 1, "one server asked");
+        });
+    }
+
+    /// Each Apple ID keeps to its own route, whichever is active.
+    #[test]
+    fn its_own_route_not_the_active_one() {
+        let steps = steps([Vec::from(anisette_answers("X-Apple-I-MD-M")), vec![teams()]]);
+        scenario("saved-own-route", HELD, steps, |dir| async move {
+            another_server(&dir);
+            let own = Route {
+                server: mock("127.0.0.1"),
+                ..route()
+            };
+            let config = AnisetteConfiguration::new().set_configuration_path(dir);
+            let (id, token) = ("000000-00-made-up-dsid", "made-up-xcode-token");
+            let session = DeveloperSession::new(id.into(), token.into(), config, Some(own));
+            assert!(session.await.is_ok());
+        });
+    }
+
+    /// A new sign-in too uses the set-up there already, through another server, before making one.
+    #[test]
+    fn a_new_sign_in_keeps_the_set_up() {
+        let steps = anisette_answers("X-Apple-I-MD-M").into();
+        with_servers(
+            "sign-in-stand-in",
+            steps,
+            down_then_mock,
+            |config| async move {
+                let data = AnisetteData::first_answering(&config, None, None)
+                    .await
+                    .unwrap();
+                assert_eq!(data.route.server, route().server);
+            },
+        );
+    }
+}
+
 /// A reply Apple calls a success but without the teams isn't "ok" in the result log.
 #[test]
 fn teams_that_do_not_read() {
@@ -2353,6 +2522,7 @@ fn route_kept_after_sign_in() {
                 active: Some(route()),
                 servers: vec![route().server],
                 identities: vec![route().identity],
+                ..Routes::default()
             };
             let compact = serde_json::to_vec(&routes).unwrap();
             std::fs::write(&file, &compact).unwrap();
@@ -2371,6 +2541,7 @@ fn route_kept_after_sign_in() {
                 active: Some(other),
                 servers: vec![route().server],
                 identities: vec![route().identity],
+                ..Routes::default()
             };
             std::fs::write(&file, serde_json::to_vec_pretty(&routes).unwrap()).unwrap();
             if let Some(s) = developer(&dir).await {
