@@ -76,7 +76,7 @@ One Tailscale container carries the web page in and the connections to your devi
    this folder. With ordinary Docker on Linux, the file should belong to `root` with mode `0600`. The key is needed for the first sign-in only.
    The server then stays connected, even after the key expires. Keep the file in place, because Compose looks for it on every `up`.
 
-Then tell Compose to use this connection, and where the key is. Make a file named `.env` in this folder with these lines. The last one is
+Then tell Compose to use this connection, and where the key is. Add these lines to a file named `.env` in this folder, making it if it isn't there. The last one is
 optional: it's the server's name in Tailscale.
 
 ```dotenv
