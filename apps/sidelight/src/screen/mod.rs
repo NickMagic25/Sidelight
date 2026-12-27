@@ -14,7 +14,6 @@ use iced::{Element, Subscription, Task, window};
 use rust_i18n::t;
 use sidelight_core::Saved;
 use sidelight_store::AccountStore;
-use sidelight_utils::SignerApp;
 use sidelight_utils::{Device, SignerInstallMode, SignerMode, on_cable};
 
 use crate::certificate_reset::ConfirmationRequest;
@@ -27,11 +26,12 @@ pub(crate) mod certificates;
 mod code_entry;
 mod device_service;
 mod device_view;
+mod enrollment;
 pub(crate) mod general;
 pub(crate) mod github_link;
 mod guide;
 mod install_flow;
-mod kept_apps;
+pub(crate) mod kept_apps;
 pub(crate) mod link_source;
 mod package;
 pub(crate) use package::icon_png;
@@ -48,9 +48,11 @@ pub(crate) use signed_out::{marked, wake_by, window_open};
 mod top_bar;
 mod trust;
 mod tv_pairing;
+mod tv_sync;
 mod update;
+mod update_reminder;
 mod utilities;
-mod wifi;
+pub(crate) mod wifi;
 mod windows;
 
 /// Auto Refresh's list of the devices in reach, which the window keeps up to date as they come and go.
@@ -146,11 +148,11 @@ fn poll_ticks(secs: &u64) -> futures::channel::mpsc::UnboundedReceiver<Message> 
 }
 
 /// A test build's remote control (`SIDELIGHT_TEST_COMMANDS=<file>`): each new line of the file does what the
-/// button or menu item its word names does (`settings`, `on`, `off`, `check`, `sign-out`, `end`, `add-tv`,
+/// button or menu item it names does (`settings`, `on`, `off`, `check`, `sign-out`, `sign-in-update`, `end`, `add-tv`,
 /// `code <digits>`, `pair`, `open <app file>`, `auto-refresh`, `install`, `refresh <udid> <kept app>`,
 /// `choose-tv <udid>`, `choose <udid>`, `update`, `later`, `sign-in`, `email`, `password`, `next`, `github <link>`,
 /// `github-next`, `github-cancel`, `check-now`, `notice <words>`, `sidestore…`, `again` and `put-off` (the ended
-/// sign-in's box), `shot <file>`: the window's picture).
+/// sign-in's box), `remind <on or off>`, `reminder-seen`, `show`, `hide`, `shot <file>`: the window's picture).
 fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Message> {
     let (tx, rx) = futures::channel::mpsc::unbounded();
     let path = path.clone();
@@ -184,6 +186,9 @@ fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Mes
                     },
                     "github-cancel" => Message::GitHubLink(github_link::Message::Cancel),
                     "sidestore" => Message::Main(general::Message::InstallSideStore),
+                    "sidestore-live" => Message::SideStore(sidestore::Message::Pick(
+                        sidestore::Store::LiveContainer,
+                    )),
                     "sidestore-install" => Message::SideStore(sidestore::Message::Install),
                     "sidestore-pairing" => Message::SideStore(sidestore::Message::SendPairing),
                     "sidestore-cancel" => Message::SideStore(sidestore::Message::Cancel),
@@ -224,6 +229,10 @@ fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Mes
                         _ => device_view::Tab::Info,
                     })),
                     "remove-old" => Message::DeviceView(device_view::Message::RemoveOld),
+                    "uninstall" => {
+                        Message::DeviceView(device_view::Message::Uninstall(rest.into()))
+                    }
+                    "answer" => Message::Answered(rest == "yes"),
                     "on" => Message::Settings(settings::Message::ToggleRemote(true)),
                     "off" => Message::Settings(settings::Message::ToggleRemote(false)),
                     "check" => Message::Settings(settings::Message::CheckNow),
@@ -233,12 +242,17 @@ fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Mes
                     "later" => Message::Update(update::Message::Later),
                     "again" => Message::SignInAgain(true),
                     "put-off" => Message::SignInAgain(false),
+                    "reminder-seen" => Message::ReminderSeen,
+                    "remind" => Message::Settings(settings::Message::ToggleReminder(rest == "on")),
+                    "show" => Message::ShowWindow,
+                    "hide" => Message::HideWindow,
                     "sign-in" => Message::TestSignIn(None),
                     "email" => Message::TestSignIn(Some(login_window::Message::Email(rest.into()))),
                     "password" => {
                         Message::TestSignIn(Some(login_window::Message::Password(rest.into())))
                     }
                     "next" => Message::TestSignIn(Some(login_window::Message::Next)),
+                    "sign-in-update" => Message::TestSignIn(Some(login_window::Message::Update)),
                     _ => continue,
                 };
                 let shown = if word == "password" {
@@ -293,7 +307,7 @@ pub enum Message {
     DeviceView(device_view::Message),
     Certificates(certificates::Message),
     GitHubLink(github_link::Message),
-    /// The Install SideStore box's steps.
+    /// The store box's steps.
     SideStore(sidestore::Message),
     /// The clipboard read for the Install from GitHub box: by its button (false), or by Cmd+V (true).
     GitHubPaste(Option<String>, bool),
@@ -303,8 +317,8 @@ pub enum Message {
     Progress(progress::Message),
     /// The update box's buttons.
     Update(update::Message),
-    /// GitHub's answer: a newer Sidelight, or none (or no answer).
-    UpdateFound(Option<sidelight_utils::self_update::Release>),
+    /// GitHub's answer: a newer Sidelight, or none; or why there's no answer.
+    UpdateFound(Result<Option<sidelight_utils::self_update::Release>, String>),
     /// Each hour while Sidelight runs: a day since the last look, or since Later, shows the box again.
     UpdateTick,
     UpdateStep(sidelight_utils::self_update::Step),
@@ -384,6 +398,10 @@ pub enum Message {
     SignInMarked,
     /// signed_out.rs's Sign in again (true) or Later.
     SignInAgain(bool),
+    /// A device that connected has been checked for a newer system (`update_reminder.rs`), or didn't answer.
+    DeviceChecked(String, bool),
+    /// The box of devices to update, closed.
+    ReminderSeen,
 
     // A test build's preview of Settings (remote::preview)
     PreviewShot(window::Screenshot),
@@ -409,8 +427,6 @@ pub struct Sidelight {
     awake_for_install: Option<install_flow::KeptForInstall>,
     /// The device menu is open.
     device_menu: bool,
-    /// The main window's pixels per point, for what is drawn as a picture (the drop area).
-    scale: f32,
     /// The phone last chosen, by its UDID, chosen again when it comes back under a new number.
     chosen: Option<String>,
     /// Shown on the main page while Apple's device service is missing or being set up.
@@ -436,27 +452,28 @@ pub struct Sidelight {
     add_certificate: Option<certificates::AddBox>,
     /// The Install from GitHub box, while it shows.
     github_link: Option<github_link::LinkBox>,
-    /// The Install SideStore box, while it shows.
+    /// The store box, while it shows.
     sidestore: Option<sidestore::SideStoreBox>,
     /// The certificates Apple is being asked about now, by fingerprint.
     checking: std::collections::BTreeSet<String>,
     login_windows: HashMap<window::Id, login_window::LoginWindow>,
-    /// An install waits for the sign-in window to finish.
-    install_after_sign_in: bool,
+    /// An install waits for the sign-in window to finish: the UDID of the device it was asked for, if one was chosen.
+    install_after_sign_in: Option<Option<String>>,
     /// Questions waiting for an answer, the first shown over the window.
     questions: VecDeque<ConfirmationRequest>,
     /// The Apple ID signed_out.rs's box is for.
     sign_in_again: Option<String>,
     /// Put off with Later, until the window opens again.
     put_off: BTreeSet<String>,
+    reminder: update_reminder::Reminder,
     /// The box pairing an Apple TV, while it shows.
     tv_pairing: Option<tv_pairing::Pairing>,
     /// A newer Sidelight offered, or being installed, over the window.
     update: Option<update::UpdateBox>,
     /// The newest release GitHub has told of, while newer than this copy.
     update_found: Option<sidelight_utils::self_update::Release>,
-    /// When GitHub was last asked.
-    update_checked: Option<std::time::Instant>,
+    /// When GitHub last answered.
+    update_checked: Option<std::time::SystemTime>, // goes on while the computer sleeps
     /// Set to stop the download.
     update_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The language chosen in Settings; None follows the computer's.
@@ -515,39 +532,15 @@ impl Sidelight {
         crate::macos_app::note_front();
 
         let app = Self {
-            screen: Screen::Main(Default::default()),
-            before_settings: None,
-            before_device: None,
-            install_page: None,
-            devices: Vec::new(),
-            selected_device: None,
-            awake_for_install: None,
-            device_menu: false,
-            scale: 2.0,
-            chosen: None,
             device_service: device_service::preview(),
-            untrusted: Default::default(),
-            wifi: Default::default(),
-            service_silent_since: None,
             tray,
             main_window,
-            measured: None,
-            #[cfg(target_os = "linux")]
-            focused: None,
-            store: Some(store),
             certificates: sidelight_utils::own_certificate::load_all(
                 &crate::defaults::get_data_path(),
             ),
-            add_certificate: None,
             github_link: github_link::LinkBox::preview(),
-            sidestore: None,
-            checking: Default::default(),
-            login_windows: HashMap::new(),
-            install_after_sign_in: false,
-            questions: VecDeque::new(),
-            sign_in_again: None,
-            put_off: BTreeSet::new(),
-            tv_pairing: None,
+            locale,
+            mode: preview::mode().unwrap_or_else(subscriptions::desktop_mode_now),
             update: update::preview().or_else(|| {
                 crate::self_update::unfinished().map(|version| {
                     update::UpdateBox::new(
@@ -557,11 +550,7 @@ impl Sidelight {
                     )
                 })
             }),
-            update_found: None,
-            update_checked: None,
-            update_cancel: Default::default(),
-            locale,
-            mode: preview::mode().unwrap_or_else(subscriptions::desktop_mode_now),
+            ..Self::at_rest(store)
         };
         // Linux hears the desktop's changes from `subscriptions::desktop_mode`.
         #[cfg(not(target_os = "linux"))]
@@ -573,6 +562,49 @@ impl Sidelight {
             false => Task::none(),
         };
         (app, Task::batch([opening, mode, look]))
+    }
+
+    /// The start page with nothing in hand and nothing read from the computer but `store`.
+    fn at_rest(store: AccountStore) -> Self {
+        Self {
+            screen: Screen::Main(Default::default()),
+            before_settings: None,
+            before_device: None,
+            install_page: None,
+            devices: Vec::new(),
+            selected_device: None,
+            awake_for_install: None,
+            device_menu: false,
+            chosen: None,
+            device_service: None,
+            untrusted: Default::default(),
+            wifi: Default::default(),
+            service_silent_since: None,
+            tray: None,
+            main_window: None,
+            measured: None,
+            #[cfg(target_os = "linux")]
+            focused: None,
+            store: Some(store),
+            certificates: Vec::new(),
+            add_certificate: None,
+            github_link: None,
+            sidestore: None,
+            checking: Default::default(),
+            login_windows: HashMap::new(),
+            install_after_sign_in: None,
+            questions: VecDeque::new(),
+            sign_in_again: None,
+            put_off: BTreeSet::new(),
+            reminder: Default::default(),
+            tv_pairing: None,
+            update: None,
+            update_found: None,
+            update_checked: None,
+            update_cancel: Default::default(),
+            locale: None,
+            mode: iced::theme::Mode::Light,
+        }
     }
 
     pub fn look(&self) -> appearance::Look {
@@ -663,6 +695,9 @@ impl Sidelight {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
         self.offer_sign_in_again();
+        self.remind_at_opening();
+        let behind = self.github_link.is_some() || self.sidestore.is_some();
+        crate::certificate_reset::in_view(&mut self.questions, !behind, std::time::Instant::now());
         // The install page's Auto Refresh follows the chosen device, however it changed, until switched by hand.
         let phone = self
             .selected_device
@@ -766,7 +801,7 @@ impl Sidelight {
             Message::Measured(..) => Task::none(),
             Message::Scaled(id, scale) => {
                 if self.main_window == Some(id) {
-                    self.scale = scale;
+                    appearance::set_pixels(scale);
                 }
                 Task::none()
             }
@@ -860,7 +895,8 @@ impl Sidelight {
                     }
                     _ => Task::none(),
                 };
-                Task::batch([check, apps])
+                // The reminder's question needs that trust too.
+                Task::batch([check, apps, self.check_systems()])
             }
             // An answer from a plug-in that has gone (unplugged, or plugged in again since) is left out.
             Message::Wifi(id, state) => {
@@ -961,11 +997,8 @@ impl Sidelight {
             Message::GitHubLink(message) => self.on_github_link(message),
             Message::SideStore(message) => self.on_sidestore(message),
             Message::PasteKey => {
-                let free = matches!(&self.screen, Screen::Main(page) if !page.opening())
-                    && self.github_link.is_none()
-                    && self.sidestore.is_none()
-                    && self.add_certificate.is_none();
-                match free {
+                let main = matches!(&self.screen, Screen::Main(page) if !page.opening());
+                match main && self.view_box().is_none() {
                     true => paste().map(|text| Message::GitHubPaste(text, true)),
                     false => Task::none(),
                 }
@@ -1068,6 +1101,7 @@ impl Sidelight {
             Message::UpdateTray => self.update_tray(),
             Message::StartedAgain => Task::done(Message::ShowWindow),
             Message::ShowWindow => {
+                self.reminder.new_opening();
                 crate::macos_app::show_in_dock(true);
                 match self.main_window {
                     // Wayland lets no program raise its own window (gain_focus and un-minimising do nothing there)
@@ -1092,6 +1126,12 @@ impl Sidelight {
                 }
             }
             Message::HideWindow => {
+                if let Screen::Settings(page) = &mut self.screen
+                    && (enrollment::hold_on_hide(&mut page.enrollment)
+                        || tv_sync::hold_on_hide(&mut page.tv_sync))
+                {
+                    return Task::none();
+                }
                 let Some(id) = self.main_window.take() else {
                     return Task::none();
                 };
@@ -1129,13 +1169,17 @@ impl Sidelight {
             }
             Message::SignIn(id, message) => self.sign_in(id, message),
             Message::Asked(question) => {
-                self.questions.push_back(question);
+                let now = std::time::Instant::now();
+                crate::certificate_reset::asked(&mut self.questions, question, now);
                 self.show_if_hidden()
             }
             Message::PhoneInstall(heard) => self.phone_install(heard),
             Message::PhoneInstallShown => {
-                if matches!(&self.screen, Screen::Progress(p) if p.from_phone && !p.installing) {
-                    self.go_home();
+                if self
+                    .progress()
+                    .is_some_and(|p| p.from_phone && !p.installing)
+                {
+                    self.leave_progress();
                 }
                 Task::none()
             }
@@ -1146,10 +1190,11 @@ impl Sidelight {
                 Task::none()
             }
             Message::SignInAgain(go) => self.on_sign_in_again(go),
+            Message::DeviceChecked(udid, answered) => self.device_checked(udid, answered),
+            Message::ReminderSeen => self.reminder_seen(),
             Message::Answered(yes) => {
-                if let Some(question) = self.questions.pop_front() {
-                    question.respond(yes);
-                }
+                let now = std::time::Instant::now();
+                crate::certificate_reset::answered(&mut self.questions, yes, now);
                 Task::none()
             }
             Message::TestScrollEnd => iced::widget::operation::snap_to_end(match self.screen {
@@ -1220,7 +1265,7 @@ impl Sidelight {
                 connected.insert(device.udid.clone(), device);
             }
         }
-        Task::batch([watch, self.settings_device_changed()])
+        Task::batch([watch, self.settings_device_changed(), self.check_systems()])
     }
 
     /// A device went: off the list, and another chosen in its place if it was the chosen one.
@@ -1230,6 +1275,7 @@ impl Sidelight {
         self.untrusted.remove(&id);
         self.wifi
             .retain(|udid, _| self.devices.iter().any(|d| &d.udid == udid));
+        self.reminder.keep_connected(&self.devices);
         if self.selected_device.as_ref().map(|d| d.device_id) == Some(id) {
             self.selected_device =
                 sidelight_utils::choice_after_leaving(&self.devices, udid.as_deref()).cloned();
@@ -1247,7 +1293,7 @@ impl Sidelight {
         self.settings_device_changed()
     }
 
-    /// Settings, over the page it was opened from (an install's progress isn't kept).
+    /// Settings, over the page it was opened from.
     fn open_settings(&mut self) -> Task<Message> {
         let page = settings::SettingsScreen::new(self.selected_device.clone());
         let reading = Task::batch([
@@ -1257,9 +1303,7 @@ impl Sidelight {
             self.check_due(),
         ]);
         let left = std::mem::replace(&mut self.screen, Screen::Settings(page));
-        if !matches!(left, Screen::Progress(_)) {
-            self.before_settings = Some(Box::new(left));
-        }
+        self.before_settings = Some(Box::new(left));
         reading
     }
 
@@ -1269,8 +1313,8 @@ impl Sidelight {
             return Task::none();
         };
         let (mut page, reading) = match preview::board() {
-            Some(_) => (
-                device_view::preview(device, Default::default()),
+            Some(board) => (
+                device_view::preview(device, preview::tab(board)),
                 Task::none(),
             ),
             None => (
@@ -1313,6 +1357,9 @@ impl Sidelight {
 
     fn on_device_view(&mut self, message: device_view::Message) -> Task<Message> {
         use crate::background::{Threads, task};
+        if let device_view::Message::Uninstalled(udid, _, outcome) = &message {
+            return self.uninstalled(udid.clone(), outcome.clone(), message);
+        }
         let Screen::Device(page) = &mut self.screen else {
             return Task::none();
         };
@@ -1323,6 +1370,13 @@ impl Sidelight {
             return Task::none();
         }
         let (device, old) = (page.device.clone(), page.old_profiles());
+        let uninstall = match &message {
+            device_view::Message::Uninstall(id) => match page.uninstallable(id) {
+                Some(app) => Some(app.clone()),
+                None => return Task::none(), // pressed twice, or just gone
+            },
+            _ => None,
+        };
         page.update(message.clone());
         match message {
             // After Remove All, failed part way too, and a Refresh: what the device holds now.
@@ -1335,6 +1389,10 @@ impl Sidelight {
             }
             device_view::Message::Refresh(folder) => self.refresh_now(device.udid, folder),
             device_view::Message::Stop(folder) => self.forget(&device.udid, &folder),
+            device_view::Message::Uninstall(_) => match uninstall {
+                Some(app) => self.uninstall(device, app),
+                None => Task::none(),
+            },
             device_view::Message::RemoveOld => {
                 let udid = device.udid.clone();
                 task(
@@ -1357,15 +1415,63 @@ impl Sidelight {
         }
     }
 
+    /// Asks, then uninstalls `app` from `device`; Apps and Profiles hears how it ended.
+    fn uninstall(&self, device: Device, app: device_view::App) -> Task<Message> {
+        use crate::background::{Threads, task};
+        let phone = self
+            .store
+            .as_ref()
+            .and_then(|s| s.get_refresh_device(&device.udid))
+            .filter(|_| app.kept.is_some());
+        let question = crate::uninstall::question(&app.name, &device, phone);
+        let (udid, id) = (device.udid.clone(), app.bundle_id.clone());
+        task(
+            Threads::One,
+            move || crate::uninstall::run(device, app.name, app.bundle_id, question),
+            move |outcome| {
+                let ended = device_view::Message::Uninstalled(udid.clone(), id.clone(), outcome);
+                Message::DeviceView(ended)
+            },
+        )
+    }
+
+    /// An uninstall ended: the page shows it if it's still that device's, else a notice says what went wrong.
+    fn uninstalled(
+        &mut self,
+        udid: String,
+        outcome: crate::uninstall::Outcome,
+        message: device_view::Message,
+    ) -> Task<Message> {
+        use crate::uninstall::Outcome;
+        // The list of kept apps first: the page's next read takes them from it.
+        let tray = match outcome {
+            Outcome::Kept => Task::none(),
+            _ => self.update_tray(),
+        };
+        let device = match &mut self.screen {
+            Screen::Device(page) if page.device.udid == udid => {
+                page.update(message);
+                page.device.clone()
+            }
+            _ => {
+                if let Outcome::Failed(said) = outcome {
+                    crate::remote::notice(&said);
+                }
+                return tray;
+            }
+        };
+        match outcome {
+            Outcome::Kept => tray,
+            _ => Task::batch([tray, self.read_device(device)]),
+        }
+    }
+
     /// Back: from Settings to where it was opened, from an install's progress to its install page, else home.
     fn back(&mut self) {
         let before = match &self.screen {
             Screen::Main(_) => return,
             Screen::Install(_) => None,
-            Screen::Progress(_) => self.install_page.take().map(|mut page| {
-                page.installs = None; // read again: the app may be on the device now
-                Screen::Install(page)
-            }),
+            Screen::Progress(_) => return self.leave_progress(),
             Screen::Settings(_) => self.before_settings.take().map(|page| *page),
             Screen::Device(_) => self.before_device.take().map(|page| *page),
         };
@@ -1375,12 +1481,44 @@ impl Sidelight {
         }
     }
 
-    /// The main page, shown or behind Settings or a device's page, where it may still be opening a file.
-    fn main_page(&mut self) -> Option<&mut Screen> {
+    /// The page shown, and those behind Settings and a device's page.
+    fn pages(&mut self) -> impl Iterator<Item = &mut Screen> {
         let behind = [&mut self.before_settings, &mut self.before_device];
         std::iter::once(&mut self.screen)
             .chain(behind.into_iter().filter_map(|page| page.as_deref_mut()))
-            .find(|page| matches!(page, Screen::Main(_)))
+    }
+
+    /// The main page, shown or behind another, where it may still be opening a file.
+    fn main_page(&mut self) -> Option<&mut Screen> {
+        self.pages().find(|page| matches!(page, Screen::Main(_)))
+    }
+
+    /// The progress page, shown or behind Settings, where its install goes on.
+    fn progress(&self) -> Option<&progress::ProgressScreen> {
+        [Some(&self.screen), self.before_settings.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(|page| match page {
+                Screen::Progress(page) => Some(page),
+                _ => None,
+            })
+    }
+
+    /// In the progress page's place, the install page it came from; for an install from the phone, the start page.
+    fn leave_progress(&mut self) {
+        let before = match self.install_page.take() {
+            Some(mut page) => {
+                page.installs = None; // read again: the app may be on the device now
+                Screen::Install(page)
+            }
+            None => Screen::Main(Default::default()),
+        };
+        if let Some(page) = self
+            .pages()
+            .find(|page| matches!(page, Screen::Progress(_)))
+        {
+            *page = before;
+        }
     }
 
     fn on_main(&mut self, message: general::Message) -> Task<Message> {
@@ -1422,10 +1560,11 @@ impl Sidelight {
     fn on_github_link(&mut self, message: github_link::Message) -> Task<Message> {
         use crate::background::{Threads, task};
         use github_link::{Action, Message as Box};
-        let Some(open) = &mut self.github_link else {
-            return Task::none(); // a download's last word after Cancel
+        let Some((open, message)) = github_link::taken(&mut self.github_link, message) else {
+            return Task::none(); // an answer after Cancel
         };
-        match open.update(message, crate::app_updates::no_room) {
+        let asked = open.id;
+        let next = match open.update(message, crate::app_updates::no_room) {
             Action::Nothing => Task::none(),
             Action::Read(page) => task(
                 Threads::One,
@@ -1480,10 +1619,14 @@ impl Sidelight {
                 self.github_link = None;
                 Task::none()
             }
-        }
+        };
+        next.map(move |answer| match answer {
+            Message::GitHubLink(answer) => Message::GitHubLink(Box::Answer(asked, answer.into())),
+            other => other,
+        })
     }
 
-    /// The Install SideStore box for the iPhone or iPad chosen, reading SideStore's releases and what's on the device.
+    /// The Install SideStore or LiveContainer box, reading both pages and the device chosen.
     fn open_sidestore(&mut self) -> Task<Message> {
         use crate::background::{Threads, task};
         let Some(device) = self.selected_device.clone().filter(phone_or_ipad) else {
@@ -1491,7 +1634,7 @@ impl Sidelight {
         };
         let udid = device.udid.clone();
         let open = sidestore::SideStoreBox::new(top_bar::name(&device), device.tablet, udid);
-        let page = open.page();
+        let [sidestore, livecontainer] = open.pages();
         self.sidestore = Some(open);
         task(
             Threads::One,
@@ -1499,48 +1642,43 @@ impl Sidelight {
                 // A device that doesn't answer (asleep on Wi-Fi) counts as not known.
                 let wait = std::time::Duration::from_secs(10);
                 let reader = crate::app_updates::reader();
-                let (read, installed, developer_mode) = tokio::join!(
-                    reader.releases(&page),
-                    tokio::time::timeout(wait, device.sidestore()),
-                    tokio::time::timeout(wait, device.developer_mode())
+                let (sidestore, livecontainer, apps, developer_mode, asks_trust) = tokio::join!(
+                    reader.releases(&sidestore),
+                    reader.releases(&livecontainer),
+                    tokio::time::timeout(wait, device.store_apps()),
+                    tokio::time::timeout(wait, device.developer_mode()),
+                    tokio::time::timeout(wait, crate::remote::setup::asks_trust(&device))
                 );
-                let installed = match installed {
-                    Ok(Ok(installed)) => installed,
+                let apps = match apps {
+                    Ok(Ok(apps)) => apps,
                     Ok(Err(e)) => {
                         log::warn!("SideStore: the device's apps weren't read: {e}");
-                        None
+                        Default::default()
                     }
-                    Err(_) => None,
+                    Err(_) => Default::default(),
                 };
                 let found = sidestore::Found {
-                    installed,
+                    apps,
                     developer_mode: developer_mode.ok().flatten(),
+                    asks_trust: asks_trust.unwrap_or(true),
                 };
-                (read, found, device.udid)
+                ([sidestore, livecontainer], found, device.udid)
             },
             |(read, found, udid)| Message::SideStore(sidestore::Message::Read(read, found, udid)),
         )
     }
 
-    /// The Install SideStore box's steps: the download as the Install from GitHub box's, then the install page, which
+    /// That box's steps: the download as the Install from GitHub box's, then the install page, which
     /// goes straight on to install; or a new pairing file sent.
     fn on_sidestore(&mut self, message: sidestore::Message) -> Task<Message> {
         use crate::background::{Threads, task};
         use sidestore::{Action, Message as Box};
         let chosen = self.selected_device.as_ref().map(|d| d.udid.as_str());
-        let (open, message) = match &mut self.sidestore {
-            // Everything goes to the device the box was opened for: another chosen since closes it.
-            Some(open) if chosen != Some(open.udid.as_str()) => (open, Box::Cancel),
-            Some(open) => (open, message),
-            None => {
-                // A download's last word after Cancel.
-                if let Box::Downloaded(Ok(file)) = message {
-                    crate::app_updates::let_go(&file);
-                }
-                return Task::none();
-            }
+        let Some((open, message)) = sidestore::taken(&mut self.sidestore, message, chosen) else {
+            return Task::none(); // an answer after Cancel
         };
-        match open.update(message, crate::app_updates::no_room) {
+        let asked = open.id;
+        let next = match open.update(message, crate::app_updates::no_room) {
             Action::Nothing => Task::none(),
             Action::Download { file, going } => github_download(
                 file,
@@ -1570,15 +1708,14 @@ impl Sidelight {
                 let install = Message::Install(package::Message::RequestInstallation);
                 opening.chain(Task::done(install))
             }
-            Action::SendPairing(bundle_id) => {
+            Action::SendPairing(bundle_id, app) => {
                 let device = self.selected_device.clone();
-                let place = SignerApp::SideStore.pairing_file_path().unwrap_or_default();
                 task(
                     Threads::One,
                     move || async move {
                         let device = device.ok_or("no device chosen")?;
                         let _sending = crate::busy::sending_when_open(); // a quit waits for it
-                        crate::remote::setup::pairing_file(&device, &bundle_id, place).await
+                        crate::remote::setup::pairing_file(&device, &bundle_id, app).await
                     },
                     |sent| Message::SideStore(Box::Sent(sent)),
                 )
@@ -1587,7 +1724,11 @@ impl Sidelight {
                 self.sidestore = None;
                 Task::none()
             }
-        }
+        };
+        next.map(move |answer| match answer {
+            Message::SideStore(answer) => Message::SideStore(Box::Answer(asked, answer.into())),
+            other => other,
+        })
     }
 
     /// The sign-in window's own steps; at its end (signed in, or cancelled) it closes and the Apple IDs are read
@@ -1596,6 +1737,14 @@ impl Sidelight {
         let Some(window) = self.login_windows.get_mut(&id) else {
             return Task::none();
         };
+        match message {
+            login_window::Message::TurnedAway => return self.turned_away(id),
+            login_window::Message::Update => {
+                let closed = self.sign_in(id, login_window::Message::Cancel);
+                return closed.chain(self.on_update(update::Message::Show));
+            }
+            _ => {}
+        }
         let cancelled = matches!(message, login_window::Message::Cancel);
         let next = window.update(message);
         let signed_in = window.saved();
@@ -1610,8 +1759,7 @@ impl Sidelight {
         if let Screen::Settings(page) = &mut self.screen {
             page.accounts_changed();
         }
-        // A cancelled sign-in drops the install waiting for it too.
-        if std::mem::take(&mut self.install_after_sign_in) && signed_in {
+        if self.waited_install_goes_on(signed_in) {
             let install = Message::Install(package::Message::RequestInstallation);
             return Task::batch([window::close(id), Task::done(install)]);
         }
@@ -1619,6 +1767,22 @@ impl Sidelight {
             self.let_go_of_package(); // the main window was closed during the sign-in
         }
         window::close(id)
+    }
+
+    /// Apple turns this version away: GitHub is asked for a newer one, if Sidelight looks for updates, and only then does
+    /// the sign-in window say which it is.
+    fn turned_away(&mut self, id: window::Id) -> Task<Message> {
+        let on = self.store.as_ref().is_some_and(|s| s.check_updates());
+        let told = on && crate::self_update::source().is_some();
+        let look = match told && self.update_found.is_none() {
+            true => crate::self_update::check(),
+            false => Task::none(),
+        };
+        let why = plain_error::Refusal::TurnedAway { told };
+        look.chain(Task::done(Message::SignIn(
+            id,
+            login_window::Message::Failed(why),
+        )))
     }
 
     /// How big a window draws: the main one grows with its size, the sign-in windows don't.
@@ -1651,12 +1815,10 @@ impl Sidelight {
             (None, Screen::Main(_)) => subscriptions::dropped_files(),
             _ => Subscription::none(),
         };
-        let install_steps = match &self.screen {
-            Screen::Progress(progress::ProgressScreen {
-                steps: Some(steps), ..
-            }) => subscriptions::install_progress(steps.clone())
+        let install_steps = match self.progress().and_then(|page| page.steps.clone()) {
+            Some(steps) => subscriptions::install_progress(steps)
                 .map(|(words, done)| Message::Progress(progress::Message::Step(words, done))),
-            _ => Subscription::none(),
+            None => Subscription::none(),
         };
         let tab = event::listen_with(|event, status, _| match (event, status) {
             (
@@ -1759,7 +1921,7 @@ impl Sidelight {
     fn view_window(&self, window_id: window::Id) -> Element<'_, Message> {
         if let Some(login_window) = self.login_windows.get(&window_id) {
             return login_window
-                .view(self.look())
+                .view(self.look(), self.update_found.is_some())
                 .map(move |message| Message::SignIn(window_id, message));
         }
         let top = match self.screen {
@@ -1767,20 +1929,22 @@ impl Sidelight {
             Screen::Settings(_) | Screen::Device(_) => parts::middle(self.view_top_bar()),
             _ => self.view_top_bar(),
         };
+        let over = self.view_box();
+        let free = over.is_none();
         let mut page = vec![parts::gutter(top)];
         page.push(match &self.screen {
-            Screen::Main(main) if !self.main_lines().is_empty() => responsive(|room| {
+            Screen::Main(main) if !self.main_lines().is_empty() => responsive(move |room| {
                 let left = room.height - appearance::GAP;
                 under_lines(
                     self.look(),
                     left,
                     main.room(),
                     self.main_lines(),
-                    self.view_page(),
+                    self.view_page(free),
                 )
             })
             .into(),
-            _ => self.view_page(),
+            _ => self.view_page(free),
         });
         let margins = iced::Padding::new(appearance::MARGIN)
             .top(match self.screen {
@@ -1789,51 +1953,69 @@ impl Sidelight {
                 _ => appearance::PAGE_TOP_GEAR,
             })
             .right(appearance::MARGIN - appearance::GUTTER);
-        let base: Element<'_, Message> = container(column(page).spacing(appearance::GAP))
-            .padding(margins)
-            .into();
-        // An install to a phone finishes first.
-        let installing = matches!(&self.screen, Screen::Progress(p) if p.installing);
+        let base = container(column(page).spacing(appearance::GAP)).padding(margins);
+        // Tab and pastes stay out of the device-name fields behind the server's secrets.
+        let secrets = matches!(&self.screen, Screen::Settings(page)
+            if page.enrollment.is_some() || page.tv_sync.is_some());
+        match over {
+            Some(over) if secrets => stack![appearance::standby(false, base), over].into(),
+            Some(over) => stack![base, over].into(),
+            None => base.into(),
+        }
+    }
+
+    /// The box open over the page, if any.
+    fn view_box(&self) -> Option<Element<'_, Message>> {
+        // An install to a phone finishes first, behind Settings too.
+        let installing = self.progress().is_some_and(|p| p.installing);
         // It waits for any other box (a pairing code half typed) to close.
-        let guide = matches!(&self.screen, Screen::Settings(page) if page.guide.is_some());
+        let settings_box = matches!(&self.screen, Screen::Settings(page)
+            if page.guide.is_some() || page.enrollment.is_some() || page.tv_sync.is_some());
         let other_box = self.add_certificate.is_some()
             || self.github_link.is_some()
             || self.sidestore.is_some()
             || self.tv_pairing.is_some()
             || (self.update.is_some() && !installing)
-            || guide;
+            || settings_box;
         if self.questions.is_empty()
             && !installing
             && !other_box
             && let Some(email) = &self.sign_in_again
         {
-            return stack![base, self.view_sign_in_again(email)].into();
+            return Some(self.view_sign_in_again(email));
         }
         if self.questions.is_empty()
             && let Some(add) = &self.add_certificate
         {
             let add = add.view(self.look(), &self.certificates);
-            return stack![base, add.map(Message::Certificates)].into();
+            return Some(add.map(Message::Certificates));
         }
         if let Some(link) = &self.github_link {
-            return stack![base, link.view(self.look()).map(Message::GitHubLink)].into();
+            return Some(link.view(self.look()).map(Message::GitHubLink));
         }
         if let Some(open) = &self.sidestore {
-            return stack![base, open.view(self.look()).map(Message::SideStore)].into();
+            return Some(open.view(self.look()).map(Message::SideStore));
+        }
+        // Before an update's offer: updating closes the app, and a pairing with it.
+        if self.questions.is_empty()
+            && let Screen::Settings(page) = &self.screen
+            && let Some(dialog) = page.pairing_box(self.look(), &self.devices)
+        {
+            return Some(dialog.map(Message::Settings));
         }
         match (self.questions.front(), &self.tv_pairing, &self.update) {
-            (Some(question), _, _) => stack![base, self.view_question(question)].into(),
-            (None, Some(pairing), _) => {
-                stack![base, pairing.view(self.look()).map(Message::TvPairing)].into()
-            }
+            (Some(question), _, _) => Some(self.view_question(question)),
+            (None, Some(pairing), _) => Some(pairing.view(self.look()).map(Message::TvPairing)),
             (None, None, Some(offer)) if !installing => {
-                stack![base, offer.view(self.look()).map(Message::Update)].into()
+                Some(offer.view(self.look()).map(Message::Update))
             }
             _ => match &self.screen {
                 Screen::Settings(page) if let Some(guide) = page.guide => {
-                    stack![base, guide::view(self.look(), guide).map(Message::Settings)].into()
+                    Some(guide::view(self.look(), guide).map(Message::Settings))
                 }
-                _ => base,
+                // Behind every other box.
+                _ if !installing => self.view_reminder(),
+                _ => None,
             },
         }
     }
@@ -1855,7 +2037,8 @@ impl Sidelight {
             .collect()
     }
 
-    fn view_page(&self) -> Element<'_, Message> {
+    /// `free` false: a box is open over it.
+    fn view_page(&self, free: bool) -> Element<'_, Message> {
         let look = self.look();
         let page = match &self.screen {
             // Runs its list into the scroll handle's gutter itself.
@@ -1865,10 +2048,8 @@ impl Sidelight {
                 return page.view(look, device, &row).map(Message::Install);
             }
             Screen::Main(page) => {
-                let free = self.github_link.is_none() && self.sidestore.is_none();
                 let sidestore = self.selected_device.as_ref().is_some_and(phone_or_ipad);
-                page.view(look, self.scale, free, sidestore)
-                    .map(Message::Main)
+                page.view(look, free, sidestore).map(Message::Main)
             }
             Screen::Settings(page) => {
                 return page
@@ -1895,7 +2076,11 @@ impl Sidelight {
         let words = parts::box_words(look, question.message.clone());
         // A question with rows: Revoke once one is picked.
         let go = match question.choices.is_empty() {
-            true => (t!("continue").into(), Some(Message::Answered(true))),
+            true => {
+                let yes = question.yes.clone();
+                let yes = yes.unwrap_or_else(|| t!("continue").into());
+                (yes, Some(Message::Answered(true)))
+            }
             false => (
                 t!("cert_choose_revoke").into(),
                 question.chosen.map(|_| Message::Answered(true)),
@@ -2017,12 +2202,20 @@ impl Sidelight {
         Task::none()
     }
 
-    /// GitHub's answer. The tray says so while a newer Sidelight waits.
+    /// GitHub's answer. The tray says so while a newer Sidelight waits. No answer (at a login the network can come after
+    /// Sidelight) isn't a day's look: `update_tick` asks again within the hour.
     fn update_found(
         &mut self,
-        found: Option<sidelight_utils::self_update::Release>,
+        found: Result<Option<sidelight_utils::self_update::Release>, String>,
     ) -> Task<Message> {
-        self.update_checked = Some(std::time::Instant::now());
+        let found = match found {
+            Ok(found) => found,
+            Err(e) => {
+                log::warn!("Couldn't look for Sidelight's updates: {e}");
+                return Task::none();
+            }
+        };
+        self.update_checked = Some(std::time::SystemTime::now());
         let changed =
             self.update_found.as_ref().map(|r| &r.version) != found.as_ref().map(|r| &r.version);
         self.update_found = found;
@@ -2063,10 +2256,9 @@ impl Sidelight {
         if !self.store.as_ref().is_some_and(|s| s.check_updates()) {
             return Task::none();
         }
-        let due = self
-            .update_checked
-            .is_none_or(|at| at.elapsed() >= crate::self_update::DAY);
-        if due {
+        let day = crate::self_update::DAY;
+        let lately = |at| !crate::background::passed(at, day);
+        if !self.update_checked.is_some_and(lately) {
             return crate::self_update::check();
         }
         self.offer_update();
@@ -2082,7 +2274,7 @@ impl Sidelight {
         let idle = matches!(&self.screen, Screen::Main(page) if !page.opening())
             && self.main_window.is_some()
             && self.questions.is_empty()
-            && !self.install_after_sign_in;
+            && self.install_after_sign_in.is_none();
         if let Heard::Started {
             steps,
             app,
@@ -2102,8 +2294,7 @@ impl Sidelight {
     }
 
     fn let_go_of_package(&mut self) -> bool {
-        let installing = matches!(&self.screen, Screen::Progress(p) if p.installing);
-        if installing || self.install_after_sign_in {
+        if self.progress().is_some_and(|p| p.installing) || self.install_after_sign_in.is_some() {
             return false;
         }
         self.go_home();
@@ -2151,9 +2342,11 @@ impl Sidelight {
         }
     }
 
-    /// The main page, letting go of the chosen app. Its work folder (12 GB for a big game) is removed on another
-    /// thread, so the window keeps responding, once any install using it ends.
+    /// The main page, letting go of the chosen app and of an install of it that waits for a sign-in. Its work folder
+    /// (12 GB for a big game) is removed on another thread, so the window keeps responding, once any install using it
+    /// ends.
     fn go_home(&mut self) {
+        self.install_after_sign_in = None;
         let start = Screen::Main(Default::default());
         let old = (
             self.install_page.take(),
@@ -2260,7 +2453,7 @@ fn source_icons(
     Task::run(messages, |message| message)
 }
 
-/// An iPhone or iPad: what Install SideStore is for.
+/// An iPhone or iPad: what the store box is for.
 fn phone_or_ipad(device: &Device) -> bool {
     !device.is_mac && !device.apple_tv
 }
@@ -2392,6 +2585,20 @@ mod tests {
             !answered(&mut [other], &mut None, &tv),
             "its number is another's"
         );
+    }
+
+    /// The update box opens and the sign-in ends; an install waiting for it doesn't go on without one.
+    #[test]
+    fn update_in_the_sign_in_window_opens_the_update_box() {
+        let mut window = Sidelight::at_rest(AccountStore::default());
+        window.main_window = Some(window::Id::unique());
+        let _ = window.open_login(None);
+        let id = *window.login_windows.keys().next().unwrap();
+        window.install_after_sign_in = Some(None);
+        window.update_found = Some(preview::made_up_release());
+        let _ = window.sign_in(id, login_window::Message::Update);
+        assert!(window.login_windows.is_empty() && window.install_after_sign_in.is_none());
+        assert!(window.update.is_some_and(|o| o.version == "9.9.9"));
     }
 
     #[test]

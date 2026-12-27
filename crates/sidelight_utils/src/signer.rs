@@ -110,6 +110,7 @@ impl Signer {
         if removed > 0 {
             log::info!("Left out {removed} add-on(s) of the app");
         }
+        bundle.check_programs()?;
         if let Some(name) = &options.custom_name {
             bundle.set_name(name)?;
         }
@@ -134,18 +135,8 @@ impl Signer {
                 true.into(),
             ),
             (
-                features.support_ipad_fullscreen,
-                "UIRequiresFullScreen",
-                true.into(),
-            ),
-            (
                 features.support_game_mode,
                 "GCSupportsGameMode",
-                true.into(),
-            ),
-            (
-                features.support_pro_motion,
-                "CADisableMinimumFrameDurationOnPhone",
                 true.into(),
             ),
         ];
@@ -179,18 +170,6 @@ impl Signer {
         }
         for tweak in tweaks {
             Tweak::new(tweak, bundle).await?.apply().await?;
-        }
-
-        // Liquid Glass: iOS 26 draws it only for programs built with its own SDK.
-        if options.features.support_liquid_glass {
-            bundle.set_info_plist_key("UIDesignRequiresCompatibility", false)?;
-            let program = bundle
-                .get_executable()
-                .map(|name| bundle.bundle_dir().join(name));
-            let program = program
-                .filter(|p| p.exists())
-                .ok_or(Error::BundleInfoPlistMissing)?;
-            MachO::new(&program)?.replace_sdk_version("26.0.0")?;
         }
         Ok(())
     }
@@ -242,6 +221,7 @@ impl Signer {
         if self.options.mode != SignerMode::Pem {
             return Ok(());
         }
+        bundle.check_programs()?; // again, with what the tweaks brought
         let options = &self.options;
         let parts = entitled_parts(bundle)?.into_iter().filter(|part| {
             !options.embedding.single_profile || part.bundle_dir() == bundle.bundle_dir()
@@ -277,6 +257,7 @@ impl Signer {
         if self.options.mode == SignerMode::None {
             return Ok(());
         }
+        bundle.check_programs()?;
         let parts = bundle.collect_bundles_sorted()?;
         let mut settings = SigningSettings::default();
         if let Some(cert) = &self.certificate {
@@ -327,10 +308,8 @@ impl Signer {
         let profile = profile.filter(|_| part.bundle_type().should_have_entitlements());
         if let Some(profile) = profile {
             let mut profile = profile.clone();
-            if let (Some(program), Some(id)) = (part.get_executable(), &id) {
-                profile
-                    .merge_entitlements(part.bundle_dir().join(program), id)
-                    .ok();
+            if let (Some(program), Some(id)) = (part.program()?, &id) {
+                profile.merge_entitlements(program, id).ok();
                 if let Some((_, groups)) =
                     self.keep_keychain.as_ref().filter(|(kept, _)| kept == id)
                 {
@@ -383,9 +362,9 @@ async fn register_part<S: DeveloperServices>(
 ) -> Result<MobileProvision, Error> {
     let missing = |what: &str| Error::Other(format!("Failed to get {what}."));
     let program = part
-        .get_executable()
+        .program()?
         .ok_or_else(|| missing("bundle executable name"))?;
-    let program = MachO::new(&part.bundle_dir().join(program))?;
+    let program = MachO::new(&program)?;
     let id = part
         .get_bundle_identifier()
         .ok_or_else(|| missing("bundle identifier"))?;
@@ -433,10 +412,16 @@ async fn register_part<S: DeveloperServices>(
     Ok(MobileProvision::load_with_bytes(profile)?)
 }
 
+/// The picture in `file`, told by what is in it: many a .png saved from the web is really a JPEG.
+pub fn picture_in(file: &std::path::Path) -> Result<image::DynamicImage, Error> {
+    let file = image::ImageReader::open(file)?.with_guessed_format()?;
+    Ok(file.decode()?)
+}
+
 /// The new icon, cropped to fill a square, at the iPhone's and iPad's home-screen sizes, named in the
 /// Info.plist in place of the app's own.
 fn replace_icon(bundle: &Bundle, icon: &std::path::Path) -> Result<(), Error> {
-    let picture = image::open(icon)?;
+    let picture = picture_in(icon)?;
     // Named as the Info.plist lists them, with the scale (and device) after.
     for (name, scale, side) in [
         ("FRIcon60x60", "@2x.png", 120),
@@ -969,6 +954,50 @@ mod tests {
         let file = dir.path().join("file");
         std::fs::write(&file, b"").unwrap();
         assert!(device::mac_infos(&file, &ids).is_err());
+    }
+
+    /// A signing cut short (a crash, a flat battery) leaves each program whole, and the half it was writing never
+    /// becomes part of the app: iOS refuses one with a file its signature lists missing.
+    #[tokio::test]
+    async fn a_signing_cut_short_leaves_an_app_that_can_be_signed_again() {
+        let stage = crate::Stage::new("sign-cut").unwrap();
+        let bundle = app(stage.path(), &[], true);
+        let programs = [
+            "UpdateTest",
+            "PlugIns/Ext.appex/Ext",
+            "Frameworks/F.framework/F",
+        ];
+        let programs = programs.map(|p| bundle.bundle_dir().join(p));
+        // The old file under a second name: a program written over in place changes there too.
+        let old: Vec<_> = programs
+            .iter()
+            .zip(["1", "2", "3"])
+            .map(|(program, name)| {
+                let kept = stage.path().join(name);
+                std::fs::hard_link(program, &kept).unwrap();
+                (std::fs::read(program).unwrap(), kept)
+            })
+            .collect();
+        let halves = programs
+            .each_ref()
+            .map(|p| p.with_extension("signing-part"));
+        for half in &halves {
+            std::fs::copy(fixture("Tweak.dylib"), half).unwrap();
+        }
+
+        let signer = Signer::new(None, SignerOptions::default());
+        signer.sign_bundle(&bundle).await.unwrap();
+
+        for (program, (before, kept)) in programs.iter().zip(old) {
+            assert!(std::fs::read(program).unwrap() != before, "{program:?}");
+            assert!(std::fs::read(kept).unwrap() == before, "{program:?}");
+        }
+        assert!(!halves.iter().any(|half| half.exists()));
+        for part in ["", "PlugIns/Ext.appex", "Frameworks/F.framework"] {
+            let list = bundle.bundle_dir().join(part);
+            let list = std::fs::read_to_string(list.join("_CodeSignature/CodeResources"));
+            assert!(!list.unwrap().contains("signing-part"), "{part}");
+        }
     }
 
     fn named(pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {

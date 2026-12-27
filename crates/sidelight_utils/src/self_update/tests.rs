@@ -349,6 +349,50 @@ async fn the_download_is_kept_only_if_its_size_and_checksum_are_the_releases() {
     assert!(!to.exists());
 }
 
+/// A source's owner writes the size by hand: the checksum, or the server's own length, says the file is whole.
+#[tokio::test]
+async fn a_source_s_size_may_be_a_little_out() {
+    let (scratch, contents) = (Scratch::new(), body(200_000));
+    let to = scratch.0.join("App.ipa");
+    let client = web_client(&Source::local("http://127.0.0.1:1")).unwrap();
+    let sum = checksum(&mut &contents[..]).ok();
+    let got = async |file: Download, length, sent: &[u8]| {
+        let url = serve_once(answer("200 OK", length, sent)).await;
+        let got = download(&client, &Download { url, ..file }, &to, |_| true).await;
+        let whole = fs::read(&to).is_ok_and(|saved| saved == contents);
+        let _ = fs::remove_file(&to);
+        assert_eq!(got.is_ok(), whole);
+        got
+    };
+    for size in [199_999, 200_001] {
+        let listed = |sha256, version: &str| Download {
+            url: String::new(),
+            size,
+            sha256,
+            version: version.into(),
+        };
+        for (sum, length) in [(sum, Some(200_000)), (sum, None), (None, Some(200_000))] {
+            got(listed(sum, "1.1 2"), length, &contents).await.unwrap();
+        }
+        let wrong_size = |got| matches!(got, Err(UpdateError::WrongSize { .. }));
+        assert!(
+            wrong_size(got(listed(None, "1.1 2"), None, &contents).await),
+            "nothing says it's whole"
+        );
+        let page = &contents[..900];
+        assert!(
+            wrong_size(got(listed(None, "1.1 2"), Some(900), page).await),
+            "a page in its place"
+        );
+        let cut = got(listed(None, "1.1 2"), Some(200_000), page).await;
+        assert!(matches!(cut, Err(UpdateError::Download(_))), "{cut:?}");
+        // GitHub measures its files itself.
+        assert!(wrong_size(
+            got(listed(sum, ""), Some(200_000), &contents).await
+        ));
+    }
+}
+
 /// Not even asked for, so nothing is sent to an address where nobody answers. Without a size, half the room may go.
 #[tokio::test]
 async fn a_download_that_doesnt_fit_isnt_begun() {
@@ -831,6 +875,21 @@ fn stop(mut stand_in: std::process::Child) {
     stand_in.wait().expect("the stand-in is collected");
 }
 
+/// macOS ends whatever is left in a login entry's process group when Sidelight quits, so the waiter has its own.
+#[cfg(unix)]
+#[test]
+fn the_waiter_is_in_a_process_group_of_its_own() {
+    let old = stand_in();
+    let mut waiter = once_gone(old.id()).arg("true").spawn().unwrap();
+    let ps = std::process::Command::new("ps")
+        .args(["-o", "pgid=", "-p", &waiter.id().to_string()])
+        .output();
+    stop(old);
+    waiter.wait().unwrap();
+    let group = String::from_utf8(ps.unwrap().stdout).unwrap();
+    assert_eq!(group.trim(), waiter.id().to_string());
+}
+
 #[cfg(unix)]
 #[test]
 fn the_waiter_starts_the_program_only_once_the_old_process_has_ended() {
@@ -871,6 +930,36 @@ fn the_waiter_hands_down_none_of_this_process_s_open_files() {
     let listing = fs::read_to_string(&listing).unwrap();
     assert!(listing.contains(" -> "), "nothing listed: {listing}");
     assert!(!listing.contains(&*pipe.to_string_lossy()), "{listing}");
+}
+
+/// systemd before 250 ends a login's unit, and the shell in it, as Sidelight quits: the new copy never opened.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_new_copy_opens_in_a_unit_of_its_own() {
+    if !crate::tests::systemd_answers() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (program, unit) = (scratch.0.join("program"), scratch.0.join("unit"));
+    let write = format!(
+        "cat /proc/self/cgroup > {0}.part; mv {0}.part {0}",
+        unit.display()
+    );
+    shell_program(&program, &write);
+    let old = stand_in();
+    on_linux::open_once_gone(old.id(), &program).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(!unit.exists(), "started while the old process ran");
+    stop(old);
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if unit.exists() {
+            break;
+        }
+    }
+    let unit = fs::read_to_string(&unit).expect("it opened");
+    let own = r"/app.slice/app-io.github.second\x2dlight.Sidelight-";
+    assert!(unit.contains(own), "{unit}");
 }
 
 #[cfg(target_os = "linux")]

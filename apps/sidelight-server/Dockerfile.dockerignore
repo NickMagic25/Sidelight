@@ -1,0 +1,36 @@
+# The build context is the repository root. Exclude local settings, test
+# identities, archives and build products by admitting only build inputs.
+**
+!Cargo.toml
+!Cargo.lock
+!THIRD_PARTY_LICENSES.txt
+!locales/*.toml
+!package/windows/resources.rs
+
+# Cargo resolves the whole workspace, including unbuilt members and patches.
+!apps/sidelight/Cargo.toml
+!apps/sidelight-cli/Cargo.toml
+!apps/sidelight-cli/build.rs
+!apps/sidelight-cli/src/**/*.rs
+!apps/sidelight-enroll/Cargo.toml
+!apps/sidelight-enroll/src/**/*.rs
+!apps/sidelight-server/Cargo.toml
+!apps/sidelight-server/src/**/*.rs
+!apps/sidelight-server/openapi.json
+!crates/*/Cargo.toml
+!crates/*/src/**/*.rs
+!crates/sidelight_core/src/apple_root.der
+!crates/sidelight_utils/src/ellekit.deb
+!crates/sidelight_utils/src/models.txt
+# Desktop-only patches declare their lib targets in their manifests.
+!3rdparty/*/Cargo.toml
+!3rdparty/decompress/src/**/*.rs
+!3rdparty/omnisette/src/**/*.rs
+!3rdparty/apple-codesign-*/src/**/*.rs
+!3rdparty/apple-codesign-*/src/apple-certs/*.cer
+
+!tools/sidelight-tailnet/build.sh
+!tools/sidelight-tailnet/go.mod
+!tools/sidelight-tailnet/go.sum
+!tools/sidelight-tailnet/*.go
+**/*_test.go

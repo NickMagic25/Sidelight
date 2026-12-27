@@ -9,6 +9,7 @@ mod background;
 mod busy;
 mod certificate_reset;
 mod defaults;
+mod enrollment;
 #[cfg(target_os = "linux")]
 mod gtk_turn;
 mod install;
@@ -19,6 +20,8 @@ mod macos_app;
 #[cfg(target_os = "linux")]
 mod menu_entry;
 mod motion;
+#[cfg(target_os = "linux")]
+mod mount;
 mod notices;
 mod phone_install;
 mod picker;
@@ -34,6 +37,9 @@ mod startup;
 mod subscriptions;
 mod takeover;
 mod tray;
+mod tv_sync;
+mod uninstall;
+mod update_reminder;
 #[cfg(target_os = "linux")]
 mod wayland_drop;
 mod window_place;
@@ -47,6 +53,9 @@ use tray_icon::menu;
 pub const APP_NAME: &str = "Sidelight";
 
 fn main() -> iced::Result {
+    // First of all: the shortest run ends right after.
+    #[cfg(target_os = "linux")]
+    let apart = mount::keep_helper_apart();
     // The Windows installer, before it replaces this program: 0 when the copy running agreed to quit.
     if std::env::args().any(|a| a == "--quit-running") {
         std::process::exit(match relaunch::ask_running_copy_to_quit() {
@@ -57,6 +66,10 @@ fn main() -> iced::Result {
     sidelight_utils::log_mask::init_logging(
         "error,sidelight=warn,sidelight::app_updates=info,sidelight::notices=info",
     );
+    #[cfg(target_os = "linux")]
+    if let Err(e) = apart {
+        log::warn!("The AppImage's mount stays in Sidelight's own systemd unit: {e}");
+    }
     rustls::crypto::ring::default_provider()
         .install_default()
         .ok();
@@ -73,6 +86,7 @@ fn main() -> iced::Result {
         notices::show_before_quitting(APP_NAME, &e);
         return Ok(());
     }
+    sidelight_utils::note_unfinished_in(&defaults::get_data_path());
 
     // Before the single-instance check: a copy an update started waits for the old one to quit, then removes what
     // the update left beside it.
@@ -80,6 +94,8 @@ fn main() -> iced::Result {
 
     // Before the single-instance check: a copy started while an older one (perhaps under the old
     // program name) waits in the tray still points the start-at-login entry here.
+    #[cfg(windows)]
+    startup::put_back_after_uninstall(&defaults::get_data_path());
     startup::keep_auto_start_current();
     #[cfg(target_os = "linux")]
     menu_entry::keep();
@@ -110,13 +126,23 @@ fn main() -> iced::Result {
         gtk_turn::take();
     }
 
-    // Work folders left by a run that was quit or crashed, now and every hour.
+    // Half-made files, work folders and dead mounts left by a run that was quit or crashed, now and every hour.
     std::thread::spawn(|| {
         loop {
+            sidelight_utils::remove_unfinished();
             sidelight_utils::remove_left_stages();
+            #[cfg(target_os = "linux")]
+            mount::clear_dead();
             std::thread::sleep(std::time::Duration::from_secs(60 * 60));
         }
     });
+
+    // Before anything reads the Auto Refresh list.
+    let mend = sidelight_store::AccountStore::mend_refreshes_sync;
+    let mended = sidelight_store::AccountStore::change(&remote::store_path(), mend);
+    if let Err(e) = mended {
+        log::warn!("Couldn't fill in the Auto Refresh list's older entries: {e}");
+    }
 
     // Refresh from anywhere: the Tailscale helper runs while the switch is on.
     let (store, unread) = screen::settings_at_start(&remote::store_path());

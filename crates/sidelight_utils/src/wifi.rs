@@ -4,32 +4,51 @@
 //! On Windows and Linux Sidelight finds phones on Wi-Fi itself (`follow`): Apple's service on Windows loses them, and
 //! Linux's lists none (without-the-cable.md).
 
-use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
+use std::{fmt, io};
 
 use idevice::lockdown::LockdownClient;
 use idevice::pairing_file::PairingFile;
 use idevice::{IdeviceError, IdeviceService};
 use plist::Value;
+use tokio::net::TcpStream;
+use tokio::time::Instant;
 
 use crate::device::{INSTALLATION_LABEL, NOT_CONNECTED};
 use crate::{Device, Error};
 
 #[cfg(any(windows, target_os = "linux"))]
 mod arp;
-#[cfg(any(windows, target_os = "linux"))]
 mod ask;
 #[cfg(any(windows, target_os = "linux"))]
 mod awake;
 #[cfg(any(windows, target_os = "linux"))]
 mod follow;
+#[cfg(target_os = "macos")]
+mod listed_again;
 #[cfg(any(windows, target_os = "linux"))]
 mod reach;
 
 #[cfg(any(windows, target_os = "linux"))]
 pub use follow::{WifiEvent, app_lock_name, follow_wifi_phones, on_wifi_named, on_wifi_now};
+#[cfg(target_os = "macos")]
+pub use listed_again::{keep_listed, listed_again};
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) use reach::OnWifi;
+
+/// Tries before a phone is left longer: one just back can answer a second or two before it's in reach.
+const AT_ONCE: u32 = 3;
+const LONGEST: Duration = Duration::from_secs(60);
+
+/// The tries after one more, and when to try again: after a `look`, then twice as long each time.
+fn rested(tried: Option<&(u32, Instant)>, look: Duration) -> (u32, Instant) {
+    let tries = tried.map_or(0, |(tries, _)| *tries);
+    let rest = look
+        .saturating_mul(1 << tries.saturating_sub(AT_ONCE - 1).min(6))
+        .min(LONGEST);
+    (tries + 1, Instant::now() + rest)
+}
 
 const DOMAIN: &str = "com.apple.mobile.wireless_lockdown";
 const KEY: &str = "EnableWifiConnections";
@@ -107,6 +126,26 @@ impl Device {
             )),
         }
     }
+}
+
+/// Lets go of a device that stops answering, or it's waited on for good: after 20 s of quiet and four unanswered probes,
+/// or in under 3 s for a heartbeat, which tells when the phone leaves.
+pub(crate) fn notice_when_gone(stream: &TcpStream, tells_leaving: bool) -> io::Result<()> {
+    let (quiet, apart, probes) = match tells_leaving {
+        true => (1_000, 500, 2),
+        false => (20_000, 5_000, 4),
+    };
+    let socket = socket2::SockRef::from(stream);
+    // Linux retries data not taken for minutes, and counts the gap in whole seconds
+    #[cfg(target_os = "linux")]
+    socket.set_tcp_user_timeout(Some(Duration::from_millis(quiet + apart * probes as u64)))?;
+    #[cfg(target_os = "linux")]
+    let apart = apart.max(1_000);
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_millis(quiet))
+        .with_interval(Duration::from_millis(apart))
+        .with_retries(probes);
+    socket.set_tcp_keepalive(&keepalive)
 }
 
 /// A phone that never had the setting answers with no value: that's off.

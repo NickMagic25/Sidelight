@@ -78,6 +78,7 @@ pub(crate) fn apply(
     root: &Path,
 ) -> Result<(), String> {
     let (mut failed, mut released, mut stopped) = (None, Vec::new(), Vec::new());
+    let mut begun = None;
     AppUpdates::change(list, |saved| {
         // Any other app that had this one's ID on the device is no longer there.
         let replaced = |a: &mut FollowedApp| {
@@ -113,8 +114,18 @@ pub(crate) fn apply(
                     |at| saved.apps[at].id.clone(),
                 );
                 // Checked before anything changes: an entry already there stays as it was.
+                let new = at.is_none().then(|| {
+                    let _ = std::fs::create_dir_all(root);
+                    sidelight_utils::Unfinished::at(&root.join(&id))
+                });
                 let options = match kept_options(install.options, &root.join(&id)) {
-                    Ok(options) => options,
+                    Ok(options) => {
+                        begun = new.map(|folder| {
+                            folder.whole();
+                            root.join(&id)
+                        });
+                        options
+                    }
                     Err(e) => {
                         failed = Some(e);
                         return;
@@ -149,9 +160,13 @@ pub(crate) fn apply(
             }
         }
     })
-    .map_err(|e| crate::screen::settings_trouble(&e))?;
+    .map_err(|e| {
+        // No list names it, so nothing would ever remove it.
+        begun.map(|folder| sidelight_utils::remove_all(&folder));
+        crate::screen::settings_trouble(&e)
+    })?;
     for folder in stopped {
-        let _ = std::fs::remove_dir_all(folder);
+        let _ = sidelight_utils::remove_all(&folder);
     }
     for file in released {
         super::let_go_in(list, &file);
@@ -192,7 +207,15 @@ fn kept_options(options: &SignerOptions, folder: &Path) -> Result<serde_json::Va
         if let Some(parent) = copy.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        sidelight_utils::copy_file(file, &copy).map_err(|e| format!("{}: {e}", file.display()))?;
+        let copied = match file.is_dir() {
+            true => copy_folder(file, &copy),
+            false => {
+                let _ = sidelight_utils::make_ours(&copy); // one kept by 1.4.2 may be locked
+                // The one kept before stays until the new one is whole.
+                sidelight_utils::save_file(file, &copy, |_| ())
+            }
+        };
+        copied.map_err(|e| format!("{}: {e}", file.display()))?;
         Ok(copy)
     };
     let named = |file: &Path, or: &str| {
@@ -209,14 +232,29 @@ fn kept_options(options: &SignerOptions, folder: &Path) -> Result<serde_json::Va
     if let Some(tweaks) = &options.tweaks {
         let mut kept = Vec::new();
         for (i, tweak) in tweaks.iter().enumerate() {
+            // Under its own name, which it has inside the app too, where other code may look for it.
             kept.push(keep(
                 tweak,
-                format!("tweaks/{i}-{}", named(tweak, "tweak")),
+                format!("tweaks/{i}/{}", named(tweak, "tweak")),
             )?);
         }
         options.tweaks = Some(kept);
     }
     serde_json::to_value(&options).map_err(|e| e.to_string())
+}
+
+/// A framework, bundle or extension copied whole, in place of one kept before. The copy has a runtime of its own, as
+/// this is called from inside the install's.
+fn copy_folder(folder: &Path, copy: &Path) -> Result<(), sidelight_utils::Error> {
+    if copy.exists() {
+        sidelight_utils::remove_all(copy)?;
+    }
+    let (from, to) = (folder.to_path_buf(), copy.to_path_buf());
+    let copied = crate::background::run(crate::background::Threads::One, || async move {
+        sidelight_utils::copy_dir_recursively(&from, &to).await
+    });
+    let copied = iced::futures::executor::block_on(copied);
+    copied.unwrap_or_else(|e| Err(std::io::Error::other(e).into()))
 }
 
 #[cfg(test)]
@@ -318,9 +356,9 @@ pub(crate) mod tests {
         let folder = root.join(&app.id);
         assert_eq!(app.id.len(), 16);
         assert_eq!(saved.custom_icon, Some(folder.join("icon-my icon.png")));
-        assert_eq!(saved.tweaks, Some(vec![folder.join("tweaks/0-Tweak.deb")]));
+        assert_eq!(saved.tweaks, Some(vec![folder.join("tweaks/0/Tweak.deb")]));
         assert_eq!(
-            std::fs::read(folder.join("tweaks/0-Tweak.deb")).unwrap(),
+            std::fs::read(folder.join("tweaks/0/Tweak.deb")).unwrap(),
             b"deb"
         );
         assert_eq!(saved.custom_version, None);
@@ -332,6 +370,66 @@ pub(crate) mod tests {
         );
         assert_eq!(app.last_sha256, "ab".repeat(32));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A framework, a bundle or an extension is a folder, whole with all that's in it, and not the one kept before.
+    #[test]
+    fn follow_copies_an_add_on_that_is_a_folder() {
+        let dir = scratch("folders");
+        let added = dir.join("Extra.framework");
+        let (list, root) = (dir.join("app_updates.json"), dir.join("app_updates"));
+        for inside in ["Old/old.h", "Headers/extra.h"] {
+            let _ = std::fs::remove_dir_all(&added);
+            std::fs::create_dir_all(added.join(inside).parent().unwrap()).unwrap();
+            std::fs::write(added.join(inside), inside).unwrap();
+            let options = SignerOptions {
+                tweaks: Some(vec![added.clone()]),
+                ..Default::default()
+            };
+            apply(Following::Start(setup()), &install(&options), &list, &root).unwrap();
+            let app = AppUpdates::load(&list).apps.remove(0);
+            let saved: SignerOptions = serde_json::from_value(app.options).unwrap();
+            let kept = root.join(&app.id).join("tweaks/0/Extra.framework");
+            assert_eq!(saved.tweaks, Some(vec![kept.clone()]));
+            assert_eq!(std::fs::read_to_string(kept.join(inside)).unwrap(), inside);
+            assert_eq!(std::fs::read_dir(kept).unwrap().count(), 1);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Up to 1.4.2 a Mac kept a read-only file read-only, and one Locked in the Finder locked: following again still
+    /// puts the new one in its place, and stopping removes it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_kept_file_that_was_locked_is_replaced_and_removed() {
+        let dir = scratch("locked");
+        let tweak = dir.join("Tweak.deb");
+        let options = SignerOptions {
+            tweaks: Some(vec![tweak.clone()]),
+            ..Default::default()
+        };
+        let (list, root) = (dir.join("app_updates.json"), dir.join("app_updates"));
+        let follow = |holds: &str| {
+            std::fs::write(&tweak, holds).unwrap();
+            apply(Following::Start(setup()), &install(&options), &list, &root)
+        };
+        follow("old").unwrap();
+        let app = AppUpdates::load(&list).apps.remove(0);
+        let saved: SignerOptions = serde_json::from_value(app.options).unwrap();
+        let kept = saved.tweaks.unwrap().remove(0);
+        let mark = |program: &str, mark: &str| {
+            let mut run = std::process::Command::new(program);
+            assert!(run.arg(mark).arg(&kept).status().unwrap().success());
+        };
+        for (program, on) in [("/bin/chmod", "444"), ("/usr/bin/chflags", "uchg")] {
+            mark(program, on);
+            assert_eq!(follow(on), Ok(()));
+            assert_eq!(std::fs::read_to_string(&kept).unwrap(), on);
+        }
+        mark("/usr/bin/chflags", "uchg");
+        apply(Following::Stop, &install(&options), &list, &root).unwrap();
+        assert!(!root.join(&app.id).exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Two apps given one ID (typed, or a one-app profile's) can't both be on the device: the first's updates would
@@ -446,6 +544,26 @@ pub(crate) mod tests {
         let dir = scratch("stop");
         let (list, root) = (dir.join("app_updates.json"), dir.join("app_updates"));
         let options = SignerOptions::default();
+        let in_the_way = dir.join(format!("app_updates.{}.new", std::process::id()));
+        // A start that can't be saved leaves no folder of its own.
+        std::fs::create_dir(&in_the_way).unwrap();
+        let icon = dir.join("icon.png");
+        std::fs::write(&icon, b"icon").unwrap();
+        let with_icon = SignerOptions {
+            custom_icon: Some(icon),
+            ..Default::default()
+        };
+        assert!(
+            apply(
+                Following::Start(setup()),
+                &install(&with_icon),
+                &list,
+                &root
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        std::fs::remove_dir(&in_the_way).unwrap();
         apply(Following::Start(setup()), &install(&options), &list, &root).unwrap();
         let id = AppUpdates::load(&list).apps[0].id.clone();
         std::fs::create_dir_all(root.join(&id)).unwrap();
@@ -459,7 +577,6 @@ pub(crate) mod tests {
         })
         .unwrap();
         // A stop that can't be saved keeps the files: the app still updates.
-        let in_the_way = dir.join(format!("app_updates.{}.new", std::process::id()));
         std::fs::create_dir(&in_the_way).unwrap();
         assert!(apply(Following::Stop, &install(&options), &list, &root).is_err());
         assert!(root.join(&id).exists() && file.exists());

@@ -267,7 +267,12 @@ fn create_macho_with_signature(
     Ok(cursor.into_inner())
 }
 
+/// The ending of a Mach-O being written beside the file it will replace.
+pub(crate) const PART_ENDING: &str = ".signing-part";
+
 /// Write Mach-O file content to an output file.
+///
+/// It's written beside the old file and put in its place whole, so a signing cut short leaves the old one as it was.
 pub fn write_macho_file(
     input_path: &Path,
     output_path: &Path,
@@ -280,10 +285,23 @@ pub fn write_macho_file(
         std::fs::create_dir_all(parent)?;
     }
 
-    {
-        let mut fh = std::fs::File::create(output_path)?;
-        fh.write_all(macho_data)?;
-    }
+    // A link stays a link.
+    let output_path =
+        &std::fs::canonicalize(output_path).unwrap_or_else(|_| output_path.to_path_buf());
+    let mut part = output_path.clone().into_os_string();
+    part.push(PART_ENDING);
+    let placed = std::fs::File::create(&part)
+        .and_then(|mut fh| {
+            fh.write_all(macho_data)?;
+            fh.sync_all()
+        })
+        // Windows refuses while another program has the old one open: then it's written over.
+        .and_then(|()| {
+            std::fs::rename(&part, output_path)
+                .or_else(|_| std::fs::write(output_path, macho_data))
+        });
+    let _ = std::fs::remove_file(&part);
+    placed?;
 
     std::fs::set_permissions(output_path, permissions)?;
 

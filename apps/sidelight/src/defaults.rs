@@ -1,8 +1,10 @@
 //! Where Sidelight keeps its data, and how its windows start.
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use iced::window;
 use iced::window::settings::PlatformSpecific;
+use serde::{Serialize, de::DeserializeOwned};
 
 use crate::appearance;
 
@@ -31,6 +33,29 @@ pub fn get_data_path() -> PathBuf {
     let folder = data_base().join(DATA_FOLDER);
     let _ = std::fs::create_dir_all(&folder);
     folder
+}
+
+/// What's kept between starts in the data folder's `file`: empty if it's missing or damaged.
+pub(crate) fn kept<T: DeserializeOwned + Default>(file: &str) -> T {
+    let saved = sidelight_core::read_saved(&get_data_path().join(file));
+    saved.ok().flatten().unwrap_or_default()
+}
+
+/// Changes what's kept in `file`, one change at a time.
+pub(crate) fn change_kept<T: DeserializeOwned + Default + Serialize>(
+    file: &str,
+    how: impl FnOnce(&mut T),
+) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _held = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = kept(file);
+    how(&mut saved);
+    let written = serde_json::to_vec(&saved)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| sidelight_core::replace_file(&get_data_path().join(file), &bytes));
+    if let Err(e) = written {
+        log::warn!("Couldn't save {file}: {e}");
+    }
 }
 
 /// Where installs and refreshes keep their records of each app sent to a device.

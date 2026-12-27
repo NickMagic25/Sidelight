@@ -1,5 +1,6 @@
 //! One guard for the whole app: one install or refresh at a time on each device, and one install at a time in all.
-//! Held by Auto Refresh's passes, Refresh Now, installs from the computer and the phone, and apps updating from GitHub.
+//! Held by Auto Refresh's passes, Refresh Now, installs from the computer and the phone, apps updating from GitHub, and
+//! uninstalls.
 
 use rust_i18n::t;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,6 +16,8 @@ pub(crate) enum Holder {
     PhoneInstall,
     /// An app updated from its GitHub page.
     AppUpdate,
+    /// An app being uninstalled.
+    Uninstall,
 }
 
 impl Holder {
@@ -144,6 +147,7 @@ pub(crate) fn refused(holder: Holder) -> String {
         Holder::ComputerInstall => t!("busy_computer_installing").to_string(),
         Holder::PhoneInstall => t!("busy_phone_installing").to_string(),
         Holder::AppUpdate => t!("busy_updating_app").to_string(),
+        Holder::Uninstall => t!("busy_uninstalling").to_string(),
     }
 }
 
@@ -306,6 +310,18 @@ mod tests {
         heard.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(later.join().unwrap());
         assert!(still_closed, "a refresh started while the quit stood");
+    }
+
+    #[test]
+    fn an_uninstall_has_its_device_to_itself_and_no_other() {
+        let _turn = installs_in_turn();
+        let install = hold("t10-phone", Holder::ComputerInstall).unwrap();
+        assert!(hold("t10-phone", Holder::Uninstall).is_err());
+        let _uninstall = hold("t10-pad", Holder::Uninstall).unwrap();
+        assert_eq!(blocked("t10-pad", Holder::Pass), Some(Holder::Uninstall));
+        drop(install);
+        assert!(hold("t10-phone", Holder::ComputerInstall).is_ok());
+        assert_eq!(refused(Holder::Uninstall), t!("busy_uninstalling"));
     }
 
     #[test]

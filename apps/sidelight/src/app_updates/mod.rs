@@ -119,7 +119,8 @@ pub(crate) fn said(error: UpdateError) -> String {
     }
 }
 
-/// Downloads `file` into `into` as `<checksum>.part` (`going` hears the bytes; false stops it), renamed once checked.
+/// Downloads `file` into `into` as a `.part` of its own (`going` hears the bytes; false stops it), renamed once
+/// checked: a box and the updater may want one file at once.
 pub(crate) async fn fetch(
     file: &Download,
     ending: &str,
@@ -132,20 +133,23 @@ pub(crate) async fn fetch(
     }
     use UpdateError::{Download as Stopped, Saving};
     std::fs::create_dir_all(into).map_err(|e| Saving(e.to_string()))?;
-    let part = into.join(format!("{}.part", hex(&file.key())));
-    let _ = std::fs::remove_file(&part);
+    let own = uuid::Uuid::new_v4().simple();
+    let part = into.join(format!("{}.{own}.part", hex(&file.key())));
     let source = Source {
         latest: file.url.clone(),
         downloads: file.url.clone(),
     };
     let client = web_client(&source).map_err(|e| Stopped(e.to_string()))?;
-    let got = download(&client, file, &part, going).await;
-    if let Err(e) = got {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
-    }
-    std::fs::rename(&part, &kept).map_err(|e| Saving(e.to_string()))?;
-    Ok(kept)
+    let got = match download(&client, file, &part, going).await {
+        Ok(()) if kept.exists() => Ok(kept), // another download of it came first, and may be open
+        Ok(()) => match std::fs::rename(&part, &kept) {
+            Ok(()) => return Ok(kept),
+            Err(e) => Err(Saving(e.to_string())),
+        },
+        Err(e) => Err(e),
+    };
+    let _ = std::fs::remove_file(&part);
+    got
 }
 
 /// The bytes a download of `size` needs free on this computer, when there's no room for it and for opening it.
@@ -306,15 +310,6 @@ impl check::World for Updater {
     }
 }
 
-/// The updater's own thread, with room for an install nested in a look (a usual thread's 2 MB isn't enough).
-fn on_own_thread(work: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
-    std::thread::Builder::new()
-        .name("app updates".into())
-        .stack_size(16 * 1024 * 1024)
-        .spawn(work)
-        .expect("App updates need a thread")
-}
-
 /// Says that the followed apps are gone, when their list was damaged.
 fn say_if_lost() {
     if AppUpdates::was_set_aside() {
@@ -324,7 +319,7 @@ fn say_if_lost() {
 
 /// Starts the looks on a thread of their own, after downloads cut off last time are cleared away.
 pub(crate) fn start() -> std::thread::JoinHandle<()> {
-    on_own_thread(|| {
+    crate::background::thread(|| {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -405,7 +400,7 @@ fn stop_in(list: &Path, root: &Path, id: &str) {
     if let Err(e) = changed {
         return crate::screen::not_saved(&e);
     }
-    let _ = std::fs::remove_dir_all(root.join(id));
+    let _ = sidelight_utils::remove_all(&root.join(id));
     if let Some(file) = released {
         let_go_in(list, &file);
     }
@@ -514,6 +509,59 @@ mod tests {
                 "{locale}: {said}"
             );
         }
+    }
+
+    /// The updater's and a box's, say: the first's end, whole or not, never touches the second's.
+    #[test]
+    fn one_file_downloaded_twice_at_once_comes_whole() {
+        use futures::StreamExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        assert!(
+            option_env!("SIDELIGHT_TEST_SWITCHES").is_some(),
+            "build the tests with SIDELIGHT_TEST_SWITCHES=1"
+        );
+        let (into, whole) = (scratch("twice-at-once"), &b"the whole file"[..]);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        for first_is_whole in [false, true] {
+            rt.block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let file = Download {
+                    url: format!("http://{}/a.ipa", listener.local_addr().unwrap()),
+                    size: whole.len() as u64,
+                    sha256: Some(sidelight_utils::self_update::checksum(&mut &whole[..]).unwrap()),
+                    version: String::new(),
+                };
+                let half_sent = async || {
+                    let (heard, mut hears) = futures::channel::mpsc::unbounded();
+                    let (file, into) = (file.clone(), into.clone());
+                    let got = tokio::spawn(async move {
+                        let going = |_| heard.unbounded_send(()).is_ok();
+                        fetch(&file, "ipa", &into, going).await
+                    });
+                    let (mut server, _) = listener.accept().await.unwrap();
+                    let _ = server.read(&mut [0; 1024]).await.unwrap();
+                    let head =
+                        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", whole.len());
+                    server.write_all(head.as_bytes()).await.unwrap();
+                    server.write_all(&whole[..7]).await.unwrap();
+                    hears.next().await;
+                    (got, server, hears)
+                };
+                let (first, mut to_first, _hears) = half_sent().await;
+                let (second, mut to_second, _too) = half_sent().await;
+                if first_is_whole {
+                    to_first.write_all(&whole[7..]).await.unwrap();
+                }
+                drop(to_first);
+                assert_eq!(first.await.unwrap().is_ok(), first_is_whole);
+                to_second.write_all(&whole[7..]).await.unwrap();
+                let kept = second.await.unwrap().unwrap();
+                assert_eq!(std::fs::read(&kept).unwrap(), whole);
+                assert_eq!(std::fs::read_dir(&into).unwrap().count(), 1);
+                std::fs::remove_file(kept).unwrap();
+            });
+        }
+        let _ = std::fs::remove_dir_all(into);
     }
 
     /// The devices of followed apps are hidden in the log from the start, as Auto Refresh's are.
@@ -666,7 +714,7 @@ mod tests {
             bundle_id: Some("com.example.tiny".into()),
             scheduled_refresh: chrono::Utc::now(),
             resign_owed: false,
-            original_bundle_id: None,
+            ..Default::default()
         };
         let phone = sidelight_store::RefreshDevice {
             udid: "U1".into(),
@@ -708,26 +756,10 @@ mod tests {
         assert_eq!(std::fs::read(&list).unwrap(), before);
     }
 
-    /// An install inside a look goes far deeper than a window's install: a 2 MB thread overflowed (a test build).
-    #[test]
-    fn the_updater_thread_has_room_for_an_install() {
-        fn deep(n: u32) -> u64 {
-            let room = std::hint::black_box([n as u8; 64 * 1024]);
-            match n {
-                0 => room[0] as u64,
-                _ => deep(n - 1) + room[1] as u64,
-            }
-        }
-        let went = on_own_thread(|| {
-            std::hint::black_box(deep(100));
-        });
-        assert!(went.join().is_ok());
-    }
-
     /// Read from the files themselves: a missing phrase would fall back to English unseen.
     #[test]
     fn every_language_has_the_github_words() {
-        const PREFIXES: [&str; 12] = [
+        const PREFIXES: [&str; 13] = [
             "github_",
             "app_update",
             "notice_update",
@@ -740,6 +772,7 @@ mod tests {
             "notice_source",
             "tray_stop_updating",
             "sidestore_",
+            "livecontainer_",
         ];
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
         let read = |lang: &str| -> HashMap<String, String> {

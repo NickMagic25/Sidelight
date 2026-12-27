@@ -2,7 +2,7 @@
 //! and frameworks also added to the list the app's program loads at start. A .deb package is unpacked and
 //! everything of those kinds in its usual install folders goes in.
 
-use crate::{Bundle, Error, PlistInfoTrait, copy_dir_recursively, copy_file, stage::Stage};
+use crate::{Bundle, Error, copy_dir_recursively, copy_file, stage::Stage};
 use decompress::ExtractOpts;
 use sidelight_core::MachO;
 use std::{
@@ -92,7 +92,8 @@ impl Tweak {
         }
     }
 
-    /// Unpacks the .deb (an ar archive holding data.tar, compressed in one of several ways) in the work folder.
+    /// Unpacks the .deb (an ar archive holding data.tar, compressed in one of several ways) in the work folder. One
+    /// with nothing for an app is let through: people add those too.
     async fn install_deb(&self) -> Result<(), Error> {
         let outer = self.stage.path().join("ar_contents");
         let files = self.stage.path().join("deb_contents");
@@ -107,31 +108,25 @@ impl Tweak {
                 other => other,
             })?;
 
-        let compressions = [
-            "data.tar.lzma",
-            "data.tar.gz",
-            "data.tar.xz",
-            "data.tar.bz2",
-            "data.tar",
-        ];
-        if let Some(data) = compressions
-            .iter()
-            .map(|name| outer.join(name))
-            .find(|path| path.exists())
-        {
-            unpack(data, files.clone()).await.map_err(|e| match e {
-                Error::TweakExtractionFailed(e) => {
-                    Error::TweakExtractionFailed(format!("Failed to extract data.tar: {e}"))
-                }
-                other => other,
-            })?;
-        }
+        // However it's compressed: a way `unpack` doesn't know is an error.
+        let data = listed_last_first(&outer)
+            .await?
+            .into_iter()
+            .find(|path| file_name(path).is_ok_and(|name| name.starts_with("data.tar")))
+            .ok_or_else(|| Error::TweakExtractionFailed("no data.tar inside".into()))?;
+        unpack(data, files.clone()).await.map_err(|e| match e {
+            Error::TweakExtractionFailed(e) => {
+                Error::TweakExtractionFailed(format!("Failed to extract data.tar: {e}"))
+            }
+            other => other,
+        })?;
 
-        for folder in DEB_FOLDERS
-            .map(|f| files.join(f))
-            .iter()
-            .filter(|f| f.exists())
-        {
+        let mut found = DEB_FOLDERS.map(|f| files.join(f)).to_vec();
+        found.retain(|folder| folder.exists());
+        if found.is_empty() {
+            log::warn!("{} has nothing an app can use", self.path.display());
+        }
+        for folder in &found {
             self.install_everything_in(folder).await?;
         }
         Ok(())
@@ -187,11 +182,17 @@ impl Tweak {
             }
             Kind::Framework => {
                 copy_dir_recursively(source, &copy).await?;
-                let program = Bundle::new(&copy).ok().and_then(|b| b.get_executable());
-                let program = program.map(|name| copy.join(name));
+                let Ok(framework) = Bundle::new(&copy) else {
+                    return Ok(());
+                };
+                // The tweak is at fault here, not the app.
+                let program = framework.program().map_err(|e| match e {
+                    Error::PackageNotAsDescribed => Error::TweakInvalidPath,
+                    other => other,
+                })?;
                 match program {
-                    Some(program) if program.exists() => self.load_at_start(&program, 2).await,
-                    _ => Ok(()),
+                    Some(program) => self.load_at_start(&program, 2).await,
+                    None => Ok(()),
                 }
             }
             _ => copy_dir_recursively(source, &copy).await,
@@ -203,19 +204,16 @@ impl Tweak {
     /// framework: its folder and its program).
     async fn load_at_start(&self, library: &Path, parts: usize) -> Result<(), Error> {
         if let Ok(mut macho) = MachO::new(library) {
-            let _ = macho.replace_dylib(
+            // Left as it was, the app would close as it opens.
+            macho.replace_dylib(
                 "/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
                 "@rpath/CydiaSubstrate.framework/CydiaSubstrate",
-            );
+            )?;
         }
 
         let program = Bundle::new(&self.app)?
-            .get_executable()
+            .program()?
             .ok_or(Error::BundleInfoPlistMissing)?;
-        let program = self.app.join(program);
-        if !program.exists() {
-            return Err(Error::BundleInfoPlistMissing);
-        }
 
         let mut tail = Vec::new();
         for part in library.components().rev().take(parts) {
@@ -265,7 +263,9 @@ async fn unpack(archive: PathBuf, into: PathBuf) -> Result<(), Error> {
                 before.saturating_add(size) <= left
             }),
         };
-        decompress::decompress(&archive, &into, &everything)
+        let unpacked = decompress::decompress(&archive, &into, &everything)?;
+        crate::make_ours(&into)?; // whatever marks the package gives them
+        Ok(unpacked)
     })
     .await;
     use decompress::DecompressError::IO;
@@ -328,6 +328,30 @@ mod tests {
         let unpacked = unpack(data.unwrap(), files.clone()).await;
         assert!(matches!(unpacked, Err(Error::NoRoom(_))), "{unpacked:?}");
         assert!(crate::folder_bytes(&files) <= 1_000);
+    }
+
+    #[tokio::test]
+    async fn a_framework_whose_program_isnt_its_own_is_refused() {
+        let (stage, app) = app();
+        let framework = stage.path().join("T.framework");
+        std::fs::create_dir(&framework).unwrap();
+        std::fs::write(stage.path().join("Beside"), b"").unwrap();
+        let named = |name| {
+            let info = format!(
+                "<plist><dict><key>CFBundleExecutable</key><string>{name}</string></dict></plist>"
+            );
+            std::fs::write(framework.join("Info.plist"), info).unwrap();
+        };
+        named("../Beside");
+        let put = Tweak::new(&framework, &app).await.unwrap().apply().await;
+        assert!(matches!(put, Err(Error::TweakInvalidPath)), "{put:?}");
+        // One without its program, or with resources only, is copied, and nothing loads it.
+        named("Gone");
+        let tweak = Tweak::new(&framework, &app).await.unwrap();
+        tweak.apply().await.unwrap();
+        std::fs::write(framework.join("Info.plist"), "<plist><dict/></plist>").unwrap();
+        let tweak = Tweak::new(&framework, &app).await.unwrap();
+        tweak.apply().await.unwrap();
     }
 
     #[tokio::test]

@@ -1,11 +1,11 @@
 == every option: ok id now Some("io.github.second-light.UpdateTest.TEAM123456")
 FRIcon60x60@2x.png 989 03b5c40a17d97bac
 FRIcon76x76@2x~ipad.png 1364 d3d362c07d032fdd
-Info.plist 2173 d8a3bde7148d84d2
+Info.plist 2021 3549b17a784c2e96
 PlugIns/
 PlugIns/Ext.appex/
 PlugIns/Ext.appex/Info.plist 391 cfb31ad7636725ee
-UpdateTest 87336 c06a91eb8de22a19
+UpdateTest 70952 8e593b37653727be
 note.txt 5 a7937b64b8caa58f
 same.bin 1048576 9b058d0cc6d1ffc7
 -- Info.plist
@@ -65,11 +65,7 @@ same.bin 1048576 9b058d0cc6d1ffc7
 	<true/>
 	<key>UISupportsDocumentBrowser</key>
 	<true/>
-	<key>UIRequiresFullScreen</key>
-	<true/>
 	<key>GCSupportsGameMode</key>
-	<true/>
-	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleIcons</key>
 	<dict>
@@ -96,8 +92,6 @@ same.bin 1048576 9b058d0cc6d1ffc7
 			<string>FRIcon</string>
 		</dict>
 	</dict>
-	<key>UIDesignRequiresCompatibility</key>
-	<false/>
 </dict>
 </plist>
 -- Ext.appex
@@ -126,5 +120,4 @@ same.bin 1048576 9b058d0cc6d1ffc7
 </dict>
 </plist>
 == no team: ok id None
-== liquid glass, no program: error: Info.plist not found
 == bad icon: error: Image error: Format error decoding Png: Invalid PNG signature.

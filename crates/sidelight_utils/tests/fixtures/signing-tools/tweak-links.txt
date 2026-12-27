@@ -4,13 +4,12 @@ Frameworks/CydiaSubstrate.framework/
 Frameworks/CydiaSubstrate.framework/.DS_Store 6148 d65165279105ca67
 Frameworks/CydiaSubstrate.framework/CydiaSubstrate 803616 0bdae3432e450363
 Frameworks/CydiaSubstrate.framework/Info.plist 425 ceba0f41456a74cf
-Frameworks/Linked.dylib 0 e3b0c44298fc1c14
 Frameworks/Real.dylib 49248 c59c0adcfedcded4
 Info.plist 1265 eafc1b62e76202e1
 PlugIns/
 PlugIns/Ext.appex/
 PlugIns/Ext.appex/Info.plist 369 2d0252dd6eb2f2be
-UpdateTest 87336 9377612092d848f1
+UpdateTest 87336 41435d3b6ee15633
 note.txt 5 a7937b64b8caa58f
 same.bin 1048576 9b058d0cc6d1ffc7
 -- Info.plist
@@ -49,4 +48,4 @@ same.bin 1048576 9b058d0cc6d1ffc7
 	<string>io.github.second-light.UpdateTest</string>
 </dict>
 </plist>
--- libraries /System/Library/Frameworks/UIKit.framework/UIKit, /System/Library/Frameworks/Foundation.framework/Foundation, /usr/lib/libobjc.A.dylib, /usr/lib/libSystem.B.dylib, /System/Library/Frameworks/CoreFoundation.framework/CoreFoundation, @rpath/CydiaSubstrate.framework/CydiaSubstrate, @rpath/Linked.dylib, @rpath/Real.dylib
+-- libraries /System/Library/Frameworks/UIKit.framework/UIKit, /System/Library/Frameworks/Foundation.framework/Foundation, /usr/lib/libobjc.A.dylib, /usr/lib/libSystem.B.dylib, /System/Library/Frameworks/CoreFoundation.framework/CoreFoundation, @rpath/CydiaSubstrate.framework/CydiaSubstrate, @rpath/Real.dylib

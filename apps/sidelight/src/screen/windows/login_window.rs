@@ -4,7 +4,7 @@ use iced::{Element, Fill, Padding, Task, padding, window};
 use rust_i18n::t;
 use sidelight_core::AnisetteConfiguration;
 use sidelight_core::auth::anisette_data::AnisetteData;
-use sidelight_core::auth::{Account, TwoFactorAction, TwoFactorMethod, TwoFactorRequest};
+use sidelight_core::auth::{Account, TwoFactorAction, TwoFactorMethod, TwoFactorRequest, tidied};
 use sidelight_core::routes::Route;
 use sidelight_store::{AccountStore, GsaAccount};
 use std::path::Path;
@@ -15,7 +15,7 @@ use crate::appearance::{self, INTER_SEMIBOLD, LINE, Look, SCALE, balance, style}
 use crate::background::{Threads, run, task};
 use crate::screen::code_entry::{self, DIGITS};
 use crate::screen::parts::{help, labelled, text_field};
-use crate::screen::plain_error::{after_sign_in_error, not_saved, said, sign_in_error};
+use crate::screen::plain_error::{Refusal, after_sign_in_error, not_saved, said};
 use crate::window_place::Room;
 
 /// The fields' ids, to put the typing in them.
@@ -62,9 +62,15 @@ pub enum Message {
     Verify,
     /// A code sent by text to the phone with this number.
     TextCode(u32),
+    /// Apple has refused this many new machine identities, and others are being tried.
+    Searching(u32),
     /// The account, and the route to keep once it is saved.
     SignedIn(GsaAccount, Route),
-    Failed(String),
+    Failed(Refusal),
+    /// Apple turns this version of Sidelight away: the main window looks for a newer one, then says `Failed`.
+    TurnedAway,
+    /// To the update box, in the main window.
+    Update,
     /// Anisette data fetched while the details are typed, or the route that failed.
     Anisette(Result<AnisetteData, Route>),
 }
@@ -84,11 +90,13 @@ pub struct LoginWindow {
     password: String,
     code: String,
     /// Shown under the step's fields: why the details or the code weren't accepted.
-    error: Option<String>,
+    error: Option<Refusal>,
     /// A sign-in is under way (or a code being checked); Next and Verify wait.
     waiting: bool,
     /// Once Apple asks for a code.
     asked: Option<Asked>,
+    /// The sign-in's `Searching`, while it lasts.
+    searching: Option<u32>,
     /// To the sign-in under way, for the code step's answers.
     answer: Option<mpsc::Sender<Answer>>,
     height: f32,
@@ -127,6 +135,7 @@ impl LoginWindow {
             error: None,
             waiting: false,
             asked: None,
+            searching: None,
             answer: None,
             height: HEIGHT,
             full: HEIGHT,
@@ -185,10 +194,11 @@ impl LoginWindow {
             Message::Cancel => return self.close(),
             Message::AskCode { sms, phones, error } => {
                 self.asked = Some(Asked { sms, phones });
+                self.searching = None;
                 self.waiting = false;
                 self.password.clear();
                 self.code.clear();
-                self.error = error;
+                self.error = error.map(Refusal::Said);
                 return operation::focus(CODE);
             }
             Message::Code(typed) => {
@@ -206,6 +216,7 @@ impl LoginWindow {
                 self.error = None;
                 self.waiting = true;
             }
+            Message::Searching(refused) => self.searching = Some(refused),
             Message::SignedIn(account, route) => {
                 let file = crate::defaults::get_data_path().join("accounts.json");
                 return self.save(&file, account, &route);
@@ -213,6 +224,7 @@ impl LoginWindow {
             // The sign-in has ended, so back to the first screen, where Next starts a new one
             Message::Failed(error) => {
                 self.asked = None;
+                self.searching = None;
                 self.waiting = false;
                 self.code.clear();
                 self.password.clear();
@@ -222,6 +234,7 @@ impl LoginWindow {
                 self.ready = None;
                 self.asked_ahead = None;
             }
+            Message::TurnedAway | Message::Update => {} // the main window's
             Message::BodySized(body) => {
                 let full = page_height(body.height);
                 if full != self.full {
@@ -318,7 +331,7 @@ impl LoginWindow {
                 self.saved = true;
                 self.close()
             }
-            Err(e) => self.update(Message::Failed(not_saved(&e))),
+            Err(e) => self.update(Message::Failed(Refusal::Said(not_saved(&e)))),
         }
     }
 
@@ -328,9 +341,8 @@ impl LoginWindow {
         if self.waiting {
             return Task::none();
         }
-        let email = self.email.trim().to_string();
-        if email.is_empty() || self.password.is_empty() {
-            self.error = Some(t!("login_required").to_string());
+        if tidied(&self.email).is_empty() || self.password.is_empty() {
+            self.error = Some(Refusal::Said(t!("login_required").to_string()));
             return Task::none();
         }
         self.waiting = true;
@@ -344,6 +356,7 @@ impl LoginWindow {
     }
 
     fn start(&mut self) -> Task<Message> {
+        self.searching = None;
         let (answer, answers) = mpsc::channel();
         self.answer = Some(answer);
         let ready = self.ready.take().filter(|r| r.as_ref().map_or(true, fresh));
@@ -358,7 +371,7 @@ impl LoginWindow {
         self.forgotten = self.fetching;
     }
 
-    /// While the details are typed, so Next goes straight to Apple: the active route only, not in tests or pictures.
+    /// While the details are typed, so Next goes straight to Apple: the first route only, not in tests or pictures.
     fn fetch_ahead(&mut self) -> Task<Message> {
         let recent = self.asked_ahead.is_some_and(|at| at.elapsed() < AHEAD);
         if recent || self.fetching || cfg!(test) || crate::screen::preview::board().is_some() {
@@ -382,10 +395,11 @@ impl LoginWindow {
         }
     }
 
-    pub fn view(&self, look: Look) -> Element<'_, Message> {
+    /// `newer`: a newer Sidelight is out.
+    pub fn view(&self, look: Look, newer: bool) -> Element<'_, Message> {
         let (body, actions) = match &self.asked {
             Some(asked) => self.view_two_factor(look, asked),
-            None => self.view_login(look),
+            None => self.view_login(look, newer),
         };
         let body = sized(body);
         // The sides are inside, where a field's ring and the handle have room
@@ -449,13 +463,30 @@ impl LoginWindow {
         crate::screen::parts::choices(look, (t!("cancel").into(), Some(on_cancel)), (go, on_go))
     }
 
-    fn error<'a>(look: Look, error: &Option<String>) -> Option<Element<'a, Message>> {
-        error
-            .as_ref()
-            .map(|e| help(e.clone(), look.red).width(Fill).align_x(Center).into())
+    fn error<'a>(&self, look: Look, newer: bool) -> Option<Element<'a, Message>> {
+        let words = self.error.as_ref()?.words(newer);
+        Some(help(words, look.red).width(Fill).align_x(Center).into())
     }
 
-    fn view_login(&self, look: Look) -> (Element<'_, Message>, Element<'_, Message>) {
+    /// The main button of the first step, and Return in its fields. Update once only that helps, until a password is typed for another try.
+    fn go(&self, newer: bool) -> (String, Option<Message>) {
+        let turned_away = matches!(self.error, Some(Refusal::TurnedAway { .. }));
+        match self.waiting {
+            true => (t!("login_loading").into(), None),
+            false if turned_away && newer && self.password.is_empty() => {
+                (t!("update_now").into(), Some(Message::Update))
+            }
+            false => (t!("next").into(), Some(Message::Next)),
+        }
+    }
+
+    /// What's said while the sign-in tries new machine identities.
+    fn searching(&self) -> Option<String> {
+        let refused = self.searching.filter(|_| self.waiting)?;
+        Some(t!("login_searching", count = refused).to_string())
+    }
+
+    fn view_login(&self, look: Look, newer: bool) -> (Element<'_, Message>, Element<'_, Message>) {
         let field = |label: String,
                      id: &'static str,
                      hint: &str,
@@ -465,7 +496,7 @@ impl LoginWindow {
                 .id(id)
                 .secure(id == PASSWORD)
                 .on_input_maybe((!self.waiting).then_some(on_input))
-                .on_submit_maybe((!self.waiting).then_some(Message::Next));
+                .on_submit_maybe(self.go(newer).1);
             // Faded while signing in; the focus is kept for another try.
             let input = match self.waiting {
                 true => appearance::ringed(false, look, appearance::RADIUS, input),
@@ -495,27 +526,18 @@ impl LoginWindow {
             ),
         ]
         .spacing(12);
-        // Apple's limits, said once before the first sign-in step (docs/troubleshooting.md, "Apple ID and Apple's limits").
-        let limits = help(t!("login_apple_limits"), look.dim)
-            .width(Fill)
-            .align_x(Center);
-        body = body.push(limits);
-        if let Some(error) = Self::error(look, &self.error) {
+        // Apple's limits, said once before the first sign-in step (docs/troubleshooting.md, "Apple ID and Apple's limits"),
+        // unless the sign-in has something of its own to say
+        let words = self
+            .searching()
+            .unwrap_or_else(|| t!("login_apple_limits").into());
+        body = body.push(help(words, look.dim).width(Fill).align_x(Center));
+        if let Some(error) = self.error(look, newer) {
             body = body.push(error);
         }
-        let go = match self.waiting {
-            true => t!("login_loading"),
-            false => t!("next"),
-        };
-        (
-            body.into(),
-            Self::actions(
-                look,
-                go.into(),
-                (!self.waiting).then_some(Message::Next),
-                Message::Cancel,
-            ),
-        )
+        let (go, on_go) = self.go(newer);
+        let actions = Self::actions(look, go, on_go, Message::Cancel);
+        (body.into(), actions)
     }
 
     fn view_two_factor(
@@ -539,8 +561,11 @@ impl LoginWindow {
             .padding(padding::top(14).bottom(6)),
         ]
         .spacing(12);
-        if let Some(error) = Self::error(look, &self.error) {
+        if let Some(error) = self.error(look, false) {
             body = body.push(error);
+        }
+        if let Some(words) = self.searching() {
+            body = body.push(help(words, look.dim).width(Fill).align_x(Center));
         }
 
         if !asked.phones.is_empty() {
@@ -619,14 +644,18 @@ fn sign_in(
         };
         let accounts = crate::defaults::get_data_path().join("accounts.json");
         let saved = AccountStore::accounts_saved(&accounts);
-        let end = match Account::login(details, ask, anisette(), ready, saved).await {
+        let searching = |refused| {
+            let _ = tell.unbounded_send(Message::Searching(refused));
+        };
+        let end = match Account::login(details, ask, anisette(), ready, saved, searching).await {
             Ok(session) => {
                 match sidelight_store::account_from_session(email.clone(), session).await {
                     Ok((account, route)) => Message::SignedIn(account, route),
-                    Err(e) => Message::Failed(after_sign_in_error(&e)),
+                    Err(e) => Message::Failed(Refusal::Said(after_sign_in_error(&e))),
                 }
             }
-            Err(e) => Message::Failed(sign_in_error(&e)),
+            Err(e) if e.turned_away() => Message::TurnedAway,
+            Err(e) => Message::Failed(Refusal::of(&e)),
         };
         let _ = tell.unbounded_send(end);
     });
@@ -696,8 +725,8 @@ fn fitted(
 #[cfg(test)]
 mod tests {
     use super::{
-        BOTTOM, FRAME, GAP, GsaAccount, HEIGHT, LoginWindow, Message, PANEL, Room, SCALE, TOP,
-        fitted, page_height,
+        BOTTOM, FRAME, GAP, GsaAccount, HEIGHT, LoginWindow, Message, PANEL, Refusal, Room, SCALE,
+        TOP, fitted, page_height,
     };
 
     fn room(above: f32, below: f32) -> Option<Room> {
@@ -732,6 +761,29 @@ mod tests {
             assert_eq!(up, 0.0);
             let foot = top + FRAME + height * SCALE;
             assert!(height == HEIGHT || foot <= screen - PANEL + 0.5);
+        }
+    }
+
+    /// How many were refused shows only while the sign-in is looking: not on the code step, nor beside an error.
+    #[test]
+    fn it_says_it_is_still_trying_until_apple_answers() {
+        let ends = [
+            Message::AskCode {
+                sms: false,
+                phones: vec![],
+                error: None,
+            },
+            Message::Failed(Refusal::Said("No.".into())),
+        ];
+        for end in ends {
+            let (mut window, _) = LoginWindow::new();
+            window.preview_busy();
+            assert_eq!(window.searching(), None);
+            let _ = window.update(Message::Searching(12));
+            assert!(window.searching().unwrap().contains("12"));
+            let _ = window.update(end);
+            window.preview_busy(); // the code typed, or Next again
+            assert_eq!(window.searching(), None);
         }
     }
 
@@ -883,6 +935,15 @@ mod tests {
         assert!(!super::too_short(size(700.0), size(398.0))); // maximised by the desktop
     }
 
+    /// Nothing but characters that don't show is no address at all.
+    #[test]
+    fn an_address_that_cant_be_seen_is_asked_for() {
+        let (mut window, _) = LoginWindow::new();
+        (window.email, window.password) = (" \u{200b}".into(), "made-up".into());
+        let _ = window.update(Message::Next);
+        assert!(window.error.is_some() && !window.waiting);
+    }
+
     #[test]
     fn next_while_signing_in_does_nothing() {
         let (mut window, _) = LoginWindow::new();
@@ -922,13 +983,36 @@ mod tests {
             phones: Vec::new(),
             error: None,
         };
-        for answer in [ask, Message::Failed("refused".into())] {
+        for answer in [ask, Message::Failed(Refusal::EnteredWrong)] {
             let (mut window, _) = LoginWindow::new();
             window.password = "made-up".into();
             window.waiting = true;
             let _ = window.update(answer);
             assert!(window.password.is_empty());
         }
+    }
+
+    /// Update only where nothing else helps, and never in the way of another try.
+    #[test]
+    fn update_takes_nexts_place_when_apple_turns_this_version_away() {
+        let (mut window, _) = LoginWindow::new();
+        let away = Refusal::TurnedAway { told: true };
+        let pressed = |window: &LoginWindow, newer| window.go(newer).1;
+        for (why, newer, update) in [
+            (away.clone(), true, true),
+            (away.clone(), false, false),
+            (Refusal::EnteredWrong, true, false),
+        ] {
+            let _ = window.update(Message::Failed(why));
+            let go = pressed(&window, newer);
+            assert_eq!(matches!(go, Some(Message::Update)), update);
+            assert_eq!(matches!(go, Some(Message::Next)), !update);
+        }
+        let _ = window.update(Message::Failed(away));
+        let _ = window.update(Message::Password("made-up".into()));
+        assert!(matches!(pressed(&window, true), Some(Message::Next)));
+        window.waiting = true;
+        assert!(pressed(&window, true).is_none());
     }
 
     /// Issue 87: an account that couldn't be saved closed the window as if all was well.

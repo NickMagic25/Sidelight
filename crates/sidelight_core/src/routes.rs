@@ -10,14 +10,29 @@ use serde::{Deserialize, Serialize};
 use crate::{AnisetteConfiguration, read_or_set_aside, read_saved, replace_file, results};
 
 const FILE: &str = "sign-in-routes.json";
-/// Tried in this order; the first is the original route.
+/// The first is the original route's, even once gone: its set-ups work on no other server, so sign-ins try it last. The rest,
+/// quickest first, answer for each other's.
 const SERVERS: &[&str] = &[
+    "https://mac-ani.jkcoxson.com",
+    "https://ani.stikstore.app",
+    "https://ani.iloader.app",
+    "https://ani.sidestore.zip",
+    "https://ani.npeg.us",
+];
+/// The orders built in before, as files saved then hold them: add the one above when it changes.
+const SERVERS_BEFORE: &[[&str; 5]] = &[[
     "https://mac-ani.jkcoxson.com",
     "https://ani.sidestore.zip",
     "https://ani.stikstore.app",
     "https://ani.npeg.us",
     "https://ani.iloader.app",
-];
+]];
+/// Every Mac built in so far, the present one too: add a new one, take none out. The first server's set-up is the data
+/// folder's whichever it was made with.
+const BUILT_IN_MACS: &[(&str, &str)] = &[(
+    "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
+    "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0",
+)];
 /// The most routes one sign-in tries, so an outage at Apple isn't met with a burst of attempts.
 const MOST: usize = 6;
 
@@ -25,6 +40,12 @@ const MOST: usize = 6;
 pub struct Identity {
     pub client_info: String,
     pub user_agent: String,
+}
+
+impl Identity {
+    fn built_in(&self) -> bool {
+        BUILT_IN_MACS.contains(&(self.client_info.as_str(), self.user_agent.as_str()))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -42,6 +63,18 @@ impl Route {
             .collect::<Vec<_>>()
             .join(" ")
     }
+
+    /// Through the first server, which no other can stand in for.
+    pub fn on_first_server(&self) -> bool {
+        host(&self.server) == host(SERVERS[0])
+    }
+}
+
+/// The accounts still signed in: when their file was written, and their routes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedAccounts {
+    pub at: SystemTime,
+    pub routes: Vec<Route>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -49,6 +82,17 @@ pub struct Routes {
     pub active: Option<Route>,
     pub servers: Vec<String>,
     pub identities: Vec<Identity>,
+    /// The servers that answer for each other's set-ups (written only when changed).
+    #[serde(default = "shared", skip_serializing_if = "is_built_in")]
+    pub shared: Vec<String>,
+}
+
+fn shared() -> Vec<String> {
+    SERVERS[1..].iter().map(|s| s.to_string()).collect()
+}
+
+fn is_built_in(list: &Vec<String>) -> bool {
+    *list == shared()
 }
 
 impl Default for Routes {
@@ -60,6 +104,7 @@ impl Default for Routes {
                 client_info: CURRENT_MAC_CLIENT_INFO.into(),
                 user_agent: CURRENT_MAC_USER_AGENT.into(),
             }],
+            shared: shared(),
         }
     }
 }
@@ -67,8 +112,13 @@ impl Default for Routes {
 impl Routes {
     /// The file beside the data, or the built-in lists if it's missing or unreadable.
     pub fn load(dir: &Path) -> Routes {
-        let saved = read_saved::<Routes>(&dir.join(FILE)).ok().flatten();
-        saved.unwrap_or_default().filled()
+        Routes::read(dir).unwrap_or_default()
+    }
+
+    /// `load`, or why the file can't be read just now.
+    pub fn read(dir: &Path) -> io::Result<Routes> {
+        let saved = read_saved::<Routes>(&dir.join(FILE))?;
+        Ok(saved.unwrap_or_default().filled())
     }
 
     /// `load`, to be changed and saved: a file that can't be read just now is left as it is.
@@ -77,11 +127,16 @@ impl Routes {
         saved.or_new().map(Routes::filled)
     }
 
-    fn filled(self) -> Routes {
-        match self.servers.is_empty() || self.identities.is_empty() {
-            true => Routes::default(),
-            false => self,
+    /// This version's lists in place of those empty or once built in, which no one chose.
+    fn filled(mut self) -> Routes {
+        let present = Routes::default();
+        if self.servers.is_empty() || SERVERS_BEFORE.iter().any(|before| self.servers == *before) {
+            self.servers = present.servers;
         }
+        if self.identities.iter().all(Identity::built_in) {
+            self.identities = present.identities;
+        }
+        self
     }
 
     pub fn active(&self) -> Route {
@@ -91,9 +146,14 @@ impl Routes {
         })
     }
 
-    /// The active route, then every server with every identity, in order: at most `MOST`.
+    /// The active route, then every server with every identity, in order, the first server last: at most `MOST`.
     pub fn candidates(&self) -> Vec<Route> {
-        let mut all = vec![self.active()];
+        let mut active = self.active();
+        // The present Mac for a former one
+        if active.identity.built_in() {
+            active.identity = Routes::default().identities.remove(0);
+        }
+        let mut all = vec![active];
         for server in &self.servers {
             for identity in &self.identities {
                 let route = Route {
@@ -106,10 +166,38 @@ impl Routes {
             }
         }
         all.truncate(MOST);
+        all.sort_by_key(Route::on_first_server);
         all
     }
 
-    /// Makes `route` the one later sign-ins and the developer service start with.
+    /// Where a new identity may be set up once `tried`'s is refused: none that is `kept`, and the first server only if
+    /// the sign-in had come down to it.
+    pub fn to_search(&self, tried: &Route, kept: impl Fn(&Route) -> bool) -> Vec<Route> {
+        let mut open = self.candidates();
+        open.retain(|route| !kept(route));
+        if !tried.on_first_server() && open.iter().any(|route| !route.on_first_server()) {
+            open.retain(|route| !route.on_first_server());
+        }
+        open
+    }
+
+    /// `route`, then the same set-up through each other server that can answer for it.
+    pub fn answering(&self, route: &Route) -> Vec<Route> {
+        let mut all = vec![route.clone()];
+        let (own, others): (Vec<_>, Vec<_>) = self
+            .shared
+            .iter()
+            .partition(|server| host(server) == host(&route.server));
+        if !own.is_empty() {
+            all.extend(others.into_iter().map(|server| Route {
+                server: server.clone(),
+                identity: route.identity.clone(),
+            }));
+        }
+        all
+    }
+
+    /// Makes `route` the one later sign-ins start with.
     pub fn remember(dir: &Path, route: &Route) -> io::Result<()> {
         Routes::to_change(dir)?.save(dir, route)
     }
@@ -122,7 +210,7 @@ impl Routes {
         replace_file(&dir.join(FILE), &serde_json::to_vec_pretty(&self)?)
     }
 
-    /// The route a sign-in went through becomes everyone's, once its account is saved.
+    /// The route a sign-in went through is where the next starts, once its account is saved.
     pub fn keep(dir: &Path, route: &Route) {
         let kept = match Routes::to_change(dir) {
             Ok(routes) if routes.active() == *route => return,
@@ -135,8 +223,7 @@ impl Routes {
     }
 }
 
-/// Settings' Reset Anisette Data: every route's machine identity goes, and sign-ins start again from the original route
-/// (written in as the active one, as a maintainer may have moved its server down the list).
+/// Settings' Reset Anisette Data: every route's machine identity goes, and the original route is active again.
 pub fn reset(dir: &Path) -> io::Result<()> {
     let gone = |removed: io::Result<()>| match removed {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -177,35 +264,34 @@ pub fn forget(config: &AnisetteConfiguration, route: &Route) {
     }
 }
 
-/// Whether the accounts last saved at `saved` sign in with this route's machine identity: the active route's, unless it
-/// was made since.
-pub fn in_use(config: &AnisetteConfiguration, route: &Route, saved: SystemTime) -> bool {
+/// Whether a saved account signs in with this route's machine identity (one made since is none's).
+pub fn in_use(config: &AnisetteConfiguration, route: &Route, saved: &SavedAccounts) -> bool {
     let state = |route: &Route| {
         apply(config, route)
             .configuration_path()
             .join("state.plist")
     };
-    let active = Routes::load(config.configuration_path()).active();
     let made = fs::metadata(state(route)).and_then(|m| m.modified());
-    state(route) == state(&active) && made.map_or(true, |made| made <= saved)
+    let theirs = saved.routes.iter().any(|r| state(r) == state(route));
+    theirs && made.map_or(true, |made| made <= saved.at)
 }
 
-/// `config` set up for `route`. Only the original route (the first server, the built-in Mac) keeps its
+/// `config` set up for `route`. Only the original route (the first server, a built-in Mac) keeps its
 /// anisette state in the data folder; any other keeps its own in `anisette/<host>/<Mac>/`, so trying one never replaces
 /// the machine identity the saved sign-in belongs to.
 pub fn apply(config: &AnisetteConfiguration, route: &Route) -> AnisetteConfiguration {
     let dir = config.configuration_path();
     let id = &route.identity;
-    let original = route.server == SERVERS[0]
-        && id.client_info == CURRENT_MAC_CLIENT_INFO
-        && id.user_agent == CURRENT_MAC_USER_AGENT;
+    let original = route.server == SERVERS[0] && id.built_in();
     let state = match original || dir.as_os_str().is_empty() {
         true => dir.clone(),
         false => {
             let mac = route
                 .mac()
                 .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
-            dir.join("anisette").join(host(&route.server)).join(mac)
+            dir.join("anisette")
+                .join(folder_name(&route.server, cfg!(windows)))
+                .join(mac)
         }
     };
     config
@@ -213,6 +299,14 @@ pub fn apply(config: &AnisetteConfiguration, route: &Route) -> AnisetteConfigura
         .set_anisette_url_v3(route.server.clone())
         .set_configuration_path(state)
         .set_client_identity(Some((id.client_info.clone(), id.user_agent.clone())))
+}
+
+/// `host` as a folder's name: Windows has none with a ":" (a port's).
+fn folder_name(server: &str, windows: bool) -> String {
+    match windows {
+        true => host(server).replace(':', "-"),
+        false => host(server).into(),
+    }
 }
 
 pub fn host(server: &str) -> &str {
@@ -223,6 +317,18 @@ pub fn host(server: &str) -> &str {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// Off Windows the name stays: a new one would lose the identity kept there.
+    #[test]
+    fn a_server_with_a_port_has_a_folder_on_windows_too() {
+        for (server, elsewhere, windows) in [
+            (SERVERS[1], "ani.stikstore.app", "ani.stikstore.app"),
+            ("https://127.0.0.1:9/", "127.0.0.1:9", "127.0.0.1-9"),
+        ] {
+            assert_eq!(folder_name(server, false), elsewhere);
+            assert_eq!(folder_name(server, true), windows);
+        }
+    }
 
     fn folder(name: &str) -> PathBuf {
         let dir =
@@ -238,11 +344,22 @@ mod tests {
         let config = AnisetteConfiguration::default().set_configuration_path(dir.clone());
         let original = Routes::default().active();
         assert_eq!(apply(&config, &original).configuration_path(), &dir);
+        for (client_info, user_agent) in BUILT_IN_MACS {
+            let identity = Identity {
+                client_info: client_info.to_string(),
+                user_agent: user_agent.to_string(),
+            };
+            let before = Route {
+                identity,
+                ..original.clone()
+            };
+            assert_eq!(apply(&config, &before).configuration_path(), &dir);
+        }
         let server = Route {
             server: SERVERS[1].into(),
             ..original.clone()
         };
-        let state = dir.join("anisette/ani.sidestore.zip/MacBookPro17-1-Mac-OS-X-27-2-1-26B131");
+        let state = dir.join("anisette/ani.stikstore.app/MacBookPro17-1-Mac-OS-X-27-2-1-26B131");
         assert_eq!(apply(&config, &server).configuration_path(), &state);
         let client_info =
             "<Mac17,5> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>".into();
@@ -367,27 +484,176 @@ mod tests {
         let made = fs::metadata(dir.join("state.plist")).unwrap();
         let made = made.modified().unwrap();
         let minute = std::time::Duration::from_secs(60);
-        assert!(in_use(&config, &original, made + minute));
-        // Made since: after a reset, no account can have signed in with it
-        assert!(!in_use(&config, &original, made - minute));
-        assert!(!in_use(&config, &on(SERVERS[1]), made + minute));
-        // Two spellings of the active server keep one identity between them
-        Routes::remember(&dir, &on(SERVERS[1])).unwrap();
+        let saved = |at, server| SavedAccounts {
+            at,
+            routes: vec![on(SERVERS[3]), on(server)],
+        };
+        assert!(in_use(
+            &config,
+            &original,
+            &saved(made + minute, SERVERS[0])
+        ));
+        // Made since, after a reset
+        assert!(!in_use(
+            &config,
+            &original,
+            &saved(made - minute, SERVERS[0])
+        ));
+        assert!(!in_use(
+            &config,
+            &on(SERVERS[1]),
+            &saved(made + minute, SERVERS[0])
+        ));
+        // Two spellings of a server keep one identity between them
         let slash = on(&format!("{}/", SERVERS[1]));
-        assert!(in_use(&config, &slash, SystemTime::now()));
+        assert!(in_use(
+            &config,
+            &slash,
+            &saved(SystemTime::now(), SERVERS[1])
+        ));
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// Even while saved sign-ins use the first; any other active route comes first.
     #[test]
-    fn candidates_start_with_the_active_route() {
+    fn new_sign_ins_try_the_first_server_last() {
+        let servers = |routes: &Routes| -> Vec<String> {
+            routes.candidates().into_iter().map(|r| r.server).collect()
+        };
         let mut routes = Routes::default();
+        let last = [&SERVERS[1..], &SERVERS[..1]].concat();
+        assert_eq!(servers(&routes), last);
+        routes.active = Some(routes.active());
+        assert_eq!(servers(&routes), last);
         routes.active = Some(Route {
             server: SERVERS[3].into(),
             ..routes.active()
         });
-        let all = routes.candidates();
-        assert_eq!(all[0].server, SERVERS[3]);
-        assert_eq!(all.len(), SERVERS.len().min(MOST));
-        assert_eq!(all.iter().filter(|r| r.server == SERVERS[3]).count(), 1);
+        assert_eq!(servers(&routes)[0], SERVERS[3]);
+        assert_eq!(servers(&routes).len(), SERVERS.len());
+        // Last, but never left out, when it's the one in use and the list is long
+        let nine = (1..=9).map(|n| format!("https://{n}.example"));
+        routes = Routes {
+            servers: nine.collect(),
+            ..Routes::default()
+        };
+        routes.active = Some(Routes::default().active());
+        assert_eq!(servers(&routes).len(), MOST);
+        assert_eq!(servers(&routes)[MOST - 1], SERVERS[0]);
+        routes.servers = vec![SERVERS[0].into()];
+        routes.active = None;
+        assert_eq!(servers(&routes), [SERVERS[0]]);
+    }
+
+    /// An identity made on the first server would have its owner asked to move at once.
+    #[test]
+    fn a_search_leaves_the_first_server_until_its_the_one_left() {
+        let mut routes = Routes::default();
+        let on = |server: &str| Route {
+            server: server.into(),
+            ..Routes::default().active()
+        };
+        let servers = |routes: &Routes, tried: &str, kept: &str| -> Vec<String> {
+            let open = routes.to_search(&on(tried), |r| r.server == kept);
+            open.into_iter().map(|r| r.server).collect()
+        };
+        assert_eq!(servers(&routes, SERVERS[1], ""), SERVERS[1..]);
+        assert_eq!(servers(&routes, SERVERS[1], SERVERS[1]), SERVERS[2..]);
+        assert_eq!(servers(&routes, SERVERS[0], "").len(), SERVERS.len());
+        assert_eq!(servers(&routes, SERVERS[0], SERVERS[0]), SERVERS[1..]);
+        routes.servers.truncate(2);
+        assert_eq!(servers(&routes, SERVERS[1], SERVERS[1]), [SERVERS[0]]);
+    }
+
+    #[test]
+    fn all_but_the_first_server_answer_for_each_other() {
+        let routes = Routes::default();
+        let asked = |server: &str| -> Vec<String> {
+            let route = Route {
+                server: server.into(),
+                ..routes.active()
+            };
+            let all = routes.answering(&route).into_iter();
+            all.map(|r| r.server).collect()
+        };
+        assert_eq!(asked(SERVERS[0]), [SERVERS[0]]);
+        assert_eq!(asked("https://my.server"), ["https://my.server"]);
+        assert_eq!(
+            asked(SERVERS[2]),
+            [SERVERS[2], SERVERS[1], SERVERS[3], SERVERS[4]]
+        );
+        assert_eq!(asked(&format!("{}/", SERVERS[2])).len(), 4);
+    }
+
+    /// As 1.4.3 saved it: no one chose its lists, so this version's take their place, and the route in use stays.
+    #[test]
+    fn a_list_once_built_in_follows_the_version() {
+        let dir = folder("built-in");
+        let identity = serde_json::json!({
+            "client_info": "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
+            "user_agent": "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0",
+        });
+        let own = serde_json::json!({ "client_info": "<Mac17,5>", "user_agent": "akd" });
+        let older = [
+            "https://mac-ani.jkcoxson.com",
+            "https://ani.sidestore.zip",
+            "https://ani.stikstore.app",
+            "https://ani.npeg.us",
+            "https://ani.iloader.app",
+        ];
+        let saved = |servers: &[&str], identities: &[&serde_json::Value]| {
+            let active = serde_json::json!({ "server": older[1], "identity": identity });
+            let file = serde_json::json!({ "active": active, "servers": servers, "identities": identities });
+            fs::write(dir.join(FILE), file.to_string()).unwrap();
+            let routes = Routes::load(&dir);
+            assert_eq!(routes.active().server, older[1]);
+            routes
+        };
+        let now = [older[0], older[2], older[4], older[1], older[3]];
+        assert_eq!(
+            SERVERS[0], older[0],
+            "it stays first, even once gone: its set-ups are in the data folder, the others' in their own"
+        );
+        for built_in in [older, now] {
+            let read = saved(&built_in, &[&identity]);
+            assert_eq!(read.servers, SERVERS, "SERVERS_BEFORE lacks {built_in:?}");
+            assert_eq!(read.identities, Routes::default().identities);
+        }
+        for (client_info, user_agent) in BUILT_IN_MACS {
+            let mut routes = saved(&older, &[&identity]);
+            let active = routes.active.as_mut().unwrap();
+            active.identity = Identity {
+                client_info: client_info.to_string(),
+                user_agent: user_agent.to_string(),
+            };
+            let first = routes.candidates().remove(0);
+            assert_eq!(first.server, older[1]);
+            assert_eq!(first.identity, Routes::default().identities[0]);
+        }
+        // Someone's own stays; an empty one is no list
+        assert_eq!(saved(&older[..2], &[&identity]).servers, older[..2]);
+        assert_eq!(
+            saved(&older, &[&own]).identities[0].client_info,
+            "<Mac17,5>"
+        );
+        let empty = saved(&[], &[]);
+        assert_eq!(empty.servers, SERVERS);
+        assert_eq!(empty.identities, Routes::default().identities);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_shared_list_is_only_saved_when_changed() {
+        let dir = folder("shared");
+        let file = dir.join(FILE);
+        let route = Routes::default().active();
+        Routes::remember(&dir, &route).unwrap();
+        assert!(!fs::read_to_string(&file).unwrap().contains("shared"));
+        let mut own = Routes::load(&dir);
+        own.shared = vec!["https://my.server".into()];
+        fs::write(&file, serde_json::to_vec(&own).unwrap()).unwrap();
+        Routes::remember(&dir, &route).unwrap();
+        assert_eq!(Routes::load(&dir).shared, ["https://my.server"]);
+        let _ = fs::remove_dir_all(dir);
     }
 }

@@ -34,7 +34,8 @@ Impactor used the same names for the first four kinds, so the sweep below also f
 ### One type: `Stage`
 
 All five kinds use `Stage` (`crates/sidelight_utils/src/stage.rs`). `Stage::new(kind)` makes `plume_<kind>_<id>` in the
-temp folder, where `<id>` is an upper-case UUID, and dropping the `Stage` removes the folder. Every exit path drops it:
+temp folder, where `<id>` is an upper-case UUID, open to this user alone (0700: Linux's temp folder is everyone's).
+Dropping the `Stage` removes the folder. Every exit path drops it:
 normal completion, an error returned with `?`, or a cancelled task.
 
 `Package` holds its stage as `Arc<Stage>`, shared by every clone of the package, so the folder is deleted when the
@@ -43,6 +44,24 @@ remove the folder from under it; the folder is deleted when the install ends.
 
 No code removes a work folder explicitly. `sidelight-cli device --install` keeps its package until the install ends, as
 dropping it straight after unpacking would remove the app before it was sent.
+
+### Links inside an app
+
+A link in an `.ipa`, or in a tweak's framework, becomes what it points at (`make_links` in `package.rs`): each file a
+hard link, which takes no room. A symbolic link would be listed in the app's signature but not sent to the device, and
+Windows makes them only with Developer Mode on. A link to nothing, or to a folder it is in, is left out; one leading out
+of the app refuses an `.ipa`, and is left out of a tweak.
+
+### Files made ours
+
+An app's files come with the marks its maker gave them: read-only, or in some .ipa files no access at all. A copy on the
+same Mac disk also keeps the Finder's Locked box. Signing rewrites Info.plist, the seal, the profile and every program, and
+a locked file can't even be removed, so each file is made ours to read, change and remove as it comes in: unpacking an
+.ipa adds the owner's read and write, and `make_ours` (`ours.rs`) does the same for a copied file or folder, an unpacked
+`.deb`, and an app folder sidelight-cli signs in place, once it's known to be one. The original keeps its marks, and a
+file belonging to another user is left alone. `remove_all` (`stage.rs`) makes a folder ours first if it has to, so a work
+folder, or an app or tweak kept for its updates, goes even when an earlier version left a locked file in it. A file kept
+for an app's updates stays until the new one is whole.
 
 ### Room on the disk
 
@@ -60,9 +79,14 @@ one disk (`room_to_download`). A download has no fixed limit.
 
 A write that runs out of room all the same, as something else filled the disk, removes what it had written. So does a
 copy under way when Sidelight quits, whether it opens an app, saves one to a file or keeps one for Auto Refresh:
-`stop_copies` (`saving.rs`) stops it and waits for that. On a Mac or Linux it also runs as the program ends, which is how
-macOS quits an app from the Dock. A crash, a program killed (Ctrl-C in `sidelight-cli` too) or a drive pulled out can
-still leave a hidden `.sidelight-<ID>.part` beside the file being saved, safe to delete.
+`stop_copies` (`saving.rs`) stops it and waits for that, 10 seconds at most. On a Mac or Linux it also runs as the program
+ends, which is how macOS quits an app from the Dock, and a log-out, a closed terminal or Ctrl-C waits for it in the same
+way; on Windows signing out does.
+
+A crash, a power cut or a drive pulled out runs nothing of Sidelight, and leaves the hidden `.sidelight-<ID>.part` beside
+the file being saved. So each part is noted in the data folder's `unfinished` before it is begun (`unfinished.rs`), and
+the next start of Sidelight, its hourly sweep or `sidelight-cli sign` removes what a note nobody holds the lock of
+names. Only a file Sidelight noted is ever removed; one on a drive that isn't plugged in waits until it is.
 
 ### The lock
 
@@ -131,8 +155,8 @@ over each time, so it outlives the folder. See [windows-device-service.md](windo
 
 - The macOS Quit command (Command-Q) and logging out end Sidelight without the "Quit Sidelight" step. The lock is released
   when the program ends, so the next sweep removes what is left.
-- Only the Sidelight app sweeps. A `sidelight-cli` run removes its own folders as it ends; one that is killed leaves its
-  folder until the app next starts or sweeps.
+- A `sidelight-cli` run removes its own folders as it ends; one that is killed leaves its folder until the app next
+  starts or sweeps, or `sidelight-cli` next signs or installs an app.
 - A folder without a lock file waits a day before the sweep removes it. That covers Impactor's leftover folders and
   folders on file systems without locks.
 - A folder held by another program on Windows stays until a sweep finds it free.
@@ -182,6 +206,8 @@ TMPDIR=/path/to/empty/folder/ cargo test --release -p sidelight_utils --lib stag
 - `crates/sidelight_utils/src/tweak.rs`: `Tweak::new`, `Tweak::install_ellekit`.
 - `crates/sidelight_utils/src/device.rs`: `install_app_mac`.
 - `crates/sidelight_utils/src/device_service_setup.rs`: `set_up` (Windows).
+- `crates/sidelight_utils/src/saving.rs`: `save_file`, `stop_copies`, the signals.
+- `crates/sidelight_utils/src/unfinished.rs`: `Unfinished`, the notes, `remove_unfinished`.
 - `apps/sidelight/src/main.rs`: the sweep's thread.
 - `apps/sidelight/src/screen/mod.rs`: `let_go_of_package`, `navigate_to_screen`, Quit, the sign-in window's close.
 - `apps/sidelight-cli/src/commands/device.rs`: the package kept until `device --install` ends.

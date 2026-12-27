@@ -7,20 +7,21 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, anyhow};
 use clap::Args;
-use dialoguer::{Confirm, Password, Select};
+use dialoguer::{Confirm, Select};
 use rust_i18n::t;
 use sidelight_core::developer::qh::certs::Cert;
 use sidelight_core::revocation::{self, Revocation};
 use sidelight_core::{AtTheLimit, CertificateIdentity, MobileProvision};
+use sidelight_store::AccountStore;
 use sidelight_utils::own_certificate::{self, DeviceKind, ImportRefusal, Refusal, Target};
 use sidelight_utils::{
     Bundle, Device, InstalledCopy, Package, PlistInfoTrait, Signer, SignerMode, SignerOptions,
-    addons, installs,
+    addons, installs, make_ours,
 };
 use zeroize::Zeroizing;
 
 use super::device::{ThisMac, pick_device};
-use super::{data_folder, pick_team, signed_in};
+use super::{accounts_file, data_folder, hidden, pick_team, signed_in};
 
 #[derive(Args)]
 #[command(arg_required_else_help = true)]
@@ -49,7 +50,7 @@ pub struct SignArgs {
     /// Custom bundle version to set
     #[arg(long = "custom-version", value_name = "VERSION")]
     version: Option<String>,
-    /// Perform ad-hoc signing (no certificate required)
+    /// Tweaks to put in the app (.deb, .dylib, .framework, .bundle or .appex)
     #[arg(long, short, num_args = 1..)]
     tweaks: Option<Vec<PathBuf>>,
     /// Leave an add-on out of the install: an extension in the app's PlugIns, such as Widget or Widget.appex, or an App
@@ -120,6 +121,13 @@ fn addons_to_remove(args: &SignArgs, bundle: &Bundle) -> Vec<String> {
     named
 }
 
+/// The app folder at `path`, its files made ours to sign where they are.
+fn app_in_place(path: &Path) -> Result<Bundle> {
+    let app = Bundle::new(path)?; // first: a folder named by mistake stays as it is
+    make_ours(&path.canonicalize()?)?; // the folder itself, when `path` is a link to it
+    Ok(app)
+}
+
 pub async fn execute(args: SignArgs) -> Result<()> {
     let in_place = args.package.is_dir();
     if !in_place && !args.apple_id && args.output.is_none() {
@@ -128,6 +136,7 @@ pub async fn execute(args: SignArgs) -> Result<()> {
         ));
     }
 
+    super::note_unfinished();
     // An .ipa is unpacked into a work folder that lasts as long as `package`.
     let (bundle, package) = if in_place {
         log::warn!("⚠️  Signing bundle in place: {}", args.package.display());
@@ -136,8 +145,9 @@ pub async fn execute(args: SignArgs) -> Result<()> {
                 "Note: -o/--output flag is ignored for .app bundles (in-place signing only)"
             );
         }
-        (Bundle::new(&args.package)?, None)
+        (app_in_place(&args.package)?, None)
     } else {
+        sidelight_utils::remove_left_stages(); // a stopped run's
         let package = Package::new(args.package.clone())?;
         (package.get_package_bundle()?, Some(package))
     };
@@ -297,11 +307,7 @@ async fn sign_own(
     if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
         return Err(anyhow!("--p12 needs a terminal to ask for its password"));
     }
-    let password = Password::new()
-        .with_prompt(format!("Password for {}", p12.display()))
-        .allow_empty_password(true)
-        .interact()?;
-    let password = Zeroizing::new(password);
+    let password = Zeroizing::new(hidden(&format!("Password for {}", p12.display()), true)?);
     let read = std::fs::read(p12)?;
     let now = SystemTime::now();
     let opened = own_certificate::open(&read, &password, profiles, now)
@@ -424,6 +430,17 @@ struct AtLimit {
 }
 
 impl AtTheLimit for AtLimit {
+    /// The app's Auto Refresh list, in the same settings, has the team's other apps.
+    fn made_new(&mut self, team_id: &str) {
+        let marked = AccountStore::change(&accounts_file(), |s| {
+            let account = s.selected_account().map(|a| a.email().clone());
+            s.mark_resign_owed_sync(&account.unwrap_or_default(), team_id)
+        });
+        if let Err(e) = marked {
+            log::error!("Couldn't note that the team's other apps need signing again: {e}");
+        }
+    }
+
     fn revoke_other(&mut self, certs: &[Cert]) -> Option<usize> {
         let rows: Vec<String> = certs.iter().map(row).collect();
         if let Some(serial) = &self.named {
@@ -525,6 +542,28 @@ mod tests {
             refusal_words(&Refusal::NotListed, None),
             "This device isn't on this certificate's profiles"
         );
+    }
+
+    /// A read-only file in the app folder can be changed, through a link to the folder too; one in a folder that turns
+    /// out not to be an app stays as it was.
+    #[cfg(unix)]
+    #[test]
+    fn only_an_app_s_files_are_made_ours() {
+        use std::fs::{self, Permissions};
+        use std::os::unix::fs::PermissionsExt;
+        let work = sidelight_utils::Stage::new("test").unwrap();
+        let (app, link) = (work.path().join("A.app"), work.path().join("Link.app"));
+        let file = app.join("file");
+        fs::create_dir(&app).unwrap();
+        fs::write(&file, "").unwrap();
+        fs::set_permissions(&file, Permissions::from_mode(0o444)).unwrap();
+        let mode = || fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert!(app_in_place(&app).is_err());
+        assert_eq!(mode(), 0o444, "not an app: no Info.plist");
+        fs::write(app.join("Info.plist"), "").unwrap();
+        std::os::unix::fs::symlink(&app, &link).unwrap();
+        app_in_place(&link).unwrap();
+        assert_eq!(mode(), 0o644);
     }
 
     /// The recorded list's two certificates, made by "iloader" and by a tool Apple keeps no name for.

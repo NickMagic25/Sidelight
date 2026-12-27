@@ -41,11 +41,21 @@ const KEPT_MOST: u64 = 1_000_000;
 /// Longest first, so a name inside a longer one doesn't leave part of the longer one showing.
 static HIDDEN: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
+/// The library's pairing code, whose debug lines hold whole pairings with their private keys. They're left out whatever
+/// `RUST_LOG` asks for, as a filter here would give way to a closer one there. Its warnings and errors stay.
+fn holds_a_pairing(level: log::Level, target: &str) -> bool {
+    let within = target.strip_prefix("idevice::remote_pairing");
+    level > log::Level::Info && within.is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+}
+
 /// Starts the log, every line masked; `default` is the level when `RUST_LOG` isn't set.
 pub fn init_logging(default: &str) {
     hide_computer_name();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(default))
         .format(|buf, record| {
+            if holds_a_pairing(record.level(), record.target()) {
+                return Ok(());
+            }
             let time = buf.timestamp();
             let line = mask(&record.args().to_string());
             let line = format!("[{time} {:<5} {}] {line}", record.level(), record.target());
@@ -190,6 +200,30 @@ fn without_name(line: &str, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_pairing_codes_debug_lines_are_left_out() {
+        use log::Level::{Debug, Error, Info, Trace, Warn};
+        let pairing = [
+            "idevice::remote_pairing",
+            "idevice::remote_pairing::rp_pairing_file",
+        ];
+        for target in pairing {
+            assert!([Debug, Trace].iter().all(|l| holds_a_pairing(*l, target)));
+            assert!(
+                ![Error, Warn, Info]
+                    .iter()
+                    .any(|l| holds_a_pairing(*l, target))
+            );
+        }
+        for target in [
+            "idevice",
+            "idevice::remote_pairing_other",
+            "sidelight_utils::apple_tv",
+        ] {
+            assert!(!holds_a_pairing(Trace, target));
+        }
+    }
 
     /// Tailscale's addresses (100.64.0.0/10 and fd7a:115c:a1e0::/48) never reach the log; others are left alone.
     #[test]

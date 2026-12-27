@@ -11,6 +11,8 @@ use idevice::{IdeviceError, IdeviceService};
 use crate::device::INSTALLATION_LABEL;
 use crate::{Device, Error, on_cable};
 
+mod pairing;
+
 /// What a phone on the cable makes of this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trust {
@@ -70,8 +72,8 @@ impl Device {
     }
 
     /// Raises the Trust box and keeps the pairing record the phone gives, once it's answered. Cable only: over Wi-Fi
-    /// the phone refuses ("prohibited").
-    pub async fn pair(&self) -> Result<(), Error> {
+    /// the phone refuses ("prohibited"). `made` holds the certificates from one try to the next.
+    async fn pair(&self, made: &mut Option<pairing::Certificates>) -> Result<(), Error> {
         let cable = self.cable()?;
         let addr = crate::usbmuxd();
         let mut usbmuxd = addr.connect(0).await?;
@@ -79,7 +81,7 @@ impl Device {
             LockdownClient::connect(&cable.to_provider(addr, INSTALLATION_LABEL)).await?;
         let host_id = uuid::Uuid::new_v4().to_string().to_uppercase();
         let buid = usbmuxd.get_buid().await?;
-        let mut record = lockdown.pair(host_id, buid, None).await?;
+        let mut record = pairing::pair(&mut lockdown, made, host_id, buid).await?;
         record.udid = Some(self.udid.clone());
         usbmuxd
             .save_pair_record(&self.udid, record.serialize()?)
@@ -108,13 +110,13 @@ pub async fn watch(device: &Device, mut report: impl FnMut(Seen)) {
             report(seen);
         }
     };
-    let mut fails = 0;
+    let (mut fails, mut made) = (0, None);
     while device.listed().await {
         let seen = match device.trust().await {
             Ok(Trust::Trusted) => Ok(Seen::Trusted),
             Ok(_) if RAISES => {
                 tell(Seen::Waiting);
-                answered(device.pair().await)
+                answered(device.pair(&mut made).await)
             }
             Ok(_) => Ok(Seen::Waiting),
             Err(e) => Err(e),
@@ -177,6 +179,7 @@ mod tests {
             is_mac: false,
             tablet: false,
             apple_tv: false,
+            system: None,
             wifi_pairing: None,
         }
     }

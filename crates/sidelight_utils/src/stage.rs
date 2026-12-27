@@ -1,5 +1,5 @@
 use std::{
-    env, fs,
+    env, fs, io,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -33,7 +33,10 @@ impl Stage {
     pub fn new(kind: &str) -> Result<Self, Error> {
         let id = Uuid::new_v4().to_string().to_uppercase();
         let dir = work_dir().join(format!("plume_{kind}_{id}"));
-        fs::create_dir_all(&dir)?;
+        let mut folder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700); // Linux's is in everyone's folder
+        folder.recursive(true).create(&dir)?;
         let mut stage = Self { dir, lock: None }; // from here, an error removes the folder
         // Locked under another name, then renamed: a `.in-use` is never seen unlocked while in use.
         let pending = stage.dir.join(".in-use.new");
@@ -264,7 +267,7 @@ pub fn remove_left_stages() {
         if !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue; // a link is never followed, even one named like a work folder
         } else if rest.starts_with(TRASH) {
-            fs::remove_dir_all(&path).ok(); // a removal that stopped partway
+            remove_all(&path).ok(); // a removal that stopped partway
         } else if KINDS.iter().any(|k| rest.starts_with(k)) && left(&path) {
             log::info!("Removing a work folder left behind: {}", path.display());
             remove(&path);
@@ -283,13 +286,21 @@ fn left(dir: &Path) -> bool {
     }
 }
 
+/// Removes `dir` and everything in it, locked and read-only files too.
+pub fn remove_all(dir: &Path) -> io::Result<()> {
+    fs::remove_dir_all(dir).or_else(|_| {
+        crate::make_ours(dir)?;
+        fs::remove_dir_all(dir)
+    })
+}
+
 /// Renamed to `plume_trash_<id>` first, so a removal that stops partway (a crash, a file held open
 /// by another program) can't pass for a folder in use and the next sweep finishes it, and a link
 /// put in a shared temp folder is moved, never followed. One that can't be renamed (on Windows, a
 /// file in it held open) is left whole for the next sweep.
 fn remove(dir: &Path) {
     let trash = dir.with_file_name(format!("plume_{TRASH}{}", Uuid::new_v4()));
-    if let Err(e) = fs::rename(dir, &trash).and_then(|()| fs::remove_dir_all(&trash)) {
+    if let Err(e) = fs::rename(dir, &trash).and_then(|()| remove_all(&trash)) {
         log::warn!("Couldn't remove the work folder {}: {e}", dir.display());
     }
 }
@@ -429,6 +440,13 @@ mod tests {
             remove(dir);
         }
         fs::remove_file(link).unwrap();
+    }
+
+    /// Nobody else may look in one, or put anything there.
+    #[test]
+    fn a_work_folder_is_this_user_s_alone() {
+        let stage = Stage::new("test").unwrap();
+        assert_eq!(crate::ours::tests::mode(stage.path()), 0o700);
     }
 
     #[test]

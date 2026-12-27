@@ -79,4 +79,4 @@ mode None shown No Modify
 install Install shown Install
 install Export shown Export
 default: name None id None version None icon None entitlements None tweaks None app Default refresh false mode Pem install Install single false
-default features: false false false false false false false false
+default features: false false false false

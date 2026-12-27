@@ -6,6 +6,7 @@
 ; (putting the old ones back if anything fails) and opens Sidelight again. Any other install while Sidelight runs
 ; (by hand, /S, winget) asks it to quit, which it does once nothing it's sending to a device is under way, swaps the
 ; files the same way and opens it again in the tray. A file that can't be written fails the install.
+; The uninstaller asks a running Sidelight to quit too, and removes nothing until its program has gone.
 
 !ifndef APPVERSION
     !error "Give the version: makensis -DAPPVERSION=<version>"
@@ -13,6 +14,7 @@
 
 !define NAME "Sidelight"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
+!define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define START_MENU "$SMPROGRAMS\${NAME}"
 
 !include "MUI2.nsh"
@@ -84,23 +86,30 @@ FunctionEnd
 
 ; A plain install while Sidelight runs: the new copy asks the one running to quit, and this waits for it to go.
 ; Copies before 1.2.0 can't be asked, and are never ended by force: the person quits it, or the install stops with
-; nothing changed (exit code 2).
-Function CloseRunning
+; nothing changed (exit code 2). The uninstaller (`un` is "un.") does the same, asking with the copy installed.
+!macro CloseRunning un what
+Function ${un}CloseRunning
     !insertmacro Running $WasRunning
     ${If} $WasRunning <> 1
         Return
     ${EndIf}
   ask:
     DetailPrint "Closing Sidelight..."
-    SetOutPath "$PLUGINSDIR"
-    File "${NAME}.exe"
     StrCpy $0 2
     ClearErrors
-    ExecWait '"$PLUGINSDIR\${NAME}.exe" --quit-running' $0
+    !if "${un}" == ""
+        SetOutPath "$PLUGINSDIR"
+        File "${NAME}.exe"
+        ExecWait '"$PLUGINSDIR\${NAME}.exe" --quit-running' $0
+    !else
+        ExecWait '"$INSTDIR\${NAME}.exe" --quit-running' $0
+    !endif
     ${If} ${Errors}
         StrCpy $0 2
     ${EndIf}
-    Delete "$PLUGINSDIR\${NAME}.exe"
+    !if "${un}" == ""
+        Delete "$PLUGINSDIR\${NAME}.exe"
+    !endif
     ${If} $0 <> 0
         !insertmacro Running $1
         ${If} $1 = 0
@@ -117,13 +126,16 @@ Function CloseRunning
             Return
         ${EndIf}
         ${If} $2 = 25
-            DetailPrint "Sidelight is finishing what it's sending to a device. The install carries on once it's done."
+            DetailPrint "Sidelight is finishing what it's sending to a device. The ${what} carries on once it's done."
         ${EndIf}
         Sleep 200
         IntOp $2 $2 + 1
     ${LoopUntil} $2 >= 36000
     Abort "Sidelight didn't quit, so nothing was changed. Quit it from its icon in the taskbar's corner, then run this again."
 FunctionEnd
+!macroend
+!insertmacro CloseRunning "" "install"
+!insertmacro CloseRunning "un." "uninstall"
 
 ; An update that failed: the old files back where they were.
 Function PutBack
@@ -224,12 +236,42 @@ Section "${NAME}"
     ${EndIf}
 SectionEnd
 
+; A program removed, given 10 s to close. One still held (someone else on this computer runs it) stops the uninstall,
+; which stays in Apps to be run again.
+!macro RemoveProgram file
+    StrCpy $2 0
+    ${Do}
+        Delete "$INSTDIR\${file}"
+        ${IfNot} ${FileExists} "$INSTDIR\${file}"
+            ${Break}
+        ${EndIf}
+        Sleep 200
+        IntOp $2 $2 + 1
+    ${LoopUntil} $2 >= 50
+    ${If} ${FileExists} "$INSTDIR\${file}"
+        Abort "Sidelight couldn't be removed: is a copy of it running for someone else on this computer?"
+    ${EndIf}
+!macroend
+
 Section "Uninstall"
+    Call un.CloseRunning
+    !insertmacro RemoveProgram "${NAME}.exe"
+    !insertmacro RemoveProgram "sidelight-tailnet.exe"
+    Delete "$INSTDIR\${NAME}.exe.old"
+    Delete "$INSTDIR\sidelight-tailnet.exe.old"
+    ; Its start at login, unless that starts another copy (the portable one).
+    ReadRegStr $0 HKCU "${RUN_KEY}" "${NAME}"
+    StrLen $1 '"$INSTDIR\${NAME}.exe"'
+    StrCpy $0 $0 $1
+    ${If} $0 == '"$INSTDIR\${NAME}.exe"'
+        DeleteRegValue HKCU "${RUN_KEY}" "${NAME}"
+        ; The apps it kept working stay on their lists: the next copy started puts it back (startup.rs).
+        FileOpen $1 "$APPDATA\${NAME}\startup-taken-away" w
+        FileClose $1
+    ${EndIf}
     Delete "$DESKTOP\${NAME}.lnk"
     Delete "${START_MENU}\${NAME}.lnk"
     RMDir "${START_MENU}"
-    Delete "$INSTDIR\${NAME}.exe"
-    Delete "$INSTDIR\sidelight-tailnet.exe"
     Delete "$INSTDIR\Uninstall.exe"
     Delete "$INSTDIR\THIRD_PARTY_LICENSES.txt"
     Delete "$INSTDIR\${NAME} reopening.lnk"

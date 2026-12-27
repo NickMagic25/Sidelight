@@ -33,7 +33,7 @@ Big updates in seconds, no certificate to buy, and no iTunes on Windows.
 | **[Auto Refresh you can leave alone](#auto-refresh-you-can-leave-alone)** | Renews your apps before the 7 days are up, over cable or Wi-Fi, and tells you if it can't. |
 | **[Apps and Profiles](#apps-and-profiles)** | See every app you've sideloaded on a device and the days each has left, renew one now, and clear out old profiles. |
 | **[App Updates](#app-updates)** | Paste an app's GitHub page, or an AltStore, SideStore or Feather source, once. Sidelight installs the app, then keeps it up to date by itself, and your app data stays as it was. |
-| **[Install SideStore](#install-sidestore)** | One button gets the newest SideStore, installs it on your phone and gives it its pairing file. Then it shows what's left to do on the phone. |
+| **[Install SideStore or LiveContainer](#install-sidestore-or-livecontainer)** | Pick one, and Sidelight gets it, installs it on your phone and gives it its pairing file. Then it shows what's left to do on the phone. |
 | **[Updates in seconds](#updates-in-seconds)** | Only what changed gets sent. A 7.1 GB game update went across and installed in 2 seconds. |
 | **[Choose an app's add-ons](#choose-an-apps-add-ons)** | Leave out the widgets, share buttons and keyboards you don't need, so a free Apple ID's 10 App IDs a week go further. |
 | **[Sign-in that works](#sign-in-that-works)** | Verification codes actually turn up, even on accounts that only get them by text. If sign-in breaks, it fixes itself. |
@@ -46,6 +46,7 @@ Big updates in seconds, no certificate to buy, and no iTunes on Windows.
 | **[Install from your phone](#install-from-your-phone)** | Found an app while you're out? Send it straight to your computer at home and it'll install it on your phone. |
 | **[Apple TV](#apple-tv)** | Pair over Wi-Fi, then install apps and keep them renewed. No cable needed. |
 | **[Your own certificate](#your-own-certificate)** | Install with your own .p12 and profile on any of your Apple devices, Macs included. |
+| **[Run it on a server](#run-it-on-a-server)** | Got a Linux box that's always on? It can install and refresh your apps with your computers switched off, all from a web page. Experimental. |
 | **[Command line too](#command-line-too)** | `sidelight-cli` comes with every release for Mac, Windows and Linux. It signs and installs apps, manages your Apple ID and pairs devices, Apple TV included. |
 
 ## Features
@@ -68,7 +69,7 @@ phone through the Reminders app. It'll never put an older version back over one 
 See what's on your iPhone, iPad or Apple TV: every app you've sideloaded, with its icon and the days it has left and
 the profiles that keep those apps opening. Apps on Auto Refresh come first, each with a menu to renew it now or stop
 refreshing it. Profiles that have run out or been replaced can be cleared in one go, and the ones your apps still need
-are never touched. It's in Settings, under This device.
+are never touched. It's in Settings, just under your Apple ID.
 
 <a href="../docs/apps-and-profiles.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
@@ -93,16 +94,19 @@ against GitHub's or the source's checksum, and Sidelight never puts an older ver
 <img src="images/github-dark.png" width="880" alt="Installing from a GitHub page: picking the app's file, then the install page with Updates from GitHub switched on">
 </div>
 
-### Install SideStore
+### Install SideStore or LiveContainer
 
-SideStore lets your phone sideload and refresh apps by itself, with no computer. Setting it up usually takes
-a few tools: one to download it, one to install it, and another to make its pairing file and copy it across. In
-Sidelight it's one button. Pick your phone and press **Install SideStore** under the drop area. Sidelight
-gets the newest stable SideStore from its GitHub page, checks it against GitHub's checksum, installs it and puts its
-pairing file in place. The finished page then lists the steps left on the phone, with a QR code that opens WireGuard
-(the VPN SideStore needs) in the App Store. App Updates keeps SideStore up to date after that. If SideStore ever says
-its pairing file is missing or has stopped working, press the button again and choose **Just send a new pairing
-file**.
+SideStore lets your phone sideload and refresh apps by itself, with no computer. LiveContainer runs other apps inside
+itself, so a free Apple ID's limit of 3 apps doesn't count them, and it comes with SideStore inside to keep it
+refreshed. Setting either up usually takes a few tools: one to download it, one to install it, and another to make its
+pairing file and copy it across.
+
+In Sidelight it's one button. Pick your phone, press **Install SideStore or LiveContainer** under the drop area and
+choose which one you want. Sidelight gets it from its GitHub page, checks it against GitHub's checksum, installs it, puts
+the pairing file in place and sets SideStore up to use WireGuard, the VPN it needs. The finished page then lists the
+steps left on the phone, with two QR codes: one opens WireGuard in the App Store, the other gives WireGuard its settings.
+App Updates keeps it up to date after that. If SideStore ever says its pairing file is missing or has stopped working,
+press the button again and choose **Just send a new pairing file**.
 
 <a href="../docs/sidestore.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
@@ -187,7 +191,7 @@ Sidelight reconnects to your phone by itself, with no restart needed.
 ### Linux too
 
 Sidelight runs on Linux as a single AppImage, with everything the Mac and Windows versions have: Auto Refresh, App
-Updates, Install SideStore, Refresh from anywhere, Install from your phone, Apple TV and the rest. It sits in the tray,
+Updates, Install SideStore or LiveContainer, Refresh from anywhere, Install from your phone, Apple TV and the rest. It sits in the tray,
 starts with your computer if you want it to, follows your desktop's light or dark mode and updates itself.
 
 On Linux, Sidelight talks to your phone through `usbmuxd`, the open-source stand-in for Apple's device service. Most
@@ -313,6 +317,18 @@ device's ID ready to copy.
 <img src="images/certificate-dark.png" width="880" alt="A certificate and its two profiles in Settings, then the install page signing with it">
 </div>
 
+### Run it on a server
+
+If you've got a home server, Sidelight can live on there instead. It runs in Docker, you control it from a web page, and
+it installs, updates and refreshes your apps with every computer in the house switched off. Each device gets set up
+once, then the server reaches it through Tailscale. The app on your computer still works on its own just like before, so
+this is only if you want it.
+
+It's experimental, so try it with an app you wouldn't mind losing first. There's one owner token and it controls every
+device on the server, so keep the server private.
+
+<a href="../docs/server-worker.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
+
 ### Command line too
 
 Prefer the terminal? `sidelight-cli` comes with every release for Mac, Windows and Linux. It signs and installs apps,
@@ -325,7 +341,7 @@ Sidelight installs any `.ipa` or `.tipa` on your Apple devices, Apple-silicon Ma
 install page lets you tweak an app before it goes on:
 
 - Rename it, or change its bundle ID and version.
-- Force File Sharing, iPad full screen, Game Mode, ProMotion or Liquid Glass, and add your own entitlements.
+- Force File Sharing or Game Mode, and add your own entitlements.
 - Inject `.deb` and `.dylib` tweaks, add `.framework`, `.bundle` and `.appex` folders, and swap Cydia Substrate for
   ElleKit.
 - Install without a signature for jailbroken devices and TrollStore, or leave an app signed the way it already is.
@@ -496,18 +512,23 @@ just for that.
 
 ## Privacy
 
+If you use the optional server setup, the desktop app contacts the HTTPS server you enter. Sending an Apple TV pairing gives the
+server a copy of the computer’s access to that TV. Only do this with a server you control. The desktop app does not save the owner token.
+
 Sidelight talks to Apple, the anisette server it signs in through, and your own devices. If you switch them on, it also
 talks to your own Tailscale account (Refresh from anywhere) and, on a Mac, Reminders. Install from your phone's page
 can only be opened by your own devices on your Tailscale account, and nothing is opened on your home network or the
 internet. If you add your own certificate, it asks Apple whether it's been revoked, the same question an iPhone asks
 when an app opens. On Windows it only reaches Apple's download servers when you hit Set up.
 
-When it starts, and once a day after that, it asks GitHub if there's a newer version, without sending anything about
-you or your devices (Settings, **Check for Updates**, turns this off). For apps you install from a GitHub page or a
-source, it reads that page's releases or the source's list every few hours, again with nothing about you or your
-devices, and a source's app icons are fetched only while its list is open. No usage
-tracking, no crash reporting, and Sidelight's own log leaves out emails, your home folder, certificate names and phone
-names. → [What Sidelight contacts](../docs/apple-changes.md#what-sidelight-contacts)
+When it starts, and once a day after that (every hour if GitHub doesn't answer), it asks GitHub if there's a newer
+version, without sending anything about you or your devices (Settings, **Check for Updates**, turns this off). For apps
+you install from a GitHub page or a source, it reads that page's releases or the source's list every few hours, again
+with nothing about you or your devices, and a source's app icons are fetched only while its list is open. If you switch
+on **Remind Me to Update My Devices**, it reads Apple's public list of iOS versions once a day at most, again with
+nothing about you or your devices. No usage tracking, no crash reporting, and Sidelight's own log leaves out emails,
+your home folder, certificate names and phone names. → [What Sidelight
+contacts](../docs/apple-changes.md#what-sidelight-contacts)
 
 ## More
 

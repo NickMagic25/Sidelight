@@ -35,11 +35,20 @@ fn away(phone: &RefreshDevice, kept: &RefreshApp, paired: bool, remote_on: bool)
     format!("{said}{advice}")
 }
 
+/// Removes the copies and reminders of apps now off Auto Refresh on the device called `device`.
+pub(crate) async fn clear_away(device: &str, gone: &[RefreshApp]) {
+    gone.iter().for_each(|kept| remove_folder(&kept.path));
+    #[cfg(target_os = "macos")]
+    crate::reminders::remove_reminders(device, gone).await;
+    #[cfg(not(target_os = "macos"))]
+    let _ = device;
+}
+
 fn remove_folder(folder: &Path) {
     if !folder.exists() {
         return;
     }
-    match std::fs::remove_dir_all(folder) {
+    match sidelight_utils::remove_all(folder) {
         Ok(()) => log::info!("Deleted app at {folder:?}"),
         Err(e) => log::error!("Failed to delete app at {folder:?}: {e}"),
     }
@@ -56,17 +65,16 @@ impl Sidelight {
             }
         };
         // Its Apple ID must sign in again first: the window's box says so.
-        let phone = self
-            .store
-            .as_ref()
-            .and_then(|s| s.get_refresh_device(&udid));
-        if let Some(account) = phone.map(|p| p.account.clone())
-            && self
-                .store
-                .as_ref()
-                .is_some_and(|s| s.sign_in_ended(&account))
-        {
-            self.put_off.remove(&account);
+        let ended_sign_in = self.store.as_ref().and_then(|s| {
+            let phone = s.get_refresh_device(&udid)?;
+            let kept = phone
+                .apps
+                .iter()
+                .find(|a| a.path.to_string_lossy() == app)?;
+            Some(s.signer_of(phone, kept)).filter(|signer| s.sign_in_ended(signer))
+        });
+        if let Some(account) = ended_sign_in {
+            self.put_off.remove(account);
             return Task::batch([Task::done(Message::ShowWindow), Task::done(ended(()))]);
         }
         let Some((connected, store)) = CONNECTED.get().cloned().zip(self.store.clone()) else {
@@ -89,9 +97,7 @@ impl Sidelight {
                     return;
                 };
                 let refresher = Refresher::for_refresh_now();
-                let refreshed = refresher
-                    .refresh_app(&store, phone, kept, &device, None)
-                    .await;
+                let refreshed = refresher.refresh_app(&kept.path, &device, None).await;
                 // An ended sign-in was told of where it was marked (install::signed_in).
                 if let Err(e) = refreshed
                     && !sidelight_core::sign_in_ended(&e)
@@ -99,7 +105,7 @@ impl Sidelight {
                     log::error!("Refresh Now: {:?} on {udid} failed: {e}", kept.path);
                     let (name, phone_name) = (app_name(kept), phone.shown_name());
                     let text = match sidelight_utils::signing_blocked(&e) {
-                        true => signing_blocked_notice(&phone.account),
+                        true => signing_blocked_notice(store.signer_of(phone, kept)),
                         false => t!(
                             "notice_refresh_failed",
                             app = name,
@@ -128,19 +134,10 @@ impl Sidelight {
             gone = crate::refresh::take_off(store, udid, ours)?;
             Ok(())
         });
-        for kept in gone {
-            let folder = kept.path.clone();
-            #[cfg(target_os = "macos")]
-            {
-                let name = name.clone();
-                let _ = crate::background::run(Threads::One, move || async move {
-                    crate::reminders::remove_reminders(&name, &[kept]).await
-                });
-            }
-            std::thread::spawn(move || remove_folder(&folder));
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = name;
+        // Nobody waits for its answer.
+        drop(crate::background::run(Threads::One, move || async move {
+            clear_away(&name, &gone).await
+        }));
         Task::done(Message::UpdateTray)
     }
 
@@ -183,7 +180,7 @@ mod tests {
             bundle_id: None,
             scheduled_refresh: chrono::Utc::now(),
             resign_owed: false,
-            original_bundle_id: None,
+            ..Default::default()
         };
         let mut phone = RefreshDevice {
             udid: "U".into(),

@@ -7,6 +7,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use futures::{Stream, StreamExt};
 use idevice::ReadWrite;
 use idevice::remote_pairing::{PeerDevice, RemotePairingClient, RpPairingFile, RpPairingSocket};
 use mdns_sd::{ResolvedService, ServiceDaemon, ServiceEvent};
@@ -18,6 +19,12 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::remote::{TunnelLink, open_tunnel};
 use crate::{Device, Error};
 
+mod package;
+#[cfg(unix)]
+pub mod server;
+
+pub use package::saved_package;
+
 /// What a TV on its pairing page offers on the network.
 const PAIRING_PAGE: &str = "_remotepairing-manual-pairing._tcp.local.";
 /// What a TV offers to the computers paired with it (iPhones and iPads offer it too).
@@ -25,8 +32,14 @@ const PAIRED: &str = "_remotepairing._tcp.local.";
 /// The TVs paired with this computer, in the data folder. Each one's pairing is beside it as `plume_<udid>.plist`,
 /// named as a phone's is.
 const LIST: &str = "apple-tvs.json";
-/// The name Sidelight pairs under.
-const HOST: &str = "Sidelight";
+/// Each server pairing is independent of the desktop and uses a distinct host name.
+enum PairAs {
+    Desktop,
+    #[cfg(unix)]
+    ServerFile,
+    #[cfg(unix)]
+    Web,
+}
 
 /// How long a search of the network waits for answers.
 pub const SEARCH: Duration = Duration::from_secs(4);
@@ -36,7 +49,7 @@ pub const SEARCH: Duration = Duration::from_secs(4);
 pub struct Waiting {
     pub name: String,
     pub model: String,
-    pub address: SocketAddr,
+    pub addresses: Vec<SocketAddr>,
 }
 
 /// A TV paired with this computer.
@@ -103,11 +116,17 @@ fn another_kind(model: &str) -> bool {
 /// Every TV showing its pairing page, as found within `wait`.
 pub async fn waiting(wait: Duration) -> Result<Vec<Waiting>, Error> {
     let found = browse(PAIRING_PAGE, wait, |_| false).await?;
-    Ok(found
+    Ok(rows(&found))
+}
+
+/// The pairing box's rows for `found`.
+fn rows(found: &[ResolvedService]) -> Vec<Waiting> {
+    found
         .iter()
         .filter_map(|service| {
+            let addresses = addresses_of(service);
             let model = text(service, "model").unwrap_or_default();
-            if another_kind(&model) {
+            if another_kind(&model) || addresses.is_empty() {
                 return None;
             }
             Some(Waiting {
@@ -115,26 +134,50 @@ pub async fn waiting(wait: Duration) -> Result<Vec<Waiting>, Error> {
                     .filter(|name| !name.trim().is_empty())
                     .unwrap_or_else(|| instance_name(service)),
                 model,
-                address: address_of(service)?,
+                addresses,
             })
         })
-        .collect())
+        .collect()
 }
 
-/// Pairs with `tv`, which then shows a code: `code` is asked for it. The pairing is saved in `dir` and the TV added
-/// to the list; it's then reached once through its paired door (which also gives its UDID), and comes back ready
-/// to use.
+/// Pair the desktop with `tv`, saving the new pairing and device list only after the tunnel opens.
 pub async fn pair<F, Fut>(tv: &Waiting, dir: &Path, code: F) -> Result<Device, Error>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = String>,
+{
+    let (tv, pairing, tunnel) = pair_fresh(tv, PairAs::Desktop, code).await?;
+    replace_file(&pairing_path(dir, &tv.udid), &pairing.to_bytes())?;
+    let mut list = to_change(dir)?;
+    list.retain(|old| old.udid != tv.udid);
+    list.push(tv.clone());
+    save_paired(dir, &list)?;
+    Ok(Device::apple_tv(tv.name, tv.udid, Some(tunnel)))
+}
+
+/// Create an independent pairing using the code displayed by the selected TV.
+/// The caller owns the new credentials. No existing desktop state is read or written.
+async fn pair_fresh<F, Fut>(
+    tv: &Waiting,
+    purpose: PairAs,
+    code: F,
+) -> Result<(PairedTv, RpPairingFile, TunnelLink), Error>
 where
     F: Fn() -> Fut,
     Fut: Future<Output = String>,
 {
     let unique = uuid::Uuid::new_v4().simple().to_string();
     let mut pairing = RpPairingFile::generate(&format!("sidelight-{unique}"));
-    let stream = timeout(Duration::from_secs(10), TcpStream::connect(tv.address))
+    let stream = connect_first(&tv.addresses)
         .await
-        .map_err(|_| Error::Other(format!("{} didn't answer", tv.name)))??;
-    let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), HOST, &mut pairing);
+        .map_err(|e| Error::Other(format!("{} didn't answer ({e})", tv.name)))?;
+    let ip = stream.peer_addr()?.ip();
+    let host = match purpose {
+        PairAs::Desktop => "Sidelight",
+        #[cfg(unix)]
+        PairAs::ServerFile | PairAs::Web => "Sidelight Server",
+    };
+    let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), host, &mut pairing);
     client.connect(|()| code(), ()).await?;
     let peer = client.paired_peer_device()?.clone();
     drop(client);
@@ -143,19 +186,18 @@ where
         return Err(Error::Other(not_a_tv));
     }
 
-    let address = find(&pairing, tv.address.ip()).await?;
-    let (tunnel, udid) = open(address, &mut pairing).await?;
-    replace_file(&pairing_path(dir, &udid), &pairing.to_bytes())?;
+    let doors = find(&pairing, ip).await?;
+    #[cfg(unix)]
+    if matches!(purpose, PairAs::Web) && doors.iter().any(|door| door.port() < 1024) {
+        return Err(Error::Other("invalid TV service port".into()));
+    }
+    let (tunnel, udid) = open(doors, &mut pairing).await?;
     let tv = PairedTv {
-        udid: udid.clone(),
+        udid,
         name: peer.name.into(),
         model: peer.model,
     };
-    let mut list = to_change(dir)?;
-    list.retain(|old| old.udid != udid);
-    list.push(tv.clone());
-    save_paired(dir, &list)?;
-    Ok(Device::apple_tv(tv.name, udid, Some(tunnel)))
+    Ok((tv, pairing, tunnel))
 }
 
 /// Reaches a paired TV on this network: finds its door by the tag only its pairing can read, opens the tunnel, and
@@ -164,13 +206,13 @@ pub async fn reach(dir: &Path, tv: &PairedTv) -> Result<Device, Error> {
     let mut pairing = RpPairingFile::read_from_file(pairing_path(dir, &tv.udid))
         .await
         .map_err(|_| Error::Other(format!("{} isn't paired with Sidelight", tv.shown_name())))?;
-    let address = find(&pairing, None).await.map_err(|_| {
+    let doors = find(&pairing, None).await.map_err(|_| {
         Error::Other(format!(
             "{} isn't on this network (it must be on, and on the same Wi-Fi as this computer)",
             tv.shown_name()
         ))
     })?;
-    let (tunnel, _) = open(address, &mut pairing).await?;
+    let (tunnel, _) = open(doors, &mut pairing).await?;
     Ok(Device::apple_tv(
         tv.name.clone(),
         tv.udid.clone(),
@@ -230,40 +272,63 @@ pub async fn present(dir: &Path, wait: Duration) -> Result<Vec<String>, Error> {
         .collect())
 }
 
-/// The paired door of the TV `pairing` is for, at `near` if given (where it was just paired), else wherever it
-/// answers: its Bonjour tag is checked against the pairing's key, so another TV or phone is never taken for it.
+/// The paired door of the TV `pairing` is for, at `near` if given (where it was just paired), else at each address it
+/// gives: its Bonjour tag is checked against the pairing's key, so another TV or phone is never taken for it.
 async fn find(
     pairing: &RpPairingFile,
     near: impl Into<Option<IpAddr>>,
-) -> Result<SocketAddr, Error> {
+) -> Result<Vec<SocketAddr>, Error> {
     let near = near.into();
     let irk = pairing
         .alt_irk()
         .ok_or_else(|| Error::Other("the pairing has no key for finding the TV".into()))?
         .to_vec();
-    let ours = |service: &ResolvedService| {
-        tagged_for(service, &irk)
-            && near.is_none_or(|ip| service.get_addresses().iter().any(|a| a.to_ip_addr() == ip))
+    let doors = |service: &ResolvedService| {
+        let mut doors = addresses_of(service);
+        let ours = tagged_for(service, &irk);
+        doors.retain(|door| ours && near.is_none_or(|ip| door.ip() == ip));
+        doors
     };
-    let found = browse(PAIRED, Duration::from_secs(10), &ours).await?;
+    let answers = |service: &ResolvedService| !doors(service).is_empty();
+    let found = browse(PAIRED, Duration::from_secs(10), answers).await?;
     found
         .iter()
-        .filter(|service| ours(service))
-        .find_map(address_of)
+        .map(doors)
+        .find(|doors| !doors.is_empty())
         .ok_or_else(|| Error::Other("the Apple TV isn't answering on this network".into()))
 }
 
-/// Opens the tunnel through the door at `address`, and reads the TV's UDID from its service list.
+/// A connection to a TV that ends when the TV goes quiet (asleep, switched off), not waited on for good.
+async fn connection(address: SocketAddr) -> std::io::Result<TcpStream> {
+    let stream = TcpStream::connect(address).await?;
+    crate::wifi::notice_when_gone(&stream, false)?;
+    Ok(stream)
+}
+
+/// A connection to the first of `addresses` that takes one: of a TV's two, one may be out of reach.
+async fn connect_first(addresses: &[SocketAddr]) -> std::io::Result<TcpStream> {
+    let mut failed = std::io::ErrorKind::NotFound.into();
+    for address in addresses {
+        match timeout(Duration::from_secs(5), connection(*address)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(e)) => failed = e,
+            Err(_) => failed = std::io::ErrorKind::TimedOut.into(),
+        }
+    }
+    Err(failed)
+}
+
+/// Opens the tunnel through the first of `doors` that answers, and reads the TV's UDID from its service list.
 async fn open(
-    address: SocketAddr,
+    doors: Vec<SocketAddr>,
     pairing: &mut RpPairingFile,
 ) -> Result<(TunnelLink, String), Error> {
-    let ip = address.ip();
-    let connect = move |port: u16| async move {
-        let stream = TcpStream::connect(SocketAddr::new(ip, port)).await?;
-        Ok(Box::new(stream) as Box<dyn ReadWrite>)
+    let door = doors.first().map_or(0, SocketAddr::port);
+    let connect = move |port: u16| {
+        let at: Vec<_> = doors.iter().map(|d| (d.ip(), port).into()).collect();
+        async move { Ok(Box::new(connect_first(&at).await?) as Box<dyn ReadWrite>) }
     };
-    let tunnel = open_tunnel(connect, address.port(), pairing).await?;
+    let tunnel = open_tunnel(connect, door, pairing).await?;
     let udid = tunnel
         .0
         .lock()
@@ -294,9 +359,9 @@ fn instance_name(service: &ResolvedService) -> String {
     instance.trim_end_matches('.').replace("\\ ", " ")
 }
 
-/// Where to reach the service: an IPv4 address first, else an IPv6 one that isn't link-local (those need the
-/// network interface named too).
-fn address_of(service: &ResolvedService) -> Option<SocketAddr> {
+/// Where to reach the service, the likeliest first: IPv4, the network's own before a made-up 169.254 one, then IPv6
+/// but not link-local (those need the network interface named too).
+fn addresses_of(service: &ResolvedService) -> Vec<SocketAddr> {
     let mut addresses: Vec<IpAddr> = service
         .get_addresses()
         .iter()
@@ -306,8 +371,16 @@ fn address_of(service: &ResolvedService) -> Option<SocketAddr> {
             IpAddr::V6(v6) => !v6.is_unicast_link_local(),
         })
         .collect();
-    addresses.sort_by_key(IpAddr::is_ipv6);
-    Some(SocketAddr::new(*addresses.first()?, service.get_port()))
+    addresses.sort_by_key(|ip| {
+        let made_up = matches!(ip, IpAddr::V4(v4) if v4.is_link_local());
+        (ip.is_ipv6(), made_up, *ip)
+    });
+    addresses.dedup(); // an IPv6 one comes once for each of this computer's connections
+    let port = service.get_port();
+    addresses
+        .into_iter()
+        .map(|ip| SocketAddr::new(ip, port))
+        .collect()
 }
 
 /// Every instance of `kind` resolved within `wait`, ending early once `enough` is true of one.
@@ -323,19 +396,36 @@ async fn browse(
     let bonjour = |e: mdns_sd::Error| Error::Other(format!("Bonjour: {e}"));
     let daemon = ServiceDaemon::new().map_err(bonjour)?;
     let events = daemon.browse(kind).map_err(bonjour)?;
-    let end = Instant::now() + wait;
-    let mut found = Vec::new();
-    while let Ok(Ok(event)) = timeout_at(end, events.recv_async()).await {
+    let found = collect(events.into_stream(), Instant::now() + wait, enough).await;
+    let _ = daemon.shutdown();
+    Ok(found)
+}
+
+/// The instances `events` resolve until `end`, or until `enough` is true of one. Each is kept once, by its name: it's
+/// announced again each time more is heard, as from a second network link (issue #96), with all that's known so far.
+async fn collect(
+    events: impl Stream<Item = ServiceEvent>,
+    end: Instant,
+    enough: impl Fn(&ResolvedService) -> bool,
+) -> Vec<ResolvedService> {
+    let mut events = std::pin::pin!(events);
+    let mut found: Vec<ResolvedService> = Vec::new();
+    while let Ok(Some(event)) = timeout_at(end, events.next()).await {
         if let ServiceEvent::ServiceResolved(service) = event {
             let done = enough(&service);
-            found.push(*service);
+            match found
+                .iter_mut()
+                .find(|old| old.fullname == service.fullname)
+            {
+                Some(old) => *old = *service,
+                None => found.push(*service),
+            }
             if done {
                 break;
             }
         }
     }
-    let _ = daemon.shutdown();
-    Ok(found)
+    found
 }
 
 #[cfg(test)]
@@ -355,6 +445,91 @@ mod tests {
             name: name.into(),
             model: "AppleTV14,1".into(),
         }
+    }
+
+    /// Without this a TV that fell asleep during a refresh was waited on for good, and Auto Refresh with it.
+    #[tokio::test]
+    async fn a_connection_to_a_tv_that_goes_quiet_ends() {
+        let tv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stream = connection(tv.local_addr().unwrap()).await.unwrap();
+        assert!(socket2::SockRef::from(&stream).keepalive().unwrap());
+    }
+
+    /// What the network library announces for one TV: the whole of what it knows, each time it learns more.
+    fn announced(name: &str, addresses: &str) -> ServiceEvent {
+        let txt = [("name", name), ("model", "AppleTV11,1")];
+        let host = format!("{name}.local.");
+        let service =
+            mdns_sd::ServiceInfo::new(PAIRING_PAGE, name, &host, addresses, 49152, &txt[..]);
+        ServiceEvent::ServiceResolved(Box::new(service.unwrap().as_resolved_service()))
+    }
+
+    /// Issue #96: a computer on Ethernet and Wi-Fi hears the one TV on both.
+    #[tokio::test]
+    async fn a_tv_announced_again_is_one_row() {
+        let events = [
+            announced("Lounge", "192.168.4.30"),
+            announced("Den", "192.168.4.31"),
+            announced("Lounge", "192.168.4.30"),
+            announced(
+                "Lounge",
+                "fd00::30,169.254.4.30,192.168.5.30,fe80::30,192.168.4.30",
+            ),
+        ];
+        let end = Instant::now() + Duration::from_secs(5);
+        let found = collect(futures::stream::iter(events), end, |_| false).await;
+        let rows = rows(&found);
+        let names: Vec<_> = rows.iter().map(|tv| tv.name.as_str()).collect();
+        assert_eq!(names, ["Lounge", "Den"]);
+        let lounge: Vec<_> = rows[0].addresses.iter().map(ToString::to_string).collect();
+        let likeliest_first = [
+            "192.168.4.30:49152",
+            "192.168.5.30:49152",
+            "169.254.4.30:49152",
+            "[fd00::30]:49152",
+        ];
+        assert_eq!(lounge, likeliest_first);
+    }
+
+    /// The network library gives an IPv6 address once for each connection it was heard on.
+    #[test]
+    fn an_address_heard_on_two_connections_is_tried_once() {
+        let ServiceEvent::ServiceResolved(mut tv) = announced("Lounge", "192.168.4.30") else {
+            unreachable!()
+        };
+        let mut heard_on = if_addrs::get_if_addrs().unwrap().remove(0);
+        heard_on.addr = if_addrs::IfAddr::V6(if_addrs::Ifv6Addr {
+            ip: "fd00::30".parse().unwrap(),
+            netmask: std::net::Ipv6Addr::UNSPECIFIED,
+            prefixlen: 64,
+            broadcast: None,
+        });
+        for connection in [1, 2] {
+            heard_on.index = Some(connection);
+            tv.addresses.insert((&heard_on).into());
+        }
+        assert_eq!(tv.addresses.len(), 3);
+        assert_eq!(addresses_of(&tv).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_tv_out_of_reach_on_one_address_is_reached_on_another() {
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let out_of_reach = closed.local_addr().unwrap();
+        drop(closed);
+        let tv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let there = tv.local_addr().unwrap();
+        let stream = connect_first(&[out_of_reach, there]).await.unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), there);
+        assert!(socket2::SockRef::from(&stream).keepalive().unwrap());
+        let gone = Waiting {
+            name: "Attic".into(),
+            model: String::new(),
+            addresses: vec![out_of_reach],
+        };
+        let said = pair(&gone, Path::new(""), || async { String::new() }).await;
+        let said = said.unwrap_err().to_string();
+        assert!(said.contains("Attic didn't answer"), "{said}");
     }
 
     #[test]

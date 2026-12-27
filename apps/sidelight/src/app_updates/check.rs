@@ -14,6 +14,7 @@ use sidelight_utils::github_releases::{
 };
 
 use super::{Line, Why};
+use crate::background::passed;
 
 /// The first look after Sidelight starts.
 pub(crate) const FIRST_LOOK: Duration = Duration::from_secs(60);
@@ -107,7 +108,7 @@ pub(crate) struct State {
     /// going on meanwhile doesn't hide it.
     pub newest: HashMap<String, (Line, AppVersion)>,
     /// Each app's last notice of a failed install (the version and why), so the same one is said once a day.
-    pub told: HashMap<String, (String, Instant)>,
+    pub told: HashMap<String, (String, SystemTime)>,
     /// Bad answers in a row from each page or source, and failed downloads in a row for each app.
     pub misses: HashMap<String, u32>,
 }
@@ -441,10 +442,13 @@ async fn read_source<W: World>(
         let found = source.apps.iter().find(|a| a.bundle_id == app.original_id);
         let newest = found.map(|a| a.newest(os, app.apple_tv, app.use_tests));
         // None fits the device's system: said, not "no app". An update waiting already fits it, so it stays, unless it
-        // was withdrawn: all that's offered is older.
+        // was withdrawn: all that's offered is older (builds aside, which few sources give).
         let withdrawn = |c: &Choice| {
-            let waiting = app.waiting.as_ref();
-            waiting.is_some_and(|w| tag_is_newer(&w.version.short, &c.version.version))
+            app.waiting.as_ref().is_some_and(|w| {
+                let mut offered = c.version.version.clone();
+                offered.build.clone_from(&w.version.build);
+                judge(&offered, &w.version, false) == Verdict::Install
+            })
         };
         if let (Some(a), Some(Err(Unfit::NeedsNewer(_)))) = (found, &newest)
             && let Ok(any) = a.newest(None, app.apple_tv, app.use_tests)
@@ -858,15 +862,17 @@ async fn install<W: World>(
             state.set(world, &app.id, Line::Waiting { version, why });
             // The same failure is said once a day; the line says it in between, and Check Now's answer.
             let said = state.told.get(&app.id);
-            if said.is_some_and(|(what, at)| *what == failure && at.elapsed() < TOLD_GAP) {
+            if said.is_some_and(|(what, at)| *what == failure && !passed(*at, TOLD_GAP)) {
                 return false;
             }
-            state.told.insert(app.id.clone(), (failure, Instant::now()));
+            state
+                .told
+                .insert(app.id.clone(), (failure, SystemTime::now()));
             world.notice(&t!(
                 "notice_update_failed",
                 app = app.name,
                 device = app.shown_device(),
-                reason = crate::screen::plain_error::notice_error(&e).trim_end_matches('.'),
+                reason = crate::screen::plain_error::notice_reason(&e),
                 time =
                     crate::refresh::time_left(chrono::Duration::from_std(next).unwrap_or_default())
             ));
@@ -2266,10 +2272,15 @@ pub(crate) mod tests {
     /// left is older than it.
     #[test]
     fn a_waiting_update_outlives_a_version_for_a_newer_system() {
-        for (offered, stays) in [("1.4", true), ("1.3", true), ("1.2", false)] {
+        for (offered, waits_for, stays) in [
+            ("1.4", "1.3", true),
+            ("1.3", "1.3", true),
+            ("1.3", "1.3-beta2", true),
+            ("1.2", "1.3", false),
+        ] {
             let (mut app, fake) = from_source(&[(offered, Some(0xcc))]);
             app.os_version = "26.0".into();
-            app.waiting = Some(waiting_for("1.3", "b"));
+            app.waiting = Some(waiting_for(waits_for, "b"));
             if let Some(Ok(source)) = fake.source.borrow_mut().as_mut() {
                 source.apps[0].versions[0].min_os = Some("27.0".into());
             }
@@ -2280,7 +2291,7 @@ pub(crate) mod tests {
             let waits = AppUpdates::load(&list).apps[0].waiting.is_some();
             assert_eq!(waits, stays, "{offered} offered");
             let said =
-                matches!(&state.lines["s"], Line::Waiting { version, .. } if version == "1.3");
+                matches!(&state.lines["s"], Line::Waiting { version, .. } if version == waits_for);
             assert_eq!(said, stays, "{offered}: {:?}", state.lines["s"]);
         }
     }

@@ -1,12 +1,16 @@
 //! Questions the background work puts to the person at the window (revoking a certificate at Apple's limit, an app
 //! installed from another Apple ID). The work waits for the answer.
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use rust_i18n::t;
 use sidelight_core::AtTheLimit;
 use sidelight_core::developer::qh::certs::Cert;
+use sidelight_store::AccountStore;
 
 /// A question shown over the window, and where its answer goes: yes or no, or one of `choices` picked.
 #[derive(Debug, Clone)]
@@ -17,6 +21,10 @@ pub struct ConfirmationRequest {
     pub choices: Vec<(String, String)>,
     /// The row picked so far.
     pub chosen: Option<usize>,
+    /// What its yes button says, when not Continue.
+    pub yes: Option<String>,
+    /// When it came into view.
+    shown: Option<Instant>,
     answer: mpsc::Sender<Option<usize>>,
 }
 
@@ -36,6 +44,8 @@ impl ConfirmationRequest {
             message: message.to_string(),
             choices,
             chosen: None,
+            yes: None,
+            shown: None,
             answer,
         };
         (request, answered)
@@ -48,6 +58,40 @@ impl ConfirmationRequest {
         let _ = self
             .answer
             .send(accepted.then_some(self.chosen.or(plain)).flatten());
+    }
+}
+
+/// Another question for the window; the first of `waiting` is the one in view.
+pub fn asked(
+    waiting: &mut VecDeque<ConfirmationRequest>,
+    question: ConfirmationRequest,
+    now: Instant,
+) {
+    waiting.push_back(question);
+    waiting[0].shown.get_or_insert(now);
+}
+
+/// After every message: the first of `waiting` is in view, or (`seen` false) behind another box until that closes.
+pub fn in_view(waiting: &mut VecDeque<ConfirmationRequest>, seen: bool, now: Instant) {
+    if let Some(question) = waiting.front_mut() {
+        question.shown = seen.then(|| question.shown.unwrap_or(now));
+    }
+}
+
+/// A yes this soon after its question came into view is the end of a double press on what was there before.
+const TOO_SOON: Duration = Duration::from_millis(600);
+
+/// The question in view is answered, and the next comes into view.
+pub fn answered(waiting: &mut VecDeque<ConfirmationRequest>, yes: bool, now: Instant) {
+    let shown = waiting.front().and_then(|q| q.shown);
+    if yes && shown.is_some_and(|shown| now - shown < TOO_SOON) {
+        return;
+    }
+    if let Some(question) = waiting.pop_front() {
+        question.respond(yes);
+    }
+    if let Some(next) = waiting.front_mut() {
+        next.shown = Some(now);
     }
 }
 
@@ -73,8 +117,22 @@ pub fn ask(title: &str, message: &str) -> bool {
     choose(title, message, Vec::new()).is_some()
 }
 
+/// `ask`, with `yes` on the button in place of Continue.
+pub fn ask_to(title: &str, message: &str, yes: &str) -> bool {
+    put(title, message, Vec::new(), Some(yes.into())).is_some()
+}
+
 /// Asks for one of `choices` and waits; Cancel, or no answer, gives none.
 pub fn choose(title: &str, message: &str, choices: Vec<(String, String)>) -> Option<usize> {
+    put(title, message, choices, None)
+}
+
+fn put(
+    title: &str,
+    message: &str,
+    choices: Vec<(String, String)>,
+    yes: Option<String>,
+) -> Option<usize> {
     if let Ok(met) = NOBODY.try_with(Arc::clone) {
         met.store(true, Ordering::Relaxed);
         return None;
@@ -82,9 +140,13 @@ pub fn choose(title: &str, message: &str, choices: Vec<(String, String)>) -> Opt
     if let Ok(page) = PAGE.try_with(Arc::clone) {
         return page.ask(title, message, !choices.is_empty());
     }
-    let (request, answered) = ConfirmationRequest::with_choices(title, message, choices);
+    let (mut request, answered) = ConfirmationRequest::with_choices(title, message, choices);
+    request.yes = yes;
     questions().ask.send(request).ok()?;
-    answered.recv().ok().flatten()
+    let asked = Instant::now();
+    let answer = answered.recv().ok().flatten();
+    WAITED.set(WAITED.get() + asked.elapsed());
+    answer
 }
 
 tokio::task_local! {
@@ -92,6 +154,28 @@ tokio::task_local! {
     static PAGE: Arc<OnPage>;
     /// Set for an automatic update, which nobody may be watching: every question is no at once, and noted.
     static NOBODY: Arc<AtomicBool>;
+}
+
+thread_local! {
+    /// How long, in all, this thread has waited for answers in the window.
+    static WAITED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// `work`'s outcome, or none once it has gone on for `limit`, not counting the time its questions waited for an answer
+/// (the thread waits with them): a yes given late still counts.
+pub async fn limited<F: Future>(limit: Duration, work: F) -> Option<F::Output> {
+    let mut work = std::pin::pin!(work);
+    let (mut left, mut counted) = (limit, WAITED.get());
+    loop {
+        if let Ok(outcome) = tokio::time::timeout(left, &mut work).await {
+            return Some(outcome);
+        }
+        left = WAITED.get().saturating_sub(counted);
+        if left.is_zero() {
+            return None;
+        }
+        counted += left;
+    }
 }
 
 /// Runs `work` with every question answered no at once; says whether one was met.
@@ -203,19 +287,24 @@ pub fn rows(certs: &[Cert], lang: &str) -> Vec<(String, String)> {
     certs.iter().map(row).collect()
 }
 
-/// The window's questions at Apple's limit on certificates.
-#[derive(Default)]
+/// The window's questions at Apple's limit on certificates, and the Auto Refresh list told of a new one.
 pub struct Asked<'a> {
+    /// The settings file with the Auto Refresh list.
+    settings: &'a Path,
+    /// The Apple ID the certificate is for.
+    account: &'a str,
     /// Also given each question's words, for the progress page while it waits.
-    show: Option<&'a dyn Fn(String)>,
+    pub show: Option<&'a dyn Fn(String)>,
     /// The person said no to one.
     pub cancelled: bool,
 }
 
 impl<'a> Asked<'a> {
-    pub fn showing(show: &'a dyn Fn(String)) -> Self {
+    pub fn new(settings: &'a Path, account: &'a str) -> Self {
         Self {
-            show: Some(show),
+            settings,
+            account,
+            show: None,
             cancelled: false,
         }
     }
@@ -228,6 +317,15 @@ impl<'a> Asked<'a> {
 }
 
 impl AtTheLimit for Asked<'_> {
+    fn made_new(&mut self, team_id: &str) {
+        let marked = AccountStore::change(self.settings, |s| {
+            s.mark_resign_owed_sync(self.account, team_id)
+        });
+        if let Err(e) = marked {
+            log::error!("Couldn't note that a team's apps need signing again: {e}");
+        }
+    }
+
     fn revoke_own(&mut self, cert: &Cert) -> bool {
         let message = message(cert.expiration_date.into());
         log::warn!("{message}");
@@ -249,12 +347,43 @@ impl AtTheLimit for Asked<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::Ordering;
-
     use sidelight_core::developer::qh::certs::CertsResponse;
 
-    use super::{ConfirmationRequest, OnPage, ask, choose, questions, unattended};
+    use super::*;
+
+    /// Its button can open under the pointer: the second press of a double press isn't a yes.
+    #[test]
+    fn a_yes_counts_only_once_the_question_has_been_seen() {
+        let (first, first_answer) = ConfirmationRequest::new("Uninstall A?", "");
+        let (second, second_answer) = ConfirmationRequest::new("Uninstall B?", "");
+        let (mut waiting, start) = (VecDeque::new(), Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        asked(&mut waiting, first, at(0));
+        asked(&mut waiting, second, at(0));
+
+        answered(&mut waiting, true, at(500));
+        assert!(first_answer.try_recv().is_err() && waiting.len() == 2);
+        answered(&mut waiting, true, at(700));
+        assert_eq!(first_answer.try_recv(), Ok(Some(0)));
+
+        // The next has only now come into view, however long it waited.
+        answered(&mut waiting, true, at(1200));
+        assert!(second_answer.try_recv().is_err());
+        answered(&mut waiting, false, at(1250));
+        assert_eq!(second_answer.try_recv(), Ok(None), "a no counts at once");
+        assert!(waiting.is_empty());
+
+        // One asked behind another box comes into view as that closes.
+        let (third, third_answer) = ConfirmationRequest::new("Uninstall C?", "");
+        asked(&mut waiting, third, at(2000));
+        in_view(&mut waiting, false, at(2000));
+        in_view(&mut waiting, true, at(9000));
+        in_view(&mut waiting, true, at(9400));
+        answered(&mut waiting, true, at(9500));
+        assert!(third_answer.try_recv().is_err());
+        answered(&mut waiting, true, at(9700));
+        assert_eq!(third_answer.try_recv(), Ok(Some(0)));
+    }
 
     /// Questions during a phone install go to its page: a yes or no waits for the page's answer and counts as no
     /// when none comes; a list is never asked anywhere; nothing reaches the window.
@@ -297,6 +426,30 @@ mod tests {
             assert_eq!(page.said_no.load(Ordering::Relaxed), !yes);
         }
         assert!(window.try_recv().is_err());
+    }
+
+    /// A yes given after the limit was thrown away, and the question asked again; work that hangs still ends.
+    #[test]
+    fn the_time_a_question_waits_doesnt_count() {
+        use std::time::Duration;
+        let window = questions().waiting.lock().unwrap();
+        let limit = Duration::from_millis(100);
+        let work = move |waits| async move {
+            let yes = ask("Revoke?", "Words");
+            tokio::time::sleep(waits).await; // Apple asked
+            yes
+        };
+        let asked = move |waits| {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            std::thread::spawn(move || rt.block_on(limited(limit, work(waits))))
+        };
+        for (waits, outcome) in [(limit / 4, Some(true)), (limit * 20, None)] {
+            let working = asked(waits);
+            let question = window.recv().unwrap();
+            std::thread::sleep(limit * 2);
+            question.respond(true);
+            assert_eq!(working.join().unwrap(), outcome);
+        }
     }
 
     /// A plain question's yes is 0; a list's is the row picked, and with none picked it counts as Cancel.

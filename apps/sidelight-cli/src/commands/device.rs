@@ -95,6 +95,7 @@ fn unpacked(path: PathBuf) -> Result<(Option<Package>, PathBuf)> {
     if path.is_dir() {
         return Ok((None, path));
     }
+    sidelight_utils::remove_left_stages(); // a stopped run's
     let package = Package::new(path)?;
     let app = package.get_package_bundle()?.bundle_dir().clone();
     Ok((Some(package), app))
@@ -110,6 +111,13 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
             return Ok(apple_tv::reach(&dir, tv).await?);
         }
         let found = get_device_for_id(&number).await;
+        #[cfg(target_os = "macos")]
+        let found = match found {
+            Err(_) if sidelight_utils::wifi::listed_again(sidelight_utils::usbmuxd()).await => {
+                get_device_for_id(&number).await
+            }
+            found => found,
+        };
         #[cfg(any(windows, target_os = "linux"))]
         if found.is_err()
             && let Some(phone) = sidelight_utils::wifi::on_wifi_named(&number).await
@@ -127,6 +135,8 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
         .filter(|tv| here.contains(&tv.udid))
         .collect();
     let usbmuxd = sidelight_utils::usbmuxd();
+    #[cfg(target_os = "macos")]
+    sidelight_utils::wifi::listed_again(usbmuxd.clone()).await;
     let mut connected = match usbmuxd.connect(0).await {
         Ok(mut usbmuxd) => usbmuxd.get_devices().await?,
         // Linux's usbmuxd runs only while a phone is plugged in.
@@ -139,7 +149,7 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
     devices.extend(sidelight_utils::wifi::on_wifi_now().await);
     if devices.is_empty() && tvs.is_empty() {
         return Err(anyhow!(
-            "No devices connected. Please connect a device or give its number with --udid"
+            "No devices connected. Please connect a device or give its UDID with --udid"
         ));
     }
     devices.retain(|d| !tvs.iter().any(|tv| tv.udid == d.udid));

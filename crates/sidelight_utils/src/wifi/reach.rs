@@ -23,9 +23,9 @@ use tokio::sync::Notify;
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
-use super::KeptPairing;
 #[cfg(any(windows, target_os = "linux"))]
 use super::arp;
+use super::{KeptPairing, notice_when_gone};
 use crate::Device;
 use crate::device::{self, CONNECTION_LABEL, name_of, number_from};
 
@@ -100,29 +100,6 @@ impl IdeviceProvider for OnWifi {
         let pairing = self.pairing.as_ref().clone();
         Box::pin(async move { Ok(pairing) })
     }
-}
-
-/// Lets go of a phone that stops answering rather than waiting on it for good (a refresh would hang): keep-alive
-/// probes after 20 s of quiet, 5 s apart, four unanswered (Windows gives up on data not taken in about 20 s by
-/// itself). A heartbeat that tells when the phone leaves has them much sooner: a probe after each second of quiet (the
-/// phone asks only every 10 s), and gone when it and the next, half a second later, go unanswered for a second in all.
-/// Linux counts the gap in whole seconds and retries data not taken for minutes: there the gap is a second, and a time
-/// limit ends it once the probes' time passes unanswered.
-fn notice_when_gone(stream: &TcpStream, tells_leaving: bool) -> io::Result<()> {
-    let (quiet, apart, probes) = match tells_leaving {
-        true => (1_000, 500, 2),
-        false => (20_000, 5_000, 4),
-    };
-    let socket = socket2::SockRef::from(stream);
-    #[cfg(target_os = "linux")]
-    socket.set_tcp_user_timeout(Some(Duration::from_millis(quiet + apart * probes as u64)))?;
-    #[cfg(target_os = "linux")]
-    let apart = apart.max(1_000);
-    let keepalive = socket2::TcpKeepalive::new()
-        .with_time(Duration::from_millis(quiet))
-        .with_interval(Duration::from_millis(apart))
-        .with_retries(probes);
-    socket.set_tcp_keepalive(&keepalive)
 }
 
 /// Answers a phone's heartbeat until dropped.
@@ -576,6 +553,9 @@ pub(crate) mod tests {
         /// Set to make its assertion agent refuse, or say a 4 GB answer follows.
         pub(crate) refuses: AtomicBool,
         pub(crate) oversized: AtomicBool,
+        /// Set once its app has been uninstalled; `cuts_uninstall` makes it close the connection instead of saying so.
+        app_gone: AtomicBool,
+        cuts_uninstall: AtomicBool,
     }
 
     struct FakePhone {
@@ -591,7 +571,7 @@ pub(crate) mod tests {
     }
 
     /// Starts a stand-in phone at `address`, with this name, model and UDID, acting as an iPhone 17 did on Wi-Fi:
-    /// outside a session its lockdown gives only 8 values, no UDID or class among them; a session
+    /// outside a session its lockdown gives only 8 values, no UDID, class or build among them; a session
     /// needs this computer's HostID, then TLS 1.2 with this computer's certificate; services start only in one, each
     /// on a port of its own with TLS; and it closes them while no heartbeat is answered. It asks its heartbeat every
     /// second (saying it'll ask again after the longest time there is: nothing stops a phone saying so), the first
@@ -647,7 +627,7 @@ pub(crate) mod tests {
     }
 
     impl FakePhone {
-        /// Its values: only the iPhone's 8 outside a session, its UDID and class too in one.
+        /// Its values: only the iPhone's 8 outside a session, its UDID, class and build too in one.
         fn values(&self, session: bool) -> Dictionary {
             let mut values = dict([
                 ("CPUArchitecture", "arm64e".into()),
@@ -665,6 +645,7 @@ pub(crate) mod tests {
                     .trim_end_matches(|c: char| !c.is_alphabetic());
                 values.insert("UniqueDeviceID".into(), self.udid.into());
                 values.insert("DeviceClass".into(), class.into());
+                values.insert("BuildVersion".into(), "23C55".into());
             }
             values
         }
@@ -773,9 +754,31 @@ pub(crate) mod tests {
                 if !self.heard.beating.load(SeqCst) {
                     return;
                 }
+                if request.get("Command") == Some(&"Uninstall".into()) {
+                    assert_eq!(request.get("ApplicationIdentifier"), Some(&APP.into()));
+                    self.heard.app_gone.store(true, SeqCst);
+                    if self.heard.cuts_uninstall.load(SeqCst) {
+                        return;
+                    }
+                    let step = dict([
+                        ("Status", "RemovingApplication".into()),
+                        ("PercentComplete", 50u64.into()),
+                    ]);
+                    write(&mut stream, step).await;
+                    write(&mut stream, dict([("Status", "Complete".into())])).await;
+                    continue;
+                }
                 assert_eq!(request.get("Command"), Some(&"Lookup".into()));
                 let app = dict([("CFBundleDisplayName", "Sidelight Test".into())]);
-                let found = dict([(APP, app.into())]);
+                let asked = request.get("ClientOptions").and_then(Value::as_dictionary);
+                let ids = asked
+                    .and_then(|o| o.get("BundleIDs"))
+                    .and_then(Value::as_array);
+                let wanted = ids.is_none_or(|ids| ids.contains(&APP.into()));
+                let found = match wanted && !self.heard.app_gone.load(SeqCst) {
+                    true => dict([(APP, app.into())]),
+                    false => Dictionary::new(),
+                };
                 let answer = dict([
                     ("LookupResult", found.into()),
                     ("Status", "Complete".into()),
@@ -875,6 +878,8 @@ pub(crate) mod tests {
             phone.link("test"),
             Ok(crate::link::DeviceLink::Lockdown(_))
         ));
+        let runs = phone.running().await.expect("its build, told in a session");
+        assert_eq!((&*runs.version, &*runs.build), ("26.2", "23C55"));
         // Neither the phone nor its way in prints the pairing (its private key).
         let key = keys.host_key.lines().nth(1).unwrap();
         assert!(!format!("{phone:?}").contains(HOST_ID));
@@ -919,7 +924,11 @@ pub(crate) mod tests {
             let way = OnWifi::new(at(address), ours.clone(), "test");
             name_of(&way, Duration::from_secs(5), None).await
         };
-        let is = |name, kind| Some(device::Said::new(name, Some(kind)));
+        let is = |name, kind| {
+            let mut said = device::Said::new(name, Some(kind));
+            said.system = Some("26.2".into());
+            Some(said)
+        };
         assert_eq!(named("127.0.0.6").await, is("Test iPad", "iPad"));
         assert_eq!(named("127.0.0.7").await, is("Test iPhone", "iPhone"));
         let tv = ("Test TV", "AppleTV14,1", UDID);
@@ -928,6 +937,7 @@ pub(crate) mod tests {
             .await
             .expect("the Apple TV gave its name");
         assert!(tv.apple_tv && !tv.tablet && !tv.paired_tv());
+        assert_eq!(tv.system.as_deref(), Some("26.2"));
     }
 
     /// A listed phone's heartbeat is answered, as Apple's device service answers it, until the listing is dropped (an
@@ -962,6 +972,26 @@ pub(crate) mod tests {
         assert!(gone.await.is_err(), "and the listing hears it");
         tokio::time::sleep(AGAIN + Duration::from_secs(1)).await;
         assert_eq!(heard.heartbeats.load(SeqCst), 1, "for good");
+    }
+
+    /// Told so by the phone, or found out by asking again when the connection goes first.
+    #[tokio::test]
+    async fn an_app_is_uninstalled_even_if_the_phone_never_says_so() {
+        use crate::Uninstalled::Gone;
+        for (address, cuts) in [("127.0.0.46", false), ("127.0.0.47", true)] {
+            let keys = keys();
+            let phone = ("Test iPhone", "iPhone18,1", UDID);
+            let heard = fake_phone(address, phone, &keys, (usize::MAX, false)).await;
+            heard.cuts_uninstall.store(cuts, SeqCst);
+            let (phone, _gone) = Device::on_wifi(UDID, at(address), pairing(&keys, HOST_ID))
+                .await
+                .expect("listed");
+            assert!(matches!(phone.uninstall("another.app").await, Gone));
+            assert!(!heard.app_gone.load(SeqCst), "one that isn't there");
+            assert!(matches!(phone.uninstall(APP).await, Gone), "cut: {cuts}");
+            assert!(heard.app_gone.load(SeqCst));
+            assert_eq!(phone.app_names().await.unwrap().len(), 0);
+        }
     }
 
     /// The phone ends the heartbeat (it closed it, or the connection broke) while still there: it's answered again at

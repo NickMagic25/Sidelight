@@ -1,0 +1,17 @@
+Subject: [PATCH] The Mac's folder box takes a .bundle and an .appex
+
+Both are folders, but the Finder shows each as one file, and a box that
+takes only folders greys them out: "Add bundle" could pick a .framework
+and nothing else.
+---
+--- a/src/backend/macos/file_dialog/panel_ffi.rs
++++ b/src/backend/macos/file_dialog/panel_ffi.rs
+@@ -256,6 +256,8 @@
+         unsafe { panel.setCanChooseDirectories(true) };
+         unsafe { panel.setCanChooseFiles(false) };
+         unsafe { panel.setAllowsMultipleSelection(true) };
++        // Sidelight: a .bundle or .appex is a folder too, which the Finder shows as one file.
++        unsafe { panel.setTreatsFilePackagesAsDirectories(true) };
+ 
+         Self::new(Retained::into_super(panel), opt.parent.as_ref())
+     }

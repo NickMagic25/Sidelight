@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use sidelight_core::auth::anisette_data::AnisetteData;
 use sidelight_core::auth::{Account, TwoFactorAction};
 use sidelight_core::developer::{DeveloperSession, Platform};
-use sidelight_core::routes::{Identity, Route, Routes};
+use sidelight_core::routes::{Identity, Route, Routes, SavedAccounts};
 use sidelight_core::{AnisetteConfiguration, Error};
 use srp::groups::G2048;
 
@@ -46,8 +46,9 @@ const WRONG_CODE: &str = r#"{"serviceErrors":[{"code":"-21669","title":"Incorrec
 
 // ---- The mock server ----
 
-/// In place of a status: no answer at all.
+/// In place of a status: no answer at all, the connection closed or left open.
 const DROPPED: u16 = 0;
+const SILENT: u16 = 1;
 
 /// What the mock does with the next request; requests must come in this order.
 enum Step {
@@ -61,9 +62,10 @@ enum Step {
     Answer(&'static str, u16, &'static str, Vec<u8>),
     /// The connection closed without an answer
     Drop(&'static str),
+    /// Not a word, until the one asking gives up
+    Silent(&'static str),
     /// The anisette server's client info, a new machine identity (all this byte) set up in the folder meanwhile, as the
     /// set-up itself would ask Apple
-    #[cfg_attr(windows, allow(dead_code))]
     SetUp(PathBuf, u8),
 }
 
@@ -73,7 +75,7 @@ impl Step {
             Step::Init => "POST /grandslam/GsService2 init",
             Step::Complete(_) => "POST /grandslam/GsService2 complete",
             Step::Token => "POST /grandslam/GsService2 apptokens",
-            Step::Answer(key, ..) | Step::Drop(key) => key,
+            Step::Answer(key, ..) | Step::Drop(key) | Step::Silent(key) => key,
             Step::SetUp(..) => "GET /v3/client_info",
         }
     }
@@ -123,6 +125,7 @@ fn apple() -> &'static Apple {
         std::fs::write(&file, root).unwrap();
         // Safe here: every test holds ONE_AT_A_TIME, so no other thread reads the environment meanwhile.
         unsafe {
+            std::env::set_var("SIDELIGHT_TEST_AT_ONCE", "1");
             std::env::set_var(
                 "SIDELIGHT_TEST_APPLE",
                 format!("{address} {}", file.display()),
@@ -185,7 +188,10 @@ fn serve(config: Arc<rustls::ServerConfig>, tcp: TcpStream) {
             .iter()
             .any(|(n, v)| n.eq_ignore_ascii_case("connection") && v == "close");
         let (status, kind, body) = answer(&request);
-        if status == DROPPED {
+        if status == SILENT {
+            read_request(&mut stream);
+        }
+        if [DROPPED, SILENT].contains(&status) {
             return;
         }
         // A server that closes says so, as Apple's does: else the client may reuse the connection while it closes
@@ -277,6 +283,7 @@ fn answer(request: &Request) -> (u16, &'static str, Vec<u8>) {
         }
         Step::Answer(_, status, kind, body) => (status, kind, body, String::new()),
         Step::Drop(_) => (DROPPED, "", Vec::new(), "(the connection dropped)".into()),
+        Step::Silent(_) => (SILENT, "", Vec::new(), "(silent)".into()),
         Step::SetUp(state, identity) => {
             let gone = !state.join("state.plist").exists();
             set_up(&state, identity);
@@ -639,6 +646,7 @@ where
         active: Some(route()),
         servers: vec![route().server],
         identities: vec![route().identity],
+        ..Routes::default()
     };
     std::fs::write(
         dir.join("sign-in-routes.json"),
@@ -668,10 +676,15 @@ where
     log.extend(results(&dir));
     let _ = std::fs::remove_dir_all(&dir);
     let mut log = log.join("\n") + "\n";
-    // These send the same requests over and over: only which identity asked is kept
+    // These send the same requests over and over: only which identity asked is kept, and not how often the search asked
+    // whether the sign-in is still wanted, which depends on the computer's speed
     if name.starts_with("refused-identit") {
-        let kept = |l: &&str| !l.starts_with("  ") || l.starts_with("  | {");
-        log = log.lines().filter(kept).map(|l| format!("{l}\n")).collect();
+        let kept = |l: &&str| {
+            (!l.starts_with("  ") || l.starts_with("  | {"))
+                && !l.starts_with("asked for the Apple ID")
+        };
+        let lines = log.lines().filter(kept);
+        log = lines.map(|l| format!("{l}\n")).collect();
     }
     let named = apple.address.replace("127.0.0.1", "localhost");
     let log = log.replace(&apple.address, "another-server");
@@ -769,6 +782,7 @@ fn anisette(dir: &Path) -> AnisetteData {
         generated_at: SystemTime::now(),
         config: AnisetteConfiguration::new().set_configuration_path(dir.to_path_buf()),
         route: route(),
+        through: route().server,
     }
 }
 
@@ -817,7 +831,7 @@ async fn sign_in_with(
     anisette: AnisetteData,
     email: String,
     answers: Vec<Result<TwoFactorAction, String>>,
-    accounts_saved: Option<SystemTime>,
+    accounts_saved: Option<SavedAccounts>,
 ) {
     let answers = Mutex::new(VecDeque::from(answers));
     let result = Account::login_with_anisette(
@@ -835,6 +849,7 @@ async fn sign_in_with(
         },
         anisette,
         accounts_saved,
+        |_| {},
     )
     .await;
     note(signed_in(&result));
@@ -1013,14 +1028,14 @@ fn cancelled_between_tries() {
                 false => Err("Cancelled".into()),
             };
             let never = |_| Err("never asked".into());
-            let result = Account::login_with_anisette(details, never, anisette(&dir), None).await;
+            let result =
+                Account::login_with_anisette(details, never, anisette(&dir), None, |_| {}).await;
             note(signed_in(&result));
         },
     );
 }
 
 /// A second and a third route in the test's folder, both to the mock, the second's computer already set up.
-#[cfg(not(windows))]
 fn another_server(dir: &Path) {
     let server = format!("https://{}", apple().address);
     let mut routes = Routes::load(dir);
@@ -1051,7 +1066,6 @@ fn client_info() -> Vec<u8> {
 }
 
 /// The anisette server's two answers, the machine's part of the data under the name `machine`.
-#[cfg(not(windows))]
 fn anisette_answers(machine: &str) -> [Step; 2] {
     let info = client_info();
     let headers = serde_json::json!({ "result": "Headers", machine: "YW5vdGhlcg==", "X-Apple-I-MD": "b25jZQ==",
@@ -1063,8 +1077,7 @@ fn anisette_answers(machine: &str) -> [Step; 2] {
 }
 
 /// A 503 that stays: one other route is tried, then the sign-in ends, Apple having been sent the password's proof four
-/// times at most. (Not on Windows: a folder there can't be named after a server with a port.)
-#[cfg(not(windows))]
+/// times at most.
 #[test]
 fn second_step_moves_on_once() {
     let cured = steps([
@@ -1087,21 +1100,85 @@ fn second_step_moves_on_once() {
     });
 }
 
-/// -29004: Apple refuses about half of all new machine identities, each for good. (Not on Windows: no folder there can
-/// be named after a server with a port.)
-#[cfg(not(windows))]
+/// The first step answered with this code of Apple's.
+fn judged(ec: i64, em: &str) -> Step {
+    let status = dict([("ec", ec.into()), ("em", em.into())]);
+    Step::Answer(INIT, 200, "text/x-xml-plist", response(status))
+}
+
+/// -20970 to an address, then what Apple says to no address at all: -80002 to a Mac it takes, -20970 again to one it
+/// turns away, whoever asks.
+fn entered_incorrectly(no_address: i64) -> Vec<Step> {
+    let wrong = "Your account information was entered incorrectly.";
+    vec![judged(-20970, wrong), judged(no_address, "Apple's words.")]
+}
+
+/// A Mac Apple turns away is told every address is wrong: the person isn't, and no password is sent.
+#[test]
+fn a_mac_turned_away_isnt_a_wrong_address() {
+    let away = entered_incorrectly(-20970);
+    scenario("mac-turned-away", HELD, away, |dir| sign_in(dir, vec![]));
+}
+
+/// What Apple gets from an address pasted with characters that don't show is the same as without them.
+#[test]
+fn a_pasted_address_goes_to_apple_tidied() {
+    let wrong = entered_incorrectly(-80002);
+    scenario("wrong-address", HELD, wrong, |dir| {
+        sign_in_as(dir, format!("\u{202a}{EMAIL}\u{200b} "), vec![])
+    });
+}
+
+/// From a Mac Apple takes, -20970 stays what it says; so it does when Apple can't be asked about the Mac.
+#[test]
+fn a_wrong_address_is_still_called_one() {
+    let wrong = entered_incorrectly(-80002);
+    scenario("wrong-address", HELD, wrong, |dir| sign_in(dir, vec![]));
+    let mut unsure = entered_incorrectly(0);
+    unsure[1] = web_page(INIT, 503);
+    scenario("wrong-address-mac-unknown", HELD, unsure, |dir| {
+        sign_in(dir, vec![])
+    });
+}
+
+/// Another Mac may get through, but not the same one through another server, which isn't asked.
+#[test]
+fn a_mac_turned_away_moves_on() {
+    let steps = steps([
+        entered_incorrectly(-20970),
+        anisette_answers("X-Apple-I-MD-M").into(),
+        password(code_status(&[])).into(),
+    ]);
+    scenario("mac-turned-away-next-route", HELD, steps, |dir| {
+        let second = Route {
+            server: format!("https://{}", apple().address),
+            identity: Identity {
+                client_info: MAC.replace("27.2.1;26B131", "27.3;26D50"),
+                user_agent: USER_AGENT.into(),
+            },
+        };
+        let routes = Routes {
+            active: Some(route()),
+            servers: vec![second.server.clone()],
+            identities: vec![route().identity, second.identity.clone()],
+            ..Routes::default()
+        };
+        let file = dir.join("sign-in-routes.json");
+        std::fs::write(file, serde_json::to_vec(&routes).unwrap()).unwrap();
+        let config = AnisetteConfiguration::new().set_configuration_path(dir.clone());
+        let state = sidelight_core::routes::apply(&config, &second);
+        set_up(state.configuration_path(), 8);
+        sign_in(dir, vec![])
+    });
+}
+
+/// -29004: Apple refuses many new machine identities, each for good.
 mod refused_identity {
     use super::*;
 
     fn mismatch() -> Step {
-        let status = dict([
-            ("ec", (-29004).into()),
-            (
-                "em",
-                "This action could not be completed due to possible environment mismatch.".into(),
-            ),
-        ]);
-        Step::Answer(INIT, 200, "text/x-xml-plist", response(status))
+        let words = "This action could not be completed due to possible environment mismatch.";
+        judged(-29004, words)
     }
 
     /// The mock as an anisette server under this name, and where its identity is kept.
@@ -1121,21 +1198,40 @@ mod refused_identity {
         answers: Vec<Result<TwoFactorAction, String>>,
         then: impl FnOnce(&[PathBuf]) -> Vec<Step>,
     ) {
+        refused_on(0, name, servers, accounts_saved, answers, then);
+    }
+
+    /// The same on server number `on`, reached after the first and active one; its own identity is 9.
+    fn refused_on(
+        on: usize,
+        name: &str,
+        servers: &'static [&'static str],
+        accounts_saved: bool,
+        answers: Vec<Result<TwoFactorAction, String>>,
+        then: impl FnOnce(&[PathBuf]) -> Vec<Step>,
+    ) {
         scenario(name, HELD, vec![], |dir| async move {
             let all: Vec<_> = servers.iter().map(|s| server(&dir, s)).collect();
             let (routes, states): (Vec<_>, Vec<_>) = all.into_iter().unzip();
             set_up(&states[0], 1);
-            let accounts_saved = accounts_saved.then(SystemTime::now);
+            if on > 0 {
+                set_up(&states[on], 9);
+            }
+            let accounts_saved = accounts_saved.then(|| SavedAccounts {
+                at: SystemTime::now(),
+                routes: vec![routes[0].clone()],
+            });
             let list = Routes {
                 active: Some(routes[0].clone()),
                 servers: routes.iter().map(|r| r.server.clone()).collect(),
                 identities: vec![routes[0].identity.clone()],
+                ..Routes::default()
             };
             let file = dir.join("sign-in-routes.json");
             std::fs::write(file, serde_json::to_vec(&list).unwrap()).unwrap();
             apple().now.lock().unwrap().as_mut().unwrap().steps = then(&states).into();
             let data = AnisetteData {
-                route: routes[0].clone(),
+                route: routes[on].clone(),
                 ..anisette(&dir)
             };
             sign_in_with(data, EMAIL.into(), answers, accounts_saved).await;
@@ -1153,6 +1249,25 @@ mod refused_identity {
         vec![Step::SetUp(state.into(), identity), headers]
     }
 
+    /// Where the search's set-up number `n` goes (test builds know its folder), `first` being a route's own folder.
+    fn trial(first: &Path, n: u32) -> PathBuf {
+        let dir = first
+            .ancestors()
+            .find(|dir| dir.join("sign-in-routes.json").exists())
+            .expect("the data folder");
+        dir.join("anisette").join(".trial-test").join(n.to_string())
+    }
+
+    /// The search's set-up `n`, identity `identity`, which Apple refuses or accepts.
+    fn tried(data: &Path, n: u32, identity: u8, accepted: bool) -> Vec<Step> {
+        let mut steps = new_identity(&trial(data, n), identity);
+        match accepted {
+            true => steps.extend(entered_incorrectly(-80002)),
+            false => steps.push(mismatch()),
+        }
+        steps
+    }
+
     #[test]
     fn a_new_one_is_made_until_one_is_accepted() {
         refused(
@@ -1163,56 +1278,260 @@ mod refused_identity {
             |state| {
                 steps([
                     vec![mismatch()],
-                    new_identity(&state[0], 2),
-                    vec![mismatch()],
-                    new_identity(&state[0], 3),
+                    tried(&state[0], 1, 2, false),
+                    tried(&state[0], 2, 3, true),
                     password(code_status(&[])).into(),
                 ])
             },
         );
     }
 
-    /// The first refused may have been set up without it, so the next still gets it.
+    /// Two of the search's refused with the serial number, and the rest are set up without it, for good in this sign-in.
     #[test]
     fn two_refused_and_new_ones_are_set_up_without_the_serial() {
-        scenario("set-up-serial", HELD, vec![], |dir| async move {
-            let (route, state) = server(&dir, "127.0.0.1");
-            for refusals in [1, 2] {
-                set_up(&state, 1);
-                let refused = (1..=refusals)
-                    .flat_map(|n| [mismatch()].into_iter().chain(new_identity(&state, n + 1)));
-                let then = refused.chain(password(code_status(&[]))).collect();
-                apple().now.lock().unwrap().as_mut().unwrap().steps = then;
-                let data = AnisetteData {
-                    route: route.clone(),
-                    ..anisette(&dir)
+        scenario(
+            "refused-identities-serial",
+            HELD,
+            vec![],
+            |dir| async move {
+                let (route, state) = server(&dir, "127.0.0.1");
+                let list = Routes {
+                    active: Some(route.clone()),
+                    servers: vec![route.server.clone()],
+                    identities: vec![route.identity.clone()],
+                    ..Routes::default()
                 };
-                let details = || Ok((EMAIL.into(), PASSWORD.into()));
-                let never = |_| Err("never asked".into());
-                let account = Account::login_with_anisette(details, never, data, None).await;
-                let account = account.map_err(|e| error(&e)).unwrap();
-                let sent = account.anisette.lock().await.config.sends_set_up_serial();
-                note(format!(
-                    "after {refusals} refused, the serial is sent: {sent}"
-                ));
-                assert_eq!(sent, refusals < 2);
-            }
-        });
+                let file = dir.join("sign-in-routes.json");
+                std::fs::write(file, serde_json::to_vec(&list).unwrap()).unwrap();
+                for refusals in [1, 2] {
+                    set_up(&state, 1);
+                    let refused = (1..=refusals).flat_map(|n| tried(&state, n, n as u8 + 1, false));
+                    let accepted = tried(&state, refusals + 1, refusals as u8 + 2, true);
+                    let then = [mismatch()].into_iter().chain(refused).chain(accepted);
+                    let then = then.chain(password(code_status(&[]))).collect();
+                    apple().now.lock().unwrap().as_mut().unwrap().steps = then;
+                    let data = AnisetteData {
+                        route: route.clone(),
+                        ..anisette(&dir)
+                    };
+                    let details = || Ok((EMAIL.into(), PASSWORD.into()));
+                    let never = |_| Err("never asked".into());
+                    let account =
+                        Account::login_with_anisette(details, never, data, None, |_| {}).await;
+                    let account = account.map_err(|e| error(&e)).unwrap();
+                    let sent = account.anisette.lock().await.config.sends_set_up_serial();
+                    note(format!(
+                        "after {refusals} of the search refused, the serial is sent: {sent}"
+                    ));
+                    assert_eq!(sent, refusals < 2);
+                }
+            },
+        );
     }
 
-    /// The only server there is gives all ten.
+    /// Ninety in all, then no more: nothing is left in the folder but what was there.
     #[test]
-    fn ten_on_one_server_then_the_sign_in_ends() {
+    fn ninety_refused_then_the_sign_in_ends() {
         refused(
             "refused-identities-one-server",
             &["127.0.0.1"],
             false,
             vec![],
             |state| {
-                let tried = (2..=10)
-                    .flat_map(|n| new_identity(&state[0], n).into_iter().chain([mismatch()]));
-                [mismatch()].into_iter().chain(tried).collect()
+                let more = (1..=89).flat_map(|n| tried(&state[0], n, n as u8 + 1, false));
+                [mismatch()].into_iter().chain(more).collect()
             },
+        );
+    }
+
+    /// Apple starting to turn the Mac away mid-search: "entered incorrectly" to everyone isn't an identity accepted.
+    #[test]
+    fn a_mac_turned_away_mid_search_accepts_none() {
+        refused(
+            "refused-identities-mac-turned-away",
+            &["127.0.0.1"],
+            false,
+            vec![],
+            |state| {
+                let away = (1..=6).flat_map(|n| {
+                    let mut steps = new_identity(&trial(&state[0], n), n as u8 + 1);
+                    steps.extend(entered_incorrectly(-20970));
+                    steps
+                });
+                [mismatch()].into_iter().chain(away).collect()
+            },
+        );
+    }
+
+    #[test]
+    fn the_servers_take_turns() {
+        refused(
+            "refused-identities-everywhere",
+            &["127.0.0.1", "localhost"],
+            false,
+            vec![],
+            |state| {
+                steps([
+                    vec![mismatch()],
+                    tried(&state[0], 1, 2, false),
+                    tried(&state[0], 2, 3, false),
+                    tried(&state[0], 3, 4, true),
+                    password(code_status(&[])).into(),
+                ])
+            },
+        );
+    }
+
+    /// Losing the identity would end every saved account's sign-in, whatever came of this one.
+    #[test]
+    fn the_saved_accounts_one_is_left_to_them() {
+        refused(
+            "refused-identity-of-saved-accounts",
+            &["127.0.0.1", "localhost"],
+            true,
+            vec![],
+            |state| {
+                steps([
+                    vec![mismatch()],
+                    tried(&state[0], 1, 2, false),
+                    tried(&state[0], 2, 3, true),
+                    password(code_status(&[])).into(),
+                ])
+            },
+        );
+        refused(
+            "refused-identity-of-saved-accounts-one-server",
+            &["127.0.0.1"],
+            true,
+            vec![],
+            |_| vec![mismatch()],
+        );
+        // Refused on another server, which a sign-in goes on to when theirs fails: the new one isn't put in its place
+        refused_on(
+            1,
+            "refused-identity-after-the-saved-accounts-one",
+            &["127.0.0.1", "localhost"],
+            true,
+            vec![],
+            |state| {
+                steps([
+                    vec![mismatch()],
+                    tried(&state[0], 1, 2, true),
+                    password(code_status(&[])).into(),
+                ])
+            },
+        );
+    }
+
+    #[test]
+    fn a_server_that_cant_make_one_is_passed_over() {
+        refused(
+            "refused-identity-server-fails",
+            &["127.0.0.1", "localhost"],
+            false,
+            vec![],
+            |state| {
+                let fails = Step::Answer("GET /v3/client_info", 404, "text/plain", vec![]);
+                steps([
+                    vec![mismatch(), fails],
+                    tried(&state[0], 2, 2, true),
+                    password(code_status(&[])).into(),
+                ])
+            },
+        );
+    }
+
+    /// The reset after two accepted codes makes a new identity too: refused, others are tried.
+    #[test]
+    fn the_one_made_after_two_codes_may_be_refused() {
+        let codes = vec![code("111111"), code("222222"), code("333333")];
+        refused(
+            "refused-identity-after-codes",
+            &["127.0.0.1"],
+            false,
+            codes,
+            |state| {
+                let coded = |phones: Vec<Step>| {
+                    let sent = json_answer("GET /auth/verify/trusteddevice", 200, "");
+                    steps([
+                        password(device_code()).into(),
+                        vec![sent],
+                        phones,
+                        vec![validated(0, "")],
+                    ])
+                };
+                steps([
+                    coded(vec![json_answer("GET /auth", 201, PHONES)]),
+                    coded(vec![]),
+                    password(device_code()).into(),
+                    new_identity(&state[0], 2),
+                    vec![mismatch()],
+                    tried(&state[0], 1, 3, true),
+                    coded(vec![]),
+                    password(code_status(&[])).into(),
+                ])
+            },
+        );
+    }
+
+    #[test]
+    fn the_one_made_after_a_reset_may_be_refused() {
+        refused(
+            "refused-identity-after-a-reset",
+            &["127.0.0.1", "localhost"],
+            false,
+            vec![],
+            |state| {
+                steps([
+                    vec![judged(-22410, "Try again.")],
+                    new_identity(&state[0], 2),
+                    vec![mismatch()],
+                    tried(&state[0], 1, 3, true),
+                    password(code_status(&[])).into(),
+                ])
+            },
+        );
+    }
+
+    /// The saved accounts' own isn't reset, as that would end their sign-ins: the next server is used, or none.
+    #[test]
+    fn a_reset_leaves_the_saved_accounts_one() {
+        refused(
+            "stale-identity-of-saved-accounts",
+            &["127.0.0.1", "localhost"],
+            true,
+            vec![],
+            |state| {
+                steps([
+                    vec![judged(-22410, "Try again.")],
+                    new_identity(&state[1], 2),
+                    password(code_status(&[])).into(),
+                ])
+            },
+        );
+        // An older set-up no one uses is on the next server: refused too, that one is reset
+        refused(
+            "stale-identity-on-the-next-server-too",
+            &["127.0.0.1", "localhost"],
+            true,
+            vec![],
+            |state| {
+                set_up(&state[1], 9);
+                let [info, headers] = anisette_answers("X-Apple-I-MD-M");
+                steps([
+                    vec![judged(-22410, "Try again."), info, headers],
+                    vec![judged(-22410, "Try again.")],
+                    new_identity(&state[1], 2),
+                    password(code_status(&[])).into(),
+                ])
+            },
+        );
+        refused(
+            "stale-identity-of-saved-accounts-one-server",
+            &["127.0.0.1"],
+            true,
+            vec![],
+            |_| vec![judged(-22410, "Try again.")],
         );
     }
 
@@ -1237,129 +1556,12 @@ mod refused_identity {
                     ..anisette(&dir)
                 };
                 let never = |_| Err("never asked".into());
-                let result = Account::login_with_anisette(details, never, data, None).await;
+                let result = Account::login_with_anisette(details, never, data, None, |_| {}).await;
                 note(signed_in(&result));
                 note(format!(
                     "identity kept: {}",
                     state.join("state.plist").exists()
                 ));
-            },
-        );
-    }
-
-    /// The identity made in place of the accounts' own belongs to none of them, so it can go too.
-    #[test]
-    fn the_one_made_after_a_reset_may_be_refused() {
-        refused(
-            "refused-identity-after-a-reset",
-            &["127.0.0.1", "localhost"],
-            true,
-            vec![],
-            |state| {
-                let stale = dict([("ec", (-22410).into()), ("em", "Try again.".into())]);
-                let stale = Step::Answer(INIT, 200, "text/x-xml-plist", response(stale));
-                steps([
-                    vec![stale],
-                    new_identity(&state[0], 2),
-                    vec![mismatch()],
-                    new_identity(&state[0], 3),
-                    password(code_status(&[])).into(),
-                ])
-            },
-        );
-    }
-
-    #[test]
-    fn five_on_each_server_then_the_sign_in_ends_with_none_kept() {
-        refused(
-            "refused-identities-everywhere",
-            &["127.0.0.1", "localhost"],
-            false,
-            vec![],
-            |state| {
-                let tried = (2..=10).flat_map(|n| {
-                    let server = &state[usize::from(n > 5)];
-                    new_identity(server, n).into_iter().chain([mismatch()])
-                });
-                [mismatch()].into_iter().chain(tried).collect()
-            },
-        );
-    }
-
-    /// Losing the identity would end every saved account's sign-in, whatever came of this one.
-    #[test]
-    fn the_saved_accounts_one_is_left_to_them() {
-        refused(
-            "refused-identity-of-saved-accounts",
-            &["127.0.0.1", "localhost"],
-            true,
-            vec![],
-            |state| {
-                steps([
-                    vec![mismatch()],
-                    new_identity(&state[1], 2),
-                    vec![mismatch()],
-                    new_identity(&state[1], 3),
-                    password(code_status(&[])).into(),
-                ])
-            },
-        );
-        refused(
-            "refused-identity-of-saved-accounts-one-server",
-            &["127.0.0.1"],
-            true,
-            vec![],
-            |_| vec![mismatch()],
-        );
-    }
-
-    #[test]
-    fn a_server_that_cant_make_one_is_passed_over() {
-        refused(
-            "refused-identity-server-fails",
-            &["127.0.0.1", "localhost"],
-            false,
-            vec![],
-            |state| {
-                let fails = Step::Answer("GET /v3/client_info", 404, "text/plain", vec![]);
-                steps([
-                    vec![mismatch(), fails],
-                    new_identity(&state[1], 2),
-                    password(code_status(&[])).into(),
-                ])
-            },
-        );
-    }
-
-    /// The reset after two accepted codes makes a new identity too: refused, it ended the sign-in.
-    #[test]
-    fn the_one_made_after_two_codes_may_be_refused() {
-        let codes = vec![code("111111"), code("222222"), code("333333")];
-        refused(
-            "refused-identity-after-codes",
-            &["127.0.0.1"],
-            true,
-            codes,
-            |state| {
-                let coded = |phones: Vec<Step>| {
-                    let sent = json_answer("GET /auth/verify/trusteddevice", 200, "");
-                    steps([
-                        password(device_code()).into(),
-                        vec![sent],
-                        phones,
-                        vec![validated(0, "")],
-                    ])
-                };
-                steps([
-                    coded(vec![json_answer("GET /auth", 201, PHONES)]),
-                    coded(vec![]),
-                    password(device_code()).into(),
-                    new_identity(&state[0], 2),
-                    vec![mismatch()],
-                    new_identity(&state[0], 3),
-                    coded(vec![]),
-                    password(code_status(&[])).into(),
-                ])
             },
         );
     }
@@ -1377,6 +1579,7 @@ fn cancelled() {
                 |_| Err("never asked".into()),
                 anisette(&dir),
                 None,
+                |_| {},
             )
             .await;
             note(signed_in(&result));
@@ -1570,6 +1773,8 @@ fn anisette_server_unreachable_at_the_code() {
         |dir| async move {
             let mut aged = anisette(&dir);
             aged.generated_at -= Duration::from_secs(56);
+            let state = sidelight_core::routes::apply(&aged.config, &aged.route);
+            set_up(state.configuration_path(), 7);
             let asked = Mutex::new(0);
             let result = Account::login_with_anisette(
                 || Ok((EMAIL.into(), PASSWORD.into())),
@@ -1588,6 +1793,7 @@ fn anisette_server_unreachable_at_the_code() {
                 },
                 aged,
                 None,
+                |_| {},
             )
             .await;
             note(signed_in(&result));
@@ -1814,6 +2020,7 @@ fn refused_after_an_accepted_code() {
                 |_| code("111111"),
                 anisette(&dir),
                 None,
+                |_| {},
             )
             .await;
             let words = result.err().unwrap().to_string();
@@ -1843,7 +2050,6 @@ fn refused_after_an_accepted_code() {
 
 /// The saved sign-in belongs to its route's machine identity, so an anisette server that keeps failing ends the call,
 /// after three tries and with nothing sent to Apple; the identity is kept, and the next call goes through.
-#[cfg(not(windows))]
 #[test]
 fn developer_call_while_the_anisette_server_fails() {
     let bad = || web_page("POST /v3/get_headers", 502);
@@ -1879,6 +2085,209 @@ fn developer_call_while_the_anisette_server_fails() {
             format!("{} teams", teams.teams.len())
         }));
     });
+}
+
+/// A saved sign-in while anisette servers fail.
+mod saved_sign_in {
+    use super::*;
+    use omnisette::AnisetteError::AnisetteNotProvisioned;
+
+    /// The mock under one of its names.
+    fn mock(host: &str) -> String {
+        format!("https://{}", apple().address.replace("127.0.0.1", host))
+    }
+
+    fn teams() -> Step {
+        fixture(
+            "POST /services/QH65B2/listTeams.action",
+            "qh-listTeams.plist",
+        )
+    }
+
+    /// The server answers, but doesn't know this computer.
+    fn forgotten() -> [Step; 2] {
+        let [info, _] = anisette_answers("");
+        let words = r#"{"result":"GetHeadersError","message":"ADI error -45061"}"#;
+        [info, json_answer("POST /v3/get_headers", 500, words)]
+    }
+
+    /// A computer set up through the first of `servers`, all answering for each other; `body` gets the configuration.
+    fn with_servers<Fut: Future<Output = ()>>(
+        name: &str,
+        steps: Vec<Step>,
+        servers: fn() -> Vec<String>,
+        body: impl FnOnce(AnisetteConfiguration) -> Fut,
+    ) {
+        scenario(name, HELD, steps, |dir| async move {
+            let servers = servers();
+            let active = Route {
+                server: servers[0].clone(),
+                ..route()
+            };
+            let config = AnisetteConfiguration::new().set_configuration_path(dir.clone());
+            let state = sidelight_core::routes::apply(&config, &active);
+            set_up(state.configuration_path(), 7);
+            let file = state.configuration_path().join("state.plist");
+            let before = std::fs::read(&file).unwrap();
+            let routes = Routes {
+                active: Some(active),
+                servers: servers.clone(),
+                identities: vec![route().identity],
+                shared: servers,
+            };
+            let list = serde_json::to_vec(&routes).unwrap();
+            std::fs::write(dir.join("sign-in-routes.json"), list).unwrap();
+            body(config).await;
+            assert_eq!(std::fs::read(&file).unwrap(), before, "the set-up changed");
+        });
+    }
+
+    async fn session(config: AnisetteConfiguration) -> Result<DeveloperSession, Error> {
+        let active = Routes::load(config.configuration_path()).active();
+        session_on(config, active).await
+    }
+
+    async fn session_on(
+        config: AnisetteConfiguration,
+        route: Route,
+    ) -> Result<DeveloperSession, Error> {
+        let (id, token) = ("000000-00-made-up-dsid", "made-up-xcode-token");
+        DeveloperSession::new(id.into(), token.into(), config, route).await
+    }
+
+    /// `route`'s set-up as it is on the disk.
+    fn state_of(config: &AnisetteConfiguration, route: &Route) -> Vec<u8> {
+        let state = sidelight_core::routes::apply(config, route);
+        std::fs::read(state.configuration_path().join("state.plist")).unwrap()
+    }
+
+    fn down_then_mock() -> Vec<String> {
+        vec![route().server, mock("127.0.0.1")]
+    }
+
+    /// Another server answers for the same computer, and is asked first once the data is a minute old.
+    #[test]
+    fn another_server_stands_in() {
+        let answers = || Vec::from(anisette_answers("X-Apple-I-MD-M"));
+        let steps = steps([answers(), vec![teams()], answers(), answers()]);
+        with_servers("saved-stand-in", steps, down_then_mock, |config| async {
+            assert!(session(config.clone()).await.is_ok());
+            let data = AnisetteData::new(config, route()).await.unwrap();
+            let again = data.refresh().await.unwrap();
+            assert_eq!(again.route.server, route().server, "its own route is kept");
+        });
+    }
+
+    /// One that takes the call and never says a word is left for the next.
+    #[test]
+    fn a_silent_server_is_passed_over() {
+        let known = anisette_answers("X-Apple-I-MD-M").into();
+        let silent = vec![Step::Silent("GET /v3/client_info")];
+        let steps = steps([silent, known, vec![teams()]]);
+        let servers = || vec![mock("127.0.0.1"), mock("localhost")];
+        with_servers("saved-silent", steps, servers, |config| async {
+            assert!(session(config).await.is_ok());
+        });
+    }
+
+    /// With no set-up left there's nothing to ask a server: the sign-in has ended, whoever is down.
+    #[test]
+    fn a_set_up_gone_ends_the_sign_in() {
+        scenario("saved-set-up-gone", HELD, vec![], |dir| async move {
+            let config = AnisetteConfiguration::new().set_configuration_path(dir);
+            let failed = session(config).await.err().unwrap();
+            assert!(sidelight_core::sign_in_ended(&failed.to_string()));
+        });
+    }
+
+    /// One server forgetting the computer (or having a bad moment) doesn't end the sign-in: another still knows it.
+    #[test]
+    fn another_server_remembers() {
+        let known = Vec::from(anisette_answers("X-Apple-I-MD-M"));
+        let steps = steps([Vec::from(forgotten()), known, vec![teams()]]);
+        let servers = || vec![mock("127.0.0.1"), mock("localhost")];
+        with_servers("saved-forgotten-by-one", steps, servers, |config| async {
+            assert!(session(config).await.is_ok());
+        });
+    }
+
+    /// A new set-up would end the sign-in, so none is made; with every server sure, it's as good as ended.
+    #[test]
+    fn never_set_up_again() {
+        let servers = || vec![mock("127.0.0.1")];
+        with_servers(
+            "saved-forgotten",
+            forgotten().into(),
+            servers,
+            |config| async {
+                let failed = session(config).await.err().unwrap();
+                assert!(matches!(failed, Error::Anisette(AnisetteNotProvisioned)));
+                assert!(sidelight_core::sign_in_ended(&failed.to_string()));
+            },
+        );
+        // Not while one of them can't be asked
+        let servers = || vec![mock("127.0.0.1"), route().server];
+        with_servers(
+            "saved-forgotten-one-down",
+            forgotten().into(),
+            servers,
+            |config| async {
+                let failed = session(config).await.err().unwrap();
+                assert!(!sidelight_core::sign_in_ended(&failed.to_string()));
+            },
+        );
+    }
+
+    /// A server that shares with none is asked alone, whatever else is on the list.
+    #[test]
+    fn no_other_is_asked_for_a_server_of_its_own() {
+        scenario("saved-alone", HELD, vec![], |dir| async move {
+            another_server(&dir);
+            let config = AnisetteConfiguration::new().set_configuration_path(dir.clone());
+            set_up(
+                sidelight_core::routes::apply(&config, &route()).configuration_path(),
+                7,
+            );
+            let before = state_of(&config, &route());
+            assert!(session(config.clone()).await.is_err());
+            assert_eq!(results(&dir).len(), 1, "one server asked");
+            assert_eq!(state_of(&config, &route()), before);
+        });
+    }
+
+    /// Each Apple ID keeps to its own route, whichever is active.
+    #[test]
+    fn its_own_route_not_the_active_one() {
+        let steps = steps([Vec::from(anisette_answers("X-Apple-I-MD-M")), vec![teams()]]);
+        scenario("saved-own-route", HELD, steps, |dir| async move {
+            another_server(&dir);
+            let own = Route {
+                server: mock("127.0.0.1"),
+                ..route()
+            };
+            let config = AnisetteConfiguration::new().set_configuration_path(dir);
+            let before = state_of(&config, &own);
+            assert!(session_on(config.clone(), own.clone()).await.is_ok());
+            assert_eq!(state_of(&config, &own), before);
+        });
+    }
+
+    /// A new sign-in too uses the set-up there already, through another server, before making one.
+    #[test]
+    fn a_new_sign_in_keeps_the_set_up() {
+        let steps = anisette_answers("X-Apple-I-MD-M").into();
+        with_servers(
+            "sign-in-stand-in",
+            steps,
+            down_then_mock,
+            |config| async move {
+                let data = AnisetteData::first_answering(&config, None, None)
+                    .await
+                    .unwrap();
+                assert_eq!(data.route.server, route().server);
+            },
+        );
+    }
 }
 
 /// A reply Apple calls a success but without the teams isn't "ok" in the result log.
@@ -2208,6 +2617,7 @@ fn route_kept_after_sign_in() {
                 active: Some(route()),
                 servers: vec![route().server],
                 identities: vec![route().identity],
+                ..Routes::default()
             };
             let compact = serde_json::to_vec(&routes).unwrap();
             std::fs::write(&file, &compact).unwrap();
@@ -2226,6 +2636,7 @@ fn route_kept_after_sign_in() {
                 active: Some(other),
                 servers: vec![route().server],
                 identities: vec![route().identity],
+                ..Routes::default()
             };
             std::fs::write(&file, serde_json::to_vec_pretty(&routes).unwrap()).unwrap();
             if let Some(s) = developer(&dir).await {

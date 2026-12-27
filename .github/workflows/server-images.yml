@@ -1,0 +1,116 @@
+# The home server's two Docker images, for x86_64 and Arm computers. The release workflow builds and tests each on its own
+# kind of machine, and a version tag puts them on ghcr.io under its number. `latest`, which servers fetch, moves only when
+# the release is published.
+name: Server images
+
+on:
+  workflow_call:
+  release:
+    types: [published, released] # `released` alone comes when a pre-release becomes a full release
+  # Moves `latest` by hand, back to an older version too.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version `latest` should be, such as 1.5.0
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  IMAGES: ghcr.io/second-light
+  # Without these the image page lists an "unknown" computer beside the real ones.
+  BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
+
+jobs:
+  build:
+    if: github.event_name != 'release' && !inputs.version
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker compose build
+      - name: The server's tests, on these images
+        run: |
+          sudo apt-get update && sudo apt-get install -y python3-yaml
+          python3 tools/test-store.py
+          python3 tools/test-worker.py
+          python3 tools/test-compose.py --docker
+      - name: Onto ghcr.io, under the version and this kind of computer
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft -q .isDraft 2>/dev/null)" = false ]; then
+            echo "$GITHUB_REF_NAME is already published: its images stay as they are"; exit 0
+          fi
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for name in sidelight-server sidelight-web; do
+            docker tag "$IMAGES/$name:latest" "$IMAGES/$name:${GITHUB_REF_NAME#v}-$ARCH"
+            docker push "$IMAGES/$name:${GITHUB_REF_NAME#v}-$ARCH"
+          done
+
+  # One name for both kinds of computer: Docker picks the right one.
+  version:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          version=${GITHUB_REF_NAME#v}
+          for name in sidelight-server sidelight-web; do
+            docker buildx imagetools create -t "$IMAGES/$name:$version" \
+              --annotation "index:org.opencontainers.image.source=https://github.com/second-light/sidelight" \
+              --annotation "index:org.opencontainers.image.description=Sidelight's home server. Use both images, from the same version." \
+              --annotation "index:org.opencontainers.image.licenses=GPL-3.0-only" \
+              "$IMAGES/$name:$version-amd64" "$IMAGES/$name:$version-arm64"
+          done
+      # GitHub makes a new image private, and only its owner can change that (its page, Package settings, once). The
+      # first version stops here until then: make both public, then run the failed job again.
+      - name: Anyone can fetch them
+        run: |
+          docker logout ghcr.io
+          for name in sidelight-server sidelight-web; do
+            docker buildx imagetools inspect "$IMAGES/$name:${GITHUB_REF_NAME#v}"
+          done
+
+  latest:
+    if: inputs.version || github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version || github.event.release.tag_name }}
+        run: |
+          # A test version, or a fix to an older one, isn't what servers should fetch.
+          if [ "$GITHUB_EVENT_NAME" = release ]; then
+            newest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" -q .tag_name)
+            [ "$newest" = "$VERSION" ] || { echo "$newest is still the latest release"; exit 0; }
+          fi
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # Both are there before either moves, so the two can't end up from different versions.
+          for name in sidelight-server sidelight-web; do
+            docker buildx imagetools inspect "$IMAGES/$name:${VERSION#v}"
+          done
+          for name in sidelight-server sidelight-web; do
+            docker buildx imagetools create -t "$IMAGES/$name:latest" "$IMAGES/$name:${VERSION#v}"
+          done

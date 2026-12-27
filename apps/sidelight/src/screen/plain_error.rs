@@ -3,6 +3,8 @@ use rust_i18n::t;
 use sidelight_core::auth::Said;
 use sidelight_core::results;
 
+use crate::install::FIRST_SERVER_DOWN;
+
 /// What the failed screen shows: its title, the words in the box, and any apps it names (bundle IDs).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlainError {
@@ -34,11 +36,19 @@ pub fn connection_lost(raw: &str) -> bool {
     CONNECTION_LOST.iter().any(|words| raw.contains(words))
 }
 
+/// The device stopped answering an install: its connection was lost, or no step came until it was given up.
+pub fn stopped_answering(raw: &str) -> bool {
+    connection_lost(raw) || raw == t!("reason_install_stuck")
+}
+
 /// The device's system is older than the app allows, as the device words it.
 const SYSTEM_TOO_OLD: &str = "DeviceOSVersionTooLow";
 
 /// The app is there already under another App ID, as the device words it.
 const SIGNED_OTHERWISE: &str = "MismatchedApplicationIdentifierEntitlement";
+
+/// The device is locked, as pairing and the device itself word it.
+const LOCKED: [&str; 2] = ["device is locked", "device locked"];
 
 /// A failure inside a notice's sentence, in plain words where Sidelight has short ones.
 pub fn notice_error(raw: &str) -> String {
@@ -48,10 +58,24 @@ pub fn notice_error(raw: &str) -> String {
     if raw.contains(SYSTEM_TOO_OLD) {
         return t!("notice_system_too_old").to_string();
     }
+    if LOCKED.iter().any(|words| raw.contains(words)) {
+        return t!("device_view_no_answer").to_string();
+    }
+    if raw.contains(FIRST_SERVER_DOWN) {
+        return t!("notice_older_server_down").to_string();
+    }
+    if sidelight_core::server_down(raw) {
+        return t!("notice_server_down").to_string();
+    }
     match raw.contains(SIGNED_OTHERWISE) || raw == t!("progress_signed_otherwise") {
         true => t!("notice_signed_otherwise").to_string(),
         false => raw.to_string(),
     }
+}
+
+/// The same without its last full stop, for a sentence that goes on after it.
+pub fn notice_reason(raw: &str) -> String {
+    notice_error(raw).trim_end_matches(['.', '。']).to_string()
 }
 
 /// An install's failure in plain words; Apple's signing block keeps its own words for your own certificate.
@@ -132,7 +156,7 @@ fn plain_error(raw: &str) -> PlainError {
     if sidelight_utils::signing_blocked(raw) {
         return plain("progress_signing_blocked");
     }
-    if connection_lost(raw) {
+    if stopped_answering(raw) {
         return plain("progress_connection_lost");
     }
     if raw.contains(SYSTEM_TOO_OLD) {
@@ -143,6 +167,12 @@ fn plain_error(raw: &str) -> PlainError {
     }
     if sidelight_core::sign_in_ended(raw) {
         return plain("progress_sign_in_ended");
+    }
+    if raw.contains(FIRST_SERVER_DOWN) {
+        return plain("progress_older_server_down");
+    }
+    if sidelight_core::server_down(raw) {
+        return plain("progress_server_down");
     }
     if raw.contains(&format!("error {}:", sidelight_core::ACCOUNT_LOCKED)) {
         return plain("login_locked");
@@ -210,6 +240,7 @@ pub fn sign_in_error(e: &sidelight_core::Error) -> String {
         Error::SignInRefused(why) => t!("login_refused", why = why).to_string(),
         Error::RefusedAfterCode(why) => t!("login_refused_after_code", why = why).to_string(),
         Error::StillRefused(_, apple) => t!("login_still_refused", apple = apple).to_string(),
+        Error::NotReset(why) => t!("login_not_reset", why = why).to_string(),
         Error::GeneralHttpError { status, .. } => {
             t!("login_service_failed", why = format!("HTTP\u{a0}{status}")).to_string()
         }
@@ -218,6 +249,42 @@ pub fn sign_in_error(e: &sidelight_core::Error) -> String {
         }
         Error::Reqwest(_) | Error::Anisette(_) => said(&Said::of(e)),
         e => e.to_string(),
+    }
+}
+
+/// Why the sign-in window's details or code weren't taken.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refusal {
+    Said(String),
+    /// Apple called the email or password wrong, though it takes this computer.
+    EnteredWrong,
+    /// Apple turns this version away, whatever the Apple ID. `told`: Sidelight looks for a newer one and will say.
+    TurnedAway {
+        told: bool,
+    },
+}
+
+impl Refusal {
+    pub fn of(e: &sidelight_core::Error) -> Self {
+        match e.entered_wrong() {
+            true => Refusal::EnteredWrong,
+            false => Refusal::Said(sign_in_error(e)),
+        }
+    }
+
+    /// In the person's language; `newer`: a newer Sidelight is out.
+    pub fn words(&self, newer: bool) -> String {
+        match self {
+            Refusal::Said(words) => words.clone(),
+            Refusal::EnteredWrong if newer => {
+                let wrong = t!("login_entered_wrong");
+                format!("{wrong}\n{}", t!("login_update_first"))
+            }
+            Refusal::EnteredWrong => t!("login_entered_wrong").to_string(),
+            Refusal::TurnedAway { .. } if newer => t!("login_version_ended").to_string(),
+            Refusal::TurnedAway { told: true } => t!("login_turned_away").to_string(),
+            Refusal::TurnedAway { told: false } => t!("login_turned_away_untold").to_string(),
+        }
     }
 }
 
@@ -283,6 +350,28 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_inside_a_notice_ends_with_one_full_stop() {
+        for lang in rust_i18n::available_locales!() {
+            let gone = t!(
+                "error_account_gone",
+                locale = lang,
+                account = "a@example.com"
+            );
+            let said = t!(
+                "notice_refresh_failed_again",
+                locale = lang,
+                app = "Tune Box",
+                phone = "iPad",
+                error = notice_reason(&gone),
+                time = "2 h"
+            );
+            assert!(said.contains("a@example.com"), "{lang}: {said}");
+            let doubled = ["..", "。。", "。.", ".。"];
+            assert!(!doubled.iter().any(|d| said.contains(d)), "{lang}: {said}");
+        }
+    }
+
+    #[test]
     fn a_copy_signed_otherwise_in_plain_words() {
         rust_i18n::set_locale("en");
         let device = "Install error: Idevice error: unknown error `MismatchedApplicationIdentifierEntitlement \
@@ -317,6 +406,19 @@ mod tests {
             plain_error(between_steps).body,
             t!("progress_connection_lost")
         );
+        let given_up = format!("Error: {}", t!("reason_install_stuck"));
+        assert_eq!(plain_error(&given_up).body, t!("progress_connection_lost"));
+    }
+
+    /// Both ways the device says it.
+    #[test]
+    fn a_locked_device_says_to_unlock_it() {
+        for raw in [
+            "Idevice error: device is locked",
+            "Idevice error: device locked",
+        ] {
+            assert_eq!(notice_error(raw), t!("device_view_no_answer"));
+        }
     }
 
     #[test]
@@ -418,6 +520,7 @@ mod tests {
             Error::SignInRefused("HTTP 503".into()),
             Error::RefusedAfterCode("HTTP 503".into()),
             Error::StillRefused(-22410, "Apple's own words.".into()),
+            Error::NotReset("apple -22410".into()),
         ] {
             assert_eq!(sign_in_error(&e), e.to_string());
         }
@@ -464,6 +567,28 @@ mod tests {
         let words = "Sidelight couldn't reach an Anisette server, which signing in needs. Check the internet \
             connection and try again.";
         assert_eq!(sign_in_error(&failed.unwrap_err()), words);
+        let silent = sidelight_core::Error::Anisette(sidelight_core::AnisetteError::NoAnswer);
+        assert_eq!(sign_in_error(&silent), words);
+        assert!(sidelight_core::server_down(&silent.to_string()));
+    }
+
+    /// The same on every way in: an install's page, a refresh's notice.
+    #[test]
+    fn a_server_down_says_the_sign_in_is_kept() {
+        let raw = "Failed to create session: Anisette error: Request Error error sending request";
+        assert_eq!(plain_error(raw).body, t!("progress_server_down"));
+        assert_eq!(notice_error(raw), t!("notice_server_down"));
+        let first = format!("Failed to create session: {FIRST_SERVER_DOWN}: Anisette error: x");
+        assert_eq!(plain_error(&first).body, t!("progress_older_server_down"));
+        assert_eq!(notice_error(&first), t!("notice_older_server_down"));
+        // No server knowing the computer is a sign-in that has ended, as Apple's 1100 is
+        let forgotten = "Anisette error: Anisette not provisioned!";
+        assert_eq!(plain_error(forgotten).body, t!("progress_sign_in_ended"));
+        assert!(!sidelight_core::server_down(forgotten));
+        // Nor is a file of Sidelight's own that can't be read
+        assert!(!sidelight_core::server_down(
+            "Anisette error: IO error Permission denied (os error 13)"
+        ));
     }
 
     #[test]
@@ -496,11 +621,33 @@ mod tests {
         let words = sign_in_error(&locked);
         assert!(words.contains("iforgot.apple.com"), "{words}");
         assert_eq!(plain_error(&format!("Error: {locked}")).body, words);
-        let other = Error::AuthSrpWithMessage(
-            -20970,
-            "Your account information was entered incorrectly.".into(),
-        );
+        let other = Error::AuthSrpWithMessage(-20101, "Entered incorrectly.".into());
         assert_eq!(sign_in_error(&other), other.to_string());
+    }
+
+    /// Apple's one answer for wrong details and for a version it no longer takes: never told apart by the person.
+    #[test]
+    fn details_apple_calls_wrong_and_a_version_it_turns_away() {
+        rust_i18n::set_locale("en");
+        let wrong = sidelight_core::Error::AuthSrpWithMessage(-20970, "Apple's words.".into());
+        let wrong = Refusal::of(&wrong);
+        let words = "Apple says this email or password is wrong (-20970). Check the email for typing mistakes, then \
+            type your password again.";
+        assert_eq!(wrong.words(false), words);
+        let first =
+            "Sure they're right? Update Sidelight first, as Apple may have changed something.";
+        assert_eq!(wrong.words(true), format!("{words}\n{first}"));
+
+        let [told, untold] = [true, false].map(|told| Refusal::TurnedAway { told });
+        let ended = "This version of Sidelight can't sign in any more, because Apple changed something. There's \
+            nothing wrong with your email or password.";
+        assert_eq!([told.words(true), untold.words(true)], [ended, ended]);
+        let away = "Apple is turning this version of Sidelight away, whatever email and password you type. Yours may \
+            be fine. Try again later";
+        let tells = "Sidelight will tell you when there's an update.";
+        assert_eq!(told.words(false), format!("{away}: {tells}"));
+        // Its look for updates is off, or the copy has none: nothing would tell
+        assert_eq!(untold.words(false), format!("{away}, or update Sidelight."));
     }
 
     #[test]

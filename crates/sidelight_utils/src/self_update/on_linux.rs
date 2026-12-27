@@ -78,9 +78,16 @@ fn beside(appimage: &Path, ending: &str) -> PathBuf {
     name.into()
 }
 
-/// Starts `appimage` after this process (`pid`) has ended.
+/// Sidelight's ID, as its menu entry has it.
+const APP_ID: &str = "io.github.second-light.Sidelight";
+
+/// Starts `appimage` after this process (`pid`) has ended, from a shell in a systemd unit of its own where it can be, or
+/// the shell could end with this process's.
 pub fn open_once_gone(pid: u32, appimage: &Path) -> std::io::Result<()> {
     let mut waiter = super::once_gone(pid);
-    waiter.arg(appimage).spawn()?;
+    waiter.arg(appimage);
+    if crate::start_in_own_unit(APP_ID, &waiter).is_none() {
+        waiter.spawn()?;
+    }
     Ok(())
 }

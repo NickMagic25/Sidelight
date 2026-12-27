@@ -46,12 +46,8 @@ impl SignerOptions {
 pub struct SignerFeatures {
     pub support_minimum_os_version: bool,
     pub support_file_sharing: bool,
-    pub support_ipad_fullscreen: bool,
     pub support_game_mode: bool,
-    pub support_pro_motion: bool,
-    pub support_liquid_glass: bool,
     pub support_ellekit: bool,
-    pub remove_url_schemes: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -220,6 +216,29 @@ impl SignerApp {
         !matches!(self, Self::Default | Self::AltStore)
     }
 
+    /// Where SideStore keeps its settings: in its own app folder, or LiveContainer's Documents. `id`: the installed app's.
+    pub fn sidestore_settings_path(&self, id: &str) -> Option<String> {
+        match self {
+            Self::SideStore => Some(format!("/Library/Preferences/{id}.plist")),
+            Self::LiveContainerAndSideStore => Some(
+                "/Documents/SideStore/Library/Preferences/com.SideStore.SideStore.plist".to_owned(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// On a device with this system version, only the newer kind of pairing file (RemotePairing) works in this app:
+    /// SideStore can't use a computer's record over its VPN from iOS 26.4, and the others take no record at all.
+    pub fn needs_newer_pairing(&self, system: &str) -> bool {
+        use crate::github_releases::{compare, numbers};
+        let from: &[u64] = match self {
+            Self::SideStore | Self::LiveContainer | Self::LiveContainerAndSideStore => &[26, 4],
+            Self::StikDebug | Self::ByeTunes | Self::AutoCapture => &[17, 4],
+            _ => return false,
+        };
+        compare(&numbers(system), from).is_ge()
+    }
+
     /// Where in the app's own Documents folder its pairing file goes.
     pub fn pairing_file_path(&self) -> Option<&'static str> {
         Some(match self {
@@ -248,6 +267,31 @@ impl fmt::Display for SignerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Apps already on a device were saved with ticks that are gone now: their choices still load.
+    #[test]
+    fn choices_saved_with_ticks_that_are_gone_still_load() {
+        let saved = serde_json::json!({ "features": {
+            "support_file_sharing": true, "support_liquid_glass": true,
+            "support_pro_motion": true, "support_ipad_fullscreen": true, "remove_url_schemes": true,
+        }});
+        let options: SignerOptions = serde_json::from_value(saved).unwrap();
+        assert!(options.features.support_file_sharing);
+    }
+
+    #[test]
+    fn sidestore_keeps_its_settings_in_its_own_folder_or_livecontainers() {
+        let path = |app: SignerApp| app.sidestore_settings_path("com.SideStore.SideStore.TEAM");
+        assert_eq!(
+            path(SignerApp::SideStore).unwrap(),
+            "/Library/Preferences/com.SideStore.SideStore.TEAM.plist"
+        );
+        assert_eq!(
+            path(SignerApp::LiveContainerAndSideStore).unwrap(),
+            "/Documents/SideStore/Library/Preferences/com.SideStore.SideStore.plist"
+        );
+        assert_eq!(path(SignerApp::LiveContainer), None);
+    }
 
     #[test]
     fn options_round_trip() {

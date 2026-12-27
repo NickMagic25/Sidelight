@@ -1,6 +1,5 @@
 //! Sidelight updating itself (`screen/update.rs` is its box): whether this copy may, what is kept between starts
 //! (`update.json` in the data folder), and the work, away from the window.
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -9,6 +8,7 @@ use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use sidelight_utils::self_update::{self as updates, Release, Source, ThisCopy, UpdateError};
 
+use crate::defaults::{change_kept, kept};
 use crate::screen::Message;
 
 /// How long Later waits, and how often a running Sidelight looks again.
@@ -49,27 +49,17 @@ struct Saved {
     pending: Option<String>,
 }
 
-fn saved_at() -> PathBuf {
-    crate::defaults::get_data_path().join("update.json")
-}
+const KEPT: &str = "update.json";
 
 fn load() -> Saved {
-    let saved = sidelight_core::read_saved(&saved_at());
-    saved.ok().flatten().unwrap_or_default()
+    kept(KEPT)
 }
 
 fn change(how: impl FnOnce(&mut Saved)) {
-    let mut saved = load();
-    how(&mut saved);
-    let written = serde_json::to_vec(&saved)
-        .map_err(std::io::Error::other)
-        .and_then(|bytes| sidelight_core::replace_file(&saved_at(), &bytes));
-    if let Err(e) = written {
-        log::warn!("Couldn't save the update's state: {e}");
-    }
+    change_kept(KEPT, how);
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -114,12 +104,7 @@ pub(crate) fn check() -> iced::Task<Message> {
                 .await
                 .map_err(|e| e.to_string())
         },
-        |found| {
-            Message::UpdateFound(found.unwrap_or_else(|e| {
-                log::warn!("Couldn't look for Sidelight's updates: {e}");
-                None
-            }))
-        },
+        Message::UpdateFound,
     )
 }
 
@@ -129,7 +114,7 @@ pub(crate) fn run(release: Option<Release>, cancel: Arc<AtomicBool>) -> iced::Ta
     use iced::futures::{StreamExt, channel::mpsc};
     let messages = iced::stream::channel(100, |output: mpsc::Sender<Message>| async move {
         let (tx, rx) = mpsc::unbounded::<Message>();
-        std::thread::spawn(move || {
+        crate::background::thread(move || {
             let steps = tx.clone();
             let ended = update(release, &cancel, |step| {
                 let _ = steps.unbounded_send(Message::UpdateStep(step));

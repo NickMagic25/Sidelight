@@ -11,7 +11,7 @@ sidelight_core = { path = "../../crates/sidelight_core", features = ["tweaks"] }
 sidelight_store = { path = "../../crates/sidelight_store" }
 sidelight_utils = { path = "../../crates/sidelight_utils" }
 idevice.workspace = true
-tokio = { workspace = true, features = ["net", "fs", "io-util", "time"] }
+tokio = { workspace = true, features = ["net", "fs", "io-util", "sync", "time"] }
 futures.workspace = true
 zip.workspace = true # opening apps sent from the phone, and zips holding one
 reqwest.workspace = true # the Tailscale helper's status, on this computer only
@@ -95,4 +95,4 @@ sidelight_core = { path = "../../crates/sidelight_core", features = ["tweaks", "
 unicode-width = "0.2" # how wide each translation of the device-service line is
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
-windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging"] } # the tray's tests read Windows' own menu
+windows-sys = { version = "0.59", features = ["Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] } # the start-up test's own registry; the tray's tests read Windows' own menu

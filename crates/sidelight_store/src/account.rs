@@ -1,7 +1,7 @@
 //! One saved Apple account: what a sign-in leaves to reach Apple's developer services without the password.
 
 use serde::{Deserialize, Serialize};
-use sidelight_core::auth::Account;
+use sidelight_core::auth::{Account, tidied};
 use sidelight_core::developer::DeveloperSession;
 use sidelight_core::routes::Route;
 use sidelight_core::{Error, asked_again};
@@ -16,6 +16,9 @@ pub struct GsaAccount {
     /// The team apps are signed for, empty for none; missing in the oldest files.
     #[serde(default)]
     pub(crate) team_id: String,
+    /// The route it signed in through; none in older files, whose accounts all use the active one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) route: Option<Route>,
 }
 
 impl GsaAccount {
@@ -27,11 +30,12 @@ impl GsaAccount {
         team_id: String,
     ) -> Self {
         Self {
-            email,
+            email: tidied(&email),
             first_name,
             adsid,
             xcode_gs_token,
             team_id,
+            route: None,
         }
     }
 
@@ -74,4 +78,16 @@ pub async fn account_from_session(
         team_id.unwrap_or_default(),
     );
     Ok((account, session.route().await))
+}
+
+#[cfg(test)]
+mod tests {
+    /// Saved as Apple was asked, so signing in again finds the same account.
+    #[test]
+    fn an_account_is_saved_under_its_tidied_address() {
+        let pasted = "\u{202a}name@example.com ".to_string();
+        let [name, id, token, team] = ["", "", "", ""].map(String::from);
+        let saved = super::GsaAccount::new(pasted, name, id, token, team);
+        assert_eq!(saved.email(), "name@example.com");
+    }
 }

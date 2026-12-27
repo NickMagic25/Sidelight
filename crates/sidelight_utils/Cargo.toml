@@ -30,22 +30,27 @@ env_logger.workspace = true
 thiserror.workspace = true
 gethostname = "1.1" # the computer's name, to keep it out of the log
 mdns-sd = { version = "0.22", default-features = false, features = ["async"] } # finding Apple TVs on the network
+socket2 = { version = "0.6", features = ["all"] } # a connection that notices when the device has gone
 serde.workspace = true
 pem = "3.0" # keeping your own certificate and key as files
+# The certificates of a pairing Sidelight makes itself, on Windows.
+rsa = { version = "0.9", features = ["sha2"] }
+x509-cert = { version = "0.2", default-features = false, features = ["builder", "pem", "std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2" # the free space on the temp folder's disk
+rustix = { version = "1.1", features = ["fs"] } # pack files relative to an open directory
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation-sys = "0.8" # the free space macOS would make room for
 
-# Phones on the same Wi-Fi, on Windows and Linux, whose device services don't list them: found by asking the network
-# on each of this computer's addresses (if-addrs), reached straight at their address by a connection that notices when
+# Phones on the same Wi-Fi: on the Mac, one Apple's service let go of is asked for on the network and brought back to
+# its list (if-addrs, socket2, tokio's net). On Windows and Linux, whose device services don't list them: found by asking
+# the network on each of this computer's addresses (if-addrs), reached straight at their address by a connection that notices when
 # one has gone (socket2, tokio's net), and on Windows watched by pinging them and through the computer's record of
 # their hardware address (windows-sys' IpHelper, with Ndis and WinSock for the record's rows), and on Linux the same
 # way with a ping socket and the kernel's record read over netlink (socket2, libc).
-[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-socket2 = { version = "0.6", features = ["all"] }
+[target.'cfg(any(windows, unix))'.dependencies]
 if-addrs = "0.15"
 tokio = { workspace = true, features = ["net"] }
 
@@ -72,6 +77,7 @@ windows-sys = { version = "0.59", features = [
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "io-util", "net"] }
 tar = "0.4" # fake tweaks in the tests
+zstd = "0.13" # one packed the newer way
 sidelight_core = { path = "../sidelight_core", features = ["tweaks", "test-helpers"] }
 
 # A stand-in phone on Wi-Fi in the tests, with certificates and TLS of its own as a real one has.

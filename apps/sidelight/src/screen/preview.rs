@@ -15,9 +15,28 @@ use sidelight_utils::Device;
 
 use super::{Message, Screen, Sidelight, general, package, progress, settings};
 
+/// As long as SideStore's own, so its QR code is as large.
+const TUNNEL: &str = "[Interface]
+PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+Address = 10.7.0.10/24
+[Peer]
+PublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+AllowedIPs = 10.7.0.1/32
+Endpoint = 127.0.0.1:51820
+PersistentKeepalive = 25";
+
 pub fn board() -> Option<u8> {
     option_env!("SIDELIGHT_TEST_SWITCHES")?;
     std::env::var("SIDELIGHT_PREVIEW_BOARD").ok()?.parse().ok()
+}
+
+/// Apps and Profiles' tab on `board`.
+pub fn tab(board: u8) -> super::device_view::Tab {
+    match board {
+        22 => super::device_view::Tab::Apps,
+        23 => super::device_view::Tab::Profiles,
+        _ => super::device_view::Tab::Info,
+    }
 }
 
 /// The wait before the picture: `SIDELIGHT_PREVIEW_WAIT` (ms), else `ms`.
@@ -155,15 +174,19 @@ impl Sidelight {
             }
         }
         // `SIDELIGHT_PREVIEW_STEPS=iphone|ipad|ipad-dev` (Developer Mode on): board 12 finishes SideStore's first
-        // install on that device, its steps listed.
-        let steps =
-            std::env::var("SIDELIGHT_PREVIEW_STEPS")
-                .ok()
-                .map(|on| super::sidestore::PhoneSteps {
-                    tablet: on.starts_with("ipad"),
-                    developer_mode: Some(on.ends_with("-dev")),
-                    udid: String::new(),
-                });
+        // install on that device, its steps listed; LiveContainer's with `live-` in front.
+        let steps = std::env::var("SIDELIGHT_PREVIEW_STEPS").ok().map(|on| {
+            use super::sidestore::{PhoneSteps, Store};
+            let live = on.strip_prefix("live-");
+            PhoneSteps {
+                store: live.map_or(Store::SideStore, |_| Store::LiveContainer),
+                tablet: live.unwrap_or(&on).starts_with("ipad"),
+                developer_mode: Some(on.ends_with("-dev")),
+                asks_trust: !on.ends_with("-dev"),
+                tunnel: Some(TUNNEL.into()),
+                udid: String::new(),
+            }
+        });
         if steps.as_ref().is_some_and(|s| s.tablet) {
             self.selected_device = self.devices.get(1).cloned();
         }
@@ -423,7 +446,7 @@ impl Sidelight {
                             let y = std::env::var("SIDELIGHT_PREVIEW_SCROLL")
                                 .ok()
                                 .and_then(|y| y.parse().ok())
-                                .unwrap_or([134.0, 198.5, 10_000.0][board as usize - 15]);
+                                .unwrap_or([208.0, 272.5, 10_000.0][board as usize - 15]);
                             // Troubleshooting's Reset pressed (the preview's own data folder).
                             let reset = match std::env::var_os("SIDELIGHT_PREVIEW_RESET") {
                                 Some(_) => settings(settings::Message::ResetAnisetteData),
@@ -439,7 +462,7 @@ impl Sidelight {
                                         y: Some(y),
                                     },
                                 ))
-                                // `remote` or `phone`: its Show me how box open.
+                                // `remote`, `phone` or `library`: its Show me how box open; `usb` or `tv`: the server's set-up box.
                                 .chain(match std::env::var("SIDELIGHT_PREVIEW_GUIDE").as_deref() {
                                     Ok("remote") => settings(settings::Message::Guide(Some(
                                         super::guide::Guide::Remote,
@@ -447,6 +470,34 @@ impl Sidelight {
                                     Ok("phone") => settings(settings::Message::Guide(Some(
                                         super::guide::Guide::Phone,
                                     ))),
+                                    Ok("library") => settings(settings::Message::Guide(Some(
+                                        super::guide::Guide::Library,
+                                    ))),
+                                    Ok("usb") => settings(settings::Message::Enrollment(
+                                        super::enrollment::Message::Open,
+                                    )),
+                                    Ok("usb-failed") => {
+                                        use super::enrollment::Message::*;
+                                        let typed = |s: &str| s.to_owned().into();
+                                        [
+                                            Open,
+                                            Address(typed("https://sidelight.example.ts.net")),
+                                            Token("a".repeat(64).into()),
+                                            Check,
+                                        ]
+                                        .into_iter()
+                                        .fold(
+                                            Task::none(),
+                                            |before, next| {
+                                                before.chain(settings(
+                                                    settings::Message::Enrollment(next),
+                                                ))
+                                            },
+                                        )
+                                    }
+                                    Ok("tv") => settings(settings::Message::TvSync(
+                                        super::tv_sync::Message::Open,
+                                    )),
                                     _ => Task::none(),
                                 })
                         }
@@ -454,21 +505,19 @@ impl Sidelight {
                     })
             }
             // Apps and Profiles with made-up details: 21 Info, 22 Apps, 23 Profiles; `SIDELIGHT_PREVIEW_SCROLL` scrolls it.
+            // `SIDELIGHT_PREVIEW_UNINSTALL`: the box asking to uninstall the app with that bundle ID.
             21..=23 => {
-                let tab = [
-                    super::device_view::Tab::Info,
-                    super::device_view::Tab::Apps,
-                    super::device_view::Tab::Profiles,
-                ][board as usize - 21];
                 let y = std::env::var("SIDELIGHT_PREVIEW_SCROLL")
                     .ok()
                     .and_then(|y| y.parse().ok())
                     .unwrap_or(0.0);
+                let page = |m| Task::done(Message::DeviceView(m));
+                let ask = match std::env::var("SIDELIGHT_PREVIEW_UNINSTALL") {
+                    Ok(id) => page(super::device_view::Message::Uninstall(id)),
+                    Err(_) => Task::none(),
+                };
                 Task::done(Message::OpenSettings)
                     .chain(Task::done(Message::Settings(settings::Message::OpenApps)))
-                    .chain(Task::done(Message::DeviceView(
-                        super::device_view::Message::Tab(tab),
-                    )))
                     .chain(wait(300))
                     .chain(iced::widget::operation::scroll_to(
                         super::device_view::SCROLL,
@@ -477,6 +526,7 @@ impl Sidelight {
                             y: Some(y),
                         },
                     ))
+                    .chain(ask)
             }
             // The sign-in window, photographed in place of the main one: 18 typing the password, 19 the code half in.
             18 | 19 => {
@@ -494,12 +544,27 @@ impl Sidelight {
                 {
                     window.preview_busy();
                 }
+                // While new machine identities are tried (`SIDELIGHT_PREVIEW_SEARCHING`: how many refused so far).
+                let tried = std::env::var("SIDELIGHT_PREVIEW_SEARCHING").ok();
+                if let Some(refused) = tried.and_then(|n| n.parse().ok())
+                    && let Some(window) = self.login_windows.get_mut(&id)
+                {
+                    window.preview_busy();
+                    let _ = window.update(Login::Searching(refused));
+                }
                 let fill = if again {
                     Task::none()
                 } else if board == 18 {
-                    use super::plain_error::{self, after_sign_in_error, not_saved, sign_in_error};
+                    use super::plain_error::{
+                        self, Refusal, after_sign_in_error, not_saved, sign_in_error,
+                    };
                     use sidelight_core::{Error, auth::Said};
-                    let words = match std::env::var("SIDELIGHT_PREVIEW_SAID").as_deref() {
+                    // `SIDELIGHT_PREVIEW_NEWER`: with a newer Sidelight out
+                    if std::env::var_os("SIDELIGHT_PREVIEW_NEWER").is_some() {
+                        self.update_found = Some(made_up_release());
+                    }
+                    let which = std::env::var("SIDELIGHT_PREVIEW_SAID");
+                    let words = match which.as_deref() {
                         Ok("locked") => sign_in_error(&Error::AuthSrpWithMessage(
                             sidelight_core::ACCOUNT_LOCKED,
                             "This Apple Account has been locked for security reasons.".into(),
@@ -522,8 +587,14 @@ impl Sidelight {
                         }
                         _ => sign_in_error(&Error::SignInRefused("HTTP 503".into())),
                     };
+                    let why = match which.as_deref() {
+                        Ok("wrong") => Refusal::EnteredWrong,
+                        Ok("turned-away") => Refusal::TurnedAway { told: true },
+                        Ok("turned-away-untold") => Refusal::TurnedAway { told: false },
+                        _ => Refusal::Said(words),
+                    };
                     let failed = match said {
-                        true => login(Login::Failed(words)),
+                        true => login(Login::Failed(why)),
                         false => Task::none(),
                     };
                     login(Login::Email("name@example.com".into()))
@@ -561,6 +632,20 @@ impl Sidelight {
             }
             _ => Task::none(),
         }
+    }
+}
+
+/// A newer Sidelight that isn't there, for pictures and tests.
+pub(super) fn made_up_release() -> sidelight_utils::self_update::Release {
+    sidelight_utils::self_update::Release {
+        version: "9.9.9".into(),
+        file: sidelight_utils::self_update::Download {
+            url: String::new(),
+            size: 0,
+            sha256: None,
+            version: String::new(),
+        },
+        summary: Default::default(),
     }
 }
 

@@ -15,7 +15,7 @@ use objc2_event_kit::{
     EKSourceType,
 };
 use objc2_foundation::{NSArray, NSDate, NSDateComponents, NSError, NSString};
-use sidelight_store::RefreshApp;
+use sidelight_store::{RefreshApp, RefreshDevice};
 
 /// The Reminders list Sidelight keeps its reminders in; Impactor's list is renamed to it.
 const LIST: &str = "Sidelight";
@@ -191,8 +191,7 @@ fn usable() -> bool {
 /// the computer); without it, a Reminders never allowed is left alone, quietly.
 pub async fn set_reminder(
     app: &RefreshApp,
-    phone: &str,
-    tv: bool,
+    phone: &RefreshDevice,
     create: bool,
     ask: bool,
 ) -> Result<(), String> {
@@ -210,7 +209,7 @@ pub async fn set_reminder(
     if !usable() {
         return Err("no access to Reminders".into());
     }
-    let name = crate::refresh::app_name(app);
+    let (name, shown) = (crate::refresh::app_name(app), phone.shown_name());
     let store = unsafe { EKEventStore::new() };
     let Some(list) = list(&store, create)? else {
         return Ok(()); // nothing made yet, and only moving
@@ -218,21 +217,33 @@ pub async fn set_reminder(
     let existing = reminders(&store, &list)
         .await
         .into_iter()
-        .find(|r| is_for(&title_of(r), &name, phone));
+        .find(|r| is_for(&title_of(r), &name, shown));
     if existing.is_none() && !create {
         return Ok(());
     }
     let runs_out: DateTime<Local> = crate::refresh::runs_out(app).with_timezone(&Local);
     let alert = alert_time(runs_out);
-    let title = title(&name, phone);
-    let notes = match (tv, create) {
-        (true, true) => rust_i18n::t!("notice_reach_apple_tv_tailscale", phone = phone),
-        (true, false) => rust_i18n::t!("notice_reach_apple_tv", phone = phone),
-        (false, _) => rust_i18n::t!("reminder_notes"),
-    };
-    save(&store, &list, existing, &title, &notes, alert)?;
-    log::info!("Reminder for {name} on {phone} set for {alert}");
+    let title = title(&name, shown);
+    save(
+        &store,
+        &list,
+        existing,
+        &title,
+        &notes(phone, create),
+        alert,
+    )?;
+    log::info!("Reminder for {name} on {shown} set for {alert}");
     Ok(())
+}
+
+/// How the device can be reached, for its reminder; `away`: refresh from anywhere is on.
+fn notes(phone: &RefreshDevice, away: bool) -> String {
+    match away && !phone.apple_tv && !crate::remote::too_old(phone) {
+        true => rust_i18n::t!("reminder_notes").into(),
+        false => crate::remote::reach::reach_advice(phone, true, away)
+            .trim()
+            .into(),
+    }
 }
 
 /// Writes the reminder (`existing`, or a new one) into the list, going off at `alert`; gives its ID.
@@ -368,6 +379,28 @@ pub async fn remove_certificate_reminders(ids: Vec<String>) {
     }
 }
 
+/// Gives the reminders for `phone`'s apps its new name: they're found by it.
+pub async fn rename_phone(phone: &RefreshDevice, name: &str) {
+    if access() != Access::Granted {
+        return;
+    }
+    let store = unsafe { EKEventStore::new() };
+    let Ok(Some(list)) = list(&store, false) else {
+        return;
+    };
+    for reminder in reminders(&store, &list).await {
+        let found = title_of(&reminder);
+        let mut apps = phone.apps.iter().map(crate::refresh::app_name);
+        let Some(app) = apps.find(|app| is_for(&found, app, phone.shown_name())) else {
+            continue;
+        };
+        unsafe { reminder.setTitle(Some(&NSString::from_str(&title(app, name)))) };
+        if let Err(e) = unsafe { store.saveReminder_commit_error(&reminder, true) } {
+            log::warn!("Couldn't rename a reminder: {}", e.localizedDescription());
+        }
+    }
+}
+
 /// Removes the reminders for these apps on the phone.
 pub async fn remove_reminders(phone: &str, apps: &[RefreshApp]) {
     if access() != Access::Granted {
@@ -480,5 +513,30 @@ mod tests {
         assert!(is_for(&french, "Notes", "My iPad"));
         assert!(!is_for("Refresh Notes on My iPhone", "Notes", "My iPad"));
         assert!(!rust_i18n::t!("reminder_notes").contains("impactor:"));
+    }
+
+    /// Tailscale only where it helps: not on a phone too old for it, nor with refresh from anywhere off.
+    #[test]
+    fn a_reminder_says_how_its_own_device_is_reached() {
+        let mut phone = RefreshDevice {
+            udid: "u".into(),
+            name: "My iPhone".into(),
+            account: "a".into(),
+            apps: Vec::new(),
+            is_mac: false,
+            remote: Default::default(),
+            apple_tv: false,
+            tablet: false,
+        };
+        let home = "Unlock My iPhone on the same Wi-Fi as this computer, or plug it in, so Sidelight can refresh it.";
+        let away = "Join Wi-Fi with Tailscale on, or plug it into the computer.";
+        assert_eq!([notes(&phone, true), notes(&phone, false)], [away, home]);
+        phone.remote.system = Some("16.7.10".into());
+        assert_eq!([notes(&phone, true), notes(&phone, false)], [home, home]);
+        phone.apple_tv = true;
+        assert!(
+            notes(&phone, true).contains("Tailscale")
+                && !notes(&phone, false).contains("Tailscale")
+        );
     }
 }

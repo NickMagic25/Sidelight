@@ -2,6 +2,162 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
+## [1.5.0] - 2026-12-27
+
+### Added
+- **Remind Me to Update My Devices.** Off by default, in Settings. When a device connects, Sidelight checks whether Apple
+  has a newer iOS, iPadOS or tvOS for it, and says so the next time you open the window, once for each new version.
+  ([apple-changes.md](docs/apple-changes.md#what-sidelight-contacts))
+- **Uninstall in Apps and Profiles.** Every sideloaded app now has a "…" menu with Uninstall, which removes the app and
+  its data from the device once you say yes. ([apps-and-profiles.md](docs/apps-and-profiles.md#uninstalling-an-app))
+- **Install LiveContainer.** LiveContainer runs other apps inside itself, past a free Apple ID's limit of 3. The Install
+  SideStore button is now Install SideStore or LiveContainer: pick one, and Sidelight gets it from GitHub, checks it,
+  installs it and gives it its pairing file, then shows the steps left on the phone. LiveContainer comes with SideStore
+  inside, and App Updates keeps it on the newest build. ([sidestore.md](docs/sidestore.md))
+- **An optional server that installs and refreshes apps with your computers off** (experimental). It runs in Docker,
+  looks after all your Apple devices, and is controlled from a web page. ([server-worker.md](docs/server-worker.md))
+
+### Changed
+- **Apps and Profiles is easier to get to.** It's now a box of its own near the top of Settings, under your Apple ID,
+  rather than a row at the bottom under This device. ([apps-and-profiles.md](docs/apps-and-profiles.md#opening-it))
+- **A tidier More options.** "Support older versions" is now "Install on older iOS (may not open)", "Only Register Main
+  Bundle" is now "Use one App ID (add-ons may not work)", and "Replace Substrate with ElleKit" sits with the tweaks.
+- **Auto Refresh says what to do about an app it can't sign.** When the Apple ID that installed it is signed out, or no
+  longer has the team that signed it, the message now says how to put it right.
+- **Switches slide.** Press one and its knob moves over smoothly instead of jumping across.
+- **Less to set up in SideStore.** A new SideStore, on its own or inside LiveContainer, is ready to use WireGuard and to
+  sign in when it first opens, and the finished page has a second QR code that gives WireGuard its settings.
+  ([sidestore.md](docs/sidestore.md#what-sidelight-sets-up-for-you))
+- **A first sign-in keeps trying if Apple turns new computers away again** (-29004, "possible environment mismatch"). It
+  tries up to 90 newly set-up computers rather than ten, several at once, says so while it does, and doesn't send your
+  Apple ID again until one is accepted. ([apple-changes.md](docs/apple-changes.md#a-refused-machine-identity--29004))
+- **A failed sign-in says when it's Sidelight that needs updating.** If Apple stops taking sign-ins from your version, the
+  sign-in window tells you there's nothing wrong with your email or password, and gives you an Update button if a newer
+  one is out. If they really are wrong, it says so in plain words. ([troubleshooting.md](docs/troubleshooting.md))
+
+### Removed
+- **Force Liquid Glass, Force iPad Fullscreen and Force Pro Motion**, which did little or nothing for most apps. An app
+  installed with one of them keeps it through Auto Refresh, and loses it when it's next updated or installed again.
+
+### Fixed
+- **Installs and Auto Refresh carry on when an Anisette server is down.** Until now only signing in could move to another
+  server; everything after it stayed with one and failed. Four of the five built-in servers can stand in for each other
+  without a new sign-in, and new sign-ins now go through them. The first one can't, so an Apple ID signed in through it
+  is asked once to sign in again. ([apple-changes.md](docs/apple-changes.md#when-a-server-is-down))
+- **Each Apple ID keeps its own server.** Signing in with a second one no longer changes the first one's.
+- **A right Apple ID isn't called wrong when it's the computer Apple refuses.** Apple can answer "entered incorrectly"
+  to everyone from a Mac version it no longer takes. Sidelight now checks which it is, and says so.
+  ([apple-changes.md](docs/apple-changes.md#moving-on))
+- **An Apple ID pasted with a hidden character isn't called wrong any more.** Copied text can carry marks that don't show,
+  and Apple answered "entered incorrectly" (-20970) though the address looked right. Sidelight takes them out, and
+  `sidelight-cli` no longer cuts a space off the end of a password.
+- **On a Mac, Sidelight opens again after updating itself** when Launch on Startup had started it. The update to this
+  version can still leave it closed, once: open it yourself.
+- **On Linux, Sidelight opens again after updating itself on older systems too**, such as Ubuntu 22.04, when Launch on
+  Startup had started it. There too, the update to this version can still leave it closed, once. A browser it opened
+  there no longer closes with it.
+- **On KDE, the tray icon comes as soon as the desktop is ready after you log in**, not half a minute later.
+- **If Sidelight can't reach GitHub when it starts, it looks for its own update again within the hour**, not a day later.
+  Left open on a Mac or Linux laptop, it now looks once a day even if the laptop is asleep for most of it.
+- **On Linux, quitting Sidelight no longer leaves a dead folder in /tmp** ("Transport endpoint is not connected"),
+  which happened mostly on older systems such as Ubuntu 22.04. Ones left by earlier versions are cleared.
+- **Logging out in the middle of saving an app no longer leaves a hidden, half-saved file** beside the place it was
+  going, on Linux or Windows. After a crash, a power cut or a drive pulled out too soon, Sidelight removes it the next
+  time it starts with that drive in. On Linux it also no longer crashes as you log out mid-save.
+- **A box over the main page has it to itself.** Buttons still showed behind some boxes, and pasting a GitHub link opened
+  a second box over the first.
+- **`sidelight-cli` clears what a run you stopped left in the temp folder**, as the app does when it starts.
+- **Unplugging an iPhone while it asked "Trust This Computer?" no longer closes Sidelight.** It happened while Refresh
+  from anywhere was being set up, or a pairing file made for SideStore.
+- **Apps installed with a second Apple ID, or a second team, stay refreshed.** Auto Refresh used one Apple ID for
+  everything on a device, so the others' apps couldn't be renewed and stopped opening after a week. Each app is now
+  renewed by the Apple ID that installed it. ([auto-refresh.md](docs/auto-refresh.md))
+- **Apps Impactor kept refreshed carry on in Sidelight.** They were still being looked for in Impactor's old folder.
+- **A new certificate no longer leaves your other apps behind.** When an install or Export P12 had to make one, apps
+  signed with the old one were "refreshed" but wouldn't open. They're now signed again as soon as the device is in
+  reach.
+- **Auto Refresh tries again when it says it will.** On a Mac or Linux laptop, "Trying again in 6 hours" didn't count
+  the hours it was asleep, which could be days.
+- **A device that goes silent no longer holds everything up.** An Apple TV that stopped answering ended Auto Refresh for
+  every device, and an install could sit there for good. Both are now given up, and tried again or explained.
+- **Refresh from anywhere says when a phone's iOS is too old for it.** It needs iOS 17.4 or later. An older iPhone or
+  iPad was asked to be plugged in once for ever, and told to tap a Trust that never came. Settings and the page for
+  installing from your phone now say so, and notices no longer tell its owner to switch Tailscale on.
+- **A phone you've erased is paired again** the next time it's plugged in, so Refresh from anywhere and SideStore work
+  with it.
+- **Signing that was cut short**, by quitting or a full disk, no longer leaves a kept app that can't be refreshed.
+- **An install you had to sign in for goes to the device it was meant for.** Picking another device, or going back,
+  while Sidelight waited for the sign-in no longer sends the app to the wrong one, or starts it after you left.
+- **Settings opened during an install no longer loses the install's page.** Back returns to it, with how it is going or
+  what went wrong.
+- **More tweaks go in.** A `.deb` packed the newer way (zstd) used to go in as nothing at all, while the install said it
+  worked. One that can't be unpacked now says so, and links inside one no longer put an empty library in the app.
+- **Apps with links inside them** (some frameworks have them) reach the device whole from a Mac or Linux, as they
+  already did from Windows.
+- **Apps installed on a Mac open whatever made their app file.** One saved by Sidelight, or made on Windows, could go in
+  and then not start.
+- **A new name shows in every language.** Apps with a translated name kept their old one on the Home Screen.
+- **A JPEG named .png can be an app's icon.**
+- **On a Mac, "Add bundle" can pick a .bundle or .appex**, which were greyed out.
+- **App files whose names inside begin with `./` open.** They were refused with "Info.plist not found".
+- **A space after a pasted bundle ID, name or version** no longer stops the install.
+- **A damaged signing key no longer stops every install** ("PKCS8 RSA error"). It's kept aside and a new one made.
+  Adding your own certificate again now mends a damaged one too.
+- **Fewer surprise sign-ins.** A saved identity that couldn't be read for a moment was replaced by a new one, which
+  ended your sign-ins, and typing your email in other capitals added a second account.
+- **Certificates aren't wasted.** The key is saved the moment Apple makes one, so losing the connection just then no
+  longer uses it up, and a "yes" given late to the question about replacing one now counts.
+- **Install from your phone installs the app its page shows**, not one another device sent since.
+- **App updates and Install from a link:**
+  - One update that couldn't go on no longer keeps the rest from a device away from home.
+  - Apps installed with a framework, bundle or extension added are followed too.
+  - A box you closed no longer changes the next one you open, and one file downloaded twice at once comes whole.
+  - Sources with a slightly wrong size, kept on github.com itself, or saved by some Windows editors now work, as do
+    GitHub pages with a lot of files.
+  - A beta is replaced by the final version of the same number.
+- **Uninstalling on Windows closes Sidelight first**, instead of leaving it running in the tray.
+- **Launch on Startup works from a folder with an "&" in its name** on a Mac, and opening Sidelight while it's still
+  starting shows its window.
+- **On a Linux with no file picker of its own, Add Certificate's Choose opens one.**
+- **A renamed device shows its new name** in the menu and Auto Refresh's notices, an app you took off Auto Refresh no
+  longer gets a "Couldn't refresh", and "Add an Apple TV" says so when the computer can't search the network.
+- **Add an Apple TV lists each TV once.** A computer with two connections to the same network (a cable and Wi-Fi) could
+  list one TV twice, in two rows that looked the same. Sidelight now keeps one, and tries each of the TV's addresses
+  until one answers. ([#96](https://github.com/second-light/Sidelight/issues/96))
+- **Stop Auto Refresh holds while a refresh is waiting.** An app taken off Auto Refresh just before its turn is no
+  longer refreshed once more.
+- **A double press no longer answers a question box.** Its Continue button can open right under the pointer; a yes now
+  counts only once the box has been up for a moment. Cancel works at once.
+- **A locked device now says to unlock it**, in every language, where Sidelight showed "Idevice error: device is locked".
+- **An app that arrived is no longer reported as failed when the cable drops at the end.** The phone finishes installing
+  by itself, so Sidelight now waits for it to come back and asks before saying anything failed. The app goes on Auto
+  Refresh as usual. ([fast-update.md](docs/fast-update.md#a-connection-lost-as-the-app-installs))
+- **Mac: a phone or iPad on the same Wi-Fi no longer goes missing after the cable.** Plugging it in and out could make
+  Apple's device service drop its Wi-Fi entry and not take it back for an hour or more. Sidelight now notices and has it
+  listed again within seconds. macOS asks once whether Sidelight may find devices on your local network.
+  ([without-the-cable.md](docs/without-the-cable.md#a-phone-apples-service-lets-go-of-on-the-mac))
+- **Apps with read-only files can be signed.** An app file, tweak or app folder whose Info.plist or other files are marked
+  read-only stopped with "Permission denied", and a read-only tweak could go in without its load path rewritten.
+  ([work-folders.md](docs/work-folders.md#files-made-ours))
+- **An app file Locked in the Finder no longer leaves a copy of itself behind** in the Mac's temporary folder. Copies left
+  by earlier versions are removed too.
+- **Mac: an app followed for updates can be installed again when its tweak, icon or entitlements file was read-only or
+  Locked.** The copy kept from the first install couldn't be replaced, and could be lost.
+- **Linux: the temporary copy of an app can be read by you alone,** not by the computer's other users.
+- **Windows: the pairing Sidelight makes with a phone is now made as Apple's own are**, with certificates good for ten
+  years rather than thousands. ([trust.md](docs/trust.md))
+- **sidelight-cli's `--udid` takes a phone's UDID** on every system, as its help says.
+- **SideStore couldn't reach the phone on iOS 26.4 and later**, because the pairing file it was given is one it can't use
+  there any more. SideStore, LiveContainer, StikDebug, ByeTunes and AutoCapture now get the newer kind where they need it.
+  Already have SideStore? Press Just send a new pairing file.
+  ([without-the-cable.md](docs/without-the-cable.md#the-pairing-file-switch))
+- **A cancelled SideStore download that had stalled** no longer ends the next one with its own late error.
+- **An app updated from anywhere** no longer says each time that its pairing file didn't go in. It keeps the one it has.
+- **SideStore saved to a file after its install had failed** no longer shows the steps left on the phone, as if it were
+  installed there.
+- **QR codes on ordinary screens**, above all in a small window, were drawn with some squares wider than others, which
+  can stop a camera reading them. Every square is now the same size, on every screen and in every window.
+
 ## [1.4.3] - 2026-12-27
 
 ### Fixed

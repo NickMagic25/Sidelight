@@ -68,7 +68,7 @@ pub fn set_up() -> iced::Task<Message> {
     use iced::futures::{StreamExt, channel::mpsc};
     let messages = iced::stream::channel(100, |output: mpsc::Sender<Message>| async move {
         let (tx, rx) = mpsc::unbounded::<Message>();
-        std::thread::spawn(move || {
+        crate::background::thread(move || {
             let steps = tx.clone();
             let result = sidelight_utils::device_service_setup::set_up(|step| {
                 let _ = steps.unbounded_send(Message::DeviceServiceStep(step));

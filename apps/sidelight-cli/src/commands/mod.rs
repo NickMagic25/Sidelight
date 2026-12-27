@@ -27,6 +27,12 @@ pub struct Cli {
     command: Command,
 }
 
+impl Cli {
+    pub fn pairing_for_server(&self) -> bool {
+        matches!(&self.command, Command::AppleTv(args) if args.for_server())
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Sign an iOS app bundle with certificate and provisioning profile
@@ -97,14 +103,29 @@ pub fn accounts_file() -> PathBuf {
 /// Sidelight's data folder, made if it isn't there: `%APPDATA%` on Windows, else `$XDG_CONFIG_HOME` or `~/.config`.
 /// Impactor's folder stands in until Sidelight's first launch has moved it.
 pub fn data_folder() -> PathBuf {
-    let parent = |name: &str| env::var(name).map(PathBuf::from);
+    data_folder_if_any().expect(if cfg!(windows) {
+        "APPDATA is not set"
+    } else {
+        "HOME is not set"
+    })
+}
+
+/// Signing alone works without one: only its notes of what is half-made are missing then.
+pub fn note_unfinished() {
+    if let Some(data) = data_folder_if_any() {
+        sidelight_utils::note_unfinished_in(&data);
+        sidelight_utils::remove_unfinished();
+    }
+}
+
+fn data_folder_if_any() -> Option<PathBuf> {
+    let parent = |name: &str| env::var(name).ok().map(PathBuf::from);
     let base = if cfg!(windows) {
-        parent("APPDATA").expect("APPDATA is not set")
+        parent("APPDATA")?
     } else {
         parent("XDG_CONFIG_HOME")
-            .ok()
             .filter(|folder| folder.is_absolute()) // an empty or relative one ignored, as the app does
-            .unwrap_or_else(|| parent("HOME").expect("HOME is not set").join(".config"))
+            .or_else(|| Some(parent("HOME")?.join(".config")))?
     };
     let (sidelight, impactor) = (base.join("Sidelight"), base.join("PlumeImpactor"));
     let folder = if !sidelight.exists() && impactor.is_dir() {
@@ -113,7 +134,7 @@ pub fn data_folder() -> PathBuf {
         sidelight
     };
     let _ = fs::create_dir_all(&folder);
-    folder
+    Some(folder)
 }
 
 pub fn anisette() -> AnisetteConfiguration {
@@ -136,25 +157,47 @@ pub async fn saved_accounts() -> Result<AccountStore> {
 /// The developer services of the account in use, through its saved token (no password asked).
 pub async fn signed_in() -> Result<DeveloperSession> {
     let accounts = saved_accounts().await?;
-    let account = accounts.selected_account().ok_or_else(|| {
+    let selected = accounts.selected_account().map(|account| account.email());
+    let used = selected.map(|email| accounts.sign_in(email)).transpose()?;
+    let (account, route) = used.flatten().ok_or_else(|| {
         anyhow!("No account selected. Please login first using 'sidelight-cli account login'")
     })?;
-    log::info!("Restoring session for {}...", account.email());
-    let (email, token) = (account.email().clone(), account.xcode_gs_token().clone());
-    let session = DeveloperSession::new(account.adsid().clone(), token, anisette()).await;
-    // Marked as the app marks it (read again: Auto Refresh may have written meanwhile), so the app asks too.
+    let email = account.email();
+    log::info!("Restoring session for {email}...");
+    let (adsid, token) = (account.adsid().clone(), account.xcode_gs_token().clone());
+    let session = DeveloperSession::new(adsid, token, anisette(), route.clone()).await;
+    // Marked as the app marks it, so the app asks too.
     let ended = matches!(&session, Err(e) if sidelight_core::sign_in_ended(&e.to_string()));
     if ended || session.is_ok() {
-        let _ = AccountStore::change(&accounts_file(), |accounts| {
-            accounts.set_sign_in_ended_sync(&email, ended)
-        });
+        let _ = AccountStore::note_sign_in(&accounts_file(), account, ended);
     }
-    match session {
-        Err(e) if ended => Err(anyhow::Error::new(e).context(format!(
-            "Apple has ended the sign-in for {email}: sign in again with 'sidelight-cli account login'"
-        ))),
-        session => Ok(session?),
+    session.map_err(|e| {
+        let why = why_not(&e.to_string(), email, accounts.asks_to_move(email));
+        let e = anyhow::Error::new(e);
+        match why {
+            Some(why) => e.context(why),
+            None => e,
+        }
+    })
+}
+
+/// What to do about a saved sign-in that can't be used, ahead of the technical words; `alone`: no other server can stand
+/// in for its own.
+fn why_not(error: &str, email: &str, alone: bool) -> Option<String> {
+    let again = "sign in again with 'sidelight-cli account login'";
+    if sidelight_core::sign_in_ended(error) {
+        return Some(format!("Apple has ended the sign-in for {email}: {again}"));
     }
+    sidelight_core::server_down(error).then(|| match alone {
+        true => format!(
+            "The older server the sign-in for {email} uses isn't answering. The sign-in is kept: wait for the server \
+            to come back, or {again} to move to servers that can stand in for each other"
+        ),
+        false => format!(
+            "No Anisette server that the sign-in for {email} can use is answering. The sign-in is kept: check the \
+            internet connection, or try again later"
+        ),
+    })
 }
 
 /// The account's only team, or the one picked from its list.
@@ -171,14 +214,92 @@ pub async fn pick_team(session: &DeveloperSession) -> Result<String> {
     Ok(teams[picked].team_id.clone())
 }
 
+/// Something typed unseen in a terminal.
+#[cfg(not(windows))]
+fn hidden(prompt: &str, may_be_empty: bool) -> Result<String> {
+    let ask = dialoguer::Password::new().with_prompt(prompt);
+    Ok(ask.allow_empty_password(may_be_empty).interact()?)
+}
+
+/// Something typed unseen in a terminal. `dialoguer` can't do it here: it leaves out Backspace, so a mistake put right
+/// stays in the password.
+#[cfg(windows)]
+fn hidden(prompt: &str, may_be_empty: bool) -> Result<String> {
+    let term = dialoguer::console::Term::stderr();
+    if !term.is_term() {
+        return Err(anyhow!("There's no terminal to ask in"));
+    }
+    loop {
+        term.write_str(&format!("{prompt}: "))?;
+        // Older Git Bash has a terminal of its own kind, whose keys can't be read.
+        let typed = typed(|| term.read_key()).map_err(|_| {
+            anyhow!("This terminal can't hide what you type. Use PowerShell or Command Prompt")
+        })?;
+        term.write_line("")?;
+        if may_be_empty || !typed.is_empty() {
+            return Ok(typed);
+        }
+    }
+}
+
+/// The line these keys type, Backspace taking back the last letter.
+#[cfg(any(windows, test))]
+fn typed(
+    mut key: impl FnMut() -> std::io::Result<dialoguer::console::Key>,
+) -> std::io::Result<String> {
+    use dialoguer::console::Key;
+    let mut line = String::new();
+    loop {
+        match key()? {
+            Key::Enter => return Ok(line),
+            Key::Backspace => _ = line.pop(),
+            Key::Char(letter) => line.push(letter),
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
+
+    #[test]
+    fn backspace_takes_back_a_letter_typed_unseen() {
+        use dialoguer::console::Key;
+        let line = |keys: &[Key]| {
+            let mut keys = keys.iter().cloned();
+            super::typed(|| {
+                keys.next()
+                    .ok_or_else(|| std::io::ErrorKind::BrokenPipe.into())
+            })
+        };
+        let [a, e, b, back] = [
+            Key::Char('a'),
+            Key::Char('é'),
+            Key::Char('b'),
+            Key::Backspace,
+        ];
+        let keys = [back.clone(), a, e, back, Key::ArrowLeft, b, Key::Enter];
+        assert_eq!(line(&keys).unwrap(), "ab");
+        assert_eq!(line(&[Key::Enter]).unwrap(), "");
+        assert!(line(&[]).is_err());
+    }
 
     /// clap's own checks of every command and option; a debug build otherwise makes them only on the command run.
     #[test]
     fn every_command_is_well_formed() {
         super::Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn a_sign_in_that_cant_be_used_says_what_to_do() {
+        let why = |error, alone| super::why_not(error, "name@example.com", alone);
+        let down = "Anisette error: Request Error error sending request";
+        assert!(why(down, false).unwrap().contains("try again later"));
+        assert!(why(down, true).unwrap().contains("account login"));
+        let ended = why("Anisette error: Anisette not provisioned!", true);
+        assert!(ended.unwrap().starts_with("Apple has ended"));
+        assert_eq!(why("Developer API error 35", false), None);
     }
 
     #[test]

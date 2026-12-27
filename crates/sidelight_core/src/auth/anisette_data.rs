@@ -4,11 +4,12 @@
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
+use omnisette::AnisetteError::{self, AnisetteNotProvisioned};
 use omnisette::{AnisetteConfiguration, AnisetteHeaders};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use tokio::sync::Mutex;
 
-use crate::routes::{self, Route, Routes};
+use crate::routes::{self, Identity, Route, Routes};
 use crate::{Error, results};
 
 /// For a server that gives no user agent of its own.
@@ -17,9 +18,11 @@ const DEFAULT_USER_AGENT: &str = "akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0";
 const AKD: &str = "com.apple.AuthKit/1 (com.apple.akd/1.0)";
 /// The app a sign-in is for: Xcode, whose token it ends with.
 pub(crate) const APP_NAME: &str = "Xcode";
-/// After this many refused identities (-29004), new ones are set up without the serial number: Apple may have stopped
-/// taking it. Not after one, which may have been made before it was sent.
-pub const REFUSED_WITH_SERIAL: u32 = 2;
+/// How long a server gets for its two answers while another can stand in for it.
+const BEFORE_THE_NEXT: Duration = match option_env!("SIDELIGHT_TEST_SWITCHES") {
+    Some(_) => Duration::from_secs(3),
+    None => Duration::from_secs(15),
+};
 /// Added for GrandSlam's client data (`cpd`).
 const CPD: [(&str, &str); 7] = [
     ("bootstrap", "true"),
@@ -32,6 +35,9 @@ const CPD: [(&str, &str); 7] = [
     ("svct", "iCloud"),
 ];
 
+/// One set-up at a time: a cancelled sign-in's would replace the next one's identity.
+pub(crate) static SET_UP: Mutex<()> = Mutex::const_new(());
+
 #[derive(Debug, Clone)]
 pub struct AnisetteData {
     pub base_headers: HashMap<String, String>,
@@ -39,47 +45,111 @@ pub struct AnisetteData {
     pub generated_at: SystemTime,
     pub config: AnisetteConfiguration,
     pub route: Route,
+    pub through: String,
 }
 
 impl AnisetteData {
-    /// Through the active route (`routes.rs`), a failure added to the result log.
-    pub async fn new(config: AnisetteConfiguration) -> Result<Self, Error> {
-        let route = Routes::load(config.configuration_path()).active();
-        Self::logged(&config, &route).await
+    /// For a saved sign-in, through the route it was made through.
+    pub async fn new(config: AnisetteConfiguration, route: Route) -> Result<Self, Error> {
+        Self::already_set_up(&config, &route, &route.server).await
     }
 
+    /// Through this route's own server only, which sets the computer up if it needs to.
     pub async fn with_route(config: AnisetteConfiguration, route: Route) -> Result<Self, Error> {
-        // One set-up at a time: a cancelled sign-in's would replace the identity the next sign-in is using
-        static SET_UP: Mutex<()> = Mutex::const_new(());
         let applied = routes::apply(&config, &route);
         let state = applied.configuration_path().join("state.plist");
         let new = plist::from_file::<_, plist::Value>(state).is_err();
         let _one = if new { Some(SET_UP.lock().await) } else { None };
-        let mut server = AnisetteHeaders::get_anisette_headers_provider(applied)?;
-        let mut base_headers = server.provider.get_authentication_headers().await?;
+        Self::made(applied, config, route).await
+    }
+
+    /// The identity in `applied`'s folder, set up if there's none.
+    pub(crate) async fn made(
+        applied: AnisetteConfiguration,
+        config: AnisetteConfiguration,
+        route: Route,
+    ) -> Result<Self, Error> {
+        let headers = Self::ask(applied, false).await?;
+        let through = route.server.clone();
+        Ok(Self::of(headers, config, route, through))
+    }
+
+    async fn ask(
+        applied: AnisetteConfiguration,
+        only_if_set_up: bool,
+    ) -> Result<HashMap<String, String>, Error> {
+        let mut server = AnisetteHeaders::get_anisette_headers_provider(applied)?.provider;
+        let headers = server.get_anisette_headers(only_if_set_up).await?;
+        Ok(server.normalize_headers(headers))
+    }
+
+    fn of(
+        mut base_headers: HashMap<String, String>,
+        config: AnisetteConfiguration,
+        route: Route,
+        through: String,
+    ) -> Self {
         let user_agent = base_headers
             .remove("User-Agent")
             .unwrap_or_else(|| DEFAULT_USER_AGENT.into());
-        Ok(AnisetteData {
+        AnisetteData {
             base_headers,
             user_agent,
             generated_at: SystemTime::now(),
             config,
             route,
-        })
+            through,
+        }
     }
 
-    /// For a sign-in: the first route after `after` (from the start if none) whose anisette server answers.
+    /// Through the server `first`, else another that answers for `route`'s set-up, which is never made again: that ends
+    /// the sign-ins saved with it. `AnisetteNotProvisioned` if there is none, or every server says so.
+    async fn already_set_up(
+        config: &AnisetteConfiguration,
+        route: &Route,
+        first: &str,
+    ) -> Result<Self, Error> {
+        let state = routes::apply(config, route);
+        let mut all = Routes::load(config.configuration_path()).answering(route);
+        all.sort_by_key(|through| through.server != first);
+        let mut failed = Error::Anisette(AnisetteNotProvisioned);
+        for (i, through) in all.iter().enumerate() {
+            let applied = state.clone().set_anisette_url_v3(through.server.clone());
+            let ask = Self::ask(applied, true);
+            let asked = match i + 1 < all.len() {
+                true => tokio::time::timeout(BEFORE_THE_NEXT, ask).await,
+                false => Ok(ask.await),
+            };
+            match asked.unwrap_or_else(|_| Err(AnisetteError::NoAnswer.into())) {
+                Ok(headers) => {
+                    let through = through.server.clone();
+                    return Ok(Self::of(headers, config.clone(), route.clone(), through));
+                }
+                Err(e) => {
+                    Self::log(config, through, &e);
+                    if !matches!(e, Error::Anisette(AnisetteNotProvisioned)) {
+                        failed = e;
+                    }
+                }
+            }
+        }
+        Err(failed)
+    }
+
+    /// For a sign-in: the first route after `after` (from the start if none) whose anisette server answers, none with the
+    /// Mac `but`.
     pub async fn first_answering(
         config: &AnisetteConfiguration,
         after: Option<&Route>,
+        but: Option<&Identity>,
     ) -> Result<Self, Error> {
         let candidates = Routes::load(config.configuration_path()).candidates();
         let start = after
             .and_then(|a| candidates.iter().position(|c| c == a))
             .map_or(0, |i| i + 1);
         let mut failed = Error::SignInRefused("no other route to try".into());
-        for route in candidates.into_iter().skip(start) {
+        let rest = candidates.into_iter().skip(start);
+        for route in rest.filter(|route| but != Some(&route.identity)) {
             match Self::logged(config, &route).await {
                 Ok(data) => return Ok(data),
                 Err(e) => failed = e,
@@ -88,25 +158,35 @@ impl AnisetteData {
         Err(failed)
     }
 
-    /// Fetched ahead of a sign-in, through the active route only; if it fails, the route a sign-in goes on from.
+    /// Fetched ahead of a sign-in, through the first route it tries only; if it fails, the route it goes on from.
     pub async fn ahead(config: &AnisetteConfiguration) -> Result<Self, Route> {
-        let route = Routes::load(config.configuration_path()).active();
+        let route = Routes::load(config.configuration_path())
+            .candidates()
+            .remove(0);
         Self::logged(config, &route).await.map_err(|_| route)
     }
 
-    /// Through `route`, a failure added to the result log.
+    /// For a sign-in, through `route`: a set-up already there if any server still knows it, else a new one, a failure
+    /// added to the result log.
     async fn logged(config: &AnisetteConfiguration, route: &Route) -> Result<Self, Error> {
-        let fetched = Self::with_route(config.clone(), route.clone()).await;
-        if let Err(e) = &fetched {
-            let outcome = results::outcome(e);
-            results::record(
-                config.configuration_path(),
-                "anisette",
-                Some(route),
-                &outcome,
-            );
+        let shared = Routes::load(config.configuration_path())
+            .answering(route)
+            .len()
+            > 1;
+        let state = routes::apply(config, route).configuration_path().clone();
+        if shared && plist::from_file::<_, plist::Value>(state.join("state.plist")).is_ok() {
+            match Self::already_set_up(config, route, &route.server).await {
+                Err(Error::Anisette(AnisetteNotProvisioned)) => {}
+                fetched => return fetched,
+            }
         }
-        fetched
+        let fetched = Self::with_route(config.clone(), route.clone()).await;
+        fetched.inspect_err(|e| Self::log(config, route, e))
+    }
+
+    fn log(config: &AnisetteConfiguration, route: &Route, e: &Error) {
+        let dir = config.configuration_path();
+        results::record(dir, "anisette", Some(route), &results::outcome(e));
     }
 
     /// How old it is. A clock set back since by more than `CLOCK_STEP` gives `None`; a smaller step back counts as no
@@ -124,9 +204,9 @@ impl AnisetteData {
         self.age().is_none_or(|age| age.as_secs() > 60)
     }
 
-    /// Made again through the same route, a failure added to the result log.
+    /// Made again with the same set-up, by the same server if it can.
     pub async fn refresh(&self) -> Result<Self, Error> {
-        Self::logged(&self.config, &self.route).await
+        Self::already_set_up(&self.config, &self.route, &self.through).await
     }
 
     /// The data in `shared`, made again first if it needs it.

@@ -1,24 +1,26 @@
-//! Settings: the Apple IDs, General, Refresh from anywhere, This device, Pairing files and
-//! Troubleshooting, in one page that scrolls.
+//! Settings: the Apple IDs, General, Refresh from anywhere, Home server, This device, Pairing files
+//! and Troubleshooting, in one page that scrolls.
 use std::collections::{BTreeMap, HashMap};
 
+use super::enrollment;
 use super::guide::Guide;
 use super::parts::{
-    group, headed, in_group, item_then_remove, line, menu, menu_row, middle, page_list, select,
-    setting, setting_with, small, words,
+    group, headed, in_group, item_then_remove, line, lined, menu, menu_row, middle, page_list,
+    select, setting, setting_with, small, words,
 };
 use super::remote::RemoteSection;
+use super::tv_sync;
 use super::utilities::{self, UtilitiesScreen};
 use super::wifi::Wifi;
 use crate::appearance::{
-    self, Align, HACK, Look, MENU_GAP_NEAR, Symbol, popover, radio, ringed, style, switch,
-    switch_unavailable,
+    self, Align, HACK, INTER_SEMIBOLD, Look, MENU_GAP_NEAR, Symbol, popover, radio, ringed, style,
+    switch, switch_unavailable, symbol, symbol_stroke,
 };
 use crate::remote::{PhoneState, Snapshot};
 use iced::Alignment::Center;
 use iced::Length::{Fill, Shrink};
 use iced::widget::{Column, button, column, container, row, scrollable, text};
-use iced::{Color, Element, Task, padding};
+use iced::{Color, Element, Task, border, padding};
 use rust_i18n::t;
 use sidelight_store::AccountStore;
 use sidelight_utils::Device;
@@ -70,6 +72,7 @@ pub enum Message {
     ToggleIcon(bool),
     Quit,
     ToggleUpdates(bool),
+    ToggleReminder(bool),
     SelectLocale(Option<String>),
     // This device, Pairing files, Troubleshooting
     Device(utilities::Message),
@@ -97,6 +100,40 @@ pub enum Message {
     /// Show me how: its box, or none to close it.
     Guide(Option<Guide>),
     OpenGuide(Guide),
+    Enrollment(enrollment::Message),
+    TvSync(tv_sync::Message),
+}
+
+/// A home server is optional. Opening Settings never contacts it.
+fn library(look: Look) -> Element<'static, Message> {
+    let show = small(
+        look,
+        t!("guide_show_me_how").into(),
+        None,
+        Some(Message::Guide(Some(Guide::Library))),
+    );
+    let setup = small(
+        look,
+        t!("usb_setup").into(),
+        Some(Symbol::Link),
+        Some(Message::Enrollment(enrollment::Message::Open)),
+    );
+    let sync = small(
+        look,
+        t!("tv_sync_title").into(),
+        Some(Symbol::Tv),
+        Some(Message::TvSync(tv_sync::Message::Open)),
+    );
+    let body = column![
+        words(t!("library_help"), appearance::TEXT, look.text),
+        row![setup, sync, show].spacing(10).wrap(),
+    ]
+    .spacing(8);
+    group(
+        look,
+        t!("library_title"),
+        container(body).padding(in_group(10.0, 12.0)),
+    )
 }
 
 /// Show in Menu Bar (Show in System Tray on Windows and Linux); while it is off, a Quit button too, as the icon's
@@ -154,6 +191,8 @@ pub struct SettingsScreen {
     pub remote: RemoteSection,
     pub device: UtilitiesScreen,
     pub guide: Option<Guide>,
+    pub(super) enrollment: Option<Box<enrollment::Setup>>,
+    pub(super) tv_sync: Option<Box<tv_sync::Sync>>,
     /// What came of Reset Anisette Data, shown in its row until Settings is left.
     reset: Option<Result<(), String>>,
 }
@@ -173,6 +212,8 @@ impl SettingsScreen {
             remote: RemoteSection::default(),
             device: UtilitiesScreen::new(device),
             guide: None,
+            enrollment: None,
+            tv_sync: None,
             reset: None,
         }
     }
@@ -220,9 +261,28 @@ impl SettingsScreen {
         }
     }
 
+    /// The box that sets up a device for the server, if one is open.
+    pub(super) fn pairing_box(
+        &self,
+        look: Look,
+        devices: &[Device],
+    ) -> Option<Element<'_, Message>> {
+        if let Some(setup) = &self.enrollment {
+            return Some(setup.view(look, devices).map(Message::Enrollment));
+        }
+        let sync = self.tv_sync.as_ref()?;
+        Some(sync.view(look).map(Message::TvSync))
+    }
+
     /// What the page does itself; the rest (sign-ins, saved settings, Apple) is done by screen/mod.rs.
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Enrollment(message) => {
+                enrollment::update(&mut self.enrollment, message).map(Message::Enrollment)
+            }
+            Message::TvSync(message) => {
+                tv_sync::update(&mut self.tv_sync, message).map(Message::TvSync)
+            }
             Message::Menu(menu) => {
                 self.menu = menu;
                 Task::none()
@@ -322,9 +382,11 @@ impl SettingsScreen {
         let any_auto_refresh = store.refreshes().values().any(|d| !d.apps.is_empty());
         let mut page = column![
             self.accounts(look, store),
+            self.apps_card(look),
             self.certificates(look, certificates),
             self.general(look, locale, any_auto_refresh, self.any_updates, store),
             self.remote.view(look, store),
+            library(look),
             self.this_device(look, wifi),
         ]
         .spacing(14);
@@ -381,15 +443,18 @@ impl SettingsScreen {
                 body = body.push(line(look));
             }
             let on = chosen == Some(email);
-            // Why Auto Refresh leaves this Apple ID's apps alone, under its email.
+            // Under its email: why Auto Refresh leaves its apps alone, or that it's still on the first server.
             let ended = store.sign_in_ended(email);
-            let why = match (ended, store.signing_blocked(email)) {
+            let blocked = store.signing_blocked(email);
+            let to_move = store.asks_to_move(email) && !blocked;
+            let why = match (ended, blocked) {
                 (true, _) => Some("settings_sign_in_ended"),
                 (false, true) => Some("settings_signing_blocked"),
-                (false, false) => None,
+                (false, false) => to_move.then_some("settings_older_server"),
             };
             let noted = why.is_some();
-            let why = why.map(|key| words(t!(key), appearance::TEXT_HELP, look.amber_text));
+            let shade = if to_move { look.dim } else { look.amber_text };
+            let why = why.map(|key| words(t!(key), appearance::TEXT_HELP, shade));
             let name = column![words(email.as_str(), appearance::TEXT, look.text)]
                 .push(why)
                 .spacing(2);
@@ -402,7 +467,7 @@ impl SettingsScreen {
             if on && let Some(teams) = self.teams.get(email.as_str()).filter(|t| t.len() > 1) {
                 row = row.push(self.team_picker(look, email, account.team_id(), teams));
             }
-            if ended {
+            if ended || to_move {
                 let again = Message::AppleIdAgain(email.clone());
                 row = row.push(small(
                     look,
@@ -522,6 +587,13 @@ impl SettingsScreen {
                 line(look),
                 setting(
                     look,
+                    t!("settings_remind_updates"),
+                    Some(t!("settings_remind_updates_help").into()),
+                    switch(look, store.remind_updates(), Message::ToggleReminder)
+                ),
+                line(look),
+                setting(
+                    look,
                     t!("settings_language"),
                     None,
                     self.language(look, locale)
@@ -567,6 +639,34 @@ impl SettingsScreen {
         container(field).width(LANGUAGE_W).into()
     }
 
+    /// Opens Apps and Profiles: a whole card, for a chosen iPhone, iPad or Apple TV.
+    fn apps_card(&self, look: Look) -> Option<Element<'static, Message>> {
+        self.device.device.as_ref().filter(|d| !d.is_mac)?;
+        let tile = container(symbol(Symbol::Grid, 19.0, look.accent))
+            .center(38)
+            .style(move |_| container::Style {
+                background: Some(look.accent.scale_alpha(0.14).into()),
+                border: border::rounded(10),
+                ..container::Style::default()
+            });
+        let title = words(t!("device_view_title"), 14.0, look.text).font(INTER_SEMIBOLD);
+        let help = t!("device_view_open_help");
+        let help = words(help, appearance::TEXT_HELP, look.dim);
+        // Back's arrow turned round: it points on into the page, whichever way the window reads.
+        let turn = match crate::language::right_to_left() {
+            true => 0.0,
+            false => std::f32::consts::PI,
+        };
+        let on = symbol_stroke(Symbol::Back, 18.0, 2.0, look.dim).rotation(iced::Radians(turn));
+        let names = column![lined(title), lined(help)].width(Fill);
+        let card = button(row![tile, names, on].spacing(12).align_y(Center))
+            .width(Fill)
+            .padding(padding::top(11).bottom(11).left(12).right(15))
+            .style(move |_, status| style::card(look, status))
+            .on_press(Message::OpenApps);
+        Some(card.into())
+    }
+
     /// The chosen device's name, UDID (pressed, it is copied) and, for a phone, its Wi-Fi; for an Apple TV, Forget.
     fn this_device(&self, look: Look, wifi: &BTreeMap<String, Wifi>) -> Element<'_, Message> {
         let utilities = &self.device;
@@ -589,18 +689,6 @@ impl SettingsScreen {
             line(look),
             setting(look, t!("settings_udid"), None, udid),
         ];
-        if !device.is_mac {
-            let open = small(
-                look,
-                t!("device_view_open").into(),
-                None,
-                Some(Message::OpenApps),
-            );
-            let help = Some(t!("device_view_open_help").into());
-            body = body
-                .push(line(look))
-                .push(setting(look, t!("device_view_title"), help, open));
-        }
         if device.paired_tv() {
             let forget = small(
                 look,
@@ -719,6 +807,34 @@ mod tests {
     }
 
     #[test]
+    fn optional_enrollment_leaves_standalone_settings_alone() {
+        use enrollment::Message as Usb;
+
+        let mut screen = SettingsScreen::new(None);
+        assert!(screen.enrollment.is_none());
+        let _ = screen.update(Message::TeamsLoaded(
+            "desktop@example.invalid".to_owned(),
+            vec![team("Local", "T")],
+        ));
+        let before = (screen.auto_start, screen.any_updates, screen.teams.clone());
+        let _ = screen.update(Message::Enrollment(Usb::Open));
+        assert!(screen.enrollment.is_some());
+        let _ = screen.update(Message::Enrollment(Usb::Close));
+        assert!(screen.enrollment.is_none());
+        let _ = screen.update(Message::TvSync(tv_sync::Message::Open));
+        assert!(screen.tv_sync.is_some() && screen.enrollment.is_none());
+        let _ = screen.update(Message::TvSync(tv_sync::Message::Close));
+        assert!(screen.tv_sync.is_none());
+        assert_eq!(
+            before,
+            (screen.auto_start, screen.any_updates, screen.teams.clone())
+        );
+        let _ = screen.update(Message::Guide(Some(Guide::Library)));
+        assert_eq!(screen.guide, Some(Guide::Library));
+        assert!(screen.enrollment.is_none());
+    }
+
+    #[test]
     fn teams_are_asked_once_and_again_after_a_failure() {
         let email = "name@example.com".to_string();
         let mut store = AccountStore::default();
@@ -741,6 +857,20 @@ mod tests {
             vec![team("Personal Team", "A1B2C3D4E5")],
         ));
         assert_eq!(screen.wants_teams(&store), None);
+    }
+
+    #[test]
+    fn apps_and_profiles_is_offered_for_a_phone_or_apple_tv_only() {
+        let offered = |device| {
+            let mut screen = SettingsScreen::new(None);
+            screen.device.device = device;
+            screen.apps_card(Look::DARK).is_some()
+        };
+        let device = |is_mac, apple_tv| Some(Device::saved("Test", "UDID", is_mac, apple_tv));
+        assert!(offered(device(false, false)));
+        assert!(offered(device(false, true)));
+        assert!(!offered(device(true, false)));
+        assert!(!offered(None));
     }
 
     #[test]

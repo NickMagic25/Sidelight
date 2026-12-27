@@ -4,7 +4,8 @@
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Sender, channel};
+use std::time::Duration;
 
 use rust_i18n::t;
 use sidelight_core::developer::DeveloperSession;
@@ -20,26 +21,44 @@ use sidelight_utils::{
     SignerOptions, installs,
 };
 
+use crate::certificate_reset::Asked;
 use crate::defaults::get_data_path;
 use crate::picker::{self, Choose};
 use crate::screen::plain_error::package_error;
 
-/// Signed in to Apple's developer services as `account`; Apple ending its sign-in marks the Apple ID.
-pub(crate) async fn signed_in(account: &GsaAccount) -> Result<DeveloperSession, String> {
+/// In a failure's words, ahead of its technical ones: the server didn't answer, and no other can stand in for it.
+pub(crate) const FIRST_SERVER_DOWN: &str = "The first Anisette server failed";
+
+/// Signed in to Apple's developer services as `email`, with its sign-in as saved now (a window's copy may be older); Apple
+/// ending it marks the Apple ID.
+pub(crate) async fn signed_in(email: &str) -> Result<DeveloperSession, String> {
     let anisette = AnisetteConfiguration::default().set_configuration_path(get_data_path());
-    let adsid = account.adsid().clone();
-    let session = DeveloperSession::new(adsid, account.xcode_gs_token().clone(), anisette)
+    let saved = get_data_path().join("accounts.json");
+    let store = AccountStore::load_sync(&Some(saved.clone())).map_err(|e| e.to_string())?;
+    let (account, route) = store
+        .sign_in(email)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| t!("error_account_gone", account = email).to_string())?;
+    let (adsid, token) = (account.adsid().clone(), account.xcode_gs_token().clone());
+    let session = DeveloperSession::new(adsid, token, anisette, route.clone())
         .await
-        .map_err(|e| e.to_string());
+        .map_err(|e| why_not(e.to_string(), store.asks_to_move(email)));
     // A sign-in that works again (the ended one came from a passing fault) is unmarked.
     let ended = match &session {
         Ok(_) => false,
         Err(e) if sidelight_core::sign_in_ended(e) => true,
         Err(_) => return session,
     };
-    let saved = get_data_path().join("accounts.json");
-    crate::refresh::note_sign_in_ended(&saved, account.email(), ended);
+    crate::refresh::note_sign_in_ended(&saved, account, ended);
     session
+}
+
+/// `error`, marked as the first server's if it's a server's and no other can stand in (`alone`).
+fn why_not(error: String, alone: bool) -> String {
+    match alone && sidelight_core::server_down(&error) {
+        true => format!("{FIRST_SERVER_DOWN}: {error}"),
+        false => error,
+    }
 }
 
 /// The device kept awake (about 12.6 s on Wi-Fi) while Apple's part goes on; steps that reach the device wait for
@@ -78,7 +97,7 @@ impl Drop for Waking {
 }
 
 /// The team to sign with: the one chosen in Settings, else Apple's first.
-fn team_to_use<'a>(teams: &'a [Team], chosen: &'a String) -> Result<&'a String, String> {
+pub(crate) fn team_to_use<'a>(teams: &'a [Team], chosen: &'a String) -> Result<&'a String, String> {
     if teams.is_empty() {
         Err(t!("error_no_teams").to_string())
     } else if chosen.is_empty() {
@@ -202,9 +221,7 @@ pub(crate) async fn run_installation(
         SignerInstallMode::Install => {
             let device = device.ok_or_else(|| t!("error_no_device").to_string())?;
             waking.ready().await?;
-            if !install(&app, device, &options, steps).await? {
-                notes.push(t!("progress_no_pairing", device = device.shown_name()).to_string());
-            }
+            notes.extend(install(&app, device, &options, steps).await?);
         }
         SignerInstallMode::Export => {
             let packing = climbing(steps, t!("progress_exporting").to_string(), 90..=94);
@@ -493,7 +510,7 @@ async fn leave_auto_refresh(store: &mut AccountStore, device: &Device, bundle_id
     #[cfg(target_os = "macos")]
     crate::reminders::remove_reminders(device.shown_name(), std::slice::from_ref(&gone)).await;
     if gone.path.starts_with(get_data_path().join("refresh_store")) {
-        tokio::fs::remove_dir_all(&gone.path).await.ok();
+        remove_copy(gone.path).await;
     }
 }
 
@@ -523,14 +540,15 @@ async fn sign_with_apple_id(
         let _ = steps.send((words, done));
     };
     step(t!("progress_account").to_string(), 20);
-    let session = signed_in(account).await?;
+    let session = signed_in(account.email()).await?;
     let teams = session.qh_list_teams().await.map_err(|e| e.to_string())?;
     let team = team_to_use(&teams.teams, account.team_id())?;
 
     // A question shows over the window, and its words on the progress page meanwhile.
     let show = |words: String| step(words, 20);
-    let mut asked = crate::certificate_reset::Asked::showing(&show);
-    let data = get_data_path();
+    let (data, settings) = (get_data_path(), crate::remote::store_path());
+    let mut asked = Asked::new(&settings, account.email());
+    asked.show = Some(&show);
     let identity =
         CertificateIdentity::new_with_session(&session, data, None, team, false, &mut asked).await;
     let identity = identity.map_err(|e| match asked.cancelled {
@@ -670,20 +688,21 @@ async fn sign_showing(
     signed.map_err(|e| e.to_string())
 }
 
-/// Puts the signed app on the device: a phone gets what changed since it was last sent, and a pairing file if the app
-/// takes one (false if that didn't go in); the Mac installs it as its own app.
+/// Puts the signed app on the device: a phone gets what changed since it was last sent, then a new SideStore its
+/// settings and an app that takes one its pairing file (a note for each that didn't go in); the Mac installs it as its
+/// own app.
 async fn install(
     app: &Bundle,
     device: &Device,
     options: &SignerOptions,
     steps: &Sender<(String, i32)>,
-) -> Result<bool, String> {
+) -> Result<Vec<String>, String> {
     let installing = t!("progress_installing_step").to_string();
     if device.is_mac {
         let _ = steps.send((installing, 90));
         return sidelight_utils::install_app_mac(&app.bundle_dir())
             .await
-            .map(|()| true)
+            .map(|()| Vec::new())
             .map_err(|e| e.to_string());
     }
 
@@ -697,27 +716,76 @@ async fn install(
         let _ = sent.send((words.clone(), shown));
         Box::pin(async {})
     };
+    let id = options.custom_identifier.as_deref().unwrap_or_default();
+    let sets_up = options.app.sidestore_settings_path(id).is_some();
+    let new = sets_up && matches!(device.installed_version(id).await, Ok(None));
     let records = crate::defaults::get_update_records_path();
     device
         .install_app_update(&app.bundle_dir(), &records, true, None, taken)
         .await
         .map_err(|e| format!("Install error: {e}"))?;
 
-    if options.app.supports_pairing_file()
-        && let (Some(bundle_id), Some(place)) =
-            (&options.custom_identifier, options.app.pairing_file_path())
-    {
-        let sent =
-            crate::remote::setup::send_pairing_file(device, bundle_id.clone(), place.to_string());
-        return Ok(sent.await);
+    let mut notes = Vec::new();
+    if let Some(id) = &options.custom_identifier {
+        if let Err(e) = device.set_up_sidestore(id, options.app).await {
+            log::warn!("SideStore's settings didn't go into {id}: {e}");
+            // One already there was set up by hand (its settings can't be reached with some certificates).
+            notes.extend(new.then(|| t!("sidestore_step_vpn").to_string()));
+        }
+        if options.app.supports_pairing_file()
+            && !crate::remote::setup::send_pairing_file(device, id.clone(), options.app).await
+        {
+            notes.push(t!("progress_no_pairing", device = device.shown_name()).to_string());
+        }
     }
-    Ok(true)
+    Ok(notes)
 }
 
 /// The bar, 70 to 94, for how much of the app the device has taken: never back, as a failed update resends from 0.
 fn on_bar(highest: &AtomicI32, percent: i32) -> i32 {
     let most = highest.fetch_max(percent, Ordering::Relaxed).max(percent);
     70 + most * 24 / 100
+}
+
+/// Looks at how an install to a device goes, and the looks in a row with no step from it before it's given up as
+/// stuck: a big app takes hours, but says how far it is.
+pub(crate) const STEP_LOOK: Duration = Duration::from_secs(30);
+const STILL_LOOKS: u32 = 30;
+
+/// `work`'s answer, or that it's stuck: a device that goes silent would hold its apps, and every other install, for
+/// ever. `hear` is told each step as it comes, on a thread, as signing never pauses; none once it's given up.
+pub(crate) async fn unless_stuck<T>(
+    work: impl AsyncFnOnce(Sender<(String, i32)>) -> Result<T, String>,
+    hear: impl Fn((String, i32)) + Send + 'static,
+    look: Duration,
+) -> Result<T, String> {
+    let (steps, said) = channel();
+    let (stepped, moving) = channel();
+    let telling = std::thread::spawn(move || {
+        for step in said {
+            if stepped.send(()).is_err() {
+                return;
+            }
+            hear(step);
+        }
+    });
+    let mut work = std::pin::pin!(async {
+        let done = work(steps).await;
+        let _ = telling.join(); // every step told before the answer
+        done
+    });
+    let mut still = 0;
+    while still < STILL_LOOKS {
+        if let Ok(done) = tokio::time::timeout(look, &mut work).await {
+            return done;
+        }
+        still = if moving.try_iter().count() > 0 {
+            0
+        } else {
+            still + 1
+        };
+    }
+    Err(t!("reason_install_stuck").into())
 }
 
 /// What an install does to the device's Auto Refresh list.
@@ -739,16 +807,9 @@ fn list_step(options: &SignerOptions, certificate: bool) -> ListStep {
     }
 }
 
-/// The Apple ID a phone's apps renew with: its own while that can sign here, else (Apple's block on it, or signed
-/// out here) the one that just installed.
-fn renewing_id<'a>(store: &AccountStore, own: &'a str, installed_with: &'a str) -> &'a str {
-    let can_sign = store.get_account(own).is_some() && !store.signing_blocked(own);
-    if can_sign { own } else { installed_with }
-}
-
 /// Keeps a copy of the signed app in the data folder's `refresh_store`, and the app on the device's list for Auto
-/// Refresh. A copy kept for an earlier install of the same app goes. The app is on the device by now, so a failure here
-/// is said and the install stays finished.
+/// Refresh, renewed from then on by the Apple ID and team that signed it. A copy kept for an earlier install of the same
+/// app goes. The app is on the device by now, so a failure here is said and the install stays finished.
 async fn keep_for_auto_refresh(
     data: &Path,
     app: &Bundle,
@@ -767,7 +828,11 @@ async fn keep_for_auto_refresh(
     let kept_apps = data.join("refresh_store");
     let copy = kept_apps.join(unique_name(&app.bundle_dir()));
     let copied = match tokio::fs::create_dir_all(&kept_apps).await {
-        Ok(()) => sidelight_utils::copy_dir_recursively(&app.bundle_dir(), &copy).await,
+        Ok(()) => {
+            let new = sidelight_utils::Unfinished::at(&copy);
+            let copied = sidelight_utils::copy_dir_recursively(&app.bundle_dir(), &copy).await;
+            copied.map(|()| new.whole())
+        }
         Err(e) => Err(e.into()),
     };
     if let Err(e) = copied {
@@ -781,6 +846,8 @@ async fn keep_for_auto_refresh(
         scheduled_refresh,
         resign_owed: false,
         original_bundle_id: original_id,
+        account: Some(account.email().clone()),
+        team: RefreshApp::team_of(app.bundle_dir()),
     };
     // As saved now, so a switch turned in Settings during the install stays as it was set.
     let earlier = store.change_saved(|saved| {
@@ -796,7 +863,6 @@ async fn keep_for_auto_refresh(
             tablet: false,
         });
         crate::remote::note_kind(&mut phone, device);
-        phone.account = renewing_id(saved, &phone.account, account.email()).to_string();
         let same = |a: &&mut RefreshApp| a.bundle_id == kept.bundle_id;
         let earlier = match phone.apps.iter_mut().find(same) {
             Some(same) => Some(std::mem::replace(same, kept).path),
@@ -811,7 +877,7 @@ async fn keep_for_auto_refresh(
     let earlier = match earlier {
         Ok(earlier) => earlier,
         Err(e) => {
-            let _ = tokio::fs::remove_dir_all(&copy).await;
+            remove_copy(copy).await;
             return crate::screen::not_saved(&e);
         }
     };
@@ -819,8 +885,13 @@ async fn keep_for_auto_refresh(
     crate::startup::switch_on_for_auto_refresh(data);
 
     if let Some(earlier) = earlier.filter(|old| *old != copy && old.starts_with(&kept_apps)) {
-        tokio::fs::remove_dir_all(earlier).await.ok();
+        remove_copy(earlier).await;
     }
+}
+
+/// Removes an app's kept copy, off the async threads: it can be gigabytes.
+async fn remove_copy(copy: PathBuf) {
+    let _ = tokio::task::spawn_blocking(move || sidelight_utils::remove_all(&copy)).await;
 }
 
 /// The app folder's name with a new UUID before its extension: `Game-<uuid>.app`.
@@ -879,10 +950,11 @@ async fn save_to(
 /// Settings' Export P12: the Apple ID's certificate and key as `<team>_certificate.p12` in the data folder, then
 /// saved where the person chooses.
 pub(crate) async fn export_certificate(account: GsaAccount) -> Result<(), String> {
-    let session = signed_in(&account).await?;
+    let session = signed_in(account.email()).await?;
     let teams = session.qh_list_teams().await.map_err(|e| e.to_string())?;
     let team = team_to_use(&teams.teams, account.team_id())?;
-    let mut asked = crate::certificate_reset::Asked::default();
+    let settings = crate::remote::store_path();
+    let mut asked = Asked::new(&settings, account.email());
     let identity = CertificateIdentity::new_with_session(
         &session,
         get_data_path(),
@@ -915,7 +987,7 @@ pub(crate) async fn export_certificate(account: GsaAccount) -> Result<(), String
 pub(crate) async fn fetch_teams(
     account: &GsaAccount,
 ) -> Result<Vec<crate::screen::settings::Team>, String> {
-    let session = signed_in(account).await?;
+    let session = signed_in(account.email()).await?;
     let teams = session.qh_list_teams().await.map_err(|e| e.to_string())?;
     let teams = teams
         .teams
@@ -930,6 +1002,40 @@ pub(crate) async fn fetch_teams(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sidelight_core::AtTheLimit;
+
+    #[tokio::test]
+    async fn a_stuck_install_is_given_up() {
+        let look = Duration::from_millis(10);
+        let told = std::sync::Arc::new(AtomicI32::new(0));
+        let hear = || {
+            let told = told.clone();
+            move |_| {
+                told.fetch_add(1, Ordering::Relaxed);
+            }
+        };
+        let step = || (String::new(), 0);
+        let slow = async |steps: Sender<_>| {
+            for _ in 0..STILL_LOOKS * 2 {
+                let _ = steps.send(step());
+                tokio::time::sleep(look).await;
+            }
+            Ok(())
+        };
+        assert_eq!(unless_stuck(slow, hear(), look).await, Ok(()));
+        assert_eq!(told.swap(0, Ordering::Relaxed), STILL_LOOKS as i32 * 2);
+
+        let mut late = None;
+        let stuck = async |steps| {
+            late = Some(steps);
+            std::future::pending::<Result<(), String>>().await
+        };
+        assert!(unless_stuck(stuck, hear(), look).await.is_err());
+        while late.as_ref().unwrap().send(step()).is_ok() {
+            tokio::time::sleep(look).await;
+        }
+        assert_eq!(told.load(Ordering::Relaxed), 0, "none once it's given up");
+    }
 
     /// Sidelight's own update and the installer wait for a file being saved: here one that gives nothing until
     /// something is written to it.
@@ -1032,22 +1138,6 @@ mod tests {
         ); // your own certificate has taken it off already
     }
 
-    /// A phone's apps renew with its own Apple ID while that can sign here; with Apple's block on it, or signed out
-    /// here, with the one that just installed.
-    #[test]
-    fn a_phone_renews_with_an_apple_id_that_can_sign() {
-        let (store, dir) = crate::phone_install::phones::tests::store(
-            &["own@example.com", "new@example.com", "blocked@example.com"],
-            None,
-            &["blocked@example.com"],
-        );
-        let renews = |phone: &str| renewing_id(&store, phone, "new@example.com").to_string();
-        assert_eq!(renews("own@example.com"), "own@example.com");
-        assert_eq!(renews("blocked@example.com"), "new@example.com");
-        assert_eq!(renews("gone@example.com"), "new@example.com");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
     #[test]
     fn an_app_switched_off_comes_off_the_list_only_when_it_was_replaced() {
         let dir = std::env::temp_dir().join(format!("leave-{}", uuid::Uuid::new_v4().simple()));
@@ -1060,7 +1150,7 @@ mod tests {
                 bundle_id: Some(id.into()),
                 scheduled_refresh: chrono::Utc::now(),
                 resign_owed: false,
-                original_bundle_id: None,
+                ..Default::default()
             }
         };
         let (tiny, other) = (
@@ -1095,21 +1185,78 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// An app called `id` in `dir`, signed by `team`.
+    fn signed_app(dir: &Path, id: &str, team: &str) -> Bundle {
+        let app = dir.join(format!("{id}.app"));
+        std::fs::create_dir_all(&app).unwrap();
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleIdentifier".into(), id.into());
+        plist::Value::Dictionary(info)
+            .to_file_xml(app.join("Info.plist"))
+            .unwrap();
+        let team = plist::Value::Array(vec![team.into()]);
+        let profile = sidelight_core::test_profile(&[("TeamIdentifier", team)]);
+        std::fs::write(app.join("embedded.mobileprovision"), profile).unwrap();
+        Bundle::new(app).unwrap()
+    }
+
+    /// Two Apple IDs' apps on one device: each app's App ID is its own team's, which no other Apple ID can renew.
+    #[test]
+    fn each_app_is_renewed_with_the_apple_id_that_installed_it() {
+        let (mut store, dir) = crate::phone_install::phones::tests::store(
+            &["first@example.com", "second@example.com"],
+            None,
+            &[],
+        );
+        let mark = dir.join(crate::startup::AUTO_REFRESH_MARK);
+        std::fs::write(mark, "").unwrap(); // leaves this computer's Launch on Startup alone
+        let device = Device::saved("Test Mac", "U", true, false); // nor is a Mac ever paired
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut keep = |id: &str, team: &str, email: &str| {
+            let app = signed_app(&dir, id, team);
+            let account = store.get_account(email).cloned();
+            let (device, account) = (Some(&device), account.as_ref());
+            let keeping =
+                keep_for_auto_refresh(&dir, &app, None, device, account, Some(&mut store));
+            runtime.block_on(keeping);
+        };
+        keep("com.a.TEAMA", "TEAMA", "first@example.com");
+        keep("com.b.TEAMB", "TEAMB", "second@example.com");
+        let signer = |store: &AccountStore, id: &str| {
+            let phone = store.get_refresh_device("U").unwrap();
+            let app = phone
+                .apps
+                .iter()
+                .find(|a| a.bundle_id.as_deref() == Some(id));
+            let app = app.unwrap();
+            (
+                store.signer_of(phone, app).to_string(),
+                app.team.clone().unwrap(),
+            )
+        };
+        let first = ("first@example.com".to_string(), "TEAMA".to_string());
+        let second = ("second@example.com".to_string(), "TEAMB".to_string());
+        assert_eq!(signer(&store, "com.a.TEAMA"), first);
+        assert_eq!(signer(&store, "com.b.TEAMB"), second);
+        // A certificate made for an install, or for Export P12, is the team's: its other apps are signed again
+        let (settings, account) = (dir.join("accounts.json"), "someone.else@example.com");
+        Asked::new(&settings, account).made_new("TEAMA");
+        let store = AccountStore::load_sync(&Some(settings)).unwrap();
+        let owed = |id: &str| {
+            let apps = &store.get_refresh_device("U").unwrap().apps;
+            let app = apps.iter().find(|a| a.bundle_id.as_deref() == Some(id));
+            app.unwrap().resign_owed
+        };
+        assert!(owed("com.a.TEAMA") && !owed("com.b.TEAMB"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The app is on the device by then: the page must not call the install failed, nor a copy nothing refreshes stay.
     #[test]
     fn settings_that_cant_be_saved_leave_the_install_finished() {
         rust_i18n::set_locale("en");
         let dir = std::env::temp_dir().join(format!("keep-{}", uuid::Uuid::new_v4().simple()));
-        let app = dir.join("Tiny.app");
-        std::fs::create_dir_all(&app).unwrap();
-        let mut info = plist::Dictionary::new();
-        info.insert("CFBundleIdentifier".into(), "com.example.tiny".into());
-        plist::Value::Dictionary(info)
-            .to_file_xml(app.join("Info.plist"))
-            .unwrap();
-        let profile = sidelight_core::test_profile(&[]);
-        std::fs::write(app.join("embedded.mobileprovision"), profile).unwrap();
-        let app = Bundle::new(app).unwrap();
+        let app = signed_app(&dir, "com.example.tiny", "ABCDE12345");
         let file = dir.join("accounts.json");
         let mut store = AccountStore::load_sync(&Some(file.clone())).unwrap();
         let account = GsaAccount::new(
@@ -1149,7 +1296,7 @@ mod tests {
             bundle_id: Some(id.into()),
             scheduled_refresh: chrono::Utc::now(),
             resign_owed: false,
-            original_bundle_id: None,
+            ..Default::default()
         }
     }
 
@@ -1175,6 +1322,15 @@ mod tests {
         crate::refresh::take_off(store, udid, |a| a.bundle_id.as_deref() == Some(id))
             .unwrap()
             .pop()
+    }
+
+    #[test]
+    fn the_first_server_failing_is_named() {
+        let down = || "Anisette error: Request Error error sending request".to_string();
+        assert!(why_not(down(), true).starts_with(FIRST_SERVER_DOWN));
+        assert_eq!(why_not(down(), false), down());
+        let ended = "Anisette error: Anisette not provisioned!".to_string();
+        assert_eq!(why_not(ended.clone(), true), ended);
     }
 
     #[test]

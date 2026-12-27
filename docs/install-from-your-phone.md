@@ -12,8 +12,8 @@ same route reaches the phone. There's nothing else to install, and no app on the
 - Refresh from anywhere set up and signed in to Tailscale ([Setting it up](refresh-from-anywhere.md#setting-it-up)).
 - The computer left on and awake with Sidelight running. Sidelight can't wake a sleeping computer.
 - An Apple ID signed in to Sidelight, or your [own certificate](own-certificate.md) chosen for the device.
-- Each iPhone or iPad you install to set up for Refresh from anywhere: it has at least one app installed from this
-  computer with Auto Refresh on, and has tapped Trust. Settings lists these under **Devices:**.
+- Each iPhone or iPad you install to set up for Refresh from anywhere: it runs iOS 17.4 or later, has at least one app
+  installed from this computer with Auto Refresh on, and has tapped Trust. Settings lists these under **Devices:**.
 - Tailscale switched on, on the phone, signed in to the same account as the computer.
 - The phone you're installing to on Wi-Fi (any Wi-Fi). Mobile data alone isn't enough, for the same reason as with
   Refresh from anywhere ([Why the phone must be on Wi-Fi](refresh-from-anywhere.md#why-the-phone-must-be-on-wi-fi)).

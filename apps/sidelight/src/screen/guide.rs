@@ -12,7 +12,13 @@ use crate::appearance::{self, INTER_SEMIBOLD, Look, style};
 pub enum Guide {
     Remote,
     Phone,
+    Library,
 }
+
+/// Where the library answers on the computer that runs it (compose.yaml's own port).
+const LIBRARY_ADDRESS: &str = "http://127.0.0.1:8787";
+/// Run inside the api container.
+const LIBRARY_TOKEN: &str = "/usr/local/bin/sidelight-server token";
 
 /// One heading and its lines, numbered when they're steps.
 struct Part {
@@ -26,6 +32,7 @@ impl Guide {
         match self {
             Guide::Remote => t!("guide_remote_title"),
             Guide::Phone => t!("guide_phone_title"),
+            Guide::Library => t!("guide_library_title"),
         }
         .into()
     }
@@ -44,6 +51,7 @@ impl Guide {
                     t!("guide_need"),
                     vec![
                         t!("guide_remote_need_computer"),
+                        t!("guide_remote_need_ios", version = crate::remote::OLDEST_IOS),
                         t!("guide_remote_need_tailscale"),
                         t!("guide_remote_need_apps"),
                     ],
@@ -85,6 +93,29 @@ impl Guide {
                     true,
                 ),
             ],
+            // Its page is in English only, so its controls are named as they read there.
+            Guide::Library => vec![
+                part(
+                    t!("guide_need"),
+                    vec![
+                        t!("guide_library_need_server"),
+                        t!("guide_library_need_device", button = t!("usb_setup")),
+                        t!("guide_library_need_address", address = LIBRARY_ADDRESS),
+                        t!("guide_library_need_token", command = LIBRARY_TOKEN),
+                    ],
+                    false,
+                ),
+                part(
+                    t!("guide_phone_installing"),
+                    vec![
+                        t!("guide_library_open", user = "sidelight"),
+                        t!("guide_library_install", button = "Install"),
+                        t!("guide_library_auto", switch = "Refresh automatically"),
+                        t!("guide_library_update", button = "Update"),
+                    ],
+                    true,
+                ),
+            ],
         }
     }
 
@@ -92,6 +123,7 @@ impl Guide {
         match self {
             Guide::Remote => t!("guide_remote_after"),
             Guide::Phone => t!("guide_phone_wifi"),
+            Guide::Library => t!("guide_library_after"),
         }
         .into()
     }
@@ -101,6 +133,7 @@ impl Guide {
         let doc = match self {
             Guide::Remote => "refresh-from-anywhere",
             Guide::Phone => "install-from-your-phone",
+            Guide::Library => "server-worker",
         };
         format!("{}/blob/main/docs/{doc}.md", super::general::GITHUB_URL)
     }

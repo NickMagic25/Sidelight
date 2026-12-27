@@ -153,7 +153,8 @@ The line under it says why:
   as a last resort.
 - Sidelight makes that reset at most once in a sign-in ([sign-in.md](sign-in.md), "Automatic anisette reset").
 
-### "Authentication SRP error -20970: Your account information was entered incorrectly."
+### "Apple says this email or password is wrong (-20970)."
+- Up to 1.4.3, and in sidelight-cli: "Authentication SRP error -20970: Your account information was entered incorrectly."
 - Cause: the email or password is wrong. In 1.4.2 and earlier, everyone gets this since 26 December 2026, a right password
   included: Apple began to turn away sign-ins that don't name an app.
 - What to do: update to 1.4.3 or later and sign in again. If it still shows, check the email and password at
@@ -163,12 +164,20 @@ The line under it says why:
 - Cause: Apple refused the computer's anisette data at the password step. Sidelight resets that route's anisette data
   and signs in again (Apple may ask for a code); the message shows only when Apple refuses after the reset
   too, with "Sidelight has already reset this computer's Anisette data; try again later." The same goes for -45061.
+  Anisette data that saved sign-ins use isn't reset: the sign-in moves to another server, or ends with "Sidelight didn't
+  reset it, as saved sign-ins use it". Then wait, or press "Reset Anisette Data", which ends every saved sign-in.
 - "This action could not be completed due to possible environment mismatch" (-29004) says nothing about the account or
-  password: since 22 December 2026 Apple refuses many newly set-up computers. Sidelight sets the computer
-  up again, up to ten times, before it shows this (with accounts saved, on another Anisette server; if none answers,
-  it shows this at once). In 1.4.1 and earlier: press "Reset Anisette Data" and sign in again, a few times if needed
+  password: since 22 December 2026 Apple refuses many newly set-up computers. Sidelight sets the computer up again,
+  several times at once and up to 90 in all, which can take a minute or two, before it shows this: signing in again
+  starts another 90. In 1.4.1 and earlier: press "Reset Anisette Data" and sign in again, a few times if needed
   ([apple-changes.md](apple-changes.md), "A refused machine identity").
 - What to do: try again later; "Reset Anisette Data" in Settings is the last resort.
+
+### "This version of Sidelight can't sign in any more", or "Apple is turning this version of Sidelight away"
+- Cause: Apple changed what it wants from a sign-in, so it refuses this version, whatever email and password you type.
+  Sidelight checks that before it says so ([apple-changes.md](apple-changes.md#moving-on), step 3).
+- What to do: press Update if the button is there. If not, there's no newer version yet, or Check for Updates is off:
+  try again later, or look on [GitHub](https://github.com/second-light/sidelight/releases).
 
 ### "The sign-in has expired. Sign in again for a new code."
 - Cause: the sign-in waited too long on the code screen, and Apple's session for it ran out (Apple answered the code
@@ -177,7 +186,9 @@ The line under it says why:
 
 ### "Apple refused the sign-in at its first step (...), through every Anisette server and Mac identity tried."
 - Cause: Apple turned the computer away before the password step on every route Sidelight knows. This usually means
-  Apple changed something, or every anisette server is down at once.
+  Apple changed something, or every anisette server is down at once. With -20970 in the brackets (up to 1.4.3, and in sidelight-cli),
+  Apple no longer takes the Mac version Sidelight signs in as, or wants something new in the request: only a newer Sidelight puts that right.
+  It doesn't mean the email or password is wrong.
 - What to do: try again later, and check for a newer Sidelight ([apple-changes.md](apple-changes.md)).
 
 ### "Apple's sign-in service failed (...). Try again in a few minutes."
@@ -201,6 +212,14 @@ The line under it says why:
   come; on the email screen, type the password and press Next again. If other websites open, the servers may be down: try
   again later.
 - Any other fault of a server keeps its technical words ("Anisette error: ..."), such as "answered 502 Bad Gateway".
+
+### "Sidelight couldn't reach an Anisette server, which this sign-in needs." or "The older server this sign-in uses isn't answering."
+- Cause: an install or refresh needs an Anisette server. The first message means that none of those that can stand in
+  for each other answered, usually because the computer is offline. The second is an Apple ID signed in through the
+  first server Sidelight used, which no other can stand in for.
+  ([apple-changes.md](apple-changes.md#when-a-server-is-down))
+- What to do: the sign-in is kept, so try again later. For the second, or to avoid it, press "Sign in again" beside the
+  Apple ID in Settings: that moves it to the servers that can stand in for each other.
 
 ### "Apple accepted the code, then refused the sign-in (...)."
 - Cause: Apple's sign-in service failed just after the code, three times in a row, or turned the sign-in away (HTTP
@@ -246,7 +265,7 @@ The line under it says why:
   many as Apple allows.
 - What to do: Continue lets Sidelight revoke one of the team's existing certificates. Apps another tool, such as
   SideStore or AltStore, signed with that certificate stop working; Cancel stops the install.
-- After a new certificate, Auto Refresh signs every app of that Apple ID again in full, as new profiles alone wouldn't
+- After a new certificate, Auto Refresh signs every app of that team again in full, as new profiles alone wouldn't
   make apps signed with the old certificate open ([auto-refresh.md](auto-refresh.md)). Refreshes wait while the
   question is open.
 
@@ -285,7 +304,7 @@ Apple doesn't publish these numbers; they are what sideloading tools consistentl
 - At most 3 sideloaded apps at once on each device. The phone refuses a fourth.
 - At most 10 App IDs in 7 days. Every new app takes one, and every app extension inside it (widgets, share
   extensions) another. To save App IDs, untick the add-ons you don't need under More options
-  ([add-ons.md](add-ons.md)). Ticking "Only Register Main Bundle" registers only the app itself; its extensions may then
+  ([add-ons.md](add-ons.md)). Ticking "Use one App ID" registers only the app itself; its extensions may then
   not work. Installing the same app again reuses its App ID.
 
 ### An extension "has an ID that doesn't start with its app's ID"
@@ -333,10 +352,11 @@ Apple doesn't publish these numbers; they are what sideloading tools consistentl
   (installed another way or from another computer, or reinstalled). Sidelight then falls back to a full install
   and remembers it for next time ([fast-update.md](fast-update.md)).
 
-### sidelight-cli: "Device ID ... not found" with `--udid`
-- Cause: `--udid` takes the device service's number for the phone, not its UDID. With no phone connected, the hint
-  says to give that number with `--udid`.
-- What to do: leave `--udid` out and choose the phone from the list sidelight-cli shows.
+### sidelight-cli: "Device ... not found" with `--udid`
+- Cause: no phone with that UDID is connected. (Up to 1.4.2 `--udid` took only the device service's number for the
+  phone, not its UDID.)
+- What to do: check the phone is unlocked, on the cable or on this Wi-Fi, or leave `--udid` out and choose it from the
+  list sidelight-cli shows.
 
 ## Opening the app on the phone
 
@@ -508,7 +528,6 @@ Every message the page shows, and what to do about it, is in
 ## Known gaps
 
 ### Not fixed yet
-- sidelight-cli's `--udid` takes the device service's number, not a UDID (see above).
 - Old profiles are never removed from the phone: each renewal adds one and removes none. A phone refreshed weekly
   accumulates about 50 a year for each app. No failure from it has been seen.
 - A remote pairing the phone refuses once is moved to the Bin (the Recycle Bin on Windows), so even a temporary

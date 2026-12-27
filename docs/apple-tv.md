@@ -37,6 +37,18 @@ when it isn't on the computer's network: a laptop taken on a trip, or a TV in an
 The pairing made with the code is the one used, so there is nothing more to set up. New apps and Refresh Now still need
 the TV and the computer on the same Wi-Fi.
 
+### From a server
+
+A self-hosted server can look after a TV with every computer off. It can get its pairing in three ways:
+
+- **On the server's web page,** if the server can [find the TV](server-worker.md#pair-an-apple-tv). The pairing is the server's own.
+- **From this app,** with **Settings → Home server → Sync Apple TV pairing**. It
+  [sends the server a copy](server-worker.md#copy-the-pairing-from-the-desktop-app) of the pairing made with the code. There's no new code, and the TV doesn't have to be on.
+- **With a file,** made by `sidelight-cli apple-tv pair --for-server TV.sltv` on macOS or Linux. The pairing is the server's own.
+
+None of these changes Sidelight's own pairing. **A copied pairing is shared,** so removing **Sidelight** on the TV cuts off both. **Forget This Apple TV**
+stops only this computer: the server keeps its copy.
+
 ## How it works
 
 - **Finding the TV.** On its pairing page the TV advertises `_remotepairing-manual-pairing._tcp` over Bonjour, with
@@ -68,7 +80,8 @@ the TV and the computer on the same Wi-Fi.
   saved so are put right when the TV is next in reach (`remote::known_apple_tv`).
 - **Not listed twice.** A TV in reach both ways is shown once. While a TV shows its pairing page, the device service also
   lists it under a made-up number built from its network address; nothing can be installed through that entry, so
-  Sidelight leaves it out of the device menu (`device_watch::left_out`).
+  Sidelight leaves it out of the device menu (`device_watch::left_out`). Add an Apple TV shows one row for each TV,
+  whatever this computer hears it on, and tries each of its addresses until one answers (`apple_tv::connect_first`).
 
 ## Limits and known issues
 
@@ -82,12 +95,13 @@ the TV and the computer on the same Wi-Fi.
   can't reach most TVs, and no TV app takes a pairing file, so they aren't shown for one.
 - **A refused code.** If the TV refuses the code (mistyped, or typed after the TV has moved on), Sidelight says it
   couldn't pair and offers Try again, which asks the TV for a new code.
+- **A copy on a server.** Pairing this computer again makes a new pairing for it alone. The server keeps using the one it was sent, for as long as the TV lists it.
 - **Two computers' names.** Each pairing adds an entry on the TV; pairing again (after Forget, or from a fresh
   settings folder) adds another.
 
 ## How it was tested
 
-On an Apple TV 4K (3rd generation, AppleTV14,1) running tvOS 26, from a Mac, December 2026:
+Sending a pairing to a server hasn't been tried with a real TV. The rest was tested on an Apple TV 4K (3rd generation, AppleTV14,1) running tvOS 26, from a Mac, December 2026:
 
 - pairing with the code, from the command-line tool and from the app's Add an Apple TV box (one refused code, then a
   new one that paired);

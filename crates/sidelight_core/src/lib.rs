@@ -14,7 +14,7 @@ use std::time::Duration;
 
 pub use apple_codesign::cryptography::count_digested_bytes;
 pub use apple_codesign::{AppleCodesignError, SettingsScope, SigningSettings, UnifiedSigner};
-pub use omnisette::AnisetteConfiguration;
+pub use omnisette::{AnisetteConfiguration, AnisetteError, CURRENT_MAC_CLIENT_INFO};
 pub use utils::{
     AtTheLimit, CertKind, CertSummary, CertificateIdentity, MachO, MachOExt, MobileProvision, P12,
     Saved, read_or_set_aside, read_p12, read_saved, read_whole, replace_file, summary,
@@ -49,6 +49,12 @@ pub enum Error {
     /// Apple refused the password step again after Sidelight had reset the Anisette data: its code and words.
     #[error("{1} Sidelight has already reset this computer's Anisette data; try again later.")]
     StillRefused(i64, String),
+    /// Apple refused the Anisette data, for this reason, and no other server is left to move to.
+    #[error(
+        "Apple didn't accept this computer's Anisette data ({0}). Sidelight didn't reset it, as saved sign-ins use it. Try \
+         again later, or use Reset Anisette Data in Sidelight's Settings, which ends every saved sign-in."
+    )]
+    NotReset(String),
     #[error("Anisette error: {0}")]
     Anisette(#[from] omnisette::AnisetteError),
 
@@ -119,6 +125,9 @@ pub enum Error {
 /// Apple's answer for an Apple ID locked after too many sign-in attempts; only iforgot.apple.com unlocks it.
 pub const ACCOUNT_LOCKED: i64 = -20209;
 
+/// An address nobody has, or any at all when Apple turns the Mac or request away.
+const ENTERED_WRONG: i64 = -20970;
+
 /// The developer services' answer to a saved sign-in Apple no longer accepts: only signing in again ends it.
 pub const SIGN_IN_ENDED: i64 = 1100;
 
@@ -128,11 +137,21 @@ impl Error {
         matches!(self, Error::AuthSrpWithMessage(ACCOUNT_LOCKED, _))
     }
 
+    /// The email or password.
+    pub fn entered_wrong(&self) -> bool {
+        matches!(self, Error::AuthSrpWithMessage(ENTERED_WRONG, _))
+    }
+
+    /// The Mac or the request, not the Apple ID.
+    pub fn turned_away(&self) -> bool {
+        matches!(self, Error::SignInRefused(why) if *why == ENTERED_WRONG.to_string())
+    }
+
     /// A fault that may soon be over (a 5xx, a web page, a dropped connection), not Apple's decision.
     fn passing(&self) -> bool {
         match self {
             Error::GeneralHttpError { status, .. } => *status >= 500,
-            Error::SignInRefused(why) => why.starts_with("HTTP 5") || !why.starts_with("HTTP"),
+            Error::SignInRefused(why) => why.starts_with("HTTP 5") || why == "a web page",
             Error::Plist(_) => true,
             Error::Reqwest(e) => !e.is_timeout(),
             _ => false,
@@ -151,12 +170,22 @@ pub async fn asked_again<T>(mut step: impl AsyncFnMut() -> Result<T, Error>) -> 
     step().await
 }
 
-/// Whether an error, as words, is Apple ending the saved sign-in (`SIGN_IN_ENDED`).
+/// Whether an error, as words, is Apple ending the saved sign-in (`SIGN_IN_ENDED`), or no anisette server knowing the
+/// computer it was made on, which comes to the same.
 pub fn sign_in_ended(error: &str) -> bool {
+    if error.contains(&omnisette::AnisetteError::AnisetteNotProvisioned.to_string()) {
+        return true;
+    }
     let code = format!("Developer API error {SIGN_IN_ENDED}");
     error
         .match_indices(&code)
         .any(|(at, _)| !error[at + code.len()..].starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Whether an error, as words, is no anisette server answering: the sign-in is still good.
+pub fn server_down(error: &str) -> bool {
+    let said = "Anisette error: ";
+    error.contains(said) && !error.contains(&format!("{said}IO error")) && !sign_in_ended(error)
 }
 
 /// The web client for Apple's services: Apple's own root certificate added to those trusted, header names in the

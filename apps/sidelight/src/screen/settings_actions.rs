@@ -215,6 +215,10 @@ impl Sidelight {
                     false => Task::none(),
                 }
             }
+            Asked::ToggleReminder(on) => {
+                change_settings(&mut self.store, |s| s.set_remind_updates_sync(on));
+                self.reminder_switched()
+            }
             Asked::TogglePhoneInstall(on) => {
                 if !change_settings(&mut self.store, |s| s.set_phone_install_sync(on)) {
                     return Task::none();
@@ -257,13 +261,7 @@ fn remind_every_app(store: &AccountStore, on: bool) {
                 continue;
             }
             for app in &phone.apps {
-                let set = crate::reminders::set_reminder(
-                    app,
-                    phone.shown_name(),
-                    phone.apple_tv,
-                    true,
-                    true,
-                );
+                let set = crate::reminders::set_reminder(app, &phone, true, true);
                 if let Err(e) = set.await {
                     log::warn!("Reminder not set: {e}");
                 }

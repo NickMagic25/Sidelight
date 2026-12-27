@@ -46,16 +46,16 @@ signing in. Sidelight gets anisette data from a remote server over SideStore's a
 (`3rdparty/omnisette/src/remote_anisette_v3.rs`). The server also reports the Mac it emulates (`/v3/client_info`),
 which a client can pass straight to Apple.
 
-The sign-in window fetches the anisette data while you type your details, through the active route
+The sign-in window fetches the anisette data while you type your details, through the first route to try
 (`AnisetteData::ahead`, `fetch_ahead` in `login_window.rs`), so Next goes straight to Apple instead of waiting about a
 second for the server. Data over 30 seconds old isn't used. If that fetch failed while Next was waiting for it, the
 sign-in goes on from the next route; a failure while you were only typing is forgotten. Next pressed while the fetch is
 still coming waits for it, so a first sign-in never sets the computer up twice. After Next the email and password stay
 in their boxes, greyed out, until Apple answers; the window's copy of the password is cleared then.
 
-The default server, `mac-ani.jkcoxson.com`, still reports `<MacBookPro13,3> <Mac OS X;10.12.6;16G29>` (December
+The original server, `mac-ani.jkcoxson.com`, still reports `<MacBookPro13,3> <Mac OS X;10.12.6;16G29>` (December
 2026), an old MacBook Pro on macOS 10.12.6. From October 2026 Apple answers HTTP 403 to that Mac on the code
-endpoints (`gsa.apple.com/auth*`). The password step still passes, which is why the failure showed only at the code.
+endpoints (`gsa.apple.com/auth*`). The password step can still pass, which is why the failure showed only at the code.
 
 `AnisetteClient::new` checks the reported line with `is_refused_mac`: a system written `macOS` (any version) or
 `Mac OS X` older than 11 is replaced by a current Mac, defined in `3rdparty/omnisette/src/lib.rs`:
@@ -79,13 +79,19 @@ account, the `mac-ani.jkcoxson.com` server and the user agent above:
 | `<MacBookPro13,2> <macOS;13.1;22C65>` | 503 |
 | `<MacBookPro18,3> <macOS;26.6;25F84>` | 503 |
 | `<MacBookPro17,1> <macOS;27.2.1;26B131>` | 503 |
-| `<MacBookPro17,1> <Mac OS X;26.6;25F84>` | 200, -20970 |
+| `<MacBookPro17,1> <Mac OS X;26.6;25F84>` | 200, -20970 to every address: turned away |
 | `<MacBookPro17,1> <Mac OS X;27.2.1;26B131>` | 200, -20970 |
-| `<MacBookPro13,3> <Mac OS X;10.12.6;16G29>` | 200, -20970 |
+| `<MacBookPro13,3> <Mac OS X;10.12.6;16G29>` | 200, -20970; on 26 December often 503 |
 
 -20970 is "Your account information was entered incorrectly": Apple accepted the request and rejected the fake
-account's details. The old Mac gets through this step too and only fails later, at the code endpoints. Since 26 December
-2026 Apple also gives this answer to everyone when the request names no app
+account's details. The old Mac can get through this step too, and then fails at the code endpoints.
+
+Version 26.6 is turned away with that same answer, whoever asks. On 23 December 2026 Apple gave it for a real account's
+address, which it knew at once from a Mac on 27.2.1; by 21:29 GMT that day it treated the two versions alike again, and on
+26 December 26.6 was turned away once more, as was 26.2.2 (measured then without a real account). Why is unknown. A made-up
+address can't show this. Sending no address can: a Mac Apple accepts gets -80002, one it turns away still gets -20970.
+
+Since that evening Apple also gives this answer to everyone when the request names no app
 ([apple-changes.md](apple-changes.md), "A request that names no app").
 
 The user agent travels with the anisette data. `AnisetteData::with_route`
@@ -114,7 +120,7 @@ phone numbers, and `error`, the reason the code is asked for again. The app show
 | The connection drops as a text is asked for, and no phone number is known | ends: "Apple's sign-in service couldn't be reached. ...", as the code screen would have nothing to offer |
 | A code check answers HTTP 401 or 403 | ends: "The sign-in has expired. Sign in again for a new code." (`Error::SignInExpired`) |
 | Apple accepts a code but asks for a new one | asks again: "Apple accepted the code but asked for a new one. Type the next code it sends." |
-| The same happens after a second accepted code | resets that route's anisette data once (below) and asks for a new code: more codes alone won't change Apple's view of the computer |
+| The same happens after a second accepted code | resets that route's anisette data once, or moves to another server if saved accounts use it (below), and asks for a new code: more codes alone won't change Apple's view of the computer |
 | It happens again after that reset | ends: "... even with new Anisette data. Try again later." |
 | Apple accepts the code, then the sign-in after it meets a server error, a web page or a dropped connection | tries twice more, 1 and 3 seconds apart; then ends: "Apple accepted the code, then refused the sign-in (HTTP 503). Try again in a few minutes." (`Error::RefusedAfterCode`; the brackets may also say "a web page", "not readable" or "no connection"). Any other HTTP status, such as 429, is Apple's decision and ends it at once. It never moves to another route, as the code belongs to this one's identity |
 | The user presses Cancel | ends |
@@ -152,8 +158,8 @@ most once in a sign-in, when (-29004 has its own rule, below):
   tools report that resetting anisette data fixes it), or -45061 (the identity hasn't been set up with Apple);
 - Apple accepts a second code and still asks for a new one.
 
-Apple also refuses some machine identities outright, with -29004: then Sidelight makes another, up to
-ten in a sign-in ([apple-changes.md](apple-changes.md), "A refused machine identity").
+Apple also refuses some new machine identities outright, with -29004: then Sidelight tries others, several at once and
+up to 90 in a sign-in, until Apple accepts one ([apple-changes.md](apple-changes.md), "A refused machine identity").
 
 Only the route in use loses its identity (`routes::forget`): its `state.plist`, in the data folder for the original
 route or in `anisette/<server>/<Mac>/` for any other. A new one is made through the same route, the password step runs
@@ -162,9 +168,9 @@ the reason. If Apple answers the same way after the reset, the sign-in ends with
 was already done. Signing in is the only time it happens: Auto Refresh and refresh from anywhere never reset anything.
 Settings' Reset Anisette Data still resets every route.
 
-The identity belongs to the computer, not to one Apple ID: other Apple IDs saved in Sidelight use the same one, so
-after a reset they may be asked to sign in again (Auto Refresh says so for an app on that account), as after Reset
-Anisette Data.
+The identity belongs to the computer, not to one Apple ID: other Apple IDs saved in Sidelight may use the same one, and
+a reset would end their sign-ins. So one that saved accounts sign in with is left alone (`Tries::kept`), and the sign-in
+goes on through the next route; with no other, it ends saying so, and Reset Anisette Data is the way on.
 
 ### Text messages
 
@@ -211,8 +217,9 @@ One case is easy to hit: anisette data is fetched again when it is over a minute
 than a minute on the code screen fetches it again, and a panic there would quit the app whenever the anisette server
 failed at that moment. `AnisetteData::current` refreshes the data for both the account and the developer
 service, and a failure is an ordinary error. A `state.plist` whose identifier is damaged reads as no state, so the
-computer is set up again from scratch. If the system clock has gone backwards, the data is treated as needing a
-refresh.
+computer is set up again from scratch. One that can't be read just now is an ordinary error too and stays as it is: a
+new identity in its place would end every sign-in made under it. If the system clock has gone backwards, the data is
+treated as needing a refresh.
 
 ### No endless "Logging in..."
 
@@ -282,7 +289,8 @@ Apple's round count only between 1 and 1,000,000.
 - `crates/sidelight_core/src/lib.rs`: `Error::TwoFactor`, `Error::SignInExpired`, `Error::SignInRefused`,
   `Error::StillRefused`, `client()`.
 - `apps/sidelight/src/screen/plain_error.rs`: `said` and `sign_in_error`, the same sentences in the app's language
-  (the `login_*` lines of `locales/`; a test checks the English matches `said.rs` word for word).
+  (the `login_*` lines of `locales/`; a test checks the English matches `said.rs` word for word); `Refusal`, for an Apple
+  ID Apple calls wrong and a version it turns away, whose words change when a newer Sidelight is out.
 - `apps/sidelight/src/screen/windows/login_window.rs`: the sign-in window, `AskCode`, `Failed`;
   `BodySized` makes the window taller while a long message needs it, so Cancel and Next always stay in view.
 - `apps/sidelight-cli/src/commands/account.rs`: `sidelight-cli account login`.

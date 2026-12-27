@@ -22,25 +22,27 @@ pub(super) fn choices<'a, M: Clone + 'a>(
     cancel: (String, Option<M>),
     go: (String, Option<M>),
 ) -> Element<'a, M> {
-    let choice = |label: String, primary: bool| {
-        button(text(label).font(INTER_SEMIBOLD).center())
-            .width(Fill)
-            .height(appearance::MAIN_H)
-            .padding(0)
-            .style(move |_, status| {
-                if primary {
-                    style::primary(look, status)
-                } else {
-                    style::secondary(look, status)
-                }
-            })
-    };
     row![
-        choice(cancel.0, false).on_press_maybe(cancel.1),
-        choice(go.0, true).on_press_maybe(go.1)
+        choice(look, cancel.0, false).on_press_maybe(cancel.1),
+        choice(look, go.0, true).on_press_maybe(go.1)
     ]
     .spacing(10)
     .into()
+}
+
+/// One of them, or a box's only button.
+pub(super) fn choice<'a, M: Clone + 'a>(look: Look, label: String, primary: bool) -> Button<'a, M> {
+    button(text(label).font(INTER_SEMIBOLD).width(Fill).center())
+        .width(Fill)
+        .height(appearance::MAIN_H)
+        .padding(0)
+        .style(move |_, status| {
+            if primary {
+                style::primary(look, status)
+            } else {
+                style::secondary(look, status)
+            }
+        })
 }
 
 /// A main button (Back, Install, Import): its symbol and label, the symbol at 40% too while it can't be pressed.
@@ -143,15 +145,48 @@ pub(super) fn over_window<'a, M: 'a>(
     look: Look,
     body: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
+    boxed(look, 400.0, Padding::new(18.0).bottom(16.0), body)
+}
+
+fn boxed<'a, M: 'a>(
+    look: Look,
+    width: f32,
+    padding: Padding,
+    body: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
     let dialog = container(body)
-        .width(400)
-        .padding(Padding::new(18.0).bottom(16.0))
+        .width(width)
+        .padding(padding)
         .style(move |_| style::menu_box(look, 14.0));
     iced::widget::opaque(
         container(dialog)
             .center(Fill)
             .style(move |_| style::scrim(look)),
     )
+}
+
+/// A wider box, whose words may be too tall for the window: they scroll between the title and the buttons,
+/// their handle in the box's own margin so every edge lines up. `error` stays in sight above the buttons.
+pub(super) fn tall_box<'a, M: Clone + 'a>(
+    look: Look,
+    title: Element<'a, M>,
+    body: Element<'a, M>,
+    error: Option<text::Text<'a>>,
+    actions: Element<'a, M>,
+) -> Element<'a, M> {
+    let edge = Padding::ZERO.right(12);
+    // The words get their height first, so they leave room for an error of four lines.
+    let most = if error.is_some() { 260.0 } else { 310.0 };
+    let body = scrollable(container(body).padding(edge))
+        .direction(scrollable::Direction::Vertical(style::scrollbar()));
+    let content = column![
+        container(title).padding(edge),
+        container(body).max_height(most)
+    ]
+    .push(error.map(|e| container(e).padding(edge)))
+    .push(container(actions).padding(edge))
+    .spacing(12);
+    boxed(look, 500.0, Padding::new(18.0).right(6), content)
 }
 
 /// A box's title: its mark, then the title, from where reading starts.
@@ -411,14 +446,14 @@ pub(super) fn menu_item<'a, M: Clone + 'a>(
     look: Look,
     chosen: bool,
     content: impl Into<Element<'a, M>>,
-    message: M,
+    message: impl Into<Option<M>>,
 ) -> Element<'a, M> {
     button(container(content).center_y(Fill))
         .width(Fill)
         .height(appearance::SQUARE)
         .padding([0, 9])
         .style(move |_, status| style::menu_row(look, chosen, status))
-        .on_press(message)
+        .on_press_maybe(message.into())
         .into()
 }
 
@@ -496,21 +531,34 @@ pub(super) fn item_then_remove<M: Clone + 'static>(
     (mark, label, message): (Symbol, String, M),
     (remove, removing): (String, M),
 ) -> Element<'static, M> {
-    let item = |mark: Symbol, label: String, ink: Color, message: M| {
+    let item = (mark, label, Some(message));
+    let removal = (Symbol::Minus, remove, Some(removing));
+    items_then_removals(look, width, [item], [removal])
+}
+
+/// A choice in a "…" menu: greyed without a message.
+type Choice<M> = (Symbol, String, Option<M>);
+
+/// A "…" menu: its choices, then a line (if there were any), then the removals in red.
+pub(super) fn items_then_removals<M: Clone + 'static>(
+    look: Look,
+    width: f32,
+    items: impl IntoIterator<Item = Choice<M>>,
+    removals: impl IntoIterator<Item = Choice<M>>,
+) -> Element<'static, M> {
+    let item = |(mark, label, message): Choice<M>, ink: Color| {
+        let ink = if message.is_some() { ink } else { look.dim };
         let inside = row![symbol(mark, 14.0, ink), words(label, appearance::TEXT, ink)]
             .spacing(8)
             .align_y(Center);
         menu_item(look, false, inside, message)
     };
-    menu(
-        look,
-        width,
-        [
-            item(mark, label, look.text, message),
-            container(line(look)).padding([2, 6]).into(),
-            item(Symbol::Minus, remove, look.red, removing),
-        ],
-    )
+    let mut rows = Vec::from_iter(items.into_iter().map(|i| item(i, look.text)));
+    if !rows.is_empty() {
+        rows.push(container(line(look)).padding([2, 6]).into());
+    }
+    rows.extend(removals.into_iter().map(|r| item(r, look.red)));
+    menu(look, width, rows)
 }
 
 /// A menu's box round its rows.
@@ -531,6 +579,40 @@ mod tests {
     use iced::Size;
     use iced::advanced::layout::Limits;
     use iced::advanced::widget::Tree;
+
+    /// Every reason a tall box can give leaves its buttons in the smallest window, in every language.
+    #[test]
+    fn an_error_leaves_room_for_the_buttons() {
+        let look = super::Look::DARK;
+        for locale in rust_i18n::available_locales!() {
+            for key in [
+                "usb_bad_address",
+                "usb_bad_token",
+                "usb_bad_code",
+                "usb_check_device",
+                "usb_check_server",
+                "usb_interrupted",
+                "tv_sync_bad_server",
+                "tv_sync_disabled",
+                "tv_sync_missing",
+                "tv_sync_occupied",
+                "tv_sync_busy",
+                "tv_sync_bad_pairing",
+            ] {
+                let title = super::box_title(super::Symbol::Link, look.accent, "Title".into());
+                let words = iced::widget::space().height(1000).into();
+                let error = super::help(rust_i18n::t!(key, locale = locale), look.red);
+                let buttons = super::choices(look, ("A".into(), Some(1)), ("B".into(), Some(2)));
+                let shown = super::tall_box(look, title, words, Some(error), buttons);
+                let frame = format!("{locale} {key}");
+                assert_eq!(
+                    crate::appearance::pressed_in_smallest(&frame, shown),
+                    [1, 2],
+                    "{frame}"
+                );
+            }
+        }
+    }
 
     /// Scrolled to its end, a list's foot is on its window's, or its last box loses its border (iced goes by whole
     /// points); short of it, whole points still.

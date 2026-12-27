@@ -18,7 +18,7 @@ pub fn watch(device: Device) -> iced::Task<Message> {
     let id = device.device_id;
     let messages = iced::stream::channel(10, move |mut output: mpsc::Sender<Message>| async move {
         let (tx, mut rx) = mpsc::unbounded::<Seen>();
-        std::thread::spawn(move || {
+        crate::background::thread(move || {
             match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()

@@ -1,6 +1,7 @@
 //! What a device holds, for the Apps and Profiles page: its sideloaded apps, the provisioning profiles on it, and
 //! its model, system and Developer Mode.
 
+use std::collections::HashMap;
 use std::time::SystemTime;
 
 use idevice::IdeviceService;
@@ -52,7 +53,7 @@ pub struct Profile {
     pub certificates: Vec<Vec<u8>>,
 }
 
-impl Profile {
+impl From<&MobileProvision> for Profile {
     fn from(profile: &MobileProvision) -> Self {
         let id = profile.team().unwrap_or_default();
         let team = match profile.team_name() {
@@ -68,7 +69,9 @@ impl Profile {
             certificates: profile.certificates().to_vec(),
         }
     }
+}
 
+impl Profile {
     /// Whether an app with `bundle_id` runs under it: the same App ID, or after a wildcard's start.
     pub fn fits(&self, bundle_id: &str) -> bool {
         match self.app_id.strip_suffix('*') {
@@ -117,9 +120,23 @@ pub fn runs_out(profiles: &[Profile], bundle_id: &str) -> Option<SystemTime> {
 }
 
 /// An app someone sideloaded: signed by anyone but Apple.
-fn sideloaded(info: &Dictionary) -> bool {
+pub fn sideloaded(info: &Dictionary) -> bool {
     let signer = info.get("SignerIdentity").and_then(Value::as_string);
     !signer.is_some_and(|signer| signer.starts_with("Apple ") && signer.ends_with(APPLE_SIGNED))
+}
+
+/// The product type, system version and Developer Mode (`None`: not said) from a tunnel's handshake.
+pub fn tunnel_facts(
+    properties: &HashMap<String, Value>,
+) -> (Option<&str>, Option<&str>, Option<bool>) {
+    let text = |key: &str| properties.get(key)?.as_string();
+    (
+        text("ProductType"),
+        text("OSVersion"),
+        properties
+            .get("DeveloperModeStatus")
+            .and_then(Value::as_boolean),
+    )
 }
 
 fn text(info: &Dictionary, key: &str) -> String {
@@ -181,7 +198,8 @@ impl Device {
         Ok(())
     }
 
-    fn system_name(&self) -> &'static str {
+    /// iOS, iPadOS or tvOS.
+    pub fn system_name(&self) -> &'static str {
         match (self.apple_tv, self.tablet) {
             (true, _) => "tvOS",
             (_, true) => "iPadOS",
@@ -189,13 +207,12 @@ impl Device {
         }
     }
 
-    /// Its `ProductType` and system version: from the tunnel's handshake for an Apple TV, else from lockdown.
+    /// Its `ProductType` and system version from the tunnel's handshake, else from lockdown.
     pub(crate) async fn facts(&self) -> (Option<String>, Option<String>) {
         if let Some(tunnel) = &self.tunnel {
             let open = tunnel.0.lock().await;
-            let properties = &open.1.properties;
-            let text = |key: &str| properties.get(key)?.as_string().map(str::to_owned);
-            return (text("ProductType"), text("OSVersion"));
+            let (product, version, _) = tunnel_facts(&open.1.properties);
+            return (product.map(str::to_owned), version.map(str::to_owned));
         }
         let Ok(provider) = self.lockdown(CONNECTION_LABEL, NOT_CONNECTED) else {
             return (None, None);
@@ -208,6 +225,21 @@ impl Device {
             _ => None,
         };
         (value("ProductType").await, value("ProductVersion").await)
+    }
+
+    /// The system's build, such as `24D72`: a phone tells it only to a computer it trusts, an Apple TV once reached.
+    pub(crate) async fn build(&self) -> Option<String> {
+        let build = match &self.tunnel {
+            Some(tunnel) => {
+                let open = tunnel.0.lock().await;
+                open.1.properties.get("BuildVersion").cloned()
+            }
+            None => {
+                let mut lockdown = self.trusted().await?;
+                lockdown.get_value(Some("BuildVersion"), None).await.ok()
+            }
+        };
+        build?.into_string()
     }
 }
 

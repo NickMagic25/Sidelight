@@ -1,6 +1,6 @@
 //! `sidelight-cli account`: signing in and out, the saved accounts, and what the developer account holds.
 
-use std::io::{self, Write};
+use std::io::{self, BufRead, IsTerminal};
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
@@ -12,7 +12,7 @@ use sidelight_core::developer::qh::{certs::Cert, devices::Device};
 use sidelight_core::developer::{DeveloperSession, Platform};
 use sidelight_store::{AccountStore, account_from_session};
 
-use super::{accounts_file, anisette, pick_team, saved_accounts, signed_in};
+use super::{accounts_file, anisette, hidden, pick_team, saved_accounts, signed_in};
 
 #[derive(Args)]
 #[command(arg_required_else_help = true)]
@@ -42,9 +42,8 @@ enum AccountCommand {
 }
 
 #[derive(Args)]
-#[command(arg_required_else_help = true)]
 struct LoginArgs {
-    /// Apple ID email
+    /// Apple ID email (will prompt if not provided)
     #[arg(short = 'u', long = "username", value_name = "EMAIL")]
     username: Option<String>,
     /// Password (will prompt if not provided)
@@ -187,11 +186,25 @@ fn platform_of(apple_tv: bool) -> Platform {
     }
 }
 
-/// A line typed by the user, trimmed; `None` once the input has ended.
-fn read_line() -> io::Result<Option<String>> {
+/// A line typed by the user, without its ending; `None` once the input has ended.
+fn read_line(mut input: impl BufRead) -> io::Result<Option<String>> {
     let mut line = String::new();
-    let read = io::stdin().read_line(&mut line)?;
-    Ok((read > 0).then(|| line.trim().to_string()))
+    let read = input.read_line(&mut line)?;
+    Ok((read > 0).then(|| line.trim_end_matches(['\r', '\n']).to_string()))
+}
+
+/// The password: typed unseen in a terminal, never shown even when the prompt can't be; else a line of the input.
+fn read_password() -> Result<String> {
+    if io::stdin().is_terminal() {
+        return hidden("Enter password", false).context("Couldn't ask for the password");
+    }
+    given(read_line(io::stdin().lock())?, "password")
+}
+
+/// A line that was asked for; none stops here, before Apple counts an empty password as a wrong one.
+fn given(line: Option<String>, what: &str) -> Result<String> {
+    line.filter(|line| !line.is_empty())
+        .ok_or_else(|| anyhow!("No {what} was given"))
 }
 
 /// Settings the sign-in couldn't be saved to are found before anything is asked: a damaged file is kept aside.
@@ -218,16 +231,12 @@ async fn login(args: LoginArgs) -> Result<()> {
         Some(email) => email,
         None => {
             log::info!("Enter Apple ID email: ");
-            read_line()?.unwrap_or_default()
+            given(read_line(io::stdin().lock())?, "email")?
         }
     };
     let password = match args.password {
         Some(password) => password,
-        None => {
-            print!("Enter password: ");
-            io::stdout().flush()?;
-            read_line()?.unwrap_or_default()
-        }
+        None => read_password()?,
     };
 
     println!("Logging in...");
@@ -237,6 +246,13 @@ async fn login(args: LoginArgs) -> Result<()> {
         anisette,
         None,
         AccountStore::accounts_saved(&accounts_file()),
+        |tries| match tries {
+            1 => println!(
+                "Apple is turning most new computers away just now, so Sidelight is trying new set-ups. This can take a minute or so."
+            ),
+            n if n % 10 == 0 => println!("Tries so far: {n}"),
+            _ => {}
+        },
     )
     .await
     .map_err(|e| anyhow!("{}", Said::of(&e)))?;
@@ -261,8 +277,9 @@ fn ask_code(request: TwoFactorRequest) -> Result<TwoFactorAction, String> {
     };
     log::info!("{prompt}");
 
-    let code = read_line().map_err(|e| e.to_string())?;
+    let code = read_line(io::stdin().lock()).map_err(|e| e.to_string())?;
     let code = code.ok_or_else(|| "no code entered".to_string())?;
+    let code = code.trim().to_string();
     if phones.is_empty() || !code.eq_ignore_ascii_case("sms") {
         return Ok(TwoFactorAction::SubmitCode(code));
     }
@@ -339,6 +356,17 @@ mod tests {
         "/../../crates/sidelight_core/tests/fixtures/apple/"
     );
 
+    /// A space at either end of a password is part of it.
+    #[test]
+    fn a_typed_line_loses_only_its_ending() {
+        for typed in [" pass word ", " pass word \n", " pass word \r\n"] {
+            let read = read_line(typed.as_bytes()).unwrap();
+            assert_eq!(read.as_deref(), Some(" pass word "));
+        }
+        assert_eq!(read_line("\n".as_bytes()).unwrap().as_deref(), Some(""));
+        assert_eq!(read_line("".as_bytes()).unwrap(), None);
+    }
+
     /// It used to ask for the password and code, then fail at saving, every time.
     #[test]
     fn a_damaged_settings_file_makes_room_for_a_sign_in() {
@@ -360,6 +388,13 @@ mod tests {
         std::fs::create_dir(&file).unwrap();
         assert!(make_room(&file).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_piped_password_never_reaches_apple() {
+        assert!(given(None, "password").is_err());
+        assert!(given(Some(String::new()), "email").is_err());
+        assert_eq!(given(Some("a b".into()), "password").unwrap(), "a b");
     }
 
     #[test]

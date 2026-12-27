@@ -73,7 +73,7 @@ jobs:
         env:
           SIDELIGHT_RELEASE: "1"
         run: |
-          cargo build --bins --workspace --release --target ${{ matrix.target }}
+          cargo build -p sidelight -p sidelight-cli --release --target ${{ matrix.target }}
           mkdir -p dist
           cp target/${{ matrix.target }}/release/sidelight.exe dist/Sidelight-windows-${{ matrix.arch }}-portable.exe
           cp target/${{ matrix.target }}/release/sidelight-cli.exe dist/sidelight-cli-windows-${{ matrix.arch }}.exe
@@ -225,7 +225,7 @@ jobs:
         env:
           SIDELIGHT_RELEASE: "1"
         run: |
-          cargo build --bins --workspace --release --target ${{ matrix.target }}
+          cargo build -p sidelight -p sidelight-cli --release --target ${{ matrix.target }}
           mkdir -p dist
           for program in sidelight sidelight-cli; do
             cp target/${{ matrix.target }}/release/$program dist/$program-macos-${{ matrix.suffix }}
@@ -309,10 +309,16 @@ jobs:
             dist/Sidelight-macos-universal.dmg
             dist/sidelight-cli-macos-universal
 
+  server-images:
+    uses: ./.github/workflows/server-images.yml
+    permissions:
+      contents: read
+      packages: write
+
   # A tag makes a draft release; a run started by hand only keeps the same files as one artifact, ready to check.
   release:
     if: github.event_name != 'schedule'
-    needs: [licences, windows-installer, macos, linux]
+    needs: [licences, windows-installer, macos, linux, server-images]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -336,6 +342,8 @@ jobs:
             cp built/windows-$arch/sidelight-cli-windows-$arch.exe built/windows-installer-$arch/*.exe upload/
           done
           cp built/macos/* built/linux-*/* $licences upload/
+          # What a home server needs beside its two images.
+          tar -czf upload/sidelight-server.tar.gz --owner=0 --group=0 --numeric-owner compose*.yaml deploy/tailscale
           ls -l upload
       - name: Version
         id: version
