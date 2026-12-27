@@ -535,3 +535,25 @@ async fn a_refused_upload_is_read_to_the_end_so_the_answer_arrives() -> Result<(
     assert!(answer.starts_with("HTTP/1.1 415"), "{answer}");
     Ok(())
 }
+
+#[test]
+fn a_small_file_is_saved_by_giving_up_the_spare_room() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let spare = tmp.path().join(crate::SPARE);
+    let file = tmp.path().join("catalog/library/defaults.json");
+    // Storage with no room but the spare's
+    let save = || match spare.exists() {
+        true => Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into()),
+        false => Ok(()),
+    };
+    assert!(crate::saving(&file, save).is_ok());
+    crate::keep_spare(tmp.path())?;
+    assert_eq!(fs::metadata(&spare)?.len(), 64 << 10);
+    assert!(crate::saving(&file, save).is_ok());
+    assert!(!spare.exists());
+    // Another fault costs nothing.
+    crate::keep_spare(tmp.path())?;
+    let other = || Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+    assert!(crate::saving(&file, other).is_err() && spare.exists());
+    Ok(())
+}

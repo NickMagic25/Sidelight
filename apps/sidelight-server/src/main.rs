@@ -86,20 +86,20 @@ fn storage_error() -> Response {
 fn unsaved(error: impl Into<anyhow::Error>) -> Response {
     no_space(&error.into()).unwrap_or_else(storage_error)
 }
-/// The answer when storage is full, however deep in the error that is.
-fn no_space(error: &anyhow::Error) -> Option<Response> {
+fn is_full(error: &anyhow::Error) -> bool {
     use std::io::{Error, ErrorKind::*};
     let mut causes = error.chain().filter_map(|e| e.downcast_ref::<Error>());
-    causes
-        .any(|e| matches!(e.kind(), StorageFull | QuotaExceeded))
-        .then(|| {
-            eprintln!("The server's storage is full.");
-            problem(
-                507,
-                "no_space",
-                "The server is out of space. Free some, then try again.",
-            )
-        })
+    causes.any(|e| matches!(e.kind(), StorageFull | QuotaExceeded))
+}
+fn no_space(error: &anyhow::Error) -> Option<Response> {
+    is_full(error).then(|| {
+        eprintln!("The server's storage is full.");
+        problem(
+            507,
+            "no_space",
+            "The server is out of space. Free some, then try again.",
+        )
+    })
 }
 /// A browser shows an answer only once its upload has all been taken. So take what is left before refusing one.
 async fn take_the_rest(req: Request, next: Next) -> Response {
@@ -326,7 +326,36 @@ fn lock_volume(root: &Path, name: &str) -> Result<File> {
         .context("run only one server per data and device volume")?;
     Ok(f)
 }
+const SPARE: &str = ".spare";
+/// A little room to give up, so the small files that let an owner free some can be saved when storage is full.
+fn keep_spare(dir: &Path) -> Result<()> {
+    use rand::RngCore;
+    if dir.join(SPARE).try_exists()? {
+        return Ok(());
+    }
+    let mut room = vec![0; 64 << 10]; // Random, as storage that compresses would keep next to nothing of zeros.
+    rand::rngs::OsRng.fill_bytes(&mut room);
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(&room)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(dir.join(SPARE))?;
+    Ok(())
+}
+/// Saves a small file, once more if giving up the spare above it makes room.
+fn saving(path: &Path, save: impl Fn() -> Result<()>) -> Result<()> {
+    let first = save();
+    let mut above = path.ancestors().skip(1).take(4);
+    if first.as_ref().is_err_and(is_full)
+        && above.any(|dir| fs::remove_file(dir.join(SPARE)).is_ok())
+    {
+        return save();
+    }
+    first
+}
 fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
+    saving(path, || write_json_once(path, value))
+}
+fn write_json_once(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     let parent = path.parent().context("missing parent")?;
     #[cfg(unix)]
     let folder = File::open(parent)?; // before the new file is in place, when it could still fail

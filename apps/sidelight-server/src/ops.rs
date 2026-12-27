@@ -612,7 +612,10 @@ pub async fn run(s: Shared) {
             _=stop.changed()=>break,
             _=sweep.tick()=>{
                 let done=load(&s).and_then(|l|dispatch::clean(&s.state,&l,false)).is_ok();
-                told(&mut swept,done,"Unable to remove expired exports.")
+                told(&mut swept,done,"Unable to remove expired exports.");
+                for dir in [&s.data,&s.state] {
+                    let _=crate::keep_spare(dir); // Later, if there's no room now.
+                }
             }
             _=ticks.tick()=>{
                 let done=dispatch::step(&s).await.is_ok();

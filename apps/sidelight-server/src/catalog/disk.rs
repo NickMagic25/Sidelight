@@ -103,12 +103,14 @@ pub(super) async fn create(path: &Path) -> Result<tokio::fs::File> {
 }
 
 pub(super) fn replace(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
-    let mut f = tempfile::NamedTempFile::new_in(dir.join("incoming"))?;
-    f.write_all(bytes)?;
-    f.as_file().sync_all()?;
     let path = dir.join(name);
-    f.persist(&path)?;
-    sync(path.parent().unwrap())
+    crate::saving(&dir.join("incoming"), || {
+        let mut f = tempfile::NamedTempFile::new_in(dir.join("incoming"))?;
+        f.write_all(bytes)?;
+        f.as_file().sync_all()?;
+        f.persist(&path)?;
+        sync(path.parent().unwrap())
+    })
 }
 
 pub(super) fn publish(dir: &Path, stage: TempDir, id: &str, bytes: &[u8]) -> Result<()> {
@@ -135,12 +137,13 @@ pub(super) fn publish(dir: &Path, stage: TempDir, id: &str, bytes: &[u8]) -> Res
 }
 
 // The atomic rename commits the deletion. A crash before cleanup leaves
-// only the copy under incoming, which the next startup reclaims.
+// only the copy under incoming, which the next startup reclaims. It makes
+// no folder of its own, as full storage would refuse one.
 pub(super) fn remove(dir: &Path, id: &str) -> Result<()> {
-    let trash = TempDir::new_in(dir.join("incoming"))?;
+    let trash = dir.join("incoming").join(crate::random_id());
     let apps = dir.join("apps");
-    fs::rename(apps.join(id), trash.path().join("removed"))?;
-    if sync(&apps).is_err() || trash.close().is_err() {
+    fs::rename(apps.join(id), &trash)?;
+    if sync(&apps).is_err() || fs::remove_dir_all(trash).is_err() {
         eprintln!("Catalog deletion committed. Check storage before restarting.");
     }
     Ok(())
