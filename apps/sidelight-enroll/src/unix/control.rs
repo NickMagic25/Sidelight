@@ -1035,6 +1035,7 @@ mod tests {
             http_code: Some(http_code),
             message: String::new(),
         };
+        let full = std::io::ErrorKind::StorageFull.into();
         for (error, code) in [
             (srp(-22406), Why::CredentialsRefused),
             (srp(-20101), Why::CredentialsRefused),
@@ -1051,6 +1052,8 @@ mod tests {
             (api(1100, 200), Why::SignInRequired),
             (api(7460, 200), Why::DeveloperRefused),
             (api(1, 503), Why::AppleUnavailable),
+            (Error::TwoFactor(Said::NoAnisette), Why::AnisetteUnavailable),
+            (Error::Io(full), Why::NoSpace),
             (Error::Parse, Why::InternalError),
         ] {
             assert_eq!(fault(&error), code, "{error}");
