@@ -111,7 +111,7 @@ press the button again and choose **Just send a new pairing file**.
 <a href="../docs/sidestore.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
-<img src="images/sidestore-dark.png" width="880" alt="Install SideStore: the box showing the newest stable SideStore, then the finished page with the steps left on the phone and a QR code for WireGuard">
+<img src="images/sidestore-dark.png" width="880" alt="Install SideStore or LiveContainer: the box to pick one, then the finished page with the steps left on the phone and two QR codes for WireGuard">
 </div>
 
 ### Updates in seconds
@@ -143,7 +143,7 @@ you can leave out the Watch app and its widgets.
 <a href="../docs/add-ons.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
-<img src="images/addons-dark.png" width="628" alt="More options with the Add-ons list: a tick box for each widget, share button and keyboard, and the Remove All button">
+<img src="images/addons-dark.png" width="628" alt="More options with the Add-ons list: a tick box for each widget, share button, keyboard, Watch app and App Clip, and the Remove All button">
 </div>
 
 ### Sign-in that works
@@ -243,7 +243,7 @@ the whole time.
 <a href="../docs/refresh-from-anywhere.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">
-<img src="images/anywhere-dark.png" width="880" alt="Refresh from anywhere in Settings: the QR code to sign in to Tailscale, then signed in with two phones">
+<img src="images/anywhere-dark.png" width="880" alt="Refresh from anywhere in Settings: the QR code to sign in to Tailscale, then signed in with an iPad and an iPhone, and the home server below">
 </div>
 
 ### Install from your phone
