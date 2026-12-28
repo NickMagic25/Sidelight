@@ -22,8 +22,6 @@ Big updates in seconds, no certificate to buy, and no iTunes on Windows.
 
 <img src="images/hero-dark.png" width="880" alt="Sidelight's main page, install page and Settings, in light and dark">
 
-[**Quick start**](../docs/quick-start.md) · [Features](#features) · [Make it yours](#make-it-yours) · [How it compares](#how-it-compares) · [Getting started](#getting-started) · [Docs](../docs/README.md) · [Support](#support-sidelight)
-
 </div>
 
 ## Contents
