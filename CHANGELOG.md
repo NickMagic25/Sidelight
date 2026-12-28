@@ -2,6 +2,12 @@
 
 Newest first. Most entries link to the document that explains how the change works.
 
+## [Unreleased]
+
+### Fixed
+- **A damaged app file says so.** A download or copy that had gone wrong showed wording like "I/O error: corrupt deflate
+  stream". Sidelight now says the app file is damaged and to download it again.
+
 ## [1.5.0] - 2026-12-27
 
 ### Added

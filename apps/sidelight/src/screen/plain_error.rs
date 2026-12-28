@@ -133,6 +133,7 @@ pub(crate) fn package_error(e: &sidelight_utils::Error) -> String {
         Error::NoRoomToSave(needed) => t!("save_no_room", size = mb(*needed)).into(),
         Error::NoRoomBesideOld(_) => t!("save_no_room_beside_old").into(),
         Error::TooBigForDrive => t!("save_too_big").into(),
+        Error::PackageDamaged => t!("progress_app_file_damaged").into(),
         _ => e.to_string(),
     }
 }
@@ -331,6 +332,14 @@ pub fn percent_text(progress: i32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_app_file_is_said_in_plain_words() {
+        rust_i18n::set_locale("en");
+        let words = package_error(&sidelight_utils::Error::PackageDamaged);
+        assert!(words.starts_with("This app file is damaged"), "{words}");
+        assert_eq!(plain_error(&format!("Error: {words}")).body, words);
+    }
 
     #[test]
     fn no_room_is_said_with_what_it_needs() {

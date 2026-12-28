@@ -414,6 +414,7 @@ fn package(error: &Error) -> Code {
         | Error::Plist(_)
         | Error::PackageInfoPlistMissing
         | Error::PackageNotAsDescribed
+        | Error::PackageDamaged
         | Error::BundleInfoPlistMissing => Code::IpaInvalid,
         Error::Image(_) => Code::AssetInvalid,
         Error::TweakInvalidPath
@@ -1434,6 +1435,11 @@ mod tests {
         assert_eq!(for_tv(&wanted).err(), Some(Code::PlatformMismatch));
         std::fs::write(&file, "not an archive").unwrap();
         assert_eq!(open(&wanted).err(), Some(Code::IpaInvalid));
+    }
+
+    #[test]
+    fn a_damaged_app_file_is_an_invalid_one() {
+        assert_eq!(super::package(&Error::PackageDamaged), Code::IpaInvalid);
     }
 
     #[test]

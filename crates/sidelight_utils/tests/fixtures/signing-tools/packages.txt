@@ -35,6 +35,6 @@ error: Info.plist not found
 == broken plist
 error: Plist error: Io(Error { kind: UnexpectedEof, message: "failed to fill whole buffer" }) (offset 0)
 == not a zip
-error: Zip error: invalid Zip archive: Could not find EOCD
+error: The app file is damaged. Download it again from where you got it.
 == missing
 error: I/O error: No such file or directory (os error 2)

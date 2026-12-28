@@ -283,6 +283,7 @@ progress_signing_blocked = "Apple đã chặn Apple ID này ký app cho thiết 
 progress_sign_in_ended = "Apple đã kết thúc phiên đăng nhập của Apple ID này. Hãy đăng nhập lại trong Cài đặt của Sidelight, rồi thử lại."
 progress_server_down = "Sidelight không kết nối được với máy chủ Anisette mà lần đăng nhập này cần. Đăng nhập vẫn được giữ: hãy kiểm tra kết nối Internet, hoặc thử lại sau."
 progress_older_server_down = "Máy chủ cũ mà lần đăng nhập này dùng không phản hồi. Đăng nhập vẫn được giữ, nên bạn có thể chờ máy chủ hoạt động lại, hoặc đăng nhập lại trong Cài đặt của Sidelight để chuyển sang các máy chủ có thể thay thế nhau."
+progress_app_file_damaged = "Tệp app này đã hỏng nên không thể cài đặt. Hãy tải lại app từ nơi bạn đã lấy."
 progress_app_file_faked = "Tệp app này không khớp với nội dung nó khai báo, nên Sidelight đã dừng giải nén. Hãy tải lại app từ nơi bạn đã lấy."
 progress_bundle_id = "ID của %{bundle} không bắt đầu bằng ID của ứng dụng, nên thiết bị đã từ chối. Trong «Thêm tùy chọn», bỏ chọn nó trong danh sách «Tiện ích bổ sung» (hoặc ứng dụng Apple Watch chứa nó) hoặc xóa nó khỏi danh sách «Tinh chỉnh», rồi cài đặt lại."
 progress_bundle_id_unnamed = "ID của một tiện ích bổ sung không bắt đầu bằng ID của ứng dụng, nên thiết bị đã từ chối. Trong «Thêm tùy chọn», bỏ chọn nó trong danh sách «Tiện ích bổ sung» (hoặc ứng dụng Apple Watch chứa nó) hoặc xóa nó khỏi danh sách «Tinh chỉnh», rồi cài đặt lại."

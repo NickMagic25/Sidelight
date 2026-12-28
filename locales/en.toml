@@ -180,6 +180,7 @@ progress_signing_blocked = "Apple has stopped this Apple ID from signing apps fo
 progress_sign_in_ended = "Apple has ended this Apple ID's sign-in. Sign in again in Sidelight's Settings, then try again."
 progress_server_down = "Sidelight couldn't reach an Anisette server, which this sign-in needs. The sign-in is kept: check the internet connection, or try again later."
 progress_older_server_down = "The older server this sign-in uses isn't answering. The sign-in is kept, so you can wait for the server to come back, or sign in again in Sidelight's Settings to move to servers that can stand in for each other."
+progress_app_file_damaged = "This app file is damaged, so it can't be installed. Download the app again from where you got it."
 progress_app_file_faked = "This app file doesn't match what it says it holds, so Sidelight stopped unpacking it. Download the app again from where you got it."
 progress_bundle_id = "%{bundle} has an ID that doesn't start with its app's ID, so the device refused it. In More options, untick it in the Add-ons list (or the Apple Watch app that holds it), or remove it from the Tweaks list, then install again."
 progress_bundle_id_unnamed = "An add-on has an ID that doesn't start with its app's ID, so the device refused it. In More options, untick it in the Add-ons list (or the Apple Watch app that holds it), or remove it from the Tweaks list, then install again."
