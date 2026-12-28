@@ -12,7 +12,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
-use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, ZipArchive, ZipWriter, result::ZipError, write::SimpleFileOptions};
 
 /// A file this big or bigger needs the zip's large-file form; its packed size can pass 4 GiB too.
 const LARGE_FILE: u64 = 4_000_000_000;
@@ -64,10 +64,8 @@ impl Package {
 
     /// Opens `copy`, a file already in its own work folder `stage` (an upload from the phone), with no second copy.
     pub fn from_stage(stage: Stage, copy: PathBuf) -> Result<Self, Error> {
-        let mut zip = ZipArchive::new(fs::File::open(&copy)?)?;
-        let entries: Vec<String> = (0..zip.len())
-            .filter_map(|i| Some(zip.by_index(i).ok()?.name().to_owned()))
-            .collect();
+        let mut zip = ZipArchive::new(fs::File::open(&copy)?).map_err(reading_zip)?;
+        let entries: Vec<String> = zip.file_names().map(str::to_owned).collect();
         let info_path = app_info_plist(&entries).ok_or(Error::PackageInfoPlistMissing)?;
         let info = info_in(&mut zip, info_path)?;
         let app_folder = info_path.trim_end_matches("/Info.plist").to_owned();
@@ -99,7 +97,7 @@ impl Package {
     /// As [Self::get_package_bundle], telling `shown` the share unpacked so far, from 0 to 1, as it goes.
     pub fn get_package_bundle_showing(&self, shown: impl FnMut(f32)) -> Result<Bundle, Error> {
         self.clear_unpacked()?; // a retry would meet the first try's links
-        let mut zip = ZipArchive::new(fs::File::open(&self.package_file)?)?;
+        let mut zip = ZipArchive::new(fs::File::open(&self.package_file)?).map_err(reading_zip)?;
         let needed = unpacked_bytes(&mut zip);
         ensure_room(&[(self.stage.path(), needed)])?;
         unpack(&mut zip, self.stage.path(), shown).map_err(|e| {
@@ -301,7 +299,7 @@ fn info_in(zip: &mut ZipArchive<fs::File>, info_path: &str) -> Result<Dictionary
 
 /// The Info.plist of the app in an .ipa file, read where it is, with nothing copied.
 pub fn app_info(file: &Path) -> Result<Dictionary, Error> {
-    let mut zip = ZipArchive::new(fs::File::open(file)?)?;
+    let mut zip = ZipArchive::new(fs::File::open(file)?).map_err(reading_zip)?;
     let entries: Vec<String> = zip.file_names().map(str::to_owned).collect();
     let info_path = app_info_plist(&entries).ok_or(Error::PackageInfoPlistMissing)?;
     info_in(&mut zip, info_path)
@@ -312,13 +310,33 @@ const ENTRY_LIMIT: u64 = 8 << 20;
 
 fn read_entry(zip: &mut ZipArchive<fs::File>, name: &str) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
-    zip.by_name(name)?
+    zip.by_name(name)
+        .map_err(reading_zip)?
         .take(ENTRY_LIMIT + 1)
-        .read_to_end(&mut bytes)?;
+        .read_to_end(&mut bytes)
+        .map_err(reading)?;
     if bytes.len() as u64 > ENTRY_LIMIT {
         return Err(Error::PackageNotAsDescribed);
     }
     Ok(bytes)
+}
+
+/// A failure reading the app file: damage inside it has its own words, this computer's trouble stays its own.
+fn reading(e: io::Error) -> Error {
+    use io::ErrorKind::{InvalidData, InvalidInput, UnexpectedEof};
+    match e.kind() {
+        InvalidData | InvalidInput | UnexpectedEof => Error::PackageDamaged,
+        _ => e.into(),
+    }
+}
+
+/// As [reading], for the zip's own failures.
+fn reading_zip(e: ZipError) -> Error {
+    match e {
+        ZipError::InvalidArchive(_) => Error::PackageDamaged,
+        ZipError::Io(e) => reading(e),
+        e => e.into(),
+    }
 }
 
 /// The app's own add-ons, read from their Info.plist: each folder `addons::named` knows, directly inside it. One whose
@@ -567,7 +585,7 @@ fn unpack(
     let total = unpacked_bytes(zip);
     let (mut done, mut buffer) = (0u64, vec![0u8; 1 << 20]);
     for i in 0..zip.len() {
-        let mut entry = zip.by_index(i)?;
+        let mut entry = zip.by_index(i).map_err(reading_zip)?;
         let path = into.join(entry.enclosed_name().ok_or(Error::PackageNotAsDescribed)?);
         if entry.is_dir() {
             fs::create_dir_all(&path)?;
@@ -580,14 +598,17 @@ fn unpack(
         let mut capped = (&mut entry).take(size + 1);
         if is_link {
             let mut target = String::new();
-            capped.take(4096).read_to_string(&mut target)?;
+            capped
+                .take(4096)
+                .read_to_string(&mut target)
+                .map_err(reading)?;
             links.push((path, target));
             continue;
         }
         let (mut file, mut written) = (fs::File::create(&path)?, 0);
         let mut program = false;
         loop {
-            let read = capped.read(&mut buffer)?;
+            let read = capped.read(&mut buffer).map_err(reading)?;
             if read == 0 {
                 break;
             }
@@ -1186,6 +1207,77 @@ mod tests {
             Package::from_stage(stage, path),
             Err(Error::PackageNotAsDescribed)
         ));
+    }
+
+    /// Scrambles what `name` is stored as in the zip at `path`, as a download gone wrong does.
+    fn scramble(path: &Path, name: &str) {
+        let (start, len) = {
+            let mut zip = ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+            let entry = zip.by_name(name).unwrap();
+            (entry.data_start().unwrap(), entry.compressed_size())
+        };
+        let mut bytes = fs::read(path).unwrap();
+        bytes[start as usize..(start + len) as usize].fill(0xFF);
+        fs::write(path, bytes).unwrap();
+    }
+
+    fn assert_damaged<T>(result: Result<T, Error>) {
+        let error = result.err();
+        assert!(matches!(error, Some(Error::PackageDamaged)), "{error:?}");
+    }
+
+    fn small_app() -> (Stage, PathBuf) {
+        zip_of(
+            &[
+                ("Payload/A.app/Info.plist", PLIST, 0o644),
+                ("Payload/A.app/Big", &[7; MB], 0o644),
+            ],
+            &[],
+        )
+    }
+
+    #[test]
+    fn a_scrambled_file_inside_says_the_app_file_is_damaged() {
+        let (stage, path) = small_app();
+        scramble(&path, "Payload/A.app/Big");
+        let package = Package::from_stage(stage, path).unwrap();
+        assert_damaged(package.get_package_bundle());
+    }
+
+    #[test]
+    fn a_scrambled_info_plist_says_the_app_file_is_damaged() {
+        let (stage, path) = small_app();
+        scramble(&path, "Payload/A.app/Info.plist");
+        assert_damaged(app_info(&path));
+        assert_damaged(Package::from_stage(stage, path));
+    }
+
+    #[test]
+    fn a_cut_off_app_file_says_it_is_damaged() {
+        let (stage, path) = small_app();
+        let bytes = fs::read(&path).unwrap();
+        fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
+        assert_damaged(app_info(&path));
+        assert_damaged(Package::from_stage(stage, path));
+    }
+
+    #[test]
+    fn a_file_that_fails_its_checksum_says_the_app_file_is_damaged() {
+        let stage = Stage::new("test").unwrap();
+        let path = stage.path().join("app.ipa");
+        let mut zip = ZipWriter::new(fs::File::create(&path).unwrap());
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (name, bytes) in [
+            ("Payload/A.app/Info.plist", PLIST),
+            ("Payload/A.app/Big", &[7; MB][..]),
+        ] {
+            zip.start_file(name, stored).unwrap();
+            io::Write::write_all(&mut zip, bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        scramble(&path, "Payload/A.app/Big");
+        let package = Package::from_stage(stage, path).unwrap();
+        assert_damaged(package.get_package_bundle());
     }
 
     #[test]

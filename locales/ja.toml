@@ -283,6 +283,7 @@ progress_signing_blocked = "Appleがこのデバイス向けのこのApple IDに
 progress_sign_in_ended = "AppleがこのApple IDのサインインを終了しました。Sidelightの設定でもう一度サインインしてから、やり直してください。"
 progress_server_down = "このサインインに必要なAnisetteサーバに接続できませんでした。サインインはそのまま残っています。インターネット接続を確認するか、あとでもう一度お試しください。"
 progress_older_server_down = "このサインインが使っている古いサーバが応答していません。サインインはそのまま残っているので、サーバの復旧を待つか、Sidelightの設定でもう一度サインインして、互いに代わりを務められるサーバに移ってください。"
+progress_app_file_damaged = "このAppファイルは壊れているため、インストールできません。入手元からAppをもう一度ダウンロードしてください。"
 progress_app_file_faked = "このAppファイルの中身は記載どおりではないため、Sidelightは展開を中止しました。入手元からAppをもう一度ダウンロードしてください。"
 progress_bundle_id = "%{bundle} のIDがアプリのIDで始まっていないため、デバイスに拒否されました。「その他のオプション」のアドオン一覧でチェックを外す(またはそれを含むApple Watchアプリのチェックを外す)か、Tweaksの一覧から削除して、もう一度インストールしてください。"
 progress_bundle_id_unnamed = "アドオンのIDがアプリのIDで始まっていないため、デバイスに拒否されました。「その他のオプション」のアドオン一覧でチェックを外す(またはそれを含むApple Watchアプリのチェックを外す)か、Tweaksの一覧から削除して、もう一度インストールしてください。"

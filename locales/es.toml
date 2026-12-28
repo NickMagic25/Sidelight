@@ -283,6 +283,7 @@ progress_signing_blocked = "Apple ha impedido que este ID de Apple firme apps pa
 progress_sign_in_ended = "Apple ha cerrado la sesión de este ID de Apple. Vuelve a iniciar sesión en Ajustes de Sidelight y luego inténtalo de nuevo."
 progress_server_down = "Sidelight no pudo conectar con un servidor de Anisette, necesario para esta sesión. La sesión se conserva: comprueba la conexión a Internet o vuelve a intentarlo más tarde."
 progress_older_server_down = "El servidor antiguo que usa esta sesión no responde. La sesión se conserva: puedes esperar a que vuelva el servidor, o volver a iniciar sesión en Ajustes de Sidelight para pasar a servidores que pueden sustituirse entre sí."
+progress_app_file_damaged = "Este archivo de app está dañado, así que no se puede instalar. Vuelve a descargar la app desde donde la conseguiste."
 progress_app_file_faked = "Este archivo de app no coincide con lo que dice contener, así que Sidelight dejó de descomprimirlo. Vuelve a descargar la app desde donde la conseguiste."
 progress_bundle_id = "El ID de %{bundle} no empieza por el ID de su app, así que el dispositivo lo rechazó. En «Más opciones», desmárcalo en la lista «Complementos» (o la app de Apple Watch que lo contiene) o quítalo de la lista «Tweaks», e instala de nuevo."
 progress_bundle_id_unnamed = "El ID de un complemento no empieza por el ID de su app, así que el dispositivo lo rechazó. En «Más opciones», desmárcalo en la lista «Complementos» (o la app de Apple Watch que lo contiene) o quítalo de la lista «Tweaks», e instala de nuevo."

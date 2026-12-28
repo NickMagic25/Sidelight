@@ -283,6 +283,7 @@ progress_signing_blocked = "Apple bu Apple Kimliğinin bu aygıt için uygulama 
 progress_sign_in_ended = "Apple bu Apple Kimliği'nin oturumunu sonlandırdı. Sidelight'ın Ayarlar'ından yeniden giriş yap, sonra tekrar dene."
 progress_server_down = "Sidelight, bu oturum için gereken Anisette sunucusuna ulaşamadı. Oturumun korunuyor: internet bağlantını kontrol et ya da daha sonra tekrar dene."
 progress_older_server_down = "Bu oturumun kullandığı eski sunucu yanıt vermiyor. Oturumun korunuyor; sunucunun geri gelmesini bekleyebilir ya da Sidelight'ın Ayarlar'ından yeniden giriş yapıp birbirinin yerini alabilen sunuculara geçebilirsin."
+progress_app_file_damaged = "Bu uygulama dosyası bozulmuş, bu yüzden yüklenemiyor. Uygulamayı aldığın yerden yeniden indir."
 progress_app_file_faked = "Bu uygulama dosyası içerdiğini söylediği şeyle uyuşmuyor, bu yüzden Sidelight açmayı durdurdu. Uygulamayı aldığın yerden yeniden indir."
 progress_bundle_id = "%{bundle} kimliği uygulamasının kimliğiyle başlamıyor, bu yüzden aygıt onu reddetti. «Daha fazla seçenek» bölümünde «Eklentiler» listesinde işaretini kaldırın (ya da onu içeren Apple Watch uygulamasını) veya «Tweakler» listesinden çıkarın ve yeniden yükleyin."
 progress_bundle_id_unnamed = "Bir eklentinin kimliği uygulamasının kimliğiyle başlamıyor, bu yüzden aygıt onu reddetti. «Daha fazla seçenek» bölümünde «Eklentiler» listesinde işaretini kaldırın (ya da onu içeren Apple Watch uygulamasını) veya «Tweakler» listesinden çıkarın ve yeniden yükleyin."

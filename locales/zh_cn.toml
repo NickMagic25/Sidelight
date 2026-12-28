@@ -283,6 +283,7 @@ progress_signing_blocked = "Apple 已停止此 Apple ID 为这台设备签名应
 progress_sign_in_ended = "Apple 已结束此 Apple ID 的登录。请在 Sidelight 的设置中重新登录，然后再试一次。"
 progress_server_down = "Sidelight 无法连接到此登录所需的 Anisette 服务器。登录仍会保留：请检查网络连接，或稍后重试。"
 progress_older_server_down = "此登录使用的旧服务器没有响应。登录仍会保留，你可以等服务器恢复，也可以在 Sidelight 的设置中重新登录，改用可以互相替代的服务器。"
+progress_app_file_damaged = "此应用文件已损坏，无法安装。请从获取它的地方重新下载该应用。"
 progress_app_file_faked = "此应用文件的内容与其声明的不符，因此 Sidelight 已停止解压。请从获取它的地方重新下载该应用。"
 progress_bundle_id = "%{bundle} 的 ID 不是以其应用的 ID 开头，设备已拒绝。请在“更多选项”的“附加组件”列表中取消勾选它（或包含它的 Apple Watch 应用），或把它从“插件”列表中移除，然后重新安装。"
 progress_bundle_id_unnamed = "某个附加组件的 ID 不是以其应用的 ID 开头，设备已拒绝。请在“更多选项”的“附加组件”列表中取消勾选它（或包含它的 Apple Watch 应用），或把它从“插件”列表中移除，然后重新安装。"

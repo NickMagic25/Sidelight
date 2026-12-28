@@ -107,6 +107,9 @@ pub enum Error {
     /// A file bigger than its zip says, or a link leading out.
     #[error("{}", PACKAGE_NOT_AS_DESCRIBED)]
     PackageNotAsDescribed,
+    /// An app file cut off or scrambled, by a download or copy that went wrong.
+    #[error("The app file is damaged. Download it again from where you got it.")]
+    PackageDamaged,
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("Plist error: {0}")]

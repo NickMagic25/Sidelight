@@ -122,7 +122,7 @@ fn read_app(file: PathBuf, mut going: impl FnMut(u64, u64) -> bool) -> Result<Pa
 /// The drop area's words for a file named `named` that didn't open.
 fn unopened(e: Error, named: &str) -> String {
     match e {
-        Error::NoRoom(_) => super::plain_error::package_error(&e),
+        Error::NoRoom(_) | Error::PackageDamaged => super::plain_error::package_error(&e),
         Error::Io(why) => t!("file_unreadable", file = named, error = why).into(),
         _ => t!("drop_refused", file = named).into(),
     }
@@ -739,7 +739,8 @@ mod tests {
     #[test]
     fn a_file_that_wont_open_is_refused_by_name() {
         let refused = |name: &str| Some(format!("{name} isn't an app Sidelight can open."));
-        assert_eq!(refusal_of("Broken.ipa", Some(b"no")), refused("Broken.ipa"));
+        let damaged = refusal_of("Broken.ipa", Some(b"no")).unwrap();
+        assert!(damaged.starts_with("This app file is damaged"), "{damaged}");
         assert_eq!(refusal_of("notes.txt", Some(b"no")), refused("notes.txt"));
         let gone = refusal_of("Gone.tipa", None).unwrap();
         assert!(gone.starts_with("Couldn't open Gone.tipa: "), "{gone}");
