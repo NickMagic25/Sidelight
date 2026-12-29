@@ -22,6 +22,22 @@ setting on, if it isn't already, and Settings' This device shows a Wi-Fi row:
 The phone keeps the setting, so every computer it trusts finds it over Wi-Fi from then on. For a phone away from
 home, see [refresh from anywhere](refresh-from-anywhere.md).
 
+## Adding a phone with no cable at all
+
+On iOS 27 or later you never need the cable. Your phone and computer have to be on the same network.
+
+1. In Sidelight, open the device menu and pick **Add an iPhone or iPad…**. With no phone found, there's an **Add** button
+   on the main page too.
+2. On your phone, open Settings, then Privacy & Security, then Developer Mode. If it's off, turn it on, let the phone
+   restart, and open that page again.
+3. Scroll to the bottom and tap **Pair with Sidelight**. Type your phone's own passcode.
+4. Sidelight shows a six-digit code. Type it on your phone.
+
+Your phone is then in the device menu, marked Wi-Fi, and installs and refreshes like any other. To undo it, use
+**Forget This iPhone** in Settings.
+
+If Sidelight isn't listed on your phone, turn off any VPN on it, and check that Windows' firewall allows Sidelight.
+
 ## The pairing-file switch
 
 The Pairing files section in Settings starts with the switch "Give apps the newer pairing file". It chooses what

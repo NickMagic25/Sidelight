@@ -167,7 +167,7 @@ fn steps<'a>(look: Look) -> Column<'a, Message> {
     let lines = steps.into_iter().enumerate().map(|(i, step)| {
         let mark = words(format!("{}.", i + 1), appearance::TEXT, look.dim);
         row![
-            mark.width(18),
+            mark.width(18).align_x(parts::start()),
             lined(words(step, appearance::TEXT, look.text))
         ]
         .into()
