@@ -19,9 +19,10 @@ const COMPUTER: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
 const PHONE: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 2);
 const AGENT: u16 = 700;
 
-/// Assertions asked for, and those whose connection is still open.
+/// Assertions asked for, those whose connection is still open, and how many more it closes as soon as they're given.
 #[derive(Default)]
 struct Heard {
+    closes: AtomicUsize,
     asked: AtomicUsize,
     held: AtomicUsize,
 }
@@ -56,7 +57,7 @@ async fn far_end(mut link: DuplexStream, heard: Arc<Heard>) {
         let Some((say, hear, waiting)) = open.get_mut(&port) else {
             continue;
         };
-        let mut said = Vec::new();
+        let (mut said, before) = (Vec::new(), heard.asked.load(SeqCst));
         if tcp.sequence_number == *hear && !starts {
             *hear += tcp.payload.len() as u32 + u32::from(ends);
             waiting.extend(&tcp.payload);
@@ -68,9 +69,13 @@ async fn far_end(mut link: DuplexStream, heard: Arc<Heard>) {
                 waiting.drain(..4 + body.len());
             }
         }
+        let fewer = |left: usize| left.checked_sub(1);
+        let closes = heard.asked.load(SeqCst) > before
+            && heard.closes.fetch_update(SeqCst, SeqCst, fewer).is_ok();
         if starts || ends || !tcp.payload.is_empty() {
             let flags = TcpFlags {
                 syn: starts,
+                fin: closes,
                 ack: true,
                 ..Default::default()
             };
@@ -92,7 +97,7 @@ async fn far_end(mut link: DuplexStream, heard: Arc<Heard>) {
             let reply = Ipv4Packet::create(PHONE, COMPUTER, ProtocolNumber::Tcp, 64, &reply);
             link.write_all(&reply).await.unwrap();
         }
-        if ends || tcp.flags.rst {
+        if ends || closes || tcp.flags.rst {
             open.remove(&port);
             heard.held.fetch_sub(1, SeqCst);
         }
@@ -152,6 +157,23 @@ async fn a_phone_that_cannot_be_kept_awake_is_worked_on_all_the_same() {
     let kept = tokio::time::timeout(Duration::from_secs(12), phone.kept_awake()).await;
     assert!(kept.expect("given up soon").is_ok());
     assert_eq!(heard.asked.load(SeqCst), 0);
+}
+
+/// As one that has only just woken does.
+#[tokio::test]
+async fn a_phone_that_drops_the_first_is_asked_again() {
+    let (phone, heard) = reached("com.apple.mobile.assertion_agent.shim.remote");
+    heard.closes.store(1, SeqCst);
+    let way = crate::link::DeviceLink::Tunnel(phone.tunnel.clone().unwrap());
+    let quick = super::Pace {
+        second: Duration::from_millis(300),
+        settled: Duration::from_millis(600),
+        ..super::PACE
+    };
+    let kept = super::Keeper::default();
+    let kept = kept.hold(1, way, quick, Duration::from_millis(100)).await;
+    assert!(kept.is_ok(), "given up after {:?}", heard.asked);
+    assert!(comes_to(&heard.held, 1).await);
 }
 
 /// Everything working on it at once shares one: held by the second asker once the first lets go.

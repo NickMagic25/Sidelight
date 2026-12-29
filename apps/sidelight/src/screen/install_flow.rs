@@ -31,7 +31,8 @@ use sidelight_utils::PlistInfoTrait;
 use sidelight_utils::own_certificate::{self, DeviceKind, Target};
 
 /// The chosen device kept awake from the moment the link box or install page shows, so the 12.6 s wait has mostly
-/// passed when Install is pressed; the install's own hold shares it (`awake::Keeper`).
+/// passed when Install is pressed; the install's own hold shares it (`awake::Keeper`), but for a phone by a code, whose
+/// install has a tunnel of its own.
 /// Held on a thread of its own for 10 minutes at most, so a page left open doesn't keep the phone up all night.
 pub(super) struct KeptForInstall {
     device_id: u32,

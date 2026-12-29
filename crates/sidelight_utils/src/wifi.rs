@@ -94,9 +94,11 @@ impl Device {
             let awake = tunnel
                 .1
                 .hold(self.device_id, way, awake::PACE, awake::TUNNEL_WAIT);
-            return Ok(KeptAwake {
-                _awake: awake.await.ok(),
-            });
+            let awake = awake.await;
+            if awake.is_err() {
+                log::info!("The device wasn't kept awake: locked, it may close a long install");
+            }
+            return Ok(KeptAwake { _awake: awake.ok() });
         }
         #[cfg(any(windows, target_os = "linux"))]
         if let (Some(kept), Some(device)) = (&self.wifi_pairing, &self.usbmuxd_device)

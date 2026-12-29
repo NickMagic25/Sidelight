@@ -122,8 +122,10 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
     let paired = by_code::all(&dir);
     if let Some(number) = number {
         if let Some(one) = paired.iter().find(|one| one.udid == number) {
-            let mut others = listed().await.0;
-            others.retain(|d| d.udid == number);
+            let others = match one.device().apple_tv {
+                true => Vec::new(),
+                false => listed(Some(&number)).await.0,
+            };
             let ways = beside_paired(others, std::slice::from_ref(one)).await;
             let best = ways.iter().max_by_key(|d| sidelight_utils::way(d));
             let best = best.cloned().unwrap_or_else(|| one.device());
@@ -156,7 +158,7 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
         .into_iter()
         .filter(|one| here.contains(&one.udid))
         .collect();
-    let (devices, failed) = listed().await;
+    let (devices, failed) = listed(None).await;
     if devices.is_empty() && paired.is_empty() {
         return Err(failed.unwrap_or_else(|| {
             anyhow!("No devices connected. Please connect a device or give its UDID with --udid")
@@ -172,8 +174,9 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
     Ok(by_code::ready(&dir, &devices[picked]).await?)
 }
 
-/// The devices listed by the service, and on Windows and Linux the phones on Wi-Fi; and why it couldn't be asked.
-async fn listed() -> (Vec<Device>, Option<anyhow::Error>) {
+/// The devices listed by the service (only the one `named`, if given), and on Windows and Linux the phones on Wi-Fi; and
+/// why it couldn't be asked.
+async fn listed(named: Option<&str>) -> (Vec<Device>, Option<anyhow::Error>) {
     let usbmuxd = sidelight_utils::usbmuxd();
     #[cfg(target_os = "macos")]
     sidelight_utils::wifi::listed_again(usbmuxd.clone()).await;
@@ -188,10 +191,15 @@ async fn listed() -> (Vec<Device>, Option<anyhow::Error>) {
         }
         Err(e) => (Vec::new(), Some(asking_failed(e.into()))),
     };
-    connected.retain(|dev| !sidelight_utils::left_out(dev));
+    let wanted = |udid: &str| named.is_none_or(|named| named == udid);
+    connected.retain(|dev| !sidelight_utils::left_out(dev) && wanted(&dev.udid));
     let devices = futures::future::join_all(connected.into_iter().map(Device::new)).await;
     #[cfg(any(windows, target_os = "linux"))]
-    let devices = [devices, sidelight_utils::wifi::on_wifi_now().await].concat();
+    let devices = {
+        let mut wifi = sidelight_utils::wifi::on_wifi_now().await;
+        wifi.retain(|d| wanted(&d.udid));
+        [devices, wifi].concat()
+    };
     (devices, failed)
 }
 

@@ -702,6 +702,8 @@ impl SettingsScreen {
         ];
         if self.to_forget().is_some() {
             let (forget_it, help) = forget_words(device);
+            // Plugged in too, Sidelight goes on installing to it.
+            let help = device.by_code().then(|| help.into());
             let forget = small(
                 look,
                 t!("settings_forget").into(),
@@ -710,7 +712,7 @@ impl SettingsScreen {
             );
             body = body
                 .push(line(look))
-                .push(setting(look, forget_it, Some(help.into()), forget));
+                .push(setting(look, forget_it, help, forget));
         }
         if device.asks_trust() {
             let state = wifi.get(&device.udid);

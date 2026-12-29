@@ -22,6 +22,8 @@ use crate::link::DeviceLink;
 pub(crate) const WAKE_WAIT: Duration = Duration::from_secs(600);
 /// The same through a tunnel, which has already reached it: one that ends doesn't come back.
 pub(crate) const TUNNEL_WAIT: Duration = Duration::from_secs(5);
+/// How long one that took a request goes on being asked: just woken, it may drop the first.
+const TOOK_ONE: Duration = Duration::from_secs(30);
 pub(crate) const STAYED_ASLEEP: &str =
     "Device stayed asleep on Wi-Fi for 10 minutes: unlock it, or use a cable";
 
@@ -170,15 +172,17 @@ async fn keep_awake(
     within: Duration,
 ) -> Result<Awake, Error> {
     let started = Instant::now();
+    let mut within = within;
     let held = loop {
         if started.elapsed() >= within {
-            log::debug!("Device {id} on this Wi-Fi: stayed asleep, so not kept awake");
+            log::debug!("Device {id} on this Wi-Fi: not kept awake");
             return Err(Error::Other(STAYED_ASLEEP.into()));
         }
         let Ok(first) = assert(&way, &pace).await else {
             tokio::time::sleep(pace.again).await;
             continue;
         };
+        within = within.max(TOOK_ONE);
         tokio::time::sleep(pace.second).await;
         // Closed this soon, it fell asleep: the next wake is waited for.
         if first.closed() {
