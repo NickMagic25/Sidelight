@@ -163,6 +163,9 @@ pub struct AnisetteState {
         deserialize_with = "bin_deserialize_opt"
     )]
     adi_pb: Option<Vec<u8>>,
+    /// This computer's set-up only got through with `SHORT_USER_AGENT`, so sign-ins send that too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    short_line: bool,
 }
 
 impl Default for AnisetteState {
@@ -170,6 +173,7 @@ impl Default for AnisetteState {
         AnisetteState {
             keychain_identifier: rand::random::<[u8; 16]>(),
             adi_pb: None,
+            short_line: false,
         }
     }
 }
@@ -288,9 +292,17 @@ const SERVER_ANSWERS: Duration = match option_env!("SIDELIGHT_TEST_SWITCHES") {
     None => Duration::from_secs(20),
 };
 
+/// For some networks Apple drops a set-up that names CFNetwork and takes this (iloader issue 1690, December 2026).
+const SHORT_USER_AGENT: &str = "akd/1.0";
+
 /// The set-up session's failures on the server's side.
 const WENT_QUIET: &str = "The anisette server went quiet during setup";
 const HUNG_UP: &str = "The anisette server hung up during setup";
+
+/// The connection was made and then dropped before any answer.
+fn dropped(e: &reqwest::Error) -> bool {
+    e.is_request() && !e.is_connect() && !e.is_timeout()
+}
 
 /// The anisette server's JSON answer to `request`, read whatever its status (a server may say "not provisioned" with
 /// a 500). Public servers drop the odd request: an answer that isn't the JSON expected (a gateway's "502 Bad Gateway"
@@ -315,7 +327,7 @@ async fn server_json<T: serde::de::DeserializeOwned>(
         let again = || attempt < TRIES && began.elapsed() <= RETRY_WITHIN;
         let answer = match request().send().await {
             Ok(answer) => answer,
-            Err(e) if again() && !e.is_timeout() && e.is_request() && !e.is_connect() => {
+            Err(e) if again() && dropped(&e) => {
                 why = format!("dropped the connection ({e})");
                 continue;
             }
@@ -406,13 +418,50 @@ impl AnisetteClient {
 
         builder
             .header("X-Mme-Client-Info", client_info)
-            .header("User-Agent", &self.client_info.user_agent)
+            .header("User-Agent", self.user_agent(state))
             .header("Content-Type", "text/x-xml-plist")
             .header("X-Apple-I-MD-LU", encode_hex(&state.md_lu()))
             .header("X-Mme-Device-Id", state.device_id())
             .header("X-Apple-I-Client-Time", dt.format("%+").to_string())
             .header("X-Apple-I-TimeZone", "UTC")
             .header("X-Apple-Locale", "en_US")
+    }
+
+    fn user_agent(&self, state: &AnisetteState) -> &str {
+        match state.short_line {
+            true => SHORT_USER_AGENT,
+            false => &self.client_info.user_agent,
+        }
+    }
+
+    /// One of a set-up's two messages to Apple. Dropped without an answer twice (once can be chance), it is sent with
+    /// the short line, which is kept only if Apple answers it.
+    async fn post_set_up(
+        &self,
+        state: &mut AnisetteState,
+        url: &str,
+        body: String,
+        serial: bool,
+    ) -> Result<reqwest::Response, AnisetteError> {
+        let http_client = make_reqwest()?;
+        let (was, mut drops) = (state.short_line, 0);
+        loop {
+            let request = http_client.post(url);
+            let request =
+                self.build_apple_request(state, request, &self.client_info.client_info, serial);
+            match request.body(body.clone()).send().await {
+                Err(e) if drops < 2 && dropped(&e) => {
+                    drops += 1;
+                    state.short_line = was || drops == 2;
+                    log::warn!("Anisette set-up: Apple dropped the connection ({e}); asking again");
+                }
+                Err(e) => {
+                    state.short_line = was;
+                    return Err(e.into());
+                }
+                Ok(answer) => return Ok(answer),
+            }
+        }
     }
 
     pub async fn get_headers(&self, state: &AnisetteState) -> Result<AnisetteData, AnisetteError> {
@@ -469,7 +518,7 @@ impl AnisetteClient {
                 one_time_password,
                 routing_info,
                 device_description: self.client_info.client_info.clone(),
-                user_agent: self.client_info.user_agent.clone(),
+                user_agent: self.user_agent(state).into(),
                 local_user_id: encode_hex(&state.md_lu()),
                 device_unique_identifier: state.device_id(),
             }),
@@ -577,20 +626,13 @@ impl AnisetteClient {
                             .await?;
                     }
                     ProvisionInput::GiveStartProvisioningData => {
-                        let http_client = make_reqwest()?;
                         let body_data = ProvisionBodyData {
                             header: Dictionary::new(),
                             request: Dictionary::new(),
                         };
+                        let body = plist_to_string(&body_data)?;
                         let resp = self
-                            .build_apple_request(
-                                state,
-                                http_client.post(start_provisioning_url),
-                                &self.client_info.client_info,
-                                serial,
-                            )
-                            .body(plist_to_string(&body_data)?)
-                            .send()
+                            .post_set_up(state, &start_provisioning_url, body, serial)
                             .await?;
                         let protocol_val = apple_answer(resp).await?;
                         let spim = apple_text(&protocol_val, &["Response", "spim"])?;
@@ -608,20 +650,13 @@ impl AnisetteClient {
                             .await?;
                     }
                     ProvisionInput::GiveEndProvisioningData { cpim } => {
-                        let http_client = make_reqwest()?;
                         let body_data = ProvisionBodyData {
                             header: Dictionary::new(),
                             request: Dictionary::from_iter([("cpim", cpim)].into_iter()),
                         };
+                        let body = plist_to_string(&body_data)?;
                         let resp = self
-                            .build_apple_request(
-                                state,
-                                http_client.post(end_provisioning_url),
-                                &self.client_info.client_info,
-                                serial,
-                            )
-                            .body(plist_to_string(&body_data)?)
-                            .send()
+                            .post_set_up(state, &end_provisioning_url, body, serial)
                             .await?;
                         let protocol_val = apple_answer(resp).await?;
 
@@ -815,6 +850,25 @@ mod set_up {
     }
 
     #[test]
+    fn a_computer_set_up_with_the_short_line_keeps_sending_it() {
+        let mut state = AnisetteState::new();
+        state.short_line = true;
+        state.adi_pb = Some(vec![0]); // only a finished set-up is saved
+        let mut saved = Vec::new();
+        plist::to_writer_xml(&mut saved, &state).unwrap();
+        let client = AnisetteClient {
+            client_info: AnisetteClientInfo {
+                client_info: CURRENT_MAC_CLIENT_INFO.into(),
+                user_agent: CURRENT_MAC_USER_AGENT.into(),
+            },
+            url: String::new(),
+            lookup: String::new(),
+        };
+        assert_eq!(client.user_agent(&plist::from_bytes(&saved).unwrap()), SHORT_USER_AGENT);
+        assert_eq!(client.user_agent(&AnisetteState::new()), CURRENT_MAC_USER_AGENT);
+    }
+
+    #[test]
     fn a_server_that_answers_badly_was_reached() {
         use tokio_tungstenite::tungstenite::{Error, http};
         let gateway = http::Response::builder().status(502).body(None).unwrap();
@@ -866,6 +920,8 @@ mod every_failure {
     struct Fault(usize, &'static str);
 
     const DROPPED: &str = "";
+    /// Drops only a question whose line names CFNetwork (iloader #1690).
+    const DROPS_LONG_LINE: &str = "drops the long line";
     const BUSY: &str = "HTTP/1.1 503 Busy\r\nContent-Length: 4\r\nConnection: close\r\n\r\nBusy";
     const PAGE: &str = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>";
     const EMPTY: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -902,7 +958,10 @@ mod every_failure {
                 log.lock()
                     .unwrap()
                     .push((step, request.contains(SET_UP_SERIAL)));
+                let long = request.contains("CFNetwork");
+                let fault = fault.filter(|f| f.1 != DROPS_LONG_LINE || long);
                 let answer = match (step, fault) {
+                    (step, Some(Fault(at, DROPS_LONG_LINE))) if step == at => String::new(),
                     (step, Some(Fault(at, REFUSED))) if step == at => in_response(REFUSED),
                     (step, Some(Fault(at, answer))) if step == at => answer.into(),
                     (0, _) => plist_answer(&format!(
@@ -947,7 +1006,8 @@ mod every_failure {
         Some(r#"{"result":"ProvisioningSuccess","adi_pb":"AAAA"}"#),
     ];
 
-    async fn set_up(lookup: String, url: String) -> Result<(), AnisetteError> {
+    /// Whether the set-up took the short line.
+    async fn set_up(lookup: String, url: String) -> Result<bool, AnisetteError> {
         let client = AnisetteClient {
             client_info: AnisetteClientInfo {
                 client_info: CURRENT_MAC_CLIENT_INFO.into(),
@@ -956,7 +1016,19 @@ mod every_failure {
             url,
             lookup,
         };
-        client.provision(&mut AnisetteState::new(), true).await
+        let mut state = AnisetteState::new();
+        client.provision(&mut state, true).await?;
+        Ok(state.short_line)
+    }
+
+    #[tokio::test]
+    async fn a_dropped_set_up_is_asked_with_the_short_line() {
+        for step in 1..3 {
+            let (lookup, _) = apple(Some(Fault(step, DROPS_LONG_LINE))).await;
+            assert!(set_up(lookup, server(WORKS).await).await.unwrap(), "{step}");
+        }
+        let healthy = set_up(apple(None).await.0, server(WORKS).await).await;
+        assert!(!healthy.unwrap(), "nobody else's line changes");
     }
 
     #[tokio::test]
@@ -983,7 +1055,8 @@ mod every_failure {
             // Once more, and never without the serial
             assert_eq!([a, b, c], [[true, true], [true, true], [true, true]], "{step}");
             assert!(matches!(&dropped, AnisetteError::ReqwestError(e) if e.url().is_some()));
-            assert_eq!(d, [true], "{step}");
+            // A dropped message to Apple is sent three times in all, the address book once
+            assert_eq!(d, vec![true; if step == 0 { 1 } else { 3 }], "{step}");
             assert!(matches!(&refused, AnisetteError::AppleRefused(-36607, no) if no == "No."));
             assert_eq!(e, [true, false], "{step}");
         }

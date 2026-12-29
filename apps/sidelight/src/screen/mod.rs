@@ -675,6 +675,19 @@ impl Sidelight {
 
     /// The Apple ID sign-in window, filled in with `again` when that Apple ID signs in again.
     fn open_login(&mut self, again: Option<String>) -> Task<Message> {
+        // One at a time: two windows could sign in at once, and two codes in a row are how an Apple ID gets locked.
+        if let Some((&id, window)) = self.login_windows.iter_mut().next() {
+            // Wayland can't raise a window, so one not signing in is opened anew.
+            #[cfg(target_os = "linux")]
+            if !window.signing_in() && crate::wayland_drop::on_wayland() {
+                self.login_windows.remove(&id);
+                return window::close(id).chain(self.open_login(again));
+            }
+            if let Some(email) = again {
+                window.fill(email);
+            }
+            return window::minimize(id, false).chain(window::gain_focus(id));
+        }
         let (window, opened) = match again {
             Some(email) => login_window::LoginWindow::for_apple_id(email),
             None => login_window::LoginWindow::new(),
@@ -2601,6 +2614,16 @@ mod tests {
         let _ = window.sign_in(id, login_window::Message::Update);
         assert!(window.login_windows.is_empty() && window.install_after_sign_in.is_none());
         assert!(window.update.is_some_and(|o| o.version == "9.9.9"));
+    }
+
+    /// Two windows could sign in at once, and two codes in a row are how an Apple ID gets locked.
+    #[test]
+    fn asking_to_sign_in_again_never_opens_a_second_window() {
+        let mut window = Sidelight::at_rest(AccountStore::default());
+        let _ = window.open_login(None);
+        let _ = window.open_login(None);
+        let _ = window.open_login(Some("name@example.com".into()));
+        assert_eq!(window.login_windows.len(), 1);
     }
 
     #[test]

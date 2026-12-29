@@ -142,6 +142,13 @@ before.
 Apple can stop taking the value at any time, as everyone sends the same one. Then a set-up Apple refuses is tried again
 without it, and so are identities it refuses at the sign-in, which takes many tries.
 
+**A dropped set-up.** On 29 December another sideloading app's users reported Apple cutting off the set-up request
+(`startMachineProvisioning`) whose user agent is `akd/1.0 CFNetwork/… Darwin/…`, and taking it as `akd/1.0`
+([iloader 1690](https://github.com/nab138/iloader/issues/1690)). It didn't happen from the Mac Sidelight is tested on:
+both were accepted. So a set-up message dropped twice without an answer is sent with `akd/1.0` (`SHORT_USER_AGENT`), and
+if Apple answers that, the identity's `state.plist` says so (`short_line`) and its sign-ins send it too. Nobody else's
+requests change.
+
 `another_identity` (`login.rs`) throws the refused identity away and `new_identity.rs` looks for one Apple accepts:
 
 - New ones are set up with the serial number, two at a time (one more for each 5 seconds that pass, as a server may be
