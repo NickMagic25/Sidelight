@@ -120,6 +120,32 @@ impl Case {
 
 /// A device service that isn't there, and one that takes the call and never says a word, each with and without `--udid`:
 /// what to do is said, in good time. (Without one, Windows and Linux look for the computer's own phones on Wi-Fi.)
+/// Windows gives a program's first thread 1 MB; elsewhere it's given no more than that here, which an install overflowed.
+#[test]
+fn an_install_has_room_on_windows_small_stack() {
+    let case = Case::new("small-stack");
+    let program = env!("CARGO_BIN_EXE_sidelight-cli");
+    let mut command = if cfg!(windows) {
+        Command::new(program)
+    } else {
+        let mut small = Command::new("sh");
+        small.args(["-c", "ulimit -s 1024 && exec \"$0\" \"$@\"", program]);
+        small
+    };
+    let app = fixtures().join("signing/UpdateTest.ipa");
+    let output = command
+        .args(["device", "--udid", "no-such-phone", "--install"])
+        .arg(app)
+        .env("HOME", &case.dir)
+        .env("XDG_CONFIG_HOME", &case.dir)
+        .env("APPDATA", &case.dir)
+        .env("USBMUXD_SOCKET_ADDRESS", "127.0.0.1:1") // no device service there
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+}
+
 #[test]
 fn a_device_service_that_says_nothing_is_given_up_on() {
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

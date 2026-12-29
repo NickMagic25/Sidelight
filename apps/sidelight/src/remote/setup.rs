@@ -628,6 +628,7 @@ pub async fn is_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::background::wait;
     use crate::remote::tailnet::{BackendState, Peer, TailnetStatus};
 
     #[test]
@@ -830,25 +831,13 @@ mod tests {
         sidelight_utils::by_code::Paired { udid, name, model }.device()
     }
 
-    /// On a stack as big as `background`'s, which this work has in the app.
-    fn wait<T: Send>(work: impl Future<Output = T> + Send) -> T {
-        let runtime = || {
-            let mut runtime = tokio::runtime::Builder::new_current_thread();
-            runtime.enable_all().build().unwrap().block_on(work)
-        };
-        std::thread::scope(|scope| {
-            let big = std::thread::Builder::new().stack_size(16 * 1024 * 1024);
-            big.spawn_scoped(scope, runtime).unwrap().join().unwrap()
-        })
-    }
-
     #[test]
     fn a_phone_by_a_code_never_asks_for_trust() {
         let mut phone = by_code("iPhone18,3");
         phone.system = Some("27.3.1".into());
-        assert!(!wait(asks_trust(&phone)));
+        assert!(!wait(|| asks_trust(&phone)));
         phone.usbmuxd_device = Some(on_the_cable("no-such-phone"));
-        assert!(wait(asks_trust(&phone)));
+        assert!(wait(|| asks_trust(&phone)));
     }
 
     #[test]
@@ -856,7 +845,8 @@ mod tests {
         let phone = by_code("iPhone18,3");
         let needs = "This app needs the older pairing file, which takes a cable. Plug My device in once, then press \
                      Install Pairing in Settings › Pairing files.";
-        let sent = |kind| wait(send(&phone, &"app".into(), SignerApp::Feather, kind));
+        let app = "app".to_string();
+        let sent = |kind| wait(|| send(&phone, &app, SignerApp::Feather, kind));
         assert_eq!(sent(Kind::Record).unwrap_err(), needs);
         assert_eq!(not_sent(&phone, Kind::Record), needs);
         // The newer file's own failure is said, not the older one's.

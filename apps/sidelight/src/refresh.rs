@@ -1137,8 +1137,12 @@ mod tests {
     }
 
     /// An app forgotten, replaced or renewed while a pass went through the others was renewed again from the old list.
-    #[tokio::test]
-    async fn an_app_is_renewed_by_the_list_as_it_is_now() {
+    #[test]
+    fn an_app_is_renewed_by_the_list_as_it_is_now() {
+        crate::background::wait(renewed_by_the_list_as_it_is_now);
+    }
+
+    async fn renewed_by_the_list_as_it_is_now() {
         let dir = std::env::temp_dir().join(format!("sidelight-list-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("accounts.json");
