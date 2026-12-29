@@ -854,7 +854,7 @@ mod tests {
     #[test]
     fn an_app_needing_the_older_file_says_a_cable_is_needed() {
         let phone = by_code("iPhone18,3");
-        let needs = "This app needs the older pairing file, which takes a cable: plug My device in once, then press \
+        let needs = "This app needs the older pairing file, which takes a cable. Plug My device in once, then press \
                      Install Pairing in Settings › Pairing files.";
         let sent = |kind| wait(send(&phone, &"app".into(), SignerApp::Feather, kind));
         assert_eq!(sent(Kind::Record).unwrap_err(), needs);

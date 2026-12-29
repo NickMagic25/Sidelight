@@ -1034,7 +1034,7 @@ mod tests {
         let (phone, tv) = (by_code("iPhone18,3"), by_code("AppleTV14,1"));
         assert!(not_reached(&phone, false).starts_with("it didn't answer. Unlock it"));
         let again =
-            "Pair Den again (device menu, Add an iPhone or iPad…), so Sidelight can reach it.";
+            "Add Den again (device menu, Add an iPhone or iPad…), so Sidelight can reach it.";
         assert_eq!(not_reached(&phone, true), again);
         for needs_code in [false, true] {
             assert!(not_reached(&tv, needs_code).starts_with("Den isn't answering."));

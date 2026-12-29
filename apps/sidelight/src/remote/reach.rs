@@ -268,7 +268,7 @@ mod tests {
         // A phone paired by a code goes back to its own line in the menu, not the Apple TV's.
         assert_eq!(
             reach_advice(&ipad, true, true),
-            " Pair My iPad again (device menu, Add an iPhone or iPad…), so Sidelight can reach it."
+            " Add My iPad again (device menu, Add an iPhone or iPad…), so Sidelight can reach it."
         );
         assert_eq!(reach_advice(&device("My Mac", false, true), true, true), "");
     }
