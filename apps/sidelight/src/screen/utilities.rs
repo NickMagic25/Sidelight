@@ -92,6 +92,7 @@ impl UtilitiesScreen {
                         self.loading = true;
                         let udid = device.udid.clone();
                         answer(move || async move {
+                            let device = crate::install::reach_by_code(&device).await?;
                             let apps = device.installed_apps().await;
                             apps.map_err(|e| format!("Failed to load apps: {}", e))
                         })
@@ -125,6 +126,7 @@ impl UtilitiesScreen {
                 let bundle_id = app.bundle_id.clone().unwrap_or_default();
                 answer(move || async move {
                     let _sending = crate::busy::sending_when_open(); // a quit waits for it
+                    let device = crate::install::reach_by_code(&device).await?;
                     // Asked for by hand: a newer one that can't be made is said, never swapped for the record.
                     let kind = match setup::kind_for(&device, app.app).await {
                         Kind::Record => Kind::Record,

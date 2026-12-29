@@ -28,10 +28,10 @@ async fn in_reach(connected: &ConnectedDevices, udid: &str) -> Option<Device> {
 }
 
 /// Refresh Now's words for a device that didn't come in reach, and how it can be.
-fn away(phone: &RefreshDevice, kept: &RefreshApp, paired: bool, remote_on: bool) -> String {
+fn away(phone: &RefreshDevice, kept: &RefreshApp, needs_code: bool, remote_on: bool) -> String {
     let name = phone.shown_name();
     let said = t!("notice_refresh_away", app = app_name(kept), phone = name);
-    let advice = crate::remote::reach::reach_advice(phone, paired, remote_on);
+    let advice = crate::remote::reach::reach_advice(phone, needs_code, remote_on);
     format!("{said}{advice}")
 }
 
@@ -92,8 +92,8 @@ impl Sidelight {
                 log::info!("Refresh Now: {:?} on {udid}, once it's in reach", kept.path);
                 let Some(device) = in_reach(&connected, &udid).await else {
                     log::error!("Refresh Now: {udid} wasn't in reach within a minute");
-                    let paired = crate::remote::setup::paired(&udid);
-                    crate::remote::notice(&away(phone, kept, paired, store.remote_refresh()));
+                    let needs_code = crate::remote::setup::needs_code(phone);
+                    crate::remote::notice(&away(phone, kept, needs_code, store.remote_refresh()));
                     return;
                 };
                 let refresher = Refresher::for_refresh_now();
@@ -192,11 +192,11 @@ mod tests {
             apple_tv: false,
             tablet: false,
         };
-        let said = away(&phone, &kept, true, false);
+        let said = away(&phone, &kept, false, false);
         let start = "Couldn't refresh Tiny on Test iPad: it isn't in reach. ";
         assert!(said.starts_with(&format!("{start}Unlock")), "{said}");
         phone.apple_tv = true;
-        let said = away(&phone, &kept, true, false);
+        let said = away(&phone, &kept, false, false);
         assert!(said.starts_with(&format!("{start}Keep")), "{said}");
     }
 }

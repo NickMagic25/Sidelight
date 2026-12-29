@@ -42,8 +42,8 @@ pub enum PhoneState {
 }
 
 impl PhoneState {
-    pub fn unpaired(device: &RefreshDevice) -> Self {
-        match device.apple_tv {
+    pub fn unpaired(device: &RefreshDevice, by_code: bool) -> Self {
+        match device.apple_tv || by_code {
             true => PhoneState::NeedsCode,
             false if too_old(device) => PhoneState::TooOld,
             false => PhoneState::NeedsCable,
@@ -380,6 +380,8 @@ pub struct Snapshot {
     pub status: Result<TailnetStatus, String>,
     pub phones: HashMap<String, PhoneState>,
     pub paired: HashSet<String>,
+    /// The phones paired by a code, which are paired again that way.
+    pub by_code: HashSet<String>,
 }
 
 pub async fn snapshot(udids: Vec<String>) -> Snapshot {
@@ -403,6 +405,7 @@ pub async fn snapshot(udids: Vec<String>) -> Snapshot {
         status,
         phones,
         paired,
+        by_code: setup::phones_by_code(),
     }
 }
 
@@ -647,6 +650,7 @@ fn preview_snapshot(kind: &str) -> Snapshot {
                 status: Err(t!("remote_helper_not_running").to_string()),
                 phones,
                 paired,
+                by_code: HashSet::new(),
             };
         }
         _ => {}
@@ -655,6 +659,7 @@ fn preview_snapshot(kind: &str) -> Snapshot {
         status: Ok(status),
         phones,
         paired,
+        by_code: HashSet::new(),
     }
 }
 

@@ -2,7 +2,8 @@
 //! found on the same Wi-Fi) or the RemotePairing tunnel.
 
 use idevice::{
-    IdeviceService, RsdService, afc::AfcClient, installation_proxy::InstallationProxyClient,
+    IdeviceService, RsdService, afc::AfcClient, house_arrest::HouseArrestClient,
+    installation_proxy::InstallationProxyClient, lockdown::LockdownClient,
     misagent::MisagentClient, os_trace_relay::OsTraceRelayClient, provider::IdeviceProvider,
     springboardservices::SpringBoardServicesClient,
 };
@@ -34,6 +35,8 @@ impl DeviceLink {
     service!(misagent, MisagentClient);
     service!(installation_proxy, InstallationProxyClient);
     service!(afc, AfcClient);
+    service!(house_arrest, HouseArrestClient);
     service!(springboard, SpringBoardServicesClient);
     service!(os_trace, OsTraceRelayClient);
+    service!(lockdown, LockdownClient);
 }

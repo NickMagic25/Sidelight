@@ -11,8 +11,6 @@ use idevice::{
     Idevice, IdeviceError, IdeviceService, RemoteXpcClient,
     afc::{AfcClient, errors::AfcError, opcode::AfcFopenMode},
     core_device_proxy::CoreDeviceProxy,
-    house_arrest::HouseArrestClient,
-    installation_proxy::InstallationProxyClient,
     lockdown::LockdownClient,
     pairing_file::PairingFile,
     provider::{IdeviceProvider, UsbmuxdProvider},
@@ -255,6 +253,11 @@ impl Device {
         self.usbmuxd_device.is_none() && (self.apple_tv || self.coded)
     }
 
+    /// An iPhone or iPad reached that way: it has no older pairing file to give, and nothing to tap Trust for.
+    pub fn phone_by_code(&self) -> bool {
+        self.by_code() && !self.apple_tv
+    }
+
     /// Its name, or its kind when it gave none.
     pub fn shown_name(&self) -> &str {
         self.name.or_kind(self.apple_tv, self.tablet)
@@ -331,8 +334,7 @@ impl Device {
 
     /// Every app installed by the user, by bundle ID, as the device describes it.
     async fn user_apps(&self) -> Result<HashMap<String, Value>, Error> {
-        let provider = self.lockdown(INSTALLATION_LABEL, NOT_ON_USB)?;
-        let mut apps = InstallationProxyClient::connect(&*provider).await?;
+        let mut apps = self.link(INSTALLATION_LABEL)?.installation_proxy().await?;
         Ok(apps.get_apps(Some("User"), None).await?)
     }
 
@@ -485,7 +487,7 @@ impl Device {
         let bytes = pairing
             .serialize()
             .map_err(|e| Error::Other(e.to_string()))?;
-        write_into_app(&*provider, identifier, path, &bytes).await
+        write_into_app(&self.link(HOUSE_ARREST_LABEL)?, identifier, path, &bytes).await
     }
 
     /// Like `install_pairing_record`, with the phone's remote pairing (iOS 17 and later) made or read from
@@ -498,10 +500,10 @@ impl Device {
         asking: impl FnOnce() -> bool,
     ) -> Result<(), Error> {
         let _awake = self.kept_awake().await?;
-        let provider = self.lockdown(HOUSE_ARREST_LABEL, NOT_ON_USB)?;
-        let pairing = self.remote_pairing(&*provider, path_to_store, asking);
+        let pairing = self.remote_pairing(HOUSE_ARREST_LABEL, path_to_store, asking);
         let pairing = pairing.await?;
-        write_into_app(&*provider, identifier, path, &pairing.to_bytes()).await
+        let link = self.link(HOUSE_ARREST_LABEL)?;
+        write_into_app(&link, identifier, path, &pairing.to_bytes()).await
     }
 
     /// SideStore's settings, put in before it first opens so nobody has to find them in it: WireGuard as its VPN, and a
@@ -510,8 +512,7 @@ impl Device {
         let Some(path) = app.sidestore_settings_path(id) else {
             return Ok(());
         };
-        let provider = self.lockdown(HOUSE_ARREST_LABEL, NOT_ON_USB)?;
-        let house = HouseArrestClient::connect(&*provider).await?;
+        let house = self.link(HOUSE_ARREST_LABEL)?.house_arrest().await?;
         let mut files = match path.starts_with("/Documents/") {
             true => house.vend_documents(id.clone()).await?,
             false => house.vend_container(id.clone()).await?,
@@ -531,12 +532,12 @@ impl Device {
         dir: PathBuf,
         asking: impl FnOnce(),
     ) -> Result<RpPairingFile, Error> {
-        let provider = self.lockdown(INSTALLATION_LABEL, NOT_CONNECTED)?;
         let asking = || {
             asking();
             true
         };
-        let pairing = self.remote_pairing(&*provider, dir.clone(), asking).await?;
+        let pairing = self.remote_pairing(INSTALLATION_LABEL, dir.clone(), asking);
+        let pairing = pairing.await?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -551,17 +552,18 @@ impl Device {
     /// the phone refuses (it was erased since), or a damaged one, stays until the new one takes its place.
     async fn remote_pairing(
         &self,
-        provider: &dyn IdeviceProvider,
+        label: &str,
         dir: PathBuf,
         asking: impl FnOnce() -> bool,
     ) -> Result<RpPairingFile, Error> {
         let saved = dir.join(format!("plume_{}.plist", self.udid));
         if saved.exists() {
             use crate::remote;
-            // An Apple TV is paired by its code, never here.
+            // An Apple TV is paired by its code, never here; and an open tunnel was opened with this very pairing.
             match RpPairingFile::from_bytes(&tokio::fs::read(&saved).await?) {
-                found if self.apple_tv => return Ok(found?),
+                found if self.apple_tv || self.tunnel.is_some() => return Ok(found?),
                 Ok(mut pairing) => {
+                    let provider = &*self.lockdown(label, NOT_CONNECTED)?;
                     let refused = remote::refused(async {
                         let (mut tunnel, port) = pairing_service(provider).await?;
                         let service = xpc_to(&mut tunnel, port).await?;
@@ -577,7 +579,8 @@ impl Device {
             }
         }
 
-        let (mut tunnel, port) = pairing_service(provider).await?;
+        let provider = self.lockdown(label, NOT_CONNECTED)?;
+        let (mut tunnel, port) = pairing_service(&*provider).await?;
         if !asking() {
             return Err(Error::Other("Nobody is there to tap Trust".into()));
         }
@@ -602,7 +605,14 @@ impl Device {
 
     /// The phone's model (`ProductType`, such as `iPad14,8`).
     pub async fn product_type(&self) -> Result<String, Error> {
-        self.text_value("ProductType").await
+        match self.tunnel {
+            Some(_) => self
+                .facts()
+                .await
+                .0
+                .ok_or_else(|| Error::Other("the device didn't give its model".into())),
+            None => self.text_value("ProductType").await,
+        }
     }
 
     /// SideStore and LiveContainer, where they're on the device.
@@ -621,7 +631,11 @@ impl Device {
 
     /// Developer Mode, on systems that have it (iOS 16 and later); None when the device doesn't say.
     pub async fn developer_mode(&self) -> Option<bool> {
-        let mut lockdown = self.trusted().await?;
+        // A phone's tunnel doesn't say this of itself, but answers when asked.
+        let mut lockdown = match self.tunnel.is_some() && !self.apple_tv {
+            true => self.link(CONNECTION_LABEL).ok()?.lockdown().await.ok()?,
+            false => self.trusted().await?,
+        };
         let answer = lockdown
             .get_value(
                 Some("DeveloperModeStatus"),
@@ -790,12 +804,13 @@ pub(crate) fn shown_name(info: &Value) -> Option<String> {
 
 /// Writes `bytes` to `path` in the Documents folder of the app `identifier`, making the folders above it.
 async fn write_into_app(
-    provider: &dyn IdeviceProvider,
+    link: &DeviceLink,
     identifier: &str,
     path: &str,
     bytes: &[u8],
 ) -> Result<(), Error> {
-    let mut documents = HouseArrestClient::connect(provider)
+    let mut documents = link
+        .house_arrest()
         .await?
         .vend_documents(identifier)
         .await?;
@@ -1267,6 +1282,48 @@ mod tests {
                 row("Runner.app", "com.example.one", "2"),
             ]
         );
+    }
+
+    /// A phone reached through a tunnel that says `facts` of itself; nothing answers at its other end.
+    fn tunnelled(facts: &[(&str, Value)]) -> Device {
+        let (ours, _) = tokio::io::duplex(64);
+        let here = std::net::Ipv4Addr::LOCALHOST.into();
+        let adapter = idevice::tcp::adapter::Adapter::new(Box::new(ours), here, here);
+        let services = idevice::rsd::RsdHandshake {
+            services: Default::default(),
+            protocol_version: 1,
+            properties: facts
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+            uuid: String::new(),
+        };
+        let both = tokio::sync::Mutex::new((adapter.to_async_handle(), services));
+        let mut phone = Device::saved("Phone", "U1", false, false);
+        phone.tunnel = Some(crate::remote::TunnelLink(std::sync::Arc::new(both)));
+        phone
+    }
+
+    #[tokio::test]
+    async fn a_phone_on_a_tunnel_says_what_it_is_there() {
+        let phone = tunnelled(&[("ProductType", "iPhone18,3".into())]);
+        assert_eq!(phone.product_type().await.unwrap(), "iPhone18,3");
+        let quiet = tunnelled(&[]);
+        assert!(quiet.product_type().await.is_err());
+        assert_eq!(quiet.developer_mode().await, None);
+    }
+
+    #[tokio::test]
+    async fn a_phone_on_a_tunnel_gives_its_saved_pairing_as_it_is() {
+        let dir = std::env::temp_dir().join(format!("sidelight-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let saved = idevice::remote_pairing::RpPairingFile::generate("host").to_bytes();
+        std::fs::write(dir.join("plume_U1.plist"), &saved).unwrap();
+        let phone = tunnelled(&[]);
+        let given = phone.remote_pairing("test", dir.clone(), || panic!("no Trust is asked for"));
+        let given = given.await.map(|pairing| pairing.to_bytes());
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(given.unwrap(), saved);
     }
 
     #[tokio::test]

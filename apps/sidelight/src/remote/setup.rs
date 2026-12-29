@@ -1,6 +1,7 @@
 //! Setting up each phone for refresh from anywhere: its RemotePairing pairing (one Trust tap) and
 //! finding it among the account's Tailscale devices (docs/refresh-from-anywhere.md).
 
+use std::collections::HashSet;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -181,9 +182,26 @@ pub async fn kind_for(device: &Device, app: SignerApp) -> Kind {
     kind(app, system.as_deref(), newer_pairing_files())
 }
 
+/// Whether the device is close enough to be sent a pairing file: not one reached through Tailscale.
+fn near(device: &Device) -> bool {
+    device.usbmuxd_device.is_some() || device.phone_by_code()
+}
+
+/// Why the pairing file didn't go in, for the finished page or a notice.
+fn not_sent(device: &Device, kind: Kind) -> String {
+    let name = device.shown_name();
+    match kind == Kind::Record && device.phone_by_code() {
+        true => t!("pairing_needs_cable", device = name),
+        false => t!("progress_no_pairing", device = name),
+    }
+    .into()
+}
+
 /// Whether SideStore's pairing file needs a Trust.
 pub async fn asks_trust(device: &Device) -> bool {
-    kind_for(device, SignerApp::SideStore).await != Kind::Record && !paired(&device.udid)
+    !device.phone_by_code()
+        && kind_for(device, SignerApp::SideStore).await != Kind::Record
+        && !paired(&device.udid)
 }
 
 /// Whether an automatic update leaves an app the pairing file it has: nobody's there to tap Trust, or the device is
@@ -193,20 +211,20 @@ fn leaves(kind: Kind, paired: bool, near: bool) -> bool {
 }
 
 /// The pairing file sent to `app` after it's installed as `id`: this computer's record, or the newer kind on its own
-/// thread (Trust may be asked; if none goes in, the finished page's note comes as a notice). False if the record didn't
-/// go in.
-pub async fn send_pairing_file(device: &Device, id: String, app: SignerApp) -> bool {
+/// thread (Trust may be asked; if none goes in, the finished page's note comes as a notice). Through a tunnel it's
+/// waited for: nothing asks for Trust, and the tunnel ends with this install. Gives that note if none went in.
+pub async fn send_pairing_file(device: &Device, id: String, app: SignerApp) -> Option<String> {
     let kind = kind_for(device, app).await;
-    let near = device.usbmuxd_device.is_some();
     let nobody = certificate_reset::is_unattended();
-    if nobody && leaves(kind, paired(&device.udid), near) {
-        return true;
+    if nobody && leaves(kind, paired(&device.udid), near(device)) {
+        return None;
     }
-    let note = t!("progress_no_pairing", device = device.shown_name()).to_string();
+    let note = not_sent(device, kind);
+    let waited_for = kind == Kind::Record || device.tunnel.is_some();
     let device = device.clone();
     let work = async move { send(&device, &id, app, kind).await };
-    if kind == Kind::Record {
-        return work.await.is_ok();
+    if waited_for {
+        return work.await.err().map(|_| note);
     }
     let work = async move {
         match nobody {
@@ -215,7 +233,7 @@ pub async fn send_pairing_file(device: &Device, id: String, app: SignerApp) -> b
         }
     };
     in_background(work, move || super::notice(&note));
-    true
+    None
 }
 
 /// A pairing file sent after its install has let the device go: held from now, so a quit waits for it; `failed` if
@@ -249,9 +267,12 @@ pub async fn send(device: &Device, id: &String, app: SignerApp, kind: Kind) -> R
     let path = app.pairing_file_path().unwrap_or_default();
     if kind != Kind::Record {
         let newer = newer_pairing_file(device, id, path).await;
-        if newer.is_ok() || kind == Kind::NewerOnly {
+        if newer.is_ok() || kind == Kind::NewerOnly || device.phone_by_code() {
             return newer;
         }
+    }
+    if device.phone_by_code() {
+        return Err(not_sent(device, kind));
     }
     device.install_pairing_record(id, path).await.map_err(|e| {
         log::warn!("Pairing file: this computer's record for {id} failed: {e}");
@@ -325,13 +346,24 @@ pub fn pairing_path(udid: &str) -> PathBuf {
     get_data_path().join(format!("plume_{udid}.plist"))
 }
 
-/// Whether the device has a pairing to try: its file is there, and it isn't an Apple TV that refused it (whose file
-/// is kept), which waits to be paired again.
+/// Whether the device has a pairing to try: its file is there, and it isn't one paired by a code that refused it (whose
+/// file is kept), which waits to be paired again.
 pub fn paired(udid: &str) -> bool {
     pairing_path(udid).exists() && !refused(udid)
 }
 
-/// Whether the device is an Apple TV that refused the pairing it has.
+/// The iPhones and iPads this computer has paired with by a code.
+pub fn phones_by_code() -> HashSet<String> {
+    let phones = sidelight_utils::by_code::phones(&get_data_path());
+    phones.into_iter().map(|phone| phone.udid).collect()
+}
+
+/// Whether the device is to be paired by its code again before it can be reached.
+pub fn needs_code(device: &RefreshDevice) -> bool {
+    (device.apple_tv || phones_by_code().contains(&device.udid)) && !paired(&device.udid)
+}
+
+/// Whether the device was paired by a code and refused the pairing it has.
 pub fn refused(udid: &str) -> bool {
     super::hub_lock().phones.get(udid) == Some(&PhoneState::NeedsCode)
         && pairing_path(udid).exists()
@@ -341,6 +373,10 @@ pub fn refused(udid: &str) -> bool {
 /// phone at a time, the Trust notice first, 3 minutes to answer. On "Don't Trust" or no answer it
 /// stops until the next trigger. Also stores the phone's Tailscale name for `locate`.
 pub async fn pair_phone(device: &Device) {
+    // Its code paired it already, for this too.
+    if device.phone_by_code() {
+        return name_by_code(&get_data_path(), &store_path(), &device.udid);
+    }
     // A silent one is paired once it says what it is.
     if device.is_mac || device.usbmuxd_device.is_none() || device.silent() {
         return;
@@ -393,32 +429,39 @@ pub async fn pair_phone(device: &Device) {
         .phones
         .remove(&udid);
 
-    let name = match device.product_type().await {
-        Ok(product) => tailscale_name(&product),
-        Err(e) => {
-            log::warn!(
-                "Refresh from anywhere: can't read {}'s model: {e}",
-                device.shown_name()
-            );
-            return;
-        }
-    };
-    let saved = AccountStore::change(&store_path(), |store| {
+    match device.product_type().await {
+        Ok(product) => save_name(&store_path(), &udid, &product),
+        Err(e) => log::warn!(
+            "Refresh from anywhere: can't read {}'s model: {e}",
+            device.shown_name()
+        ),
+    }
+}
+
+/// Saves in `store` the Tailscale name of the device `udid`, a `product`.
+fn save_name(store: &Path, udid: &str, product: &str) {
+    let name = tailscale_name(product);
+    let saved = AccountStore::change(store, |store| {
         let mut link = store
-            .get_refresh_device(&udid)
+            .get_refresh_device(udid)
             .map(|d| d.remote.clone())
             .unwrap_or_default();
         if link.name.as_deref() == Some(name.as_str()) {
             return Ok(());
         }
         link.name = Some(name);
-        store.set_remote_link_sync(&udid, link)
+        store.set_remote_link_sync(udid, link)
     });
     if let Err(e) = saved {
-        log::warn!(
-            "Refresh from anywhere: can't save {}'s Tailscale name: {e}",
-            device.shown_name()
-        );
+        log::warn!("Refresh from anywhere: can't save {udid}'s Tailscale name: {e}");
+    }
+}
+
+/// Saves in `store` the Tailscale name of a phone on `dir`'s list of those paired by a code, from its model there.
+fn name_by_code(dir: &Path, store: &Path, udid: &str) {
+    let phones = sidelight_utils::by_code::phones(dir);
+    if let Some(phone) = phones.iter().find(|phone| phone.udid == udid) {
+        save_name(store, udid, &phone.model);
     }
 }
 
@@ -474,8 +517,9 @@ pub async fn locate_and_open(
     status: &TailnetStatus,
 ) -> Result<(RemoteLink, TunnelLink), PhoneState> {
     let path = pairing_path(&device.udid);
+    let by_code = phones_by_code().contains(&device.udid);
     if !path.exists() {
-        return Err(PhoneState::unpaired(device));
+        return Err(PhoneState::unpaired(device, by_code));
     }
     make_private(&path);
     let known = &device.remote;
@@ -504,11 +548,11 @@ pub async fn locate_and_open(
         match open_at(device, ip, stored_port, handle).await {
             Ok(found) => return Ok(found),
             Err(Tried::NoDoor) => {}
-            Err(Tried::NoPairing) => return Err(PhoneState::unpaired(device)),
+            Err(Tried::NoPairing) => return Err(PhoneState::unpaired(device, by_code)),
             Err(Tried::Failed(sidelight_utils::Error::PairingRefused))
                 if forgotten(ip, known, status) =>
             {
-                return Err(PhoneState::unpaired(device));
+                return Err(PhoneState::unpaired(device, by_code));
             }
             Err(Tried::Failed(e)) => {
                 log::info!(
@@ -766,9 +810,87 @@ mod tests {
     /// The Bin takes a pairing only on `NeedsCable`: an Apple TV's is its only way in at home too.
     #[test]
     fn an_apple_tvs_pairing_never_goes_to_the_bin() {
-        let state = |tv| PhoneState::unpaired(&device(None, None, tv));
+        let state = |tv| PhoneState::unpaired(&device(None, None, tv), false);
         assert_eq!(state(true), PhoneState::NeedsCode);
         assert_eq!(state(false), PhoneState::NeedsCable);
+    }
+
+    /// Nor a phone's paired by a code.
+    #[test]
+    fn a_phones_only_pairing_never_goes_to_the_bin() {
+        let mut phone = ipad(None);
+        phone.remote.system = Some("27.3.1".into());
+        assert_eq!(PhoneState::unpaired(&phone, true), PhoneState::NeedsCode);
+        assert_eq!(PhoneState::unpaired(&phone, false), PhoneState::NeedsCable);
+    }
+
+    fn by_code(model: &str) -> Device {
+        let udid = "no-such-phone".into();
+        let (name, model) = ("My device".into(), model.into());
+        sidelight_utils::by_code::Paired { udid, name, model }.device()
+    }
+
+    /// On a stack as big as `background`'s, which this work has in the app.
+    fn wait<T: Send>(work: impl Future<Output = T> + Send) -> T {
+        let runtime = || {
+            let mut runtime = tokio::runtime::Builder::new_current_thread();
+            runtime.enable_all().build().unwrap().block_on(work)
+        };
+        std::thread::scope(|scope| {
+            let big = std::thread::Builder::new().stack_size(16 * 1024 * 1024);
+            big.spawn_scoped(scope, runtime).unwrap().join().unwrap()
+        })
+    }
+
+    #[test]
+    fn a_phone_by_a_code_never_asks_for_trust() {
+        let mut phone = by_code("iPhone18,3");
+        phone.system = Some("27.3.1".into());
+        assert!(!wait(asks_trust(&phone)));
+        phone.usbmuxd_device = Some(on_the_cable("no-such-phone"));
+        assert!(wait(asks_trust(&phone)));
+    }
+
+    #[test]
+    fn an_app_needing_the_older_file_says_a_cable_is_needed() {
+        let phone = by_code("iPhone18,3");
+        let needs = "This app needs the older pairing file, which takes a cable: plug My device in once, then press \
+                     Install Pairing in Settings › Pairing files.";
+        let sent = |kind| wait(send(&phone, &"app".into(), SignerApp::Feather, kind));
+        assert_eq!(sent(Kind::Record).unwrap_err(), needs);
+        assert_eq!(not_sent(&phone, Kind::Record), needs);
+        // The newer file's own failure is said, not the older one's.
+        assert_ne!(sent(Kind::Newer).unwrap_err(), needs);
+        assert!(not_sent(&phone, Kind::Newer).starts_with("Its pairing file didn't go in"));
+        let cable = Device::saved("My device", "no-such-phone", false, false);
+        assert!(not_sent(&cable, Kind::Record).starts_with("Its pairing file didn't go in"));
+    }
+
+    #[test]
+    fn a_phone_at_home_by_its_code_is_near() {
+        assert!(near(&by_code("iPad14,8")));
+        assert!(!near(&by_code("AppleTV14,1"))); // takes no pairing file
+        let mut away = Device::saved("My device", "no-such-phone", false, false);
+        assert!(!near(&away), "through Tailscale");
+        away.usbmuxd_device = Some(on_the_cable("no-such-phone"));
+        assert!(near(&away));
+    }
+
+    #[test]
+    fn a_phone_by_a_code_gets_its_tailscale_name() {
+        let dir = std::env::temp_dir().join(format!("sidelight_named_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let list = r#"[{"udid":"u","name":"My iPhone","model":"iPhone18,3"}]"#;
+        std::fs::write(dir.join("paired-phones.json"), list).unwrap();
+        let store = dir.join("accounts.json");
+        let phone = device(None, None, false);
+        AccountStore::change(&store, |s| s.add_or_update_refresh_device_sync(phone)).unwrap();
+        name_by_code(&dir, &store, "u");
+        name_by_code(&dir, &store, "another");
+        let saved = AccountStore::load_sync(&Some(store)).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let name = saved.get_refresh_device("u").unwrap().remote.name.clone();
+        assert_eq!(name.as_deref(), Some("iphone183"));
     }
 
     #[test]
@@ -823,6 +945,14 @@ mod tests {
         assert_eq!(other, 0o644);
     }
 
+    fn on_the_cable(udid: &str) -> idevice::usbmuxd::UsbmuxdDevice {
+        idevice::usbmuxd::UsbmuxdDevice {
+            connection_type: idevice::usbmuxd::Connection::Usb,
+            udid: udid.into(),
+            device_id: u32::MAX, // no real device's
+        }
+    }
+
     /// An Apple TV the device service lists is never told to tap Trust, nor a silent device; only one with a pairing
     /// can have refused it.
     #[test]
@@ -834,11 +964,7 @@ mod tests {
             ("trust-silent", "", false, None),
         ] {
             let mut device = Device::saved(name, udid, false, apple_tv);
-            device.usbmuxd_device = Some(idevice::usbmuxd::UsbmuxdDevice {
-                connection_type: idevice::usbmuxd::Connection::Usb,
-                udid: udid.into(),
-                device_id: u32::MAX, // no real device's
-            });
+            device.usbmuxd_device = Some(on_the_cable(udid));
             runtime.block_on(pair_phone(&device));
             assert_eq!(super::super::hub_lock().phones.get(udid), state.as_ref());
             assert!(!refused(udid) && !paired(udid));

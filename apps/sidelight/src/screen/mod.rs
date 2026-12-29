@@ -1350,7 +1350,7 @@ impl Sidelight {
         task(
             Threads::One,
             move || async move {
-                let device = crate::install::reach_apple_tv(&device).await?;
+                let device = crate::install::reach_by_code(&device).await?;
                 device_view::read(&device, kept).await
             },
             move |read| Message::DeviceView(device_view::Message::Read(udid.clone(), read)),
@@ -1400,7 +1400,7 @@ impl Sidelight {
                 task(
                     Threads::One,
                     move || async move {
-                        let device = crate::install::reach_apple_tv(&device).await?;
+                        let device = crate::install::reach_by_code(&device).await?;
                         let removing = device.remove_profiles(&old);
                         match tokio::time::timeout(device_view::WAIT, removing).await {
                             Ok(Ok(())) => Ok(()),
@@ -1576,13 +1576,16 @@ impl Sidelight {
             Action::ReadSource(url) => {
                 // Its system version, unless it's an Apple TV not reached yet, or this Mac.
                 let device = self.selected_device.clone();
-                let device = device.filter(|d| !d.is_mac && !d.by_code());
+                let device = device.filter(|d| !d.is_mac && (!d.by_code() || d.phone_by_code()));
                 let asked = url.clone();
                 task(
                     Threads::One,
                     move || async move {
                         let os = match device {
-                            Some(device) => device.os_version().await.ok(),
+                            Some(device) => match crate::install::reach_by_code(&device).await {
+                                Ok(device) => device.os_version().await.ok(),
+                                Err(_) => None,
+                            },
                             None => None,
                         };
                         (sidelight_utils::app_sources::fetch_source(&url).await, os)
@@ -1644,12 +1647,21 @@ impl Sidelight {
                 // A device that doesn't answer (asleep on Wi-Fi) counts as not known.
                 let wait = std::time::Duration::from_secs(10);
                 let reader = crate::app_updates::reader();
-                let (sidestore, livecontainer, apps, developer_mode, asks_trust) = tokio::join!(
+                let asked = async {
+                    let device = match crate::install::reach_by_code(&device).await {
+                        Ok(reached) => reached,
+                        Err(_) => device.clone(),
+                    };
+                    tokio::join!(
+                        tokio::time::timeout(wait, device.store_apps()),
+                        tokio::time::timeout(wait, device.developer_mode()),
+                        tokio::time::timeout(wait, crate::remote::setup::asks_trust(&device))
+                    )
+                };
+                let (sidestore, livecontainer, (apps, developer_mode, asks_trust)) = tokio::join!(
                     reader.releases(&sidestore),
                     reader.releases(&livecontainer),
-                    tokio::time::timeout(wait, device.store_apps()),
-                    tokio::time::timeout(wait, device.developer_mode()),
-                    tokio::time::timeout(wait, crate::remote::setup::asks_trust(&device))
+                    asked
                 );
                 let apps = match apps {
                     Ok(Ok(apps)) => apps,
@@ -1717,6 +1729,7 @@ impl Sidelight {
                     move || async move {
                         let device = device.ok_or("no device chosen")?;
                         let _sending = crate::busy::sending_when_open(); // a quit waits for it
+                        let device = crate::install::reach_by_code(&device).await?;
                         crate::remote::setup::pairing_file(&device, &bundle_id, app).await
                     },
                     |sent| Message::SideStore(Box::Sent(sent)),

@@ -135,9 +135,9 @@ fn switched_on() -> bool {
     crate::screen::saved_settings().remind_updates()
 }
 
-/// A device the window lists has connected: an Apple TV is reached first. True once it has said what it runs.
+/// A device the window lists has connected: one paired by a code is reached first. True once it has said what it runs.
 pub(crate) async fn check(device: Device) -> bool {
-    if let Ok(device) = crate::install::reach_apple_tv(&device).await
+    if let Ok(device) = crate::install::reach_by_code(&device).await
         && let Some(seen) = ask(&device, false).await
     {
         look(seen).await;

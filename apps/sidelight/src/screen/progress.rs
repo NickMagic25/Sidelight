@@ -200,7 +200,12 @@ impl ProgressScreen {
         match ask {
             Some(device) => crate::background::task(
                 crate::background::Threads::Many,
-                move || async move { device.app_names().await.unwrap_or_default() },
+                move || async move {
+                    match crate::install::reach_by_code(&device).await {
+                        Ok(device) => device.app_names().await.unwrap_or_default(),
+                        Err(_) => Default::default(),
+                    }
+                },
                 Message::AppNames,
             ),
             None => Task::none(),

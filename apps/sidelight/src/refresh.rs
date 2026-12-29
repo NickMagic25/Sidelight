@@ -323,8 +323,8 @@ impl Refresher {
                 time = time
             )
         };
-        let paired = crate::remote::setup::paired(&phone.udid);
-        let reach = crate::remote::reach::reach_advice(phone, paired, remote_on);
+        let needs_code = crate::remote::setup::needs_code(phone);
+        let reach = crate::remote::reach::reach_advice(phone, needs_code, remote_on);
         self.notice(&app.path, &format!("{state}{reach}"));
     }
 
@@ -409,7 +409,7 @@ impl Refresher {
                     notice(&t!("remote_needs_cable_notice", phone = phone.shown_name()));
                 }
                 if state == PhoneState::NeedsCode && before != Some(PhoneState::NeedsCode) {
-                    notice(&t!("remote_needs_code_notice", phone = phone.shown_name()));
+                    notice(&crate::remote::reach::needs_code_notice(phone));
                 }
                 None
             }
@@ -477,7 +477,7 @@ impl Refresher {
         device: &Device,
         remote: Option<bool>,
     ) -> Result<(), String> {
-        let device = &crate::install::reach_apple_tv(device).await?;
+        let device = &crate::install::reach_by_code(device).await?;
         log::info!("Refreshing {:?}", app.path);
         // A retry after a failure starts quietly; its outcome still shows.
         if !self.retry_at.lock().unwrap().contains_key(&app.path) {
