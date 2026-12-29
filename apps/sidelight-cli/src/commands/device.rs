@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use anyhow::{Result, anyhow};
 use clap::Args;
 use dialoguer::Select;
-use sidelight_utils::{Device, Package, apple_tv, get_device_for_id};
+use rust_i18n::t;
+use sidelight_utils::{Bundle, Device, Package, apple_tv, get_device_for_id};
 
 #[derive(Args)]
 #[command(arg_required_else_help = true)]
@@ -56,6 +57,8 @@ pub async fn execute(args: DeviceArgs) -> Result<()> {
     if args.mac.chosen() {
         if let Some(path) = args.install {
             let (_package, app) = unpacked(path)?;
+            let mac = Device::this_mac("My Mac".into(), String::new());
+            right_kind(&mac, &Bundle::new(&app)?)?;
             log::info!("Installing app at {app:?} to connected Mac");
             sidelight_utils::install_app_mac(&app).await?;
         }
@@ -65,6 +68,7 @@ pub async fn execute(args: DeviceArgs) -> Result<()> {
     let device = pick_device(args.udid).await?;
     if let Some(path) = args.install {
         let (_package, app) = unpacked(path)?;
+        right_kind(&device, &Bundle::new(&app)?)?;
         log::info!(
             "Installing app at {app:?} to device {}",
             device.shown_name()
@@ -99,6 +103,14 @@ fn unpacked(path: PathBuf) -> Result<(Option<Package>, PathBuf)> {
     let package = Package::new(path)?;
     let app = package.get_package_bundle()?.bundle_dir().clone();
     Ok((Some(package), app))
+}
+
+/// The app is made for this kind of device, else why it can't go on it.
+pub fn right_kind(device: &Device, app: &Bundle) -> Result<()> {
+    match device.refuses(app) {
+        Some(why) => Err(anyhow!(t!(why, device = device.shown_name()))),
+        None => Ok(()),
+    }
 }
 
 /// The device `number` names, else one picked from those in reach.

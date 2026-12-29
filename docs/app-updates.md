@@ -37,6 +37,16 @@ Feather. Sidelight reads the same lists.
 Sidelight takes the newest version that fits the device. An app that only ever puts out test versions gets those;
 otherwise test versions are left out.
 
+### Which device an app is for
+
+Most sources don't say, not even those made for Apple TV. When yours doesn't, Sidelight goes by the file's name and
+address, the app's name and ID, and the source's own name. So with an Apple TV picked, an app is greyed out as "Only for
+iPhone and iPad" if nothing there mentions Apple TV. You can still download its file and drop it on the window. Now and
+then an iPhone app with TV in its name is offered.
+
+The app itself has the last word. When you press **Install**, Sidelight looks inside the file, wherever it came from,
+and refuses one made for another kind of device before anything is sent to Apple.
+
 ### Checksums
 
 Most sources give a checksum for each file, and Sidelight checks every download against it. Some sources don't. For
@@ -122,6 +132,7 @@ Turning the **Updates from** row off on the install page also stops following th
 | The box | There's no source at that link / This source lists no apps | The link is wrong, or the source is empty. |
 | The box | (source) gives no checksum for (app) | See Checksums above. Press Install Anyway to go ahead. |
 | The box | The file downloaded isn't the app (source) lists | The source points to a different app's file. Nothing was installed. |
+| The install | This app is made for Apple TV / made for iPhone and iPad | The file is for another kind of device. Nothing was sent to Apple or installed. |
 | The menu | waiting, it's in use on (device) | The update is downloaded and goes in once you stop using the app. |
 | The menu | waiting, can't tell if it's in use on (device) | The device didn't let Sidelight read its activity log. The update goes in a day later, or straight away with Check Now. |
 | The menu | next time (device) is in reach | The device isn't connected or on the same Wi-Fi right now. |

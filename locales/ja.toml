@@ -552,6 +552,8 @@ auto_refresh_last_app = "これは%{device}で「自動更新」がオンにな�
 auto_refresh_last_app_tv = "これは%{device}で「自動更新」がオンになっている最後のAppです。オフにすると、%{device}は「どこからでも更新」に設定されていない状態になります。"
 error_no_device = "デバイスが接続されていません。"
 error_apple_tv_away = "%{tv}が応答しません。電源につながれ、このコンピュータと同じWi-Fiに接続されている必要があります（スリープ中でも構いません）。"
+error_app_not_for_tv = "このAppはiPhoneとiPad用のため、%{device}には入れられません。Apple TV版を探すか、別のデバイスを選んでください。"
+error_app_only_for_tv = "このAppはApple TV用のため、%{device}には入れられません。iPhoneとiPad版を探すか、Apple TVを選んでください。"
 error_install_cancelled = "インストールをキャンセルしました。"
 
 startup_move_first = "まずSidelightを「アプリケーション」フォルダに移動してから、もう一度「スタートアップ時に起動」にチェックを入れてください。"

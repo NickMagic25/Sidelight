@@ -5,7 +5,8 @@
 use serde_json::Value;
 
 use crate::github_releases::{
-    AppVersion, Asset, GhRelease, Page, compare, newer, numbers, page_from_link,
+    AppVersion, Asset, GhRelease, Page, compare, names_apple_tv, names_iphone, newer, numbers,
+    page_from_link, sounds_apple_tv,
 };
 use crate::self_update::{Source as Place, web_client};
 
@@ -39,9 +40,14 @@ pub struct SourceVersion {
     pub version: AppVersion,
     /// As the source gives it (year first).
     pub date: String,
-    /// The file for an iPhone or iPad, and for an Apple TV: `https` only, never a page to pay on.
+    /// The file marked for an iPhone or iPad, and the one marked for an Apple TV (by the source or by its name):
+    /// `https` only, never a page to pay on.
     pub iphone: Option<String>,
     pub apple_tv: Option<String>,
+    /// A file nothing marks for either. Only the app inside says which it's for.
+    pub unmarked: Option<String>,
+    /// What the source says around the unmarked file sounds like an Apple TV app.
+    pub sounds_tv: bool,
     /// 0 when the source doesn't say.
     pub size: u64,
     pub sha256: Option<[u8; 32]>,
@@ -80,6 +86,13 @@ pub struct Choice<'a> {
 }
 
 impl Choice<'_> {
+    /// The file's checksum. A version has one, the iPhone file's when it has a file for each kind of device.
+    pub fn sha256(&self) -> Option<[u8; 32]> {
+        let iphone = self.version.iphone.as_deref();
+        let other = iphone.is_some_and(|file| file != self.url);
+        self.version.sha256.filter(|_| !other)
+    }
+
     /// As one release of one file, so a source's app is checked, fetched and installed as a GitHub page's is.
     pub fn release(&self) -> GhRelease {
         let path = self.url.split(['?', '#']).next().unwrap_or_default();
@@ -97,7 +110,7 @@ impl Choice<'_> {
                 file: crate::self_update::Download {
                     url: self.url.into(),
                     size: self.version.size,
-                    sha256: self.version.sha256,
+                    sha256: self.sha256(),
                     version: format!(
                         "{} {}",
                         self.version.version.short, self.version.version.build
@@ -227,10 +240,16 @@ pub fn read_source(answer: &[u8]) -> Result<Source, SourceError> {
     let answer = answer.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(answer); // some editors' UTF-8 mark
     let root: Value = serde_json::from_slice(answer).map_err(|_| SourceError::NotASource)?;
     let entries = root["apps"].as_array().ok_or(SourceError::NotASource)?;
+    let around = Around {
+        made: made_for(&root["platform"]),
+        sounds_tv: entry_sounds_tv(&root, "identifier"),
+    };
     let mut apps: Vec<SourceApp> = Vec::new();
     let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for entry in entries {
-        let Some(app) = read_app(entry) else { continue };
+        let Some(app) = read_app(entry, &around) else {
+            continue;
+        };
         match at.get(&app.bundle_id) {
             Some(&i) => apps[i].versions.extend(app.versions),
             None if apps.len() == MOST_APPS => return Err(SourceError::TooBig),
@@ -243,7 +262,9 @@ pub fn read_source(answer: &[u8]) -> Result<Source, SourceError> {
     for app in &mut apps {
         app.versions.sort_by(|a, b| newer(&b.version, &a.version));
         app.versions.dedup_by(|a, b| {
-            a.version == b.version && a.iphone == b.iphone && a.apple_tv == b.apple_tv
+            let files =
+                |v: &SourceVersion| (v.iphone.clone(), v.apple_tv.clone(), v.unmarked.clone());
+            a.version == b.version && files(a) == files(b)
         });
     }
     Ok(Source {
@@ -295,25 +316,66 @@ fn download(v: &Value) -> Option<String> {
     (!patreon).then_some(url)
 }
 
-fn read_app(entry: &Value) -> Option<SourceApp> {
+/// The kind of device a source says a file is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Made {
+    Phone,
+    Tv,
+}
+
+/// SideStore's number, or a name.
+fn made_for(platform: &Value) -> Option<Made> {
+    let named = platform.as_str().map(|p| p.trim().to_ascii_lowercase());
+    match (platform.as_u64(), named.as_deref()) {
+        (Some(0), _) | (_, Some("ios" | "iphoneos" | "ipados")) => Some(Made::Phone),
+        (Some(1), _) | (_, Some("tvos" | "appletvos")) => Some(Made::Tv),
+        _ => None,
+    }
+}
+
+/// What's said around a version, by its app and by the whole source.
+#[derive(Clone, Copy)]
+struct Around {
+    made: Option<Made>,
+    sounds_tv: bool,
+}
+
+/// Whether a name, an ID or an address's path sounds like an Apple TV app's. A web address's `.tv` isn't a sign, in a
+/// name ("Example.tv") or turned round in an ID (`tv.example.app`).
+fn words_sound_tv(words: &str) -> bool {
+    words.split('/').any(|part| {
+        let turned = part.strip_prefix("tv.").filter(|rest| *rest != "ipa");
+        sounds_apple_tv(turned.unwrap_or(part))
+    })
+}
+
+/// The same for an app or a whole source, by its name and its ID. One that names the iPhone or iOS too isn't.
+fn entry_sounds_tv(entry: &Value, id: &str) -> bool {
+    let name = entry["name"].as_str().unwrap_or_default();
+    !names_iphone(name)
+        && (words_sound_tv(&name.replace(".tv", ""))
+            || entry[id].as_str().is_some_and(words_sound_tv))
+}
+
+fn read_app(entry: &Value, source: &Around) -> Option<SourceApp> {
     let bundle_id = text(&entry["bundleIdentifier"])?;
+    let around = &Around {
+        made: made_for(&entry["platform"]).or(source.made),
+        sounds_tv: !entry["name"].as_str().is_some_and(names_iphone)
+            && (source.sounds_tv || entry_sounds_tv(entry, "bundleIdentifier")),
+    };
     let beta = entry["beta"].as_bool().unwrap_or(false);
     let mut versions: Vec<SourceVersion> = Vec::new();
     for channel in entry["releaseChannels"].as_array().into_iter().flatten() {
         let test = text(&channel["track"]).is_some_and(|t| !t.eq_ignore_ascii_case("stable"));
         let releases = channel["releases"].as_array().into_iter().flatten();
-        versions.extend(releases.filter_map(|r| read_version(r, beta || test)));
+        versions.extend(releases.filter_map(|r| read_version(r, beta || test, around)));
     }
     let listed = entry["versions"].as_array().into_iter().flatten();
-    versions.extend(listed.filter_map(|v| read_version(v, beta)));
+    versions.extend(listed.filter_map(|v| read_version(v, beta, around)));
     if versions.is_empty() {
-        // The older format: one version in the app's own fields.
-        let legacy = serde_json::json!({
-            "version": entry["version"], "buildVersion": entry["buildVersion"], "date": entry["versionDate"],
-            "downloadURL": entry["downloadURL"], "size": entry["size"], "sha256": entry["sha256"],
-            "minOSVersion": entry["minOSVersion"], "maxOSVersion": entry["maxOSVersion"],
-        });
-        versions.extend(read_version(&legacy, beta));
+        // The older format: one version, the app's own fields.
+        versions.extend(read_version(entry, beta, around));
     }
     Some(SourceApp {
         name: text(&entry["name"]).unwrap_or_else(|| bundle_id.clone()),
@@ -324,35 +386,33 @@ fn read_app(entry: &Value) -> Option<SourceApp> {
     })
 }
 
-fn read_version(v: &Value, test: bool) -> Option<SourceVersion> {
+fn read_version(v: &Value, test: bool, around: &Around) -> Option<SourceVersion> {
     let short = text(&v["version"])?;
-    let (mut iphone, mut apple_tv) = (None, None);
+    let (mut iphone, mut apple_tv, mut unmarked) = (None, None, None);
+    let mut sounds_tv = false;
     for each in v["platformURLs"].as_array().into_iter().flatten() {
-        let platform = match &each["platform"] {
-            Value::Number(n) => n.as_u64(),
-            Value::String(s) => ["ios", "tvos"]
-                .iter()
-                .position(|p| s.eq_ignore_ascii_case(p))
-                .map(|p| p as u64),
-            _ => None,
-        };
-        match platform {
-            Some(0) => iphone = iphone.or(download(&each["downloadURL"])),
-            Some(1) => apple_tv = apple_tv.or(download(&each["downloadURL"])),
-            _ => {}
+        match made_for(&each["platform"]) {
+            Some(Made::Phone) => iphone = iphone.or(download(&each["downloadURL"])),
+            Some(Made::Tv) => apple_tv = apple_tv.or(download(&each["downloadURL"])),
+            None => {}
         }
     }
     if iphone.is_none() && apple_tv.is_none() {
         let file = download(&v["downloadURL"]);
-        // A source that names no platform: the file's own name may ("Tiny-tvOS.ipa").
-        let named_tv = || {
-            let path = file.as_deref().and_then(|f| f.split(['?', '#']).next());
-            let name = path.and_then(|p| p.rsplit('/').next());
-            name.is_some_and(crate::github_releases::names_apple_tv)
-        };
-        match text(&v["platform"]).map_or_else(named_tv, |p| p.eq_ignore_ascii_case("tvos")) {
-            true => apple_tv = file,
-            false => iphone = file,
+        let address = file.as_deref().unwrap_or_default();
+        let address = address.split(['?', '#']).next().unwrap_or_default();
+        let path = address.splitn(4, '/').nth(3).unwrap_or_default();
+        let name = path.rsplit('/').next().unwrap_or_default();
+        sounds_tv = around.sounds_tv || words_sound_tv(path);
+        // The version's own word, then the file's name ("Tiny-tvOS.ipa"), then what's said around it.
+        let made = made_for(&v["platform"])
+            .or(names_apple_tv(name).then_some(Made::Tv))
+            .or(names_iphone(name).then_some(Made::Phone))
+            .or(around.made);
+        match made {
+            Some(Made::Phone) => iphone = file,
+            Some(Made::Tv) => apple_tv = file,
+            None => unmarked = file,
         }
     }
     Some(SourceVersion {
@@ -360,9 +420,13 @@ fn read_version(v: &Value, test: bool) -> Option<SourceVersion> {
             short,
             build: text(&v["buildVersion"]).unwrap_or_default(),
         },
-        date: text(&v["date"]).unwrap_or_default(),
+        date: text(&v["date"])
+            .or(text(&v["versionDate"]))
+            .unwrap_or_default(),
         iphone,
         apple_tv,
+        unmarked,
+        sounds_tv,
         size: size(&v["size"]),
         sha256: sha256(&v["sha256"]),
         min_os: text(&v["minOSVersion"]),
@@ -371,17 +435,53 @@ fn read_version(v: &Value, test: bool) -> Option<SourceVersion> {
     })
 }
 
+impl SourceVersion {
+    /// It has a file the source means for this kind of device: marked for it, or unmarked and sounding like a TV's.
+    /// An iPhone file with TV in its words tells nothing of the app's unmarked ones.
+    fn meant_for(&self, apple_tv: bool) -> bool {
+        match apple_tv {
+            true => self.apple_tv.is_some() || self.unmarked.is_some() && self.sounds_tv,
+            false => self.iphone.is_some() && !self.sounds_tv,
+        }
+    }
+}
+
 impl SourceApp {
+    /// Each version's file for this kind of device: the one marked for it, else an unmarked one, unless that is likely
+    /// the other kind's (the app has files meant for this kind, and this doesn't sound like one more).
+    fn files(&self, apple_tv: bool) -> impl Fn(&SourceVersion) -> Option<&str> {
+        let has_own = self.versions.iter().any(|v| v.meant_for(apple_tv));
+        move |v| {
+            let file = match apple_tv {
+                true => &v.apple_tv,
+                false => &v.iphone,
+            };
+            let fits = !has_own || v.sounds_tv == apple_tv;
+            let unmarked = v.unmarked.as_deref().filter(|_| fits);
+            file.as_deref().or(unmarked)
+        }
+    }
+
     /// The app comes only as test versions for this kind of device.
     pub fn tests_only(&self, apple_tv: bool) -> bool {
-        let fits = |v: &&SourceVersion| match apple_tv {
-            true => v.apple_tv.is_some(),
-            false => v.iphone.is_some(),
-        };
+        let file = self.files(apple_tv);
+        let fits = |v: &&SourceVersion| file(v).is_some();
         // For this kind of device, when it has any; else for every kind.
         match self.versions.iter().any(|v| fits(&v)) {
             true => self.versions.iter().filter(fits).all(|v| v.test),
             false => self.versions.iter().all(|v| v.test),
+        }
+    }
+
+    /// `newest`, for an app not on the device yet. An Apple TV isn't offered one that says nothing of being for it:
+    /// that's nearly every iPhone app, as most sources mark none.
+    pub fn newest_to_offer(&self, os: Option<&str>, apple_tv: bool) -> Result<Choice<'_>, Unfit> {
+        match self.newest(os, apple_tv, false) {
+            Err(Unfit::NoDownload) => Err(Unfit::NoDownload),
+            _ if apple_tv && !self.versions.iter().any(|v| v.meant_for(true)) => {
+                Err(Unfit::OtherDevice)
+            }
+            found => found,
         }
     }
 
@@ -395,10 +495,7 @@ impl SourceApp {
     ) -> Result<Choice<'s>, Unfit> {
         let tests = use_tests || self.tests_only(apple_tv);
         let offered = self.versions.iter().filter(|v| tests || !v.test);
-        let file = |v: &'s SourceVersion| match apple_tv {
-            true => v.apple_tv.as_deref(),
-            false => v.iphone.as_deref(),
-        };
+        let file = self.files(apple_tv);
         let with_file: Vec<_> = offered
             .clone()
             .filter_map(|v| Some((v, file(v)?)))
@@ -406,7 +503,7 @@ impl SourceApp {
         if with_file.is_empty() {
             let any = offered
                 .clone()
-                .any(|v| v.iphone.is_some() || v.apple_tv.is_some());
+                .any(|v| v.iphone.is_some() || v.apple_tv.is_some() || v.unmarked.is_some());
             return Err(if any {
                 Unfit::OtherDevice
             } else {
@@ -525,7 +622,141 @@ mod tests {
             (v.version.short.as_str(), v.size, v.date.as_str()),
             ("3.8.0", 4_212_000, "2026-08-07")
         );
-        assert!(v.iphone.is_some() && v.sha256.is_none());
+        assert!(v.unmarked.is_some() && v.sha256.is_none());
+    }
+
+    /// Apple TV sources as they come (issue #106): no platform marked, and the file's name not saying it either.
+    #[test]
+    fn an_apple_tv_app_is_known_by_all_its_source_says() {
+        let app = |source: &str, name: &str, id: &str, file: &str| {
+            let url = format!("https://example.com/o/r/releases/download/{file}");
+            let version = json!({ "version": "1.0", "downloadURL": url });
+            let app = json!({ "name": name, "bundleIdentifier": id, "versions": [version],
+                "localizedDescription": "Plays on an iPhone, or on a TV through an Apple TV." });
+            read(json!({ "name": source, "apps": [app] }))
+                .apps
+                .remove(0)
+        };
+        let (name, id) = ("Harbour", "com.example.harbour");
+        for app in [
+            app(name, name, id, "tvos-beta-3.6.1/Harbour-unsigned.ipa"),
+            app(name, name, id, "v1/HarbourTV.ipa"),
+            app(name, "HarbourTV", id, "v1/Harbour.ipa"),
+            app(name, name, "com.example.harbour.tvos", "v1/h.ipa"),
+            app("tvOS Apps", name, id, "v1/Harbour.ipa"),
+            app(name, name, "com.example.harbour.tv", "v1/h.ipa"),
+        ] {
+            assert!(app.newest_to_offer(None, true).is_ok(), "{app:?}");
+            // Nothing says it's for Apple TV alone.
+            assert!(app.newest_to_offer(None, false).is_ok(), "{app:?}");
+        }
+        // iPhone apps with TV in their words, or marked for iPhone in a source that has both.
+        for app in [
+            app(name, "IPTV Harbour", id, "v1/Harbour.ipa"),
+            app(name, "Harbour.tv", id, "v1/Harbour.ipa"),
+            app(name, name, id, "v1/tv.example-1.0.ipa"),
+            app(name, "Harbour", "tv.example.harbour", "v1/Harbour.ipa"),
+            app(name, "tvbox", "com.example.tvbox", "v1/box.ipa"),
+            app("tvOS Apps", "Harbour iOS", id, "v1/Harbour.ipa"),
+            app("tvOS Apps", "HarbourTV", id, "v1/HarbourTV-iOS.ipa"),
+        ] {
+            let other = Some(Unfit::OtherDevice);
+            assert_eq!(app.newest_to_offer(None, true).err(), other, "{app:?}");
+            assert!(app.newest_to_offer(None, false).is_ok(), "{app:?}");
+        }
+        // One already on an Apple TV goes on being updated: the file is checked once downloaded.
+        let quiet = app(name, name, id, "v1/Harbour.ipa");
+        assert!(quiet.newest(None, true, false).is_ok());
+    }
+
+    /// One bundle ID with files told apart only by TV in their words, or one app's file marked once and not again.
+    #[test]
+    fn a_file_that_sounds_like_tv_is_an_apple_tvs() {
+        let got = |source: &str, files: &[(&str, &str, &str)], apple_tv: bool| {
+            let entry = |(name, version, file): &(&str, &str, &str)| {
+                json!({ "name": name, "bundleIdentifier": "a.b", "version": version,
+                    "downloadURL": format!("https://example.com/{file}") })
+            };
+            let apps: Vec<_> = files.iter().map(entry).collect();
+            let source = read(json!({ "name": source, "apps": apps }));
+            let choice = source.apps[0].newest_to_offer(None, apple_tv).ok()?;
+            Some(choice.url.rsplit('/').next()?.to_string())
+        };
+        let own = |file: &str| Some(file.to_string());
+        let both = [("Tiny", "2", "Tiny.ipa"), ("Tiny TV", "1", "TinyTV.ipa")];
+        assert_eq!(got("Tiny", &both, true), own("TinyTV.ipa"));
+        assert_eq!(got("Tiny", &both, false), own("Tiny.ipa"));
+        let once = [("MyTV", "1", "MyTV-iOS.ipa"), ("MyTV", "2", "MyTV.ipa")];
+        assert_eq!(got("Tiny", &once, false), own("MyTV.ipa"));
+        let once = [("A", "1", "A-tvOS.ipa"), ("A", "2", "A.ipa")];
+        assert_eq!(got("tvOS Apps", &once, true), own("A.ipa"));
+        // A source for both kinds tells nothing of each app, and a remote's file may name what it controls.
+        assert_eq!(got("iOS & tvOS Apps", &[("A", "1", "A.ipa")], true), None);
+        let remote = [("Remote", "1", "Remote%20for%20Apple%20TV.ipa")];
+        assert_eq!(
+            got("Tiny", &remote, false),
+            own("Remote%20for%20Apple%20TV.ipa")
+        );
+        let remote = [("Remote", "1", "Apple.TV.Remote-iOS.ipa")];
+        assert_eq!(got("Tiny", &remote, false), own("Apple.TV.Remote-iOS.ipa"));
+        assert_eq!(got("Tiny", &remote, true), None);
+    }
+
+    /// The app or the whole source may name the platform for its versions; each version's own word comes first.
+    #[test]
+    fn a_platform_named_once_for_all() {
+        let url = "https://example.com/Tiny.ipa";
+        let plain = json!({ "version": "1", "downloadURL": url });
+        let own = json!({ "version": "1", "downloadURL": url, "platform": "iOS" });
+        let source = |all: Value, app: Value, version: &Value| {
+            let app = json!({ "bundleIdentifier": "a.b", "platform": app, "versions": [version] });
+            read(json!({ "platform": all, "apps": [app] }))
+                .apps
+                .remove(0)
+        };
+        let tv_only = |app: &SourceApp| {
+            app.newest(None, true, false).is_ok() && app.newest(None, false, false).is_err()
+        };
+        assert!(tv_only(&source(json!("tvOS"), Value::Null, &plain)));
+        assert!(tv_only(&source(Value::Null, json!(1), &plain)));
+        assert!(tv_only(&source(json!("ios"), json!("appletvos"), &plain)));
+        let own = source(json!("tvos"), Value::Null, &own);
+        assert!(!own.versions.is_empty() && own.newest(None, true, false).is_err());
+        // The older format names it beside the one version it has.
+        let old = json!({ "apps": [ { "bundleIdentifier": "a.b", "version": "1", "platform": "tvos",
+            "versionDate": "2026-12-01", "downloadURL": url } ] });
+        let old = read(old).apps.remove(0);
+        assert!(tv_only(&old) && old.versions[0].date == "2026-12-01");
+    }
+
+    /// One bundle ID with an iPhone and an Apple TV entry, only one of them marked: each device gets its own.
+    #[test]
+    fn two_entries_of_one_app_keep_their_devices() {
+        let entry = |name: &str, version: &str, file: &str| {
+            json!({ "name": name, "bundleIdentifier": "a.b", "version": version,
+                "downloadURL": format!("https://example.com/{file}") })
+        };
+        let got = |entries: [Value; 2], apple_tv: bool| {
+            let source = read(json!({ "apps": entries }));
+            let choice = source.apps[0].newest_to_offer(None, apple_tv).unwrap();
+            choice.url.rsplit('/').next().unwrap().to_string()
+        };
+        let marked_tv = || {
+            [
+                entry("Tiny", "2", "Tiny.ipa"),
+                entry("Tiny TV", "1", "Tiny-tvOS.ipa"),
+            ]
+        };
+        assert_eq!(got(marked_tv(), true), "Tiny-tvOS.ipa");
+        assert_eq!(got(marked_tv(), false), "Tiny.ipa");
+        let marked_phone = || {
+            [
+                entry("Tiny", "1", "Tiny-iOS.ipa"),
+                entry("Tiny TV", "2", "TinyTV.ipa"),
+            ]
+        };
+        assert_eq!(got(marked_phone(), true), "TinyTV.ipa");
+        assert_eq!(got(marked_phone(), false), "Tiny-iOS.ipa");
     }
 
     #[test]
@@ -556,6 +787,11 @@ mod tests {
             side.newest(None, false, true).unwrap().url,
             "https://x.io/nightly.ipa"
         );
+        // The version's one checksum is the iPhone file's.
+        let mut one_sum = source.apps[1].clone();
+        one_sum.versions[0].sha256 = Some([1; 32]);
+        let sum = |apple_tv| one_sum.newest(None, apple_tv, false).unwrap().sha256();
+        assert_eq!((sum(false), sum(true)), (Some([1; 32]), None));
         let arcade = &source.apps[1];
         assert_eq!(
             arcade.newest(None, true, false).unwrap().url,
@@ -865,13 +1101,16 @@ mod tests {
                 .iter()
                 .filter(|a| a.newest(Some("26.2"), false, false).is_ok())
                 .count();
+            let for_tv = source.apps.iter();
+            let for_tv = for_tv.filter(|a| a.newest_to_offer(Some("26.2"), true).is_ok());
+            let for_tv: Vec<_> = for_tv.map(|a| a.name.as_str()).collect();
             let checked = source
                 .apps
                 .iter()
                 .filter(|a| a.versions.first().is_some_and(|v| v.sha256.is_some()))
                 .count();
             println!(
-                "{:?}: {} apps, {fitting} for iOS 26.2, {checked} with a checksum",
+                "{:?}: {} apps, {fitting} for iOS 26.2, {checked} with a checksum, for Apple TV: {for_tv:?}",
                 file.file_name(),
                 source.apps.len()
             );

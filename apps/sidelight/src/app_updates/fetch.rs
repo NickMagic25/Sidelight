@@ -282,6 +282,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&c.dir);
     }
 
+    /// Every install from the window, a phone's page or an update starts here: a file for the other kind of device is
+    /// refused before anything is asked of Apple, whatever it was called; saving it as an .ipa isn't.
+    #[test]
+    fn the_other_kind_s_app_is_never_installed() {
+        use sidelight_utils::{Device, SignerInstallMode, SignerMode, SignerOptions};
+        let dir = scratch("install-other-kind");
+        std::fs::create_dir_all(&dir).unwrap();
+        let said = |tv: bool, install_mode: SignerInstallMode| {
+            let file = dir.join("Tiny.ipa");
+            std::fs::write(&file, app_file("com.example.tiny", "1.0", "1", tv)).unwrap();
+            let options = SignerOptions {
+                mode: SignerMode::Pem,
+                install_mode,
+                ..Default::default()
+            };
+            let package = Package::new(file).unwrap();
+            let phone = Device::saved("Test phone", "U1", false, false);
+            let (steps, _told) = std::sync::mpsc::channel();
+            let install = crate::install::run_installation(
+                &package,
+                Some(&phone),
+                &options,
+                None,
+                None,
+                &steps,
+            );
+            run(install).unwrap_err()
+        };
+        let refused = rust_i18n::t!("error_app_only_for_tv", device = "Test phone");
+        let sign_in = rust_i18n::t!("error_sign_in_first");
+        assert_eq!(said(true, SignerInstallMode::Install), refused);
+        assert_eq!(said(true, SignerInstallMode::Export), sign_in);
+        assert_eq!(said(false, SignerInstallMode::Install), sign_in);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Issue #73's entry, word for word: an Apple TV's app saved as another device's by 1.3.0.
     #[test]
     fn an_apple_tv_app_saved_as_another_device_s_is_still_updated() {

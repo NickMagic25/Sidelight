@@ -552,6 +552,8 @@ auto_refresh_last_app = "Questa è l'ultima app con Auto Refresh su %{device}. S
 auto_refresh_last_app_tv = "Questa è l'ultima app con Auto Refresh su %{device}. Se lo disattivi, %{device} non sarà più configurata per «Aggiorna da ovunque»."
 error_no_device = "Nessun dispositivo collegato."
 error_apple_tv_away = "%{tv} non risponde. Deve essere collegata alla corrente e sullo stesso Wi-Fi di questo computer (va bene anche in standby)."
+error_app_not_for_tv = "Questa app è fatta per iPhone e iPad, quindi non può essere installata su %{device}. Cerca la versione per Apple TV o scegli un altro dispositivo."
+error_app_only_for_tv = "Questa app è fatta per Apple TV, quindi non può essere installata su %{device}. Cerca la versione per iPhone e iPad o scegli una Apple TV."
 error_install_cancelled = "Installazione annullata."
 
 startup_move_first = "Sposta prima Sidelight nella cartella Applicazioni, poi spunta di nuovo «Apri all'avvio»."

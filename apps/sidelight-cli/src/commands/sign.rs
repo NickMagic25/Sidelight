@@ -20,7 +20,7 @@ use sidelight_utils::{
 };
 use zeroize::Zeroizing;
 
-use super::device::{ThisMac, pick_device};
+use super::device::{ThisMac, pick_device, right_kind};
 use super::{accounts_file, data_folder, hidden, pick_team, signed_in};
 
 #[derive(Args)]
@@ -159,6 +159,9 @@ pub async fn execute(args: SignArgs) -> Result<()> {
         (true, true) => Some(this_mac()?),
         (true, false) => Some(pick_device(args.udid.clone()).await?),
     };
+    if let Some(device) = &device {
+        right_kind(device, &bundle)?;
+    }
     // A phone on Wi-Fi is kept awake to the end: locked there, it dozes, closing every connection.
     let _awake = match &device {
         Some(device) => Some(device.kept_awake().await?),

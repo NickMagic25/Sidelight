@@ -552,6 +552,8 @@ auto_refresh_last_app = "هذا آخر تطبيق على %{device} مفعّل ع
 auto_refresh_last_app_tv = "هذا آخر تطبيق على %{device} مفعّل عليه «تحديث تلقائي». عند إيقافه، لن يعود %{device} مُعدًّا لـ «التحديث من أي مكان»."
 error_no_device = "لا يوجد جهاز متصل."
 error_apple_tv_away = "%{tv} لا يستجيب. يجب أن يكون موصولًا بالكهرباء وعلى شبكة Wi-Fi نفسها التي يتصل بها هذا الكمبيوتر (لا بأس إن كان في وضع السكون)."
+error_app_not_for_tv = "هذا التطبيق مخصص لـ iPhone وiPad، لذا لا يمكن تثبيته على %{device}. ابحث عن إصدار التطبيق لـ Apple TV، أو اختر جهازًا آخر."
+error_app_only_for_tv = "هذا التطبيق مخصص لـ Apple TV، لذا لا يمكن تثبيته على %{device}. ابحث عن إصدار التطبيق لـ iPhone وiPad، أو اختر Apple TV."
 error_install_cancelled = "أُلغي التثبيت."
 
 startup_move_first = "انقل Sidelight إلى مجلد التطبيقات أولًا، ثم حدّد «التشغيل عند بدء النظام» مجددًا."

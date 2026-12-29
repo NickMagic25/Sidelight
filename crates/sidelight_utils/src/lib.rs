@@ -160,8 +160,12 @@ impl Error {
 
 /// The names and numbers an app gives in its Info.plist.
 pub trait PlistInfoTrait {
-    /// One string from the top level of the Info.plist.
-    fn info_string(&self, key: &str) -> Option<String>;
+    /// One value from the top level of the Info.plist.
+    fn info_value(&self, key: &str) -> Option<plist::Value>;
+
+    fn info_string(&self, key: &str) -> Option<String> {
+        self.info_value(key)?.into_string()
+    }
 
     /// The name shown under the icon: the display name, else the bundle name, else the program's name.
     fn get_name(&self) -> Option<String> {
@@ -182,12 +186,26 @@ pub trait PlistInfoTrait {
         self.info_string("CFBundleName")
     }
 
-    /// What Apple signs it for: Apple TV apps say so in their Info.plist (`DTPlatformName`, written by Xcode).
+    /// What it's made for: Xcode's `DTPlatformName`, or without one, only Apple TV (3) in `UIDeviceFamily`.
     fn platform(&self) -> sidelight_core::developer::Platform {
         use sidelight_core::developer::Platform;
         match self.info_string("DTPlatformName").as_deref() {
             Some("appletvos") => Platform::Tvos,
-            _ => Platform::Ios,
+            Some("iphoneos") => Platform::Ios,
+            _ => {
+                let family = self.info_value("UIDeviceFamily");
+                let family = family.and_then(plist::Value::into_array);
+                let is = |v: &plist::Value, kinds: &[u64]| {
+                    v.as_unsigned_integer().is_some_and(|n| kinds.contains(&n))
+                };
+                let tv = |f: Vec<plist::Value>| {
+                    f.iter().any(|v| is(v, &[3])) && !f.iter().any(|v| is(v, &[1, 2]))
+                };
+                match family.is_some_and(tv) {
+                    true => Platform::Tvos,
+                    false => Platform::Ios,
+                }
+            }
         }
     }
 
@@ -197,8 +215,8 @@ pub trait PlistInfoTrait {
 }
 
 impl PlistInfoTrait for plist::Dictionary {
-    fn info_string(&self, key: &str) -> Option<String> {
-        Some(self.get(key)?.as_string()?.to_owned())
+    fn info_value(&self, key: &str) -> Option<plist::Value> {
+        self.get(key).cloned()
     }
 }
 

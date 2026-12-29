@@ -312,7 +312,7 @@ impl LinkBox {
     fn source_choice(&self) -> Option<(&SourceApp, Choice<'_>)> {
         let app = self.read_source.as_ref()?.apps.get(self.chosen)?;
         let choice = app
-            .newest(self.os_version.as_deref(), self.apple_tv, false)
+            .newest_to_offer(self.os_version.as_deref(), self.apple_tv)
             .ok()?;
         Some((app, choice))
     }
@@ -844,7 +844,7 @@ fn source_refusal(why: &SourceError) -> String {
 
 /// A source's app as Which app? lists it: its newest version for the device, or why none can go on it.
 fn listed(app: &SourceApp, os: Option<&str>, apple_tv: bool) -> Listed {
-    let newest = app.newest(os, apple_tv, false);
+    let newest = app.newest_to_offer(os, apple_tv);
     let shown = newest
         .as_ref()
         .ok()
@@ -856,7 +856,7 @@ fn listed(app: &SourceApp, os: Option<&str>, apple_tv: bool) -> Listed {
         version: shown.map(|v| v.version.short.clone()).unwrap_or_default(),
         size: shown.map_or(0, |v| v.size),
         test: shown.is_some_and(|v| v.test),
-        checksum: shown.is_some_and(|v| v.sha256.is_some()),
+        checksum: newest.as_ref().is_ok_and(|c| c.sha256().is_some()),
         unfit: newest.err().map(|why| {
             match why {
                 Unfit::NeedsNewer(v) => t!("source_app_needs_ios", version = v),

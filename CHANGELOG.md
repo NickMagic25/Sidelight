@@ -5,6 +5,14 @@ Newest first. Most entries link to the document that explains how the change wor
 ## [Unreleased]
 
 ### Fixed
+- **Apps from Apple TV sources can be chosen again.** Most sources don't mark which device an app is for, and Sidelight
+  went by the file's name alone, so many Apple TV apps were greyed out as "Only for iPhone and iPad". It now looks at the
+  app's name and ID, the file's address and the source's name too. An app that mentions Apple TV nowhere is still greyed
+  out: download its file and drop it on the window. ([#106](https://github.com/second-light/sidelight/issues/106),
+  [app-updates.md](docs/app-updates.md#which-device-an-app-is-for))
+- **An app for the wrong kind of device is refused straight away.** Sidelight looks inside the file before installing and
+  says who it's for. Before, it was signed first, using up an App ID, and only the device turned it down.
+- **The server lists Apple TV apps from a source too,** marked tvOS. It used to leave them out.
 - **A damaged app file says so.** A download or copy that had gone wrong showed wording like "I/O error: corrupt deflate
   stream". Sidelight now says the app file is damaged and to download it again.
 

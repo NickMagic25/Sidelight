@@ -84,7 +84,7 @@ struct Record {
 
 /// Raise it when `manifest` learns to find more. Archives read by an earlier
 /// one are then read again, once.
-const DETAILS: u32 = 1;
+const DETAILS: u32 = 2;
 /// The longest pause before reading archives again that couldn't be read.
 const RETRY_AT_MOST: Duration = Duration::from_secs(6 * 60 * 60);
 
