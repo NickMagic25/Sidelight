@@ -71,7 +71,7 @@ async fn far_end(mut link: DuplexStream, heard: Arc<Heard>) {
         }
         let fewer = |left: usize| left.checked_sub(1);
         let closes = heard.asked.load(SeqCst) > before
-            && heard.closes.fetch_update(SeqCst, SeqCst, fewer).is_ok();
+            && heard.closes.try_update(SeqCst, SeqCst, fewer).is_ok();
         if starts || ends || !tcp.payload.is_empty() {
             let flags = TcpFlags {
                 syn: starts,
