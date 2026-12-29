@@ -41,7 +41,7 @@ Each state of the line, in the app's English wording (every state is translated 
 | Waiting for Windows | Windows is asking to allow the change. | Choose Yes so Sidelight can install it. | |
 | Installing | Installing Apple's device service… | Downloaded from Apple, now putting it in place. | |
 | Ready | Apple's device service is ready. | Plug in your iPhone or iPad. | |
-| Needs a restart | Apple's device service hasn't started. | Restart the PC, then plug in your iPhone or iPad. | |
+| Needs a restart, after Set up or with a service that has stopped | Apple's device service hasn't started. | Restart the PC, then plug in your iPhone or iPad. | |
 | Failed | Apple's device service couldn't be set up. | why, from the list below | Try again |
 
 The reasons a set-up can fail, as the line gives them:
@@ -97,8 +97,10 @@ until the stream ends) fails in four ways:
 
 Every other use of the service (installs, the Trust watch, the profile and installation calls in
 `crates/sidelight_utils/src/device.rs`, sidelight-cli's `device` command) connects for one job and disconnects, so the
-next job makes a new connection. Auto Refresh and refresh from anywhere read the phones from the listener's list, so
-they depend on it too.
+next job makes a new connection. Each of the service's own answers is waited for 10 seconds (`ask_service`), and a
+connection it makes on to a phone 90 (`ThroughService`), as a phone on Wi-Fi may be asleep. So a service that takes
+the connection and says nothing counts as stopped there too. Auto Refresh and refresh from anywhere read the phones
+from the listener's list, so they depend on it too.
 
 The listener is `follow_devices(addr, retry, setup_limit, report)` in `crates/sidelight_utils/src/device_watch.rs`.
 It reports `DeviceEvent`s through the `report` callback:
@@ -164,7 +166,8 @@ the service doesn't answer and `can_set_up()` is true:
   `crates/sidelight_utils/src/device_service_setup/on_windows.rs` looks for the registry key
   `HKLM\SYSTEM\CurrentControlSet\Services\Apple Mobile Device Service`. The Store iTunes' device process registers
   none, so a PC with only the Store iTunes, while iTunes isn't open, is offered Set up. With Apple Mobile Device
-  Support installed but stopped, setting it up again wouldn't help, so there is no offer;
+  Support installed but stopped, setting it up again wouldn't help, so there is no offer: once it has been silent for
+  30 seconds, the line asks for a restart of the PC instead (`Setup::Silent`), until it answers;
 - the PC's own processor is x64: `supported()` reads `PROCESSOR_ARCHITECTURE` from
   `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`, where Windows keeps the real processor even for
   a program it emulates, and `package_runs_on` accepts only `AMD64`. Apple's package carries an x64 USB driver only and
@@ -278,6 +281,11 @@ If the service is silent for 30 seconds after Set up, or for 30 seconds after it
 "ready", the line asks for a restart of the PC (`after_wait`; Windows Installer's code 3010 is one reason the service
 may not start). Each wait checks how long the service has been silent, not only whether it is silent now, so a
 connection that drops for a moment changes nothing. Once the service answers, the line goes back to "ready".
+
+The same wait follows a stop with no line showing, however long ago the service was set up: still installed, the line
+asks for a restart (`Setup::Silent`); removed since it stopped, as when the Store iTunes takes the place of Apple's own,
+Set up is offered. Windows Installer stops a service before it removes it, so at the moment it stops it still looks
+installed.
 
 Pressing Set up after Apple Mobile Device Support has been installed by other means, while the service still doesn't
 answer, goes straight to the restart line rather than downloading it again. Set up only acts from the "missing" and

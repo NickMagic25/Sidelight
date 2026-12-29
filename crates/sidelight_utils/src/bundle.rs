@@ -1,11 +1,15 @@
 //! An app folder and the parts inside it that are signed on their own: extensions, frameworks and libraries.
 
-use crate::{Error, PlistInfoTrait, program_name::valid_program_name};
+use crate::{
+    Error, PlistInfoTrait,
+    program_name::{MAX_PROGRAM, valid_program_name},
+};
 use goblin::mach::{
     fat::FAT_MAGIC,
-    header::{MH_MAGIC, MH_MAGIC_64},
+    header::{MH_BUNDLE, MH_DYLIB, MH_EXECUTE, MH_MAGIC, MH_MAGIC_64},
 };
 use plist::{Dictionary, Value};
+use sidelight_core::MachFile;
 use std::{
     collections::HashMap,
     fs,
@@ -27,11 +31,14 @@ pub enum BundleType {
     AppExtension,
     Framework,
     Dylib,
+    /// Any other folder with a program of its own (a test runner's `.xctest`, a tweak's `.bundle`), signed as a
+    /// framework is.
+    Code,
     Unknown,
 }
 
 impl BundleType {
-    /// The kind a folder's extension names; never `None`, anything unknown is `Unknown`.
+    /// The kind a folder's extension names; never `None`, anything unknown is `Unknown` (`Bundle::new` tells `Code`).
     pub fn from_extension(extension: &str) -> Option<Self> {
         Some(match extension {
             "app" => Self::App,
@@ -60,11 +67,22 @@ impl Bundle {
             .and_then(|e| e.to_str())
             .unwrap_or_default();
         let bundle_type = BundleType::from_extension(extension).unwrap_or(BundleType::Unknown);
-        Ok(Self {
+        let mut bundle = Self {
             bundle_dir,
             bundle_type,
             info_plist_path,
-        })
+        };
+        if bundle.bundle_type == BundleType::Unknown
+            && bundle.names_a_program().is_some_and(|p| can_be_signed(&p))
+        {
+            bundle.bundle_type = BundleType::Code;
+        }
+        Ok(bundle)
+    }
+
+    /// The program its Info.plist names, when the file there starts as one does.
+    pub(crate) fn names_a_program(&self) -> Option<PathBuf> {
+        self.program().ok().flatten().filter(|p| is_program(p))
     }
 
     pub fn bundle_dir(&self) -> &PathBuf {
@@ -356,15 +374,16 @@ fn parts_inside(folder: &Path) -> Result<Vec<Bundle>, Error> {
                 });
                 continue;
             }
-            if name.contains('.') {
-                if let Ok(bundle) = Bundle::new(&path) {
-                    let inside = (!path.is_symlink())
-                        .then(|| parts_inside(&bundle.bundle_dir).ok())
-                        .flatten();
-                    found.push(bundle);
-                    found.extend(inside.into_iter().flatten());
-                    continue;
-                }
+            if let Ok(bundle) = Bundle::new(&path)
+                && (name.contains('.')
+                    || (bundle.names_a_program().is_some() && !path.is_symlink()))
+            {
+                let inside = (!path.is_symlink())
+                    .then(|| parts_inside(&bundle.bundle_dir).ok())
+                    .flatten();
+                found.push(bundle);
+                found.extend(inside.into_iter().flatten());
+                continue;
             }
         }
         if path.is_dir() && !path.is_symlink() {
@@ -374,21 +393,44 @@ fn parts_inside(folder: &Path) -> Result<Vec<Bundle>, Error> {
     Ok(found)
 }
 
-/// A real file (not a link) named as a library, starting with a Mach-O or universal program's magic number in
-/// either byte order.
+/// A real file (not a link) named as a library, and one.
 fn is_library(path: &Path, name: &str) -> bool {
-    if !(name.ends_with(".dylib") || name.ends_with(".so")) || path.is_symlink() || !path.is_file()
-    {
-        return false;
-    }
+    (name.ends_with(".dylib") || name.ends_with(".so"))
+        && !path.is_symlink()
+        && path.is_file()
+        && is_program(path)
+}
+
+/// Whether a file starts with a Mach-O or universal program's magic number in either byte order.
+fn is_program(path: &Path) -> bool {
     let mut magic = [0; 4];
     let read = fs::File::open(path).and_then(|mut file| file.read_exact(&mut magic));
     let known = |m: u32| matches!(m, MH_MAGIC | MH_MAGIC_64 | FAT_MAGIC);
     read.is_ok() && (known(u32::from_be_bytes(magic)) || known(u32::from_le_bytes(magic)))
 }
 
+/// A program, library or loadable bundle for each processor that the signer can sign: not an object file, a static
+/// library or one cut short. One over `MAX_PROGRAM` isn't read to see: `check_programs_within` refuses it.
+fn can_be_signed(path: &Path) -> bool {
+    if fs::metadata(path).is_ok_and(|file| file.len() > MAX_PROGRAM) {
+        return true;
+    }
+    let Ok(data) = fs::read(path) else {
+        return false;
+    };
+    MachFile::parse(&data).is_ok_and(|file| {
+        file.iter_macho().count() > 0
+            && file.iter_macho().all(|part| {
+                matches!(
+                    part.macho.header.filetype,
+                    MH_EXECUTE | MH_DYLIB | MH_BUNDLE
+                ) && part.check_signing_capability().is_ok()
+            })
+    })
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A bundle folder with an Info.plist holding `values` (string keys), and an empty program.
@@ -500,6 +542,114 @@ mod tests {
             .unwrap();
         assert_eq!(id_of(&kit), "a.b.TEAM.watchkitextension");
         assert_eq!(id_of(&watch), "a.b.TEAM.watchkitapp");
+    }
+
+    /// A real library, with no signature.
+    pub(crate) const TWEAK: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../apps/sidelight-cli/tests/fixtures/signing/Tweak.dylib"
+    );
+
+    /// `TWEAK` signed, and where in it its signature's place and size are kept.
+    pub(crate) fn signed_library() -> (Vec<u8>, usize) {
+        let stage = crate::Stage::new("signed-library").unwrap();
+        let at = stage.path().join("Tweak.dylib");
+        let signer = sidelight_core::UnifiedSigner::new(sidelight_core::SigningSettings::default());
+        signer.sign_macho(TWEAK, &at).unwrap();
+        let signed = fs::read(at).unwrap();
+        // LC_CODE_SIGNATURE, and its own size
+        let command = [0x1d, 0, 0, 0, 16, 0, 0, 0];
+        let found = signed.windows(8).position(|bytes| bytes == command);
+        (signed, found.unwrap() + 8)
+    }
+
+    /// `one` for each of two processors, in one file.
+    fn for_two(one: &[u8]) -> Vec<u8> {
+        let size = one.len() as u32;
+        let first = [0x0100_0007, 3, 48, size, 0];
+        let second = [0x0100_000c, 0, 48 + size, size, 0];
+        let header = [&[FAT_MAGIC, 2][..], &first, &second].concat();
+        let mut both: Vec<u8> = header.iter().flat_map(|f| f.to_be_bytes()).collect();
+        both.extend(one.repeat(2));
+        both
+    }
+
+    /// A static library for two processors: it starts as a program for two does, and holds none.
+    pub(crate) fn static_library() -> Vec<u8> {
+        let one = format!(
+            "!<arch>\n{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+            "a.o/", 0, 0, 0, 644, 0
+        );
+        for_two(one.as_bytes())
+    }
+
+    /// Files that start as a program does but that the signer can't sign: the first bytes alone, one cut short, an
+    /// object file, a static library for two processors, one with something after its signature's segment, and one whose
+    /// signature starts before that segment.
+    fn not_programs() -> [(&'static str, Vec<u8>); 7] {
+        let program = fs::read(TWEAK).unwrap();
+        let mut object = program.clone();
+        let thin = u32::from_le_bytes(object[..4].try_into().unwrap()) == MH_MAGIC_64;
+        assert!(thin, "the test library is for one processor");
+        object[12] = 1; // MH_OBJECT, the header's file type
+        let mut protected = program.clone();
+        let last = b"__LINKEDIT";
+        let at = program.windows(last.len()).position(|w| w == last);
+        protected[at.unwrap()] = b'x';
+        let (mut early, at) = signed_library();
+        let number = |at: usize| u32::from_le_bytes(early[at..at + 4].try_into().unwrap());
+        let end = number(at) + number(at + 4);
+        early[at..at + 8].copy_from_slice(&[0_u32.to_le_bytes(), end.to_le_bytes()].concat());
+        [
+            ("its first bytes alone", program[..4].to_vec()),
+            ("cut in its header", program[..200].to_vec()),
+            ("cut in half", program[..program.len() / 2].to_vec()),
+            ("an object file", object),
+            ("a static library", static_library()),
+            ("another last segment", protected),
+            ("a signature outside its segment", early),
+        ]
+    }
+
+    /// Too big to read just to see, it still counts, so the server's limit refuses the app.
+    #[test]
+    fn a_program_over_the_limit_is_refused_unread() {
+        let dir = crate::Stage::new("huge").unwrap();
+        let app = made(&dir.path().join("A.app"), &[]);
+        let program = made(&app.join("Tweak.bundle"), &[]).join("Program");
+        fs::write(&program, MH_MAGIC_64.to_le_bytes()).unwrap();
+        let file = fs::OpenOptions::new().write(true).open(&program).unwrap();
+        file.set_len(MAX_PROGRAM + 1).unwrap();
+        let app = Bundle::new(app).unwrap();
+        assert!(app.check_programs_within(MAX_PROGRAM).is_err());
+        file.set_len(MAX_PROGRAM / 1024).unwrap();
+        app.check_programs_within(MAX_PROGRAM).unwrap();
+    }
+
+    /// Told by its program, not its name; only a real one, in the folder itself.
+    #[test]
+    fn a_folder_with_a_program_is_code_and_one_without_is_resources() {
+        let dir = crate::Stage::new("code").unwrap();
+        let kind = |at: &Path| Bundle::new(at).unwrap().bundle_type().clone();
+        let program = fs::read(TWEAK).unwrap();
+        for name in ["Tests.xctest", "Tweak.bundle", "Part.plugin", "Engine"] {
+            let at = made(&dir.path().join(name), &[]);
+            assert_eq!(kind(&at), BundleType::Unknown, "{name}: an empty file");
+            for (what, file) in not_programs() {
+                fs::write(at.join("Program"), file).unwrap();
+                assert_eq!(kind(&at), BundleType::Unknown, "{name}: {what}");
+            }
+            for real in [for_two(&program), program.clone()] {
+                fs::write(at.join("Program"), real).unwrap();
+                assert_eq!(kind(&at), BundleType::Code, "{name}");
+            }
+            fs::write(dir.path().join("Beside"), &program).unwrap();
+            names(&at, "../Beside");
+            assert_eq!(kind(&at), BundleType::Unknown, "{name}: not its own");
+        }
+        let extension = made(&dir.path().join("Share.appex"), &[]);
+        fs::write(extension.join("Program"), program).unwrap();
+        assert_eq!(kind(&extension), BundleType::AppExtension);
     }
 
     #[cfg(unix)]

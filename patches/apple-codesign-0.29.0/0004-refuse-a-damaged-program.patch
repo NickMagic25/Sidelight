@@ -1,0 +1,123 @@
+Subject: [PATCH] Refuse a damaged Mach-O file instead of stopping
+
+A static library for several processors has a universal header, so it parses,
+but none of its parts is a program. MachOSigner then wrote out the first of
+none and ended the whole process. It's now refused as an invalid binary when
+the signer is made.
+
+A header whose numbers don't fit the file did the same: a signature outside
+__LINKEDIT, a load command shorter than its kind, segments that overlap, and
+a __LINKEDIT that isn't where the header says. Each is now an error, and
+check_signing_capability() finds the first of them.
+
+check_signing_capability() also took one from the other the wrong way round
+for a first section with no place in the file, and found room that isn't there.
+
+---
+diff --git a/src/macho.rs b/src/macho.rs
+index ad6c7462..4f0df379 100644
+--- a/src/macho.rs
++++ b/src/macho.rs
+@@ -104,17 +104,22 @@ impl<'a> MachOBinary<'a> {
+                 .ok_or(AppleCodesignError::MissingLinkedit)?;
+ 
+             let linkedit_segment_start_offset = linkedit.fileoff as usize;
+-            let linkedit_segment_end_offset = linkedit_segment_start_offset + linkedit.data.len();
+             let signature_file_start_offset = linkedit_data_command.dataoff as usize;
+             let signature_file_end_offset =
+                 signature_file_start_offset + linkedit_data_command.datasize as usize;
+-            let signature_segment_start_offset =
+-                linkedit_data_command.dataoff as usize - linkedit.fileoff as usize;
++            // A damaged header can place it anywhere.
++            let outside = || AppleCodesignError::InvalidBinary("signature outside __LINKEDIT".into());
++            let signature_segment_start_offset = signature_file_start_offset
++                .checked_sub(linkedit_segment_start_offset)
++                .ok_or_else(outside)?;
++            let linkedit_segment_end_offset = linkedit_segment_start_offset + linkedit.data.len();
+             let signature_segment_end_offset =
+                 signature_segment_start_offset + linkedit_data_command.datasize as usize;
+ 
+-            let signature_data =
+-                &linkedit.data[signature_segment_start_offset..signature_segment_end_offset];
++            let signature_data = linkedit
++                .data
++                .get(signature_segment_start_offset..signature_segment_end_offset)
++                .ok_or_else(outside)?;
+ 
+             Ok(Some(MachOSignatureData {
+                 linkedit_segment_index,
+@@ -309,6 +314,7 @@ impl<'a> MachOBinary<'a> {
+     /// signed signature), so this limitation hopefully isn't impactful.
+     pub fn check_signing_capability(&self) -> Result<(), AppleCodesignError> {
+         let last_segment = self.linkedit_segment_assert_last()?;
++        self.find_signature_data()?;
+ 
+         // Rules:
+         //
+@@ -347,7 +353,8 @@ impl<'a> MachOBinary<'a> {
+             let load_commands_end_offset =
+                 last_load_command.offset + last_load_command.command.cmdsize();
+ 
+-            if first_section.0.offset as usize - load_commands_end_offset
++            // A first section with no place in the file has no room before it.
++            if (first_section.0.offset as usize).saturating_sub(load_commands_end_offset)
+                 >= SIZEOF_LINKEDIT_DATA_COMMAND
+             {
+                 Ok(())
+diff --git a/src/macho_signing.rs b/src/macho_signing.rs
+index b3e42dbb..208111e6 100644
+--- a/src/macho_signing.rs
++++ b/src/macho_signing.rs
+@@ -160,7 +160,10 @@ fn create_macho_with_signature(
+ 
+         // For the commands we mutated ourselves, there may be more data after the
+         // load command header. Write it out if present.
+-        cursor.write_all(&original_command_data[written_len..])?;
++        let rest = original_command_data.get(written_len..).ok_or_else(|| {
++            AppleCodesignError::InvalidBinary("a load command shorter than its kind".into())
++        })?;
++        cursor.write_all(rest)?;
+     }
+ 
+     // If we didn't see a signature load command, write one out now.
+@@ -240,7 +243,11 @@ fn create_macho_with_signature(
+                 let padding = vec![0u8; signature_padding_length];
+                 cursor.write_all(&padding)?;
+ 
+-                assert_eq!(cursor.position(), signature_file_offset);
++                if cursor.position() != signature_file_offset {
++                    return Err(AppleCodesignError::InvalidBinary(
++                        "__LINKEDIT isn't where its header says".into(),
++                    ));
++                }
+                 assert_eq!(cursor.position() % 16, 0);
+                 cursor.write_all(signature_data)?;
+             }
+@@ -252,8 +259,12 @@ fn create_macho_with_signature(
+                     if segment.data.is_empty() {
+                         continue;
+                     }
+-                    let remaining =
+-                        &segment.data[cursor.position() as usize..segment.filesize as usize];
++                    let remaining = segment
++                        .data
++                        .get(cursor.position() as usize..segment.filesize as usize)
++                        .ok_or_else(|| {
++                            AppleCodesignError::InvalidBinary("segments that overlap".into())
++                        })?;
+                     cursor.write_all(remaining)?;
+                 } else {
+                     cursor.write_all(segment.data)?;
+@@ -340,6 +351,12 @@ impl<'data> MachOSigner<'data> {
+     /// and validated that we are capable of signing it.
+     pub fn new(macho_data: &'data [u8]) -> Result<Self, AppleCodesignError> {
+         let machos = MachFile::parse(macho_data)?.into_iter().collect::<Vec<_>>();
++        // A static library for several processors parses, but holds none.
++        if machos.is_empty() {
++            return Err(AppleCodesignError::InvalidBinary(
++                "no program inside".into(),
++            ));
++        }
+ 
+         Ok(Self { machos })
+     }

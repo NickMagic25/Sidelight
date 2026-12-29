@@ -160,7 +160,10 @@ fn create_macho_with_signature(
 
         // For the commands we mutated ourselves, there may be more data after the
         // load command header. Write it out if present.
-        cursor.write_all(&original_command_data[written_len..])?;
+        let rest = original_command_data.get(written_len..).ok_or_else(|| {
+            AppleCodesignError::InvalidBinary("a load command shorter than its kind".into())
+        })?;
+        cursor.write_all(rest)?;
     }
 
     // If we didn't see a signature load command, write one out now.
@@ -240,7 +243,11 @@ fn create_macho_with_signature(
                 let padding = vec![0u8; signature_padding_length];
                 cursor.write_all(&padding)?;
 
-                assert_eq!(cursor.position(), signature_file_offset);
+                if cursor.position() != signature_file_offset {
+                    return Err(AppleCodesignError::InvalidBinary(
+                        "__LINKEDIT isn't where its header says".into(),
+                    ));
+                }
                 assert_eq!(cursor.position() % 16, 0);
                 cursor.write_all(signature_data)?;
             }
@@ -252,8 +259,12 @@ fn create_macho_with_signature(
                     if segment.data.is_empty() {
                         continue;
                     }
-                    let remaining =
-                        &segment.data[cursor.position() as usize..segment.filesize as usize];
+                    let remaining = segment
+                        .data
+                        .get(cursor.position() as usize..segment.filesize as usize)
+                        .ok_or_else(|| {
+                            AppleCodesignError::InvalidBinary("segments that overlap".into())
+                        })?;
                     cursor.write_all(remaining)?;
                 } else {
                     cursor.write_all(segment.data)?;
@@ -340,6 +351,12 @@ impl<'data> MachOSigner<'data> {
     /// and validated that we are capable of signing it.
     pub fn new(macho_data: &'data [u8]) -> Result<Self, AppleCodesignError> {
         let machos = MachFile::parse(macho_data)?.into_iter().collect::<Vec<_>>();
+        // A static library for several processors parses, but holds none.
+        if machos.is_empty() {
+            return Err(AppleCodesignError::InvalidBinary(
+                "no program inside".into(),
+            ));
+        }
 
         Ok(Self { machos })
     }

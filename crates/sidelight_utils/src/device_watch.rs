@@ -135,10 +135,7 @@ pub async fn once_it_answers(
 ) -> Option<Device> {
     loop {
         tokio::time::sleep(every).await;
-        let Ok(mut asked) = service.connect(0).await else {
-            continue;
-        };
-        let Ok(listed) = asked.get_devices().await else {
+        let Ok(listed) = crate::service_devices(&service).await else {
             continue;
         };
         let same = |d: &UsbmuxdDevice| d.device_id == at.device_id && d.udid == at.udid;

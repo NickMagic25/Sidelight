@@ -429,7 +429,7 @@ pub struct Sidelight {
     device_menu: bool,
     /// The phone last chosen, by its UDID, chosen again when it comes back under a new number.
     chosen: Option<String>,
-    /// Shown on the main page while Apple's device service is missing or being set up.
+    /// Shown on the main page while Apple's device service is missing, silent or being set up.
     device_service: Option<device_service::Setup>,
     /// Phones on the cable (by number) that don't trust this computer yet, each with a line on the main page.
     untrusted: BTreeMap<u32, sidelight_utils::trust::Seen>,
@@ -938,7 +938,7 @@ impl Sidelight {
                 self.device_service =
                     device_service::after_service(line, answering, device_service::can_set_up());
                 match self.device_service {
-                    Some(device_service::Setup::Ready) if !answering => {
+                    None | Some(device_service::Setup::Ready) if !answering => {
                         device_service::wait_for_service()
                     }
                     _ => Task::none(),
@@ -967,6 +967,8 @@ impl Sidelight {
                 self.device_service = device_service::after_wait(
                     line,
                     self.service_silent_since.map(|since| since.elapsed()),
+                    device_service::installed(),
+                    device_service::can_set_up(),
                 );
                 Task::none()
             }

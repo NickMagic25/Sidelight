@@ -8,14 +8,14 @@ use crate::{
     wifi::KeptPairing,
 };
 use idevice::{
-    IdeviceError, IdeviceService, RemoteXpcClient,
+    Idevice, IdeviceError, IdeviceService, RemoteXpcClient,
     afc::{AfcClient, errors::AfcError, opcode::AfcFopenMode},
     core_device_proxy::CoreDeviceProxy,
     house_arrest::HouseArrestClient,
     installation_proxy::InstallationProxyClient,
     lockdown::LockdownClient,
     pairing_file::PairingFile,
-    provider::IdeviceProvider,
+    provider::{IdeviceProvider, UsbmuxdProvider},
     remote_pairing::{RemotePairingClient, RpPairingFile},
     rsd::RsdHandshake,
     tcp::handle::{AdapterHandle, StreamHandle},
@@ -28,6 +28,7 @@ use std::{
     fmt,
     future::Future,
     path::{Component, Path, PathBuf},
+    pin::Pin,
     time::Duration,
 };
 
@@ -78,6 +79,62 @@ pub fn usbmuxd() -> UsbmuxdAddr {
         return UsbmuxdAddr::TcpSocket(([127, 0, 0, 1], 1).into());
     }
     UsbmuxdAddr::from_env_var().unwrap_or_default()
+}
+
+/// How long the device service has for each answer: one that takes the connection and says nothing counts as stopped.
+const SERVICE_ANSWERS: Duration = Duration::from_secs(10);
+
+/// How long it has to reach a phone's own service: one on Wi-Fi may doze for most of a minute, and macOS itself gives a
+/// connection 75 seconds.
+const PHONE_ANSWERS: Duration = Duration::from_secs(90);
+
+/// What the device service answers to `asked`, within `SERVICE_ANSWERS`.
+pub(crate) async fn ask_service<T>(
+    asked: impl Future<Output = Result<T, IdeviceError>>,
+) -> Result<T, IdeviceError> {
+    within(SERVICE_ANSWERS, asked).await
+}
+
+async fn within<T>(
+    limit: Duration,
+    asked: impl Future<Output = Result<T, IdeviceError>>,
+) -> Result<T, IdeviceError> {
+    let answer = tokio::time::timeout(limit, asked).await;
+    answer.map_err(|late| IdeviceError::Socket(late.into()))?
+}
+
+/// Every device the service lists.
+pub async fn service_devices(service: &UsbmuxdAddr) -> Result<Vec<UsbmuxdDevice>, IdeviceError> {
+    ask_service(async { service.connect(0).await?.get_devices().await }).await
+}
+
+/// The way to a phone through the device service. idevice's own waits for the service for ever.
+#[derive(Debug)]
+pub(crate) struct ThroughService(UsbmuxdProvider);
+
+impl ThroughService {
+    pub fn new(service: UsbmuxdAddr, device: &UsbmuxdDevice, label: &str) -> Self {
+        Self(device.to_provider(service, label))
+    }
+}
+
+impl IdeviceProvider for ThroughService {
+    fn connect(
+        &self,
+        port: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Idevice, IdeviceError>> + Send>> {
+        Box::pin(within(PHONE_ANSWERS, self.0.connect(port)))
+    }
+
+    fn label(&self) -> &str {
+        self.0.label()
+    }
+
+    fn get_pairing_file(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<PairingFile, IdeviceError>> + Send>> {
+        Box::pin(ask_service(self.0.get_pairing_file()))
+    }
 }
 
 /// A number for lists made from the UDID, from `base` up (above any the device service gives).
@@ -243,18 +300,18 @@ impl Device {
             let way = crate::wifi::OnWifi::new(*address, kept.pairing.clone(), label);
             return Ok(Box::new(way));
         }
-        Ok(Box::new(device.to_provider(usbmuxd(), label)))
+        Ok(Box::new(ThroughService::new(usbmuxd(), device, label)))
     }
 
     /// This computer's pairing with the phone: the one kept for it on Wi-Fi, else the device service's.
     pub(crate) async fn pair_record(&self) -> Result<PairingFile, Error> {
         match &self.wifi_pairing {
             Some(kept) => Ok(kept.pairing.as_ref().clone()),
-            None => Ok(usbmuxd()
-                .connect(0)
-                .await?
-                .get_pair_record(&self.udid)
-                .await?),
+            None => {
+                let service = usbmuxd();
+                let kept = async { service.connect(0).await?.get_pair_record(&self.udid).await };
+                Ok(ask_service(kept).await?)
+            }
         }
     }
 
@@ -846,7 +903,7 @@ pub(crate) async fn name_of(
 
 /// The device with this UDID, or that usbmuxd knows by this number.
 pub async fn get_device_for_id(named: &str) -> Result<Device, Error> {
-    let devices = usbmuxd().connect(0).await?.get_devices().await?;
+    let devices = service_devices(&usbmuxd()).await?;
     let found = the_one_named(devices, named);
     let found = found.ok_or_else(|| Error::Other(format!("Device {named} not found")))?;
     Ok(Device::new(found).await)

@@ -87,10 +87,11 @@ pub fn failure(raw: &str, apple_id_signed: bool, apple_tv: bool) -> PlainError {
     failure
 }
 
-/// The device refusing an extension whose ID doesn't start with its app's.
-const ID_NOT_PREFIXED: [&str; 2] = [
-    "AppexBundleIDNotPrefixed",
+/// The device refusing an extension or Watch app whose ID doesn't start with its app's.
+const ID_NOT_PREFIXED: [&str; 3] = [
+    "BundleIDNotPrefixed",
     "does not have expected identifier prefix",
+    "does not match required prefix",
 ];
 
 /// That refusal in plain words, naming the extension when the device's words do (the first `.appex` in its text).
@@ -465,6 +466,13 @@ mod tests {
         );
         let unnamed = plain_error("AppexBundleIDNotPrefixed").body;
         assert!(unnamed.starts_with("An add-on has an ID"), "{unnamed}");
+        for raw in [
+            "Attempted to set app extension placeholder promise with bundle ID a.b.widget that does not match \
+             required prefix of a.b.TEAM. for parent",
+            "WatchKitAppBundleIDNotPrefixed",
+        ] {
+            assert_eq!(plain_error(raw).body, unnamed, "{raw}");
+        }
     }
 
     #[test]

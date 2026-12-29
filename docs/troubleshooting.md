@@ -48,11 +48,11 @@ and "Apple has stopped this Apple ID from signing apps" (installing).
 - Set up downloads Apple Mobile Device Support from Apple, checks Apple's signature and installs it, with no iTunes
   ([windows-device-service.md](windows-device-service.md)).
 
-### "Apple's device service hasn't started." after Set up
-- Cause: Apple Mobile Device Support is installed but its service hasn't answered for 30 seconds. Windows Installer
-  sometimes wants a restart before the service runs.
-- What to do: restart the PC, then plug in the phone. Pressing "Set up" again leads to the same line, since the
-  package is already installed.
+### "Apple's device service hasn't started."
+- Cause: Apple Mobile Device Support is installed but its service hasn't answered for 30 seconds. After Set up, Windows
+  Installer sometimes wants a restart before the service runs; later, the service may have stopped or been switched off.
+- What to do: restart the PC, then plug in the phone. If the line comes back, open Windows' Services, find "Apple Mobile
+  Device Service", set its Startup type to Automatic and press Start.
 
 ### "Apple's device service couldn't be set up."
 The line under it says why:
@@ -351,6 +351,12 @@ Apple doesn't publish these numbers; they are what sideloading tools consistentl
 - Cause: expected the first time, and whenever the copy on the phone doesn't match what this computer last sent
   (installed another way or from another computer, or reinstalled). Sidelight then falls back to a full install
   and remembers it for next time ([fast-update.md](fast-update.md)).
+
+### sidelight-cli: the device service "isn't answering"
+- Cause: the service that finds devices on the cable isn't running, or gave no answer for 10 seconds. A
+  paired Apple TV can still be chosen, and on Windows and Linux a device on Wi-Fi.
+- What to do: restart the computer. On Windows, if the service was never set up, open Sidelight and press "Set up". On
+  Linux, check usbmuxd is installed and the device is plugged in.
 
 ### sidelight-cli: "Device ... not found" with `--udid`
 - Cause: no phone with that UDID is connected. (Up to 1.4.2 `--udid` took only the device service's number for the

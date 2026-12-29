@@ -15,6 +15,15 @@ Newest first. Most entries link to the document that explains how the change wor
 - **The server lists Apple TV apps from a source too,** marked tvOS. It used to leave them out.
 - **A damaged app file says so.** A download or copy that had gone wrong showed wording like "I/O error: corrupt deflate
   stream". Sidelight now says the app file is damaged and to download it again.
+- **Apps with a test bundle or plug-in inside are signed all the way through.** A program inside a `.xctest`, `.bundle`,
+  `.plugin` or `.xpc` folder kept its old signature, so the device could refuse the app.
+- **Windows: a device service that has stopped is said.** With Apple's device service installed but not running, no
+  device was listed and nothing said why. The main page now asks for a restart of the PC, or
+  offers Set up again if the service was removed. ([windows-device-service.md](docs/windows-device-service.md))
+- `sidelight-cli` says what to do when the computer's device service doesn't answer, instead of waiting for ever. A
+  paired Apple TV, and on Windows and Linux a device on Wi-Fi, can still be chosen.
+- An app with a damaged program inside, or a static library where a framework's program should be, no longer closes
+  Sidelight while it's signed.
 
 ## [1.5.0] - 2026-12-27
 
