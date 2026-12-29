@@ -1,6 +1,6 @@
 //! Apple's own error words, in plain words where Sidelight knows what they mean.
 use rust_i18n::t;
-use sidelight_core::auth::Said;
+use sidelight_core::auth::{Said, next_step_failed};
 use sidelight_core::results;
 
 use crate::install::FIRST_SERVER_DOWN;
@@ -228,6 +228,18 @@ pub fn said(words: &Said) -> String {
         Said::AskedAgain => t!("login_asked_again").to_string(),
         Said::Unreachable => t!("login_unreachable").to_string(),
         Said::NoAnisette => t!("login_no_anisette").to_string(),
+        Said::AnisetteFailed => t!("login_anisette_failed").to_string(),
+        Said::ServiceFailed(why) => {
+            t!("login_service_failed", why = why.replace(' ', "\u{a0}")).to_string()
+        }
+        Said::EnteredWrong(code) => t!("login_entered_wrong", code = code).to_string(),
+        Said::Locked => t!("login_locked").to_string(),
+        Said::NotNow(code) => t!("login_not_now", code = code).to_string(),
+        Said::Refused(code, words) => {
+            format!("{words} ({})", t!("login_apple_error", code = code))
+        }
+        Said::ExtraStep(step) => t!("login_extra_step", step = step).to_string(),
+        Said::FilesFailed(why) => t!("login_files_failed", why = why).to_string(),
         Said::UseSms(why) => t!("login_use_sms", why = said(why)).to_string(),
     }
 }
@@ -236,21 +248,15 @@ pub fn said(words: &Said) -> String {
 pub fn sign_in_error(e: &sidelight_core::Error) -> String {
     use sidelight_core::Error;
     match e {
-        e if e.account_locked() => t!("login_locked").to_string(),
-        Error::TwoFactor(words) => said(words),
         Error::SignInExpired => t!("login_expired").to_string(),
         Error::SignInRefused(why) => t!("login_refused", why = why).to_string(),
         Error::RefusedAfterCode(why) => t!("login_refused_after_code", why = why).to_string(),
-        Error::StillRefused(_, apple) => t!("login_still_refused", apple = apple).to_string(),
+        Error::StillRefused(code, apple) => {
+            let apple = said(&Said::of_code(*code, apple));
+            t!("login_still_refused", apple = apple).to_string()
+        }
         Error::NotReset(why) => t!("login_not_reset", why = why).to_string(),
-        Error::GeneralHttpError { status, .. } => {
-            t!("login_service_failed", why = format!("HTTP\u{a0}{status}")).to_string()
-        }
-        Error::Plist(_) | Error::Parse => {
-            t!("login_service_failed", why = results::outcome(e)).to_string()
-        }
-        Error::Reqwest(_) | Error::Anisette(_) => said(&Said::of(e)),
-        e => e.to_string(),
+        e => said(&Said::of(e)),
     }
 }
 
@@ -258,8 +264,8 @@ pub fn sign_in_error(e: &sidelight_core::Error) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Refusal {
     Said(String),
-    /// Apple called the email or password wrong, though it takes this computer.
-    EnteredWrong,
+    /// Apple called the email or password wrong with this code, though it takes this computer.
+    EnteredWrong(i64),
     /// Apple turns this version away, whatever the Apple ID. `told`: Sidelight looks for a newer one and will say.
     TurnedAway {
         told: bool,
@@ -268,9 +274,9 @@ pub enum Refusal {
 
 impl Refusal {
     pub fn of(e: &sidelight_core::Error) -> Self {
-        match e.entered_wrong() {
-            true => Refusal::EnteredWrong,
-            false => Refusal::Said(sign_in_error(e)),
+        match Said::of(e) {
+            Said::EnteredWrong(code) => Refusal::EnteredWrong(code),
+            _ => Refusal::Said(sign_in_error(e)),
         }
     }
 
@@ -278,11 +284,13 @@ impl Refusal {
     pub fn words(&self, newer: bool) -> String {
         match self {
             Refusal::Said(words) => words.clone(),
-            Refusal::EnteredWrong if newer => {
-                let wrong = t!("login_entered_wrong");
-                format!("{wrong}\n{}", t!("login_update_first"))
+            Refusal::EnteredWrong(code) => {
+                let wrong = said(&Said::EnteredWrong(*code));
+                match newer {
+                    true => format!("{wrong}\n{}", t!("login_update_first")),
+                    false => wrong,
+                }
             }
-            Refusal::EnteredWrong => t!("login_entered_wrong").to_string(),
             Refusal::TurnedAway { .. } if newer => t!("login_version_ended").to_string(),
             Refusal::TurnedAway { told: true } => t!("login_turned_away").to_string(),
             Refusal::TurnedAway { told: false } => t!("login_turned_away_untold").to_string(),
@@ -293,24 +301,10 @@ impl Refusal {
 /// Why no account came of a sign-in Apple accepted: its next steps (Xcode's token, the teams) failed. Apple's own words
 /// come with its code, as they may say what to do.
 pub fn after_sign_in_error(e: &sidelight_core::Error) -> String {
-    use sidelight_core::Error;
-    let why = match e {
-        e if e.account_locked() => return sign_in_error(e),
-        Error::AuthSrpWithMessage(code, words)
-        | Error::DeveloperApi {
-            result_code: code,
-            message: words,
-            ..
-        } if *code != 0 => {
-            let code = t!("login_apple_error", code = code);
-            match words.trim().trim_end_matches('.') {
-                "" => code.into(),
-                words => format!("{code}: {words}"),
-            }
-        }
-        Error::GeneralHttpError { status, .. } => format!("HTTP {status}"),
-        e => results::outcome(e),
-    };
+    if e.account_locked() {
+        return sign_in_error(e);
+    }
+    let why = next_step_failed(e, |code| t!("login_apple_error", code = code).into());
     t!("login_not_finished", why = why).to_string()
 }
 
@@ -527,6 +521,13 @@ mod tests {
             Said::Unreachable,
             Said::NoAnisette,
             Said::UseSms(Box::new(Said::NotSentToDevices(500))),
+            Said::AnisetteFailed,
+            Said::EnteredWrong(-22406),
+            Said::Locked,
+            Said::NotNow(-36607),
+            Said::Refused(-99999, "Apple's own words.".into()),
+            Said::ExtraStep("repair".into()),
+            Said::FilesFailed("permission denied".into()),
             Said::Other("Failed to parse".into()),
         ];
         for words in all {
@@ -555,7 +556,7 @@ mod tests {
         assert_eq!(sign_in_error(&down), failed("HTTP\u{a0}503"));
         let page = plist::from_bytes::<plist::Dictionary>(b"<html></html>").unwrap_err();
         for unreadable in [Error::Plist(page), Error::Parse] {
-            assert_eq!(sign_in_error(&unreadable), failed("not readable"));
+            assert_eq!(sign_in_error(&unreadable), failed("not\u{a0}readable"));
         }
     }
 
@@ -587,6 +588,17 @@ mod tests {
         let silent = sidelight_core::Error::Anisette(sidelight_core::AnisetteError::NoAnswer);
         assert_eq!(sign_in_error(&silent), words);
         assert!(sidelight_core::server_down(&silent.to_string()));
+    }
+
+    #[test]
+    fn apple_failing_while_setting_up_is_said_as_apples_fault() {
+        rust_i18n::set_locale("en");
+        let busy = sidelight_core::AnisetteError::AppleFailed("HTTP 503".into());
+        let words = sign_in_error(&sidelight_core::Error::Anisette(busy));
+        assert_eq!(
+            words,
+            "Apple's sign-in service failed (HTTP\u{a0}503).\nTry again in a few minutes."
+        );
     }
 
     /// The same on every way in: an install's page, a refresh's notice.
@@ -638,8 +650,66 @@ mod tests {
         let words = sign_in_error(&locked);
         assert!(words.contains("iforgot.apple.com"), "{words}");
         assert_eq!(plain_error(&format!("Error: {locked}")).body, words);
-        let other = Error::AuthSrpWithMessage(-20101, "Entered incorrectly.".into());
-        assert_eq!(sign_in_error(&other), other.to_string());
+    }
+
+    /// Whatever goes wrong: a sentence, with Apple's code and none of the program's own words.
+    #[test]
+    fn no_sign_in_failure_shows_the_programs_words() {
+        use sidelight_core::{AnisetteError, Error};
+        rust_i18n::set_locale("en");
+        let apple = |code, words: &str| Error::AuthSrpWithMessage(code, words.into());
+        let failed = |why: &str| AnisetteError::ServerFailed(why.into());
+        let page = serde_json::from_str::<u8>("<html>").unwrap_err();
+        let every: [(Error, &str); 18] = [
+            (apple(-36607, "Unable to sign you in."), "-36607"),
+            (apple(-99999, ""), "-99999"),
+            (apple(-80045, "Apple's own words."), "-80045"),
+            (apple(-22406, "Entered incorrectly."), "-22406"),
+            (apple(-20101, "Entered incorrectly."), "-20101"),
+            (apple(-20970, "Entered incorrectly."), "-20970"),
+            (apple(-20209, "Locked."), "iforgot.apple.com"),
+            (Error::ExtraStep("repair".into()), "repair"),
+            (Error::StillRefused(-22410, String::new()), "-22410"),
+            (Error::StillRefused(-45061, "No.".into()), "-45061"),
+            (
+                Error::Io(std::io::ErrorKind::PermissionDenied.into()),
+                "permission denied",
+            ),
+            (
+                AnisetteError::IOError(std::io::ErrorKind::StorageFull.into()).into(),
+                "no storage space",
+            ),
+            (
+                failed("Anisette server, headers: answered 502").into(),
+                "Anisette",
+            ),
+            (AnisetteError::from(page).into(), "Anisette"),
+            (AnisetteError::NoAnswer.into(), "Anisette"),
+            (AnisetteError::AnisetteNotProvisioned.into(), "Anisette"),
+            (
+                AnisetteError::AppleRefused(-36607, "No.".into()).into(),
+                "-36607",
+            ),
+            (
+                AnisetteError::AppleRefused(0, String::new()).into(),
+                "Apple",
+            ),
+        ];
+        for (e, holds) in &every {
+            let words = Refusal::of(e).words(false);
+            assert!(words.contains(holds), "{words}");
+            for raw in [
+                "SRP",
+                "Authentication",
+                "error:",
+                "JSON",
+                "headers",
+                "login_",
+                "%{",
+            ] {
+                assert!(!words.contains(raw), "{raw}: {words}");
+            }
+        }
     }
 
     /// Apple's one answer for wrong details and for a version it no longer takes: never told apart by the person.

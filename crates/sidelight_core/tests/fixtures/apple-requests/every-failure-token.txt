@@ -1,0 +1,9 @@
+503 (asked 3): Apple accepted the sign-in, but the next step failed (HTTP 503), so the account wasn't added. Try again in a few minutes.
+a web page (asked 3): Apple accepted the sign-in, but the next step failed (not readable), so the account wasn't added. Try again in a few minutes.
+empty (asked 3): Apple accepted the sign-in, but the next step failed (not readable), so the account wasn't added. Try again in a few minutes.
+dropped (asked 3): Apple accepted the sign-in, but the next step failed (no connection), so the account wasn't added. Try again in a few minutes.
+-20970 (asked 1): Apple accepted the sign-in, but the next step failed (Apple error -20970: Apple's own words), so the account wasn't added. Try again in a few minutes.
+-20209 (asked 1): Apple has locked this Apple ID after too many sign-in attempts. Stop trying for now, unlock it at iforgot.apple.com, then sign in once.
+-36607 (asked 1): Apple accepted the sign-in, but the next step failed (Apple error -36607: Apple's own words), so the account wasn't added. Try again in a few minutes.
+-22406 (asked 1): Apple accepted the sign-in, but the next step failed (Apple error -22406: Apple's own words), so the account wasn't added. Try again in a few minutes.
+-99999 (asked 1): Apple accepted the sign-in, but the next step failed (Apple error -99999), so the account wasn't added. Try again in a few minutes.

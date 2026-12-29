@@ -7,7 +7,9 @@ use anyhow::{Context, Result, anyhow};
 use clap::{Args, Subcommand};
 use dialoguer::Select;
 use sidelight_core::Saved;
-use sidelight_core::auth::{Account, Said, TwoFactorAction, TwoFactorMethod, TwoFactorRequest};
+use sidelight_core::auth::{
+    Account, Said, TwoFactorAction, TwoFactorMethod, TwoFactorRequest, after_sign_in,
+};
 use sidelight_core::developer::qh::{certs::Cert, devices::Device};
 use sidelight_core::developer::{DeveloperSession, Platform};
 use sidelight_store::{AccountStore, account_from_session};
@@ -256,7 +258,9 @@ async fn login(args: LoginArgs) -> Result<()> {
     )
     .await
     .map_err(|e| anyhow!("{}", Said::of(&e)))?;
-    let (account, route) = account_from_session(email, account).await?;
+    let (account, route) = account_from_session(email, account)
+        .await
+        .map_err(|e| anyhow!("{}", after_sign_in(&e)))?;
     AccountStore::save_sign_in(&accounts_file(), account, &route)?;
     log::info!("Successfully logged in and account saved.");
     Ok(())

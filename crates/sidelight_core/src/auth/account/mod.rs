@@ -10,25 +10,42 @@ use plist::{Dictionary, Value};
 use reqwest::Response;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue, USER_AGENT};
 
-use crate::Error;
-use crate::auth::{Account, anisette_data::AnisetteData};
+use crate::auth::{Account, anisette_data::AnisetteData, said::NOT_NOW};
+use crate::{ACCOUNT_LOCKED, Error, WRONG_DETAILS};
+use login::{REFUSED_IDENTITY, STALE_ANISETTE};
 
 const GSA: &str = "https://gsa.apple.com/grandslam/GsService2";
 
-/// A GrandSlam reply's `Response`: anything but success, or a body that isn't a plist holding one, is an error.
+/// Apple's known decisions; with a server error, any other code may be that server's fault.
+fn decided(e: &Error) -> bool {
+    let Error::AuthSrpWithMessage(code, _) = e else {
+        return false;
+    };
+    [ACCOUNT_LOCKED, NOT_NOW, REFUSED_IDENTITY].contains(code)
+        || WRONG_DETAILS.contains(code)
+        || STALE_ANISETTE.contains(code)
+}
+
+/// A GrandSlam reply's `Response`: a body that isn't a plist holding one is an error, and so is any status but success,
+/// unless it holds a decision of Apple's (`decided`), which asking again would only repeat.
 pub async fn parse_response(res: Result<Response, reqwest::Error>) -> Result<Dictionary, Error> {
     let res = res?;
-    let status = res.status();
-    if !status.is_success() {
-        return Err(Error::GeneralHttpError {
-            url: res.url().to_string(),
+    let (status, url) = (res.status(), res.url().to_string());
+    let read = async || {
+        let mut reply: Dictionary = plist::from_bytes(res.text().await?.as_bytes())?;
+        match reply.remove("Response") {
+            Some(Value::Dictionary(response)) => Ok(response),
+            _ => Err(Error::Parse),
+        }
+    };
+    let reply = read().await;
+    let judged = |reply: &Dictionary| check_error(reply).is_err_and(|e| decided(&e));
+    match status.is_success() || reply.as_ref().is_ok_and(judged) {
+        true => reply,
+        false => Err(Error::GeneralHttpError {
+            url,
             status: status.as_u16(),
-        });
-    }
-    let mut reply: Dictionary = plist::from_bytes(res.text().await?.as_bytes())?;
-    match reply.remove("Response") {
-        Some(Value::Dictionary(response)) => Ok(response),
-        _ => Err(Error::Parse),
+        }),
     }
 }
 
@@ -48,7 +65,7 @@ pub fn check_error(res: &Dictionary) -> Result<(), Error> {
             let em = status
                 .get("em")
                 .and_then(Value::as_string)
-                .unwrap_or("Apple gave no reason");
+                .unwrap_or_default();
             Err(Error::AuthSrpWithMessage(ec, em.into()))
         }
     }

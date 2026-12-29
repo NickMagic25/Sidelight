@@ -8,7 +8,6 @@ use std::{
     time::Duration,
 };
 
-use anyhow::anyhow;
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose;
@@ -24,10 +23,12 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 use uuid::Uuid;
 
 use crate::{
-    AnisetteError, CURRENT_MAC_CLIENT_INFO, CURRENT_MAC_USER_AGENT,
+    AnisetteError::{self, ServerFailed},
+    CURRENT_MAC_CLIENT_INFO, CURRENT_MAC_USER_AGENT,
     anisette_headers_provider::AnisetteHeadersProvider,
 };
 
+const LOOKUP: &str = "https://gsa.apple.com/grandslam/GsService2/lookup";
 const LOOKUP_CLIENT_INFO: &str =
     "<MacBookPro13,2> <macOS;13.1;22C65> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
 
@@ -125,17 +126,23 @@ fn base64_encode(data: &[u8]) -> String {
 }
 
 fn base64_decode(data: &str) -> Result<Vec<u8>, AnisetteError> {
-    Ok(general_purpose::STANDARD
+    general_purpose::STANDARD
         .decode(data.trim())
-        .map_err(anyhow::Error::from)?)
+        .map_err(|e| ServerFailed(format!("The anisette server's set-up data can't be read: {e}")))
 }
 
-/// The text at `path` in one of Apple's provisioning answers.
+/// The text at `path` in one of Apple's provisioning answers: without it, Apple refused, with a code or none.
 fn apple_text<'a>(answer: &'a plist::Value, path: &[&str]) -> Result<&'a str, AnisetteError> {
-    path.iter()
-        .try_fold(answer, |value, key| value.as_dictionary()?.get(*key))
-        .and_then(plist::Value::as_string)
-        .ok_or_else(|| anyhow!("Apple's provisioning answer has no {}", path.join("/")).into())
+    let at = |path: &[&str]| {
+        path.iter()
+            .try_fold(answer, |value, key| value.as_dictionary()?.get(key))
+    };
+    let status = |key| at(&["Response", "Status", key]);
+    at(path).and_then(plist::Value::as_string).ok_or_else(|| {
+        let code = status("ec").and_then(plist::Value::as_signed_integer);
+        let words = status("em").and_then(plist::Value::as_string);
+        AnisetteError::AppleRefused(code.unwrap_or(0), words.unwrap_or_default().into())
+    })
 }
 
 #[derive(Deserialize)]
@@ -189,6 +196,8 @@ impl AnisetteState {
 pub struct AnisetteClient {
     client_info: AnisetteClientInfo,
     url: String,
+    /// Apple's list of addresses, a stand-in's in the tests
+    lookup: String,
 }
 
 #[derive(Serialize)]
@@ -271,12 +280,15 @@ const PAUSE: Duration = Duration::from_secs(1);
 /// A question is asked again only this soon after its first try: a server slow to fail (a gateway's own wait, a 522
 /// after 15 s) is left, as another answers sooner.
 const RETRY_WITHIN: Duration = Duration::from_secs(10);
-/// The longest wait for the set-up session's server to open the session or say its next step (measured 19 December
-/// 2026, 10 tries: it opened in 1 to 29 s, 7 within 20, or never; once open, each step came within 3 s).
-const SERVER_ANSWERS: Duration = Duration::from_secs(20);
+/// The longest wait for the server's client info, or for it to open a set-up session or say its next step (measured
+/// 19 December 2026, 10 tries: it opened in 1 to 29 s, 7 within 20, or never; once open, each step came within 3 s).
+/// Shorter in test builds.
+const SERVER_ANSWERS: Duration = match option_env!("SIDELIGHT_TEST_SWITCHES") {
+    Some(_) => Duration::from_secs(3),
+    None => Duration::from_secs(20),
+};
 
-/// The set-up session's failures on the server's side, which start it again (`provision`).
-const NOT_OPENED: &str = "The anisette server didn't open its set-up session";
+/// The set-up session's failures on the server's side.
 const WENT_QUIET: &str = "The anisette server went quiet during setup";
 const HUNG_UP: &str = "The anisette server hung up during setup";
 
@@ -294,7 +306,7 @@ async fn server_json<T: serde::de::DeserializeOwned>(
     for attempt in 1..=TRIES {
         if attempt > 1 {
             if began.elapsed() > RETRY_WITHIN {
-                return Err(anyhow!("Anisette server, {what}: {why}").into());
+                return Err(ServerFailed(format!("Anisette server, {what}: {why}")));
             }
             log::warn!("Anisette server, {what}: {why}; asking again ({attempt} of {TRIES})");
             tokio::time::sleep(PAUSE * 2u32.pow(attempt - 2)).await;
@@ -322,19 +334,28 @@ async fn server_json<T: serde::de::DeserializeOwned>(
             Ok(value) => return Ok(value),
             Err(_) if status.is_success() => why = "its answer isn't the JSON expected".into(),
             Err(_) if status.is_server_error() => why = format!("answered {status}"),
-            Err(_) => return Err(anyhow!("Anisette server, {what}: answered {status}").into()),
+            Err(_) => {
+                return Err(ServerFailed(format!(
+                    "Anisette server, {what}: answered {status}"
+                )));
+            }
         }
     }
-    Err(anyhow!("Anisette server, {what}: {why} ({TRIES} tries); try again in a minute").into())
+    Err(ServerFailed(format!(
+        "Anisette server, {what}: {why} ({TRIES} tries); try again in a minute"
+    )))
 }
 
 /// How a set-up that failed with `e` is tried again, as its try number and whether with the serial number: after a fault
-/// of the server's up to `TRIES` times, after Apple's refusal once without the serial. `None`: it isn't.
+/// of the server's up to `TRIES` times, with Apple busy twice in all, after Apple's refusal once without the serial.
+/// `None`: it isn't.
 fn again(e: &AnisetteError, attempt: u32, serial: bool) -> Option<(u32, bool)> {
-    match servers_fault(e) {
-        true => (attempt < TRIES).then_some((attempt + 1, serial)),
-        false => (serial && !e.unreachable()).then_some((attempt, false)),
-    }
+    let tries = match e {
+        e if servers_fault(e) => TRIES,
+        e if e.apple_busy() => 2,
+        e => return (serial && !e.unreachable()).then_some((attempt, false)),
+    };
+    (attempt < tries).then_some((attempt + 1, serial))
 }
 
 impl AnisetteClient {
@@ -344,8 +365,9 @@ impl AnisetteClient {
     ) -> Result<AnisetteClient, AnisetteError> {
         let path = format!("{}/v3/client_info", url);
         let http_client = make_reqwest()?;
-        let mut client_info: AnisetteClientInfo =
-            server_json("client info", || http_client.get(&path)).await?;
+        // The same few words for everyone: a server slow with these is as good as down
+        let ask = || http_client.get(&path).timeout(SERVER_ANSWERS);
+        let mut client_info: AnisetteClientInfo = server_json("client info", ask).await?;
         if let Some((client_info_line, user_agent)) = identity {
             client_info = AnisetteClientInfo {
                 client_info: client_info_line,
@@ -361,7 +383,12 @@ impl AnisetteClient {
                 user_agent: CURRENT_MAC_USER_AGENT.to_string(),
             };
         }
-        Ok(AnisetteClient { client_info, url })
+        let lookup = LOOKUP.into();
+        Ok(AnisetteClient {
+            client_info,
+            url,
+            lookup,
+        })
     }
 
     fn build_apple_request(
@@ -430,7 +457,7 @@ impl AnisetteClient {
                 if message.contains("-45061") {
                     Err(AnisetteError::AnisetteNotProvisioned)
                 } else {
-                    Err(anyhow!("Anisette server error: {message}").into())
+                    Err(ServerFailed(format!("Anisette server error: {message}")))
                 }
             }
             AnisetteHeaders::Headers {
@@ -451,8 +478,8 @@ impl AnisetteClient {
 
     /// Registers this computer with Apple through the server, giving up after a minute. A set-up the server fails
     /// partway (`servers_fault`) starts again from the top, up to `TRIES` times: its steps belong to one session, so
-    /// can't be asked again one by one, and nothing is kept until the last succeeds. Apple's own refusals are final at
-    /// once, so an outage there isn't met with a burst of set-ups, but one with the `serial` is tried without it.
+    /// can't be asked again one by one, and nothing is kept until the last succeeds. With Apple busy it starts again only
+    /// once, so an outage there isn't met with a burst of set-ups; one Apple refuses with the `serial` is tried without.
     pub async fn provision(
         &self,
         state: &mut AnisetteState,
@@ -474,7 +501,9 @@ impl AnisetteClient {
         };
         tokio::time::timeout(Duration::from_secs(60), tries)
             .await
-            .map_err(|_| anyhow!("The anisette server took too long to set this computer up"))?
+            .map_err(|_| {
+                ServerFailed("The anisette server took too long to set this computer up".into())
+            })?
     }
 
     async fn provision_steps(
@@ -487,15 +516,13 @@ impl AnisetteClient {
         let resp = self
             .build_apple_request(
                 &state,
-                http_client.get("https://gsa.apple.com/grandslam/GsService2/lookup"),
+                http_client.get(&self.lookup),
                 LOOKUP_CLIENT_INFO,
                 serial,
             )
             .send()
             .await?;
-        let text = apple_answer(resp).await?;
-
-        let protocol_val = plist::Value::from_reader(Cursor::new(text.as_str()))?;
+        let protocol_val = apple_answer(resp).await?;
         let start_provisioning_url = apple_text(&protocol_val, &["urls", "midStartProvisioning"])?;
         let end_provisioning_url = apple_text(&protocol_val, &["urls", "midFinishProvisioning"])?;
         debug!(
@@ -503,14 +530,14 @@ impl AnisetteClient {
             start_provisioning_url, end_provisioning_url
         );
 
-        let provision_ws_url =
-            format!("{}/v3/provisioning_session", self.url).replace("https://", "wss://");
+        let socket = self.url.replacen("http", "ws", 1);
+        let provision_ws_url = format!("{socket}/v3/provisioning_session");
         // The server answers the opening in seconds, now and then in 20 to 30 s or never: a set-up that doesn't open in
         // time, or goes quiet, is started again (`provision`) rather than holding the whole minute.
         let (mut connection, _) =
             tokio::time::timeout(SERVER_ANSWERS, connect_async(&provision_ws_url))
                 .await
-                .map_err(|_| anyhow!(NOT_OPENED))??;
+                .map_err(|_| AnisetteError::NoAnswer)??;
 
         #[derive(Deserialize)]
         #[serde(tag = "result")]
@@ -529,9 +556,9 @@ impl AnisetteClient {
 
         loop {
             let data = match tokio::time::timeout(SERVER_ANSWERS, connection.next()).await {
-                Err(_) => return Err(anyhow!(WENT_QUIET).into()),
+                Err(_) => return Err(ServerFailed(WENT_QUIET.into())),
                 Ok(Some(data)) => data?,
-                Ok(None) => return Err(anyhow!(HUNG_UP).into()),
+                Ok(None) => return Err(ServerFailed(HUNG_UP.into())),
             };
             if data.is_text() {
                 let txt = data.to_text()?;
@@ -565,9 +592,7 @@ impl AnisetteClient {
                             .body(plist_to_string(&body_data)?)
                             .send()
                             .await?;
-                        let text = apple_answer(resp).await?;
-
-                        let protocol_val = plist::Value::from_reader(Cursor::new(text.as_str()))?;
+                        let protocol_val = apple_answer(resp).await?;
                         let spim = apple_text(&protocol_val, &["Response", "spim"])?;
 
                         debug!("GiveStartProvisioningData");
@@ -598,9 +623,7 @@ impl AnisetteClient {
                             .body(plist_to_string(&body_data)?)
                             .send()
                             .await?;
-                        let text = apple_answer(resp).await?;
-
-                        let protocol_val = plist::Value::from_reader(Cursor::new(text.as_str()))?;
+                        let protocol_val = apple_answer(resp).await?;
 
                         debug!("GiveEndProvisioningData");
 
@@ -628,7 +651,7 @@ impl AnisetteClient {
                     }
                 }
             } else if data.is_close() {
-                return Err(anyhow!(HUNG_UP).into());
+                return Err(ServerFailed(HUNG_UP.into()));
             }
         }
 
@@ -638,9 +661,24 @@ impl AnisetteClient {
 
 /// Apple's answer in a set-up. Its error gets the address, which reqwest leaves out once an answer has begun: without
 /// it the anisette server would be blamed.
-async fn apple_answer(resp: Response) -> Result<String, reqwest::Error> {
+async fn apple_answer(resp: Response) -> std::result::Result<plist::Value, AnisetteError> {
     let url = resp.url().clone();
-    resp.text().await.map_err(|e| e.with_url(url))
+    let status = resp.status().as_u16();
+    let text = resp.text().await.map_err(|e| e.with_url(url))?;
+    read_apple(status, &text)
+}
+
+/// The plist Apple answers with. Anything else (a busy Apple's page, a network filter's words) is named by its status,
+/// not by the plist reader's complaint.
+fn read_apple(status: u16, text: &str) -> std::result::Result<plist::Value, AnisetteError> {
+    let read = plist::Value::from_reader(Cursor::new(text)).ok();
+    read.filter(|answer| answer.as_dictionary().is_some())
+        .ok_or_else(|| {
+            AnisetteError::AppleFailed(match status {
+                200..300 => "not readable".into(),
+                status => format!("HTTP {status}"),
+            })
+        })
 }
 
 impl AnisetteError {
@@ -648,26 +686,32 @@ impl AnisetteError {
     /// rather than answering badly.
     pub fn unreachable(&self) -> bool {
         use tokio_tungstenite::tungstenite::Error::{Io, Tls};
-        match self {
+        matches!(
+            self,
             AnisetteError::ReqwestError(_)
-            | AnisetteError::NoAnswer
-            | AnisetteError::WsError(Io(_) | Tls(_)) => true,
-            AnisetteError::Anyhow(e) => e.to_string() == NOT_OPENED,
-            _ => false,
-        }
+                | AnisetteError::NoAnswer
+                | AnisetteError::WsError(Io(_) | Tls(_))
+        )
+    }
+
+    /// Whether Apple failed at a set-up without judging it: its server's fault, an answer that can't be read, or too
+    /// many questions at once (408, 429).
+    pub fn apple_busy(&self) -> bool {
+        let AnisetteError::AppleFailed(why) = self else {
+            return false;
+        };
+        !why.starts_with("HTTP 4") || ["HTTP 408", "HTTP 429"].contains(&why.as_str())
     }
 }
 
 /// Whether a set-up failed on the anisette server's side (its socket or its messages) rather than at Apple (the
 /// lookup, its answers, its requests): only then is it started again.
 fn servers_fault(e: &AnisetteError) -> bool {
-    match e {
-        AnisetteError::WsError(_) | AnisetteError::SerdeError(_) => true,
-        AnisetteError::Anyhow(e) => {
-            [NOT_OPENED, WENT_QUIET, HUNG_UP].contains(&e.to_string().as_str())
-        }
-        _ => false,
-    }
+    use AnisetteError::{NoAnswer, SerdeError, WsError};
+    matches!(
+        e,
+        WsError(_) | SerdeError(_) | NoAnswer | ServerFailed(_)
+    )
 }
 
 #[cfg(test)]
@@ -676,9 +720,10 @@ mod set_up {
 
     #[test]
     fn only_the_servers_failures_start_a_set_up_again() {
-        for words in [NOT_OPENED, WENT_QUIET, HUNG_UP] {
-            assert!(servers_fault(&anyhow!(words).into()), "{words}");
+        for words in [WENT_QUIET, HUNG_UP] {
+            assert!(servers_fault(&ServerFailed(words.into())), "{words}");
         }
+        assert!(servers_fault(&AnisetteError::NoAnswer), "never opened");
         let bad_message = serde_json::from_str::<u8>("{").unwrap_err();
         assert!(servers_fault(&bad_message.into()));
         let empty = plist::Value::Dictionary(Default::default());
@@ -695,12 +740,53 @@ mod set_up {
     }
 
     #[test]
+    fn an_answer_of_apples_that_is_no_plist_is_named_plainly() {
+        let said = |status, text| read_apple(status, text).unwrap_err().to_string();
+        let ended = "Try again in a few minutes.";
+        let busy = format!("Apple's sign-in service failed (HTTP 503). {ended}");
+        assert_eq!(said(503, "Service Unavailable"), busy);
+        assert_eq!(
+            said(503, "<html><head><title>503</title></head></html>"),
+            busy
+        );
+        let unread = format!("Apple's sign-in service failed (not readable). {ended}");
+        assert_eq!(said(200, "Access to this site is blocked"), unread);
+        assert_eq!(said(200, "OK"), unread);
+        // Apple's own error, given as a plist, is still read
+        let plist =
+            "<plist version=\"1.0\"><dict><key>Response</key><string>x</string></dict></plist>";
+        assert!(read_apple(503, plist).is_ok());
+    }
+
+    /// Busy, Apple has said nothing about the serial: without it, it would refuse nearly every new identity (-29004).
+    #[test]
+    fn apple_being_busy_keeps_the_serial() {
+        for why in ["HTTP 503", "HTTP 429", "HTTP 408", "not readable"] {
+            let busy = AnisetteError::AppleFailed(why.into());
+            assert_eq!(again(&busy, 1, true), Some((2, true)), "{why}");
+            assert_eq!(again(&busy, 2, true), None, "{why}: once more, no burst");
+        }
+        let refused = AnisetteError::AppleFailed("HTTP 403".into());
+        assert_eq!(again(&refused, 1, true), Some((1, false)));
+    }
+
+    #[test]
     fn a_set_up_apple_refuses_is_tried_once_without_the_serial() {
-        let refused = anyhow!("Apple's provisioning answer has no Response/spim").into();
+        let answer = |status: &str| {
+            let plist = format!("<plist><dict><key>Response</key><dict>{status}</dict></dict></plist>");
+            let answer = read_apple(200, &plist).unwrap();
+            apple_text(&answer, &["Response", "spim"]).unwrap_err()
+        };
+        let refused = answer("");
+        assert!(matches!(&refused, AnisetteError::AppleRefused(0, words) if words.is_empty()));
+        let coded = "<key>Status</key><dict><key>ec</key><integer>-29004</integer><key>em</key><string>No.</string></dict>";
+        let coded = answer(coded);
+        assert!(matches!(&coded, AnisetteError::AppleRefused(-29004, words) if words == "No."));
+        assert_eq!(again(&coded, 1, true), Some((1, false)));
         assert_eq!(again(&refused, 1, true), Some((1, false)));
         assert_eq!(again(&refused, 1, false), None);
         // The server's fault says nothing about the serial
-        let hung_up = anyhow!(HUNG_UP).into();
+        let hung_up = ServerFailed(HUNG_UP.into());
         assert_eq!(again(&hung_up, 1, true), Some((2, true)));
         assert_eq!(again(&hung_up, 2, false), Some((3, false)));
         assert_eq!(again(&hung_up, 3, true), None);
@@ -715,6 +801,7 @@ mod set_up {
                 user_agent: mac(CURRENT_MAC_USER_AGENT),
             },
             url: String::new(),
+            lookup: String::new(),
         };
         let sent = |serial| {
             let builder = make_reqwest().unwrap().get("https://localhost/");
@@ -734,8 +821,8 @@ mod set_up {
         assert!(!AnisetteError::from(Error::Http(gateway.into())).unreachable());
         let offline = std::io::Error::from(std::io::ErrorKind::HostUnreachable);
         assert!(AnisetteError::from(Error::Io(offline)).unreachable());
-        assert!(AnisetteError::from(anyhow!(NOT_OPENED)).unreachable());
-        assert!(!AnisetteError::from(anyhow!(HUNG_UP)).unreachable());
+        assert!(AnisetteError::NoAnswer.unreachable());
+        assert!(!ServerFailed(HUNG_UP.into()).unreachable());
     }
 
     /// Without the address, Apple's connection dropping would be blamed on the anisette server.
@@ -759,7 +846,190 @@ mod set_up {
                 .await
                 .unwrap_err()
         });
+        let AnisetteError::ReqwestError(cut_off) = cut_off else {
+            panic!("{cut_off}")
+        };
         assert_eq!(cut_off.url().map(|url| url.as_str()), Some(url.as_str()));
+    }
+}
+
+/// A whole set-up against a stand-in Apple and anisette server, failing in every way at every step.
+#[cfg(test)]
+mod every_failure {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// One of Apple's three answers in a set-up, by its place, and what comes instead.
+    #[derive(Clone, Copy)]
+    struct Fault(usize, &'static str);
+
+    const DROPPED: &str = "";
+    const BUSY: &str = "HTTP/1.1 503 Busy\r\nContent-Length: 4\r\nConnection: close\r\n\r\nBusy";
+    const PAGE: &str = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>";
+    const EMPTY: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const REFUSED: &str = "<key>Status</key><dict><key>ec</key><integer>-36607</integer><key>em</key><string>No.</string></dict>";
+
+    fn plist_answer(inside: &str) -> String {
+        let body = format!("<plist version=\"1.0\"><dict>{inside}</dict></plist>");
+        let length = body.len();
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}")
+    }
+
+    fn in_response(inside: &str) -> String {
+        plist_answer(&format!("<key>Response</key><dict>{inside}</dict>"))
+    }
+
+    /// Apple: its address, and for each question which it was and whether the serial number came with it.
+    async fn apple(fault: Option<Fault>) -> (String, Arc<Mutex<Vec<(usize, bool)>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (log, own) = (asked.clone(), url.clone());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = String::new();
+                while !request.contains("\r\n\r\n") {
+                    let mut some = [0; 4096];
+                    let read = stream.read(&mut some).await.unwrap();
+                    request += &String::from_utf8_lossy(&some[..read]);
+                }
+                let step = ["/lookup", "/start", "/finish"]
+                    .iter()
+                    .position(|path| request.contains(&format!("{path} HTTP")))
+                    .unwrap();
+                log.lock()
+                    .unwrap()
+                    .push((step, request.contains(SET_UP_SERIAL)));
+                let answer = match (step, fault) {
+                    (step, Some(Fault(at, REFUSED))) if step == at => in_response(REFUSED),
+                    (step, Some(Fault(at, answer))) if step == at => answer.into(),
+                    (0, _) => plist_answer(&format!(
+                        "<key>urls</key><dict><key>midStartProvisioning</key><string>{own}/start</string>\
+                         <key>midFinishProvisioning</key><string>{own}/finish</string></dict>"
+                    )),
+                    (1, _) => in_response("<key>spim</key><string>AAAA</string>"),
+                    _ => in_response(
+                        "<key>ptm</key><string>AAAA</string><key>tk</key><string>AAAA</string>",
+                    ),
+                };
+                let _ = stream.write_all(answer.as_bytes()).await;
+            }
+        });
+        (url + "/lookup", asked)
+    }
+
+    /// An anisette server that says these, one for each answer it gets, then nothing more; `None`: it hangs up.
+    async fn server(says: &'static [Option<&'static str>]) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    for words in says {
+                        let Some(words) = words else { return };
+                        let _ = socket.send(Message::text(*words)).await;
+                        socket.next().await;
+                    }
+                    std::future::pending::<()>().await;
+                });
+            }
+        });
+        url
+    }
+
+    const WORKS: &[Option<&str>] = &[
+        Some(r#"{"result":"GiveIdentifier"}"#),
+        Some(r#"{"result":"GiveStartProvisioningData"}"#),
+        Some(r#"{"result":"GiveEndProvisioningData","cpim":"AAAA"}"#),
+        Some(r#"{"result":"ProvisioningSuccess","adi_pb":"AAAA"}"#),
+    ];
+
+    async fn set_up(lookup: String, url: String) -> Result<(), AnisetteError> {
+        let client = AnisetteClient {
+            client_info: AnisetteClientInfo {
+                client_info: CURRENT_MAC_CLIENT_INFO.into(),
+                user_agent: CURRENT_MAC_USER_AGENT.into(),
+            },
+            url,
+            lookup,
+        };
+        client.provision(&mut AnisetteState::new(), true).await
+    }
+
+    #[tokio::test]
+    async fn at_apple() {
+        let trial = async |step: usize, answer: &'static str| {
+            let (lookup, asked) = apple(Some(Fault(step, answer))).await;
+            let failed = set_up(lookup, server(WORKS).await).await.unwrap_err();
+            let asked = asked.lock().unwrap();
+            let serials: Vec<_> = asked.iter().filter(|a| a.0 == step).map(|a| a.1).collect();
+            (failed, serials)
+        };
+        for step in 0..3 {
+            let ((busy, a), (page, b), (empty, c), (dropped, d), (refused, e)) = tokio::join!(
+                trial(step, BUSY),
+                trial(step, PAGE),
+                trial(step, EMPTY),
+                trial(step, DROPPED),
+                trial(step, REFUSED),
+            );
+            assert!(matches!(&busy, AnisetteError::AppleFailed(why) if why == "HTTP 503"));
+            for unread in [page, empty] {
+                assert!(matches!(&unread, AnisetteError::AppleFailed(why) if why == "not readable"));
+            }
+            // Once more, and never without the serial
+            assert_eq!([a, b, c], [[true, true], [true, true], [true, true]], "{step}");
+            assert!(matches!(&dropped, AnisetteError::ReqwestError(e) if e.url().is_some()));
+            assert_eq!(d, [true], "{step}");
+            assert!(matches!(&refused, AnisetteError::AppleRefused(-36607, no) if no == "No."));
+            assert_eq!(e, [true, false], "{step}");
+        }
+    }
+
+    #[tokio::test]
+    async fn at_the_anisette_server() {
+        assert!(
+            option_env!("SIDELIGHT_TEST_SWITCHES").is_some(),
+            "build the tests with SIDELIGHT_TEST_SWITCHES=1"
+        );
+        let works = set_up(apple(None).await.0, server(WORKS).await);
+        works.await.unwrap();
+        let trial = async |says| {
+            let (lookup, asked) = apple(None).await;
+            let failed = set_up(lookup, server(says).await).await.unwrap_err();
+            let serials: Vec<_> = asked.lock().unwrap().iter().map(|a| a.1).collect();
+            assert_eq!(serials, [true; 3], "three tries, each with the serial");
+            failed
+        };
+        // No socket at all: a gateway's 503 in its place
+        let page = async {
+            let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", gateway.local_addr().unwrap());
+            tokio::spawn(async move {
+                while let Ok((mut stream, _)) = gateway.accept().await {
+                    let _ = stream.read(&mut [0; 4096]).await;
+                    let _ = stream.write_all(BUSY.as_bytes()).await;
+                }
+            });
+            set_up(apple(None).await.0, url).await.unwrap_err()
+        };
+        let (hung_up, nonsense, quiet, page) = tokio::join!(
+            trial(&[None]),
+            trial(&[Some("<html>")]),
+            trial(&[]),
+            page
+        );
+        assert!(servers_fault(&hung_up), "{hung_up}");
+        assert!(matches!(nonsense, AnisetteError::SerdeError(_)));
+        assert!(matches!(quiet, AnisetteError::ServerFailed(why) if why == WENT_QUIET));
+        use tokio_tungstenite::tungstenite::Error::Http;
+        assert!(
+            matches!(&page, AnisetteError::WsError(Http(answer)) if answer.status() == 503),
+            "{page}"
+        );
     }
 }
 
@@ -805,7 +1075,12 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
             self.state = saved_state(&config_path)?;
         }
         // Nothing to ask a server for
-        if skip_provisioning && !self.state.as_ref().is_some_and(AnisetteState::is_provisioned) {
+        if skip_provisioning
+            && !self
+                .state
+                .as_ref()
+                .is_some_and(AnisetteState::is_provisioned)
+        {
             return Err(AnisetteError::AnisetteNotProvisioned);
         }
         if self.client.is_none() {

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 use futures::stream::{FuturesUnordered, StreamExt};
 
 use super::login::REFUSED_IDENTITY;
-use crate::auth::Account;
 use crate::auth::anisette_data::{AnisetteData, SET_UP};
+use crate::auth::{Account, Said};
 use crate::routes::{self, Route};
 use crate::{AnisetteConfiguration, Error, replace_file, results};
 
@@ -194,6 +194,14 @@ fn at_once_told() -> Option<usize> {
     told.and_then(|n| n.parse().ok())
 }
 
+/// A set-up that failed: the server's fault, unless it was Apple that did.
+fn not_set_up<T>(e: Error) -> Answer<T> {
+    match Said::of(&e) {
+        Said::ServiceFailed(_) | Said::Unreachable => Answer::Unsure(e),
+        _ => Answer::NotSetUp(e),
+    }
+}
+
 /// One new identity, set up in `folder` and tried with an address nobody has.
 async fn try_one(
     config: AnisetteConfiguration,
@@ -203,7 +211,7 @@ async fn try_one(
     let applied = routes::apply(&config, route).set_configuration_path(folder.clone());
     let data = match AnisetteData::made(applied, config, route.clone()).await {
         Ok(data) => data,
-        Err(e) => return Answer::NotSetUp(e),
+        Err(e) => return not_set_up(e),
     };
     let mut account = match Account::new_with_anisette(data.clone()) {
         Ok(account) => account,
@@ -284,6 +292,15 @@ mod tests {
             .build()
             .unwrap()
             .block_on(work)
+    }
+
+    #[test]
+    fn a_server_isnt_blamed_for_apple_failing_at_a_set_up() {
+        use omnisette::AnisetteError::{AppleFailed, ServerFailed};
+        let busy = not_set_up::<()>(AppleFailed("HTTP 503".into()).into());
+        assert!(matches!(busy, Answer::Unsure(_)));
+        let down = not_set_up::<()>(ServerFailed("answered 502".into()).into());
+        assert!(matches!(down, Answer::NotSetUp(_)));
     }
 
     fn refused() -> Answer<u32> {

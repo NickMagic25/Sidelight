@@ -1,0 +1,9 @@
+503 (asked 1): asks again: Apple gave no answer to the code (HTTP 503).
+a web page (asked 1): asks again: Apple accepted the code but asked for a new one. Type the next code it sends.
+empty (asked 1): asks again: Apple accepted the code but asked for a new one. Type the next code it sends.
+dropped (asked 1): asks again: Apple's sign-in service couldn't be reached. Check the internet connection and try again.
+-20970 (asked 1): asks again: Apple's own words.
+-20209 (asked 1): Apple has locked this Apple ID after too many sign-in attempts. Stop trying for now, unlock it at iforgot.apple.com, then sign in once.
+-36607 (asked 1): asks again: Apple's own words.
+-22406 (asked 1): asks again: Apple's own words.
+-99999 (asked 1): asks again: Apple error -99999

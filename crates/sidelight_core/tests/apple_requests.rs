@@ -98,6 +98,8 @@ const HELD: Held = Held {
 struct Script {
     steps: VecDeque<Step>,
     log: Vec<String>,
+    /// Each request's name, as a step's `key`
+    asked: Vec<String>,
     held: Held,
     /// The verifier and the person's public number of the exchange under way
     exchange: Option<(Vec<u8>, Vec<u8>)>,
@@ -255,6 +257,7 @@ fn answer(request: &Request) -> (u16, &'static str, Vec<u8>) {
         .unwrap_or_default();
     let key = format!("{} {} {operation}", request.method, request.path);
     script.log.push(described(request));
+    script.asked.push(key.trim_end().to_string());
     let step = match script.steps.front() {
         Some(step) if step.key() == key.trim_end() => script.steps.pop_front().unwrap(),
         _ => {
@@ -636,10 +639,32 @@ where
     F: FnOnce(PathBuf) -> Fut,
     Fut: Future<Output = ()>,
 {
+    let mut log = run(held, steps, body).join("\n") + "\n";
+    // These send the same requests over and over: only which identity asked is kept, and not how often the search asked
+    // whether the sign-in is still wanted, which depends on the computer's speed
+    if name.starts_with("refused-identit") {
+        let kept = |l: &&str| {
+            (!l.starts_with("  ") || l.starts_with("  | {"))
+                && !l.starts_with("asked for the Apple ID")
+        };
+        let lines = log.lines().filter(kept);
+        log = lines.map(|l| format!("{l}\n")).collect();
+    }
+    let address = &apple().address;
+    let named = address.replace("127.0.0.1", "localhost");
+    let log = log.replace(address, "another-server");
+    check(name, &log.replace(&named, "a-second-server"));
+}
+
+/// Runs `body` with the mock answering `steps`: everything noted, and the result log.
+fn run<F, Fut>(held: Held, steps: Vec<Step>, body: F) -> Vec<String>
+where
+    F: FnOnce(PathBuf) -> Fut,
+    Fut: Future<Output = ()>,
+{
     let _one: MutexGuard<()> = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let apple = apple();
-    let dir =
-        std::env::temp_dir().join(format!("sidelight-requests-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("sidelight-requests-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let routes = Routes {
@@ -657,6 +682,7 @@ where
     *apple.now.lock().unwrap() = Some(Script {
         steps,
         log: Vec::new(),
+        asked: Vec::new(),
         held,
         exchange: None,
     });
@@ -675,20 +701,7 @@ where
     );
     log.extend(results(&dir));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut log = log.join("\n") + "\n";
-    // These send the same requests over and over: only which identity asked is kept, and not how often the search asked
-    // whether the sign-in is still wanted, which depends on the computer's speed
-    if name.starts_with("refused-identit") {
-        let kept = |l: &&str| {
-            (!l.starts_with("  ") || l.starts_with("  | {"))
-                && !l.starts_with("asked for the Apple ID")
-        };
-        let lines = log.lines().filter(kept);
-        log = lines.map(|l| format!("{l}\n")).collect();
-    }
-    let named = apple.address.replace("127.0.0.1", "localhost");
-    let log = log.replace(&apple.address, "another-server");
-    check(name, &log.replace(&named, "a-second-server"));
+    log
 }
 
 /// The result log's lines, without their times.
@@ -1474,6 +1487,36 @@ mod refused_identity {
         );
     }
 
+    /// "Wrong password" from it: the codes were accepted, so the password was right.
+    #[test]
+    fn wrong_details_after_two_codes_are_a_refused_sign_in() {
+        let codes = vec![code("111111"), code("222222")];
+        refused(
+            "wrong-details-after-codes",
+            &["127.0.0.1"],
+            false,
+            codes,
+            |state| {
+                let coded = |phones: Vec<Step>| {
+                    let sent = json_answer("GET /auth/verify/trusteddevice", 200, "");
+                    steps([
+                        password(device_code()).into(),
+                        vec![sent],
+                        phones,
+                        vec![validated(0, "")],
+                    ])
+                };
+                steps([
+                    coded(vec![json_answer("GET /auth", 201, PHONES)]),
+                    coded(vec![]),
+                    password(device_code()).into(),
+                    new_identity(&state[0], 2),
+                    vec![judged(-22406, "Your password is wrong.")],
+                ])
+            },
+        );
+    }
+
     #[test]
     fn the_one_made_after_a_reset_may_be_refused() {
         refused(
@@ -1849,6 +1892,253 @@ fn asked_again_after_codes() {
     scenario("asked-again-after-codes", HELD, steps, |dir| {
         sign_in(dir, vec![code("111111"), code("222222")])
     });
+}
+
+/// Every step against every way it can fail: what the person is told, and how often Apple was asked (each proof of the
+/// password and each code counts towards a lock).
+mod every_failure {
+    use super::*;
+    use sidelight_core::auth::{Said, after_sign_in};
+
+    const FAULTS: [&str; 9] = [
+        "503",
+        "a web page",
+        "empty",
+        "dropped",
+        "-20970",
+        "-20209",
+        "-36607",
+        "-22406",
+        "-99999",
+    ];
+
+    /// The request named, failing in this way; at the first step -20970 is followed by the check of the Mac.
+    fn failing(key: &'static str, fault: &str) -> Vec<Step> {
+        let Ok(code) = fault.parse::<i64>() else {
+            return vec![match fault {
+                "a web page" => web_page(key, 200),
+                "empty" => Step::Answer(key, 200, "text/plain", Vec::new()),
+                _ => Step::Drop(key),
+            }];
+        };
+        if code > 0 {
+            return vec![web_page(key, code as u16)];
+        }
+        let words = match code {
+            -99999 => "",
+            _ => "Apple's own words.",
+        };
+        let status = dict([("ec", code.into()), ("em", words.into())]);
+        let json = || {
+            let error = serde_json::json!({ "code": fault, "message": words });
+            serde_json::json!({ "serviceErrors": [error] }).to_string()
+        };
+        match key {
+            INIT if code == -20970 => entered_incorrectly(-80002),
+            VALIDATE => vec![plist_answer(key, 200, status)],
+            TEXT_CHECK | TEXT => vec![json_answer(key, 400, &json())],
+            _ => vec![Step::Answer(
+                key,
+                200,
+                "text/x-xml-plist",
+                response(dict([("Status", Value::Dictionary(status))])),
+            )],
+        }
+    }
+
+    const PUSH: &str = "GET /auth/verify/trusteddevice";
+    const TEXT: &str = "PUT /auth/verify/phone";
+    const TEXT_CHECK: &str = "POST /auth/verify/phone/securitycode";
+    const VALIDATE: &str = "GET /grandslam/GsService2/validate";
+    const TOKEN: &str = "POST /grandslam/GsService2 apptokens";
+
+    /// Signs in with `before` answered, then `key` failing each way in turn (as often as it's asked), and keeps a line
+    /// for each: the words, at the code prompt or at the end, and how often the step was asked.
+    fn table(
+        name: &str,
+        before: fn() -> Vec<Step>,
+        key: &'static str,
+        each_try: fn() -> Vec<Step>,
+    ) {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        // The push gives no codes of Apple's that are known
+        let faults = FAULTS.iter().filter(|f| key != PUSH || !f.starts_with('-'));
+        for fault in faults {
+            let again = || steps([each_try(), failing(key, fault)]);
+            // A success in no words of Apple's is taken as one: the code still comes, and a code not really accepted
+            // is asked for again at the password
+            let next = match (key, *fault) {
+                (PUSH, "a web page" | "empty") => steps([
+                    vec![json_answer("GET /auth", 201, PHONES), validated(0, "")],
+                    password(code_status(&[])).into(),
+                ]),
+                (TEXT, "a web page" | "empty") => steps([
+                    vec![json_answer(TEXT_CHECK, 200, "{}")],
+                    password(code_status(&[])).into(),
+                ]),
+                (TEXT_CHECK, "a web page" | "empty") => code_wanted(),
+                _ => steps([again(), again(), again()]),
+            };
+            let list = steps([before(), failing(key, fault), next]);
+            let kept = lines.clone();
+            let log = run(HELD, list, |dir| async move {
+                let mut words = None;
+                let told = Mutex::new(None);
+                let asked = Mutex::new(0);
+                let result = Account::login_with_anisette(
+                    || Ok((EMAIL.into(), PASSWORD.into())),
+                    |request| {
+                        if let Some(why) = request.error {
+                            *told.lock().unwrap() = Some(format!("asks again: {why}"));
+                            return Err("enough".into());
+                        }
+                        *asked.lock().unwrap() += 1;
+                        match (key, *asked.lock().unwrap()) {
+                            (TEXT, 1) | (TEXT_CHECK, 1) => text_to(3),
+                            _ => code("123456"),
+                        }
+                    },
+                    anisette(&dir),
+                    None,
+                    |_| {},
+                )
+                .await;
+                match result {
+                    Ok(_) if key == TOKEN => {
+                        let failed = DeveloperSession::using_account(signed_account(&dir)).await;
+                        words = failed.err().map(|e| after_sign_in(&e));
+                    }
+                    Ok(_) => words = Some("signed in".into()),
+                    Err(e) => words = words.or(Some(Said::of(&e).to_string())),
+                }
+                let words = told.into_inner().unwrap().or(words).unwrap();
+                let times = asks(key);
+                kept.lock()
+                    .unwrap()
+                    .push(format!("{fault} (asked {times}): {words}"));
+            });
+            let stray = log.iter().find(|line| line.contains("not expected"));
+            assert_eq!(stray, None, "{name}, {fault}: the mock's own answer");
+        }
+        let lines = lines.lock().unwrap().join("\n") + "\n";
+        for raw in [
+            "SRP",
+            "Authentication",
+            "error:",
+            "https://",
+            "Reqwest",
+            "Plist",
+        ] {
+            assert!(!lines.contains(raw), "{name} says {raw}: {lines}");
+        }
+        check(&format!("every-failure-{name}"), &lines);
+    }
+
+    /// How often `key` has been asked for in this run.
+    fn asks(key: &str) -> usize {
+        let now = apple().now.lock().unwrap();
+        now.as_ref()
+            .unwrap()
+            .asked
+            .iter()
+            .filter(|asked| *asked == key)
+            .count()
+    }
+
+    fn code_wanted() -> Vec<Step> {
+        steps([
+            password(device_code()).into(),
+            vec![
+                json_answer(PUSH, 200, ""),
+                json_answer("GET /auth", 201, PHONES),
+            ],
+        ])
+    }
+
+    fn accepted() -> Vec<Step> {
+        steps([code_wanted(), vec![validated(0, "")]])
+    }
+
+    #[test]
+    fn first_step() {
+        table("first-step", Vec::new, INIT, Vec::new);
+    }
+
+    #[test]
+    fn password_step() {
+        table(
+            "password-step",
+            || vec![Step::Init],
+            COMPLETE,
+            || vec![Step::Init],
+        );
+    }
+
+    #[test]
+    fn code_sent() {
+        let before = || steps([password(device_code()).into()]);
+        table("code-pushed", before, PUSH, || {
+            vec![json_answer("GET /auth", 201, PHONES)]
+        });
+        table("code-texted", code_wanted, TEXT, Vec::new);
+    }
+
+    #[test]
+    fn code_checked() {
+        table("code-checked", code_wanted, VALIDATE, Vec::new);
+        let texted = || steps([code_wanted(), vec![json_answer(TEXT, 200, OPEN)]]);
+        table("texted-code-checked", texted, TEXT_CHECK, Vec::new);
+    }
+
+    #[test]
+    fn after_the_code() {
+        table("after-the-code", accepted, INIT, Vec::new);
+        let before = || steps([accepted(), vec![Step::Init]]);
+        table("after-the-code-password", before, COMPLETE, || {
+            vec![Step::Init]
+        });
+    }
+
+    #[test]
+    fn token() {
+        let before = || password(code_status(&[])).into();
+        table("token", before, TOKEN, Vec::new);
+    }
+
+    /// Any other code with a 503 may be a fault of Apple's own: asked again, as the 503 alone would be.
+    #[test]
+    fn an_unknown_code_inside_a_503_is_asked_again() {
+        let status = dict([("ec", (-1).into()), ("em", "Unexpected response.".into())]);
+        let inside = response(dict([("Status", Value::Dictionary(status))]));
+        let failed = Step::Answer(COMPLETE, 503, "text/x-xml-plist", inside);
+        let list = steps([vec![Step::Init, failed], password(code_status(&[])).into()]);
+        let log = run(HELD, list, |dir| async move {
+            Account::login_with_anisette(
+                || Ok((EMAIL.into(), PASSWORD.into())),
+                |_| Err("no code".into()),
+                anisette(&dir),
+                None,
+                |_| {},
+            )
+            .await
+            .unwrap();
+        });
+        assert!(!log.iter().any(|line| line.contains("not expected")));
+    }
+
+    /// A lock Apple gives with a 503 is its answer all the same: asked again, it would only stay locked.
+    #[test]
+    fn a_code_inside_a_503_is_heard() {
+        let status = dict([("ec", (-20209).into()), ("em", "Locked.".into())]);
+        let inside = response(dict([("Status", Value::Dictionary(status))]));
+        let locked = Step::Answer(COMPLETE, 503, "text/x-xml-plist", inside);
+        scenario(
+            "second-step-503-locked",
+            HELD,
+            vec![Step::Init, locked],
+            |dir| sign_in(dir, vec![]),
+        );
+    }
 }
 
 #[test]

@@ -20,10 +20,12 @@ use crate::auth::{
     TwoFactorRequest, VerifyBody, tidied,
 };
 use crate::routes::{Route, Routes, SavedAccounts};
-use crate::{AnisetteConfiguration, ENTERED_WRONG, Error, asked_again, results, routes};
+use crate::{
+    AnisetteConfiguration, ENTERED_WRONG, Error, WRONG_DETAILS, asked_again, results, routes,
+};
 
 /// Apple's answers at the password step that mean stale anisette data: -22410 ("could not be completed"), -45061.
-const STALE_ANISETTE: [i64; 2] = [-22410, -45061];
+pub(super) const STALE_ANISETTE: [i64; 2] = [-22410, -45061];
 /// "Possible environment mismatch": a machine identity refused for good (docs/apple-changes.md).
 pub(super) const REFUSED_IDENTITY: i64 = -29004;
 
@@ -224,7 +226,8 @@ impl Account {
                         let state;
                         (account, state) = account
                             .let_in(&email, &password, &details, &mut tries)
-                            .await?;
+                            .await
+                            .map_err(right_before)?;
                         state
                     } else {
                         if asks_again {
@@ -331,7 +334,7 @@ impl Account {
             Error::Reqwest(_) | Error::Plist(_) | Error::Parse => {
                 Error::RefusedAfterCode(results::outcome(&e))
             }
-            e => e,
+            e => right_before(e),
         })
     }
 
@@ -584,4 +587,14 @@ fn decrypt_spd(secret: &[u8], sealed: &[u8]) -> Result<Vec<u8>, Error> {
     cipher
         .decrypt_padded_vec::<Pkcs7>(sealed)
         .map_err(|_| Error::Parse)
+}
+
+/// "Wrong email or password" once a code was accepted: they were right a moment ago, so it's the sign-in Apple refuses.
+fn right_before(e: Error) -> Error {
+    match e {
+        Error::AuthSrpWithMessage(code, _) if WRONG_DETAILS.contains(&code) => {
+            Error::RefusedAfterCode(code.to_string())
+        }
+        e => e,
+    }
 }

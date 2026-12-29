@@ -153,17 +153,40 @@ The line under it says why:
   as a last resort.
 - Sidelight makes that reset at most once in a sign-in ([sign-in.md](sign-in.md), "Automatic anisette reset").
 
+### "Apple can't sign you in right now (-36607). Try again later."
+- Up to 1.5.0: "Authentication SRP error -36607: Unable to sign you in to your Apple Account. Try again later."
+- Cause: Apple refused the sign-in for now and gave no reason. The number is Apple's own, and may be another one.
+- What to do: wait, then sign in once. Sidelight doesn't try again by itself, as repeated tries can lock an Apple ID.
+
+### "Apple wants something done on this Apple ID first (...)."
+- Up to 1.5.0: "Authentication extra step required", with the name of the step.
+- What to do: sign in at account.apple.com, finish what it asks for, such as new terms or a missing detail, then sign in
+  to Sidelight again.
+
+### "The Anisette servers aren't working properly just now, and signing in needs one."
+- Up to 1.5.0: wording such as "Anisette server, headers: answered 502".
+- Cause: the servers were reached, but none gave a usable answer. Your internet connection is fine.
+- What to do: try again in a few minutes.
+
+### "Sidelight couldn't read or save its own files (...)."
+- Cause: the disk is full, or this computer's user account may not write in Sidelight's data folder. The words in the
+  brackets say which.
+- What to do: if it says "no storage space", free some. If it says "permission denied", check that your user account on
+  this computer may change files in Sidelight's data folder. Then sign in again.
+
 ### "Apple says this email or password is wrong (-20970)."
-- Up to 1.4.3, and in sidelight-cli: "Authentication SRP error -20970: Your account information was entered incorrectly."
+- The number is -22406 or -20101 when Apple knows the email and the password isn't the right one.
+- Up to 1.4.3, and in sidelight-cli up to 1.5.0: "Authentication SRP error -20970: Your account information was entered incorrectly."
 - Cause: the email or password is wrong. In 1.4.2 and earlier, everyone gets this since 26 December 2026, a right password
   included: Apple began to turn away sign-ins that don't name an app.
 - What to do: update to 1.4.3 or later and sign in again. If it still shows, check the email and password at
   account.apple.com ([apple-changes.md](apple-changes.md), "A request that names no app").
 
-### "Authentication SRP error -22410: This action could not be completed. Try again."
+### "This action could not be completed. Try again. (Apple error -22410) Sidelight has already reset this computer's Anisette data; try again later."
+- Up to 1.5.0: "Authentication SRP error -22410: This action could not be completed. Try again."
 - Cause: Apple refused the computer's anisette data at the password step. Sidelight resets that route's anisette data
-  and signs in again (Apple may ask for a code); the message shows only when Apple refuses after the reset
-  too, with "Sidelight has already reset this computer's Anisette data; try again later." The same goes for -45061.
+  and signs in again (Apple may ask for a code); the message shows only when Apple refuses after the reset too. The same
+  goes for -45061.
   Anisette data that saved sign-ins use isn't reset: the sign-in moves to another server, or ends with "Sidelight didn't
   reset it, as saved sign-ins use it". Then wait, or press "Reset Anisette Data", which ends every saved sign-in.
 - "This action could not be completed due to possible environment mismatch" (-29004) says nothing about the account or

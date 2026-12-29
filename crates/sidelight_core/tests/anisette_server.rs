@@ -112,7 +112,15 @@ fn headers(
     let mut provider = RemoteAnisetteProviderV3::new(url, dir.clone(), "0".into(), None);
     let answer = runtime.block_on(provider.get_authentication_headers());
     let _ = std::fs::remove_dir_all(dir);
-    answer.map_err(|e| Said::of(&e.into()).to_string())
+    // The log's words: the person is told the same of every server that fails
+    answer.map_err(|e| {
+        let (why, said) = (e.to_string(), Said::of(&e.into()));
+        assert!(matches!(said, Said::AnisetteFailed | Said::NoAnisette));
+        match said {
+            Said::NoAnisette => said.to_string(),
+            _ => why,
+        }
+    })
 }
 
 #[test]
@@ -189,21 +197,46 @@ fn a_server_slow_to_fail_is_not_asked_again() {
     // A gateway that says 502 only after a wait of its own: asking it again would only hold up the next server.
     let (url, knocks) = counting(|stream| {
         let mut reader = BufReader::new(stream);
-        let mut line = String::from(".");
+        let (mut asked, mut line) = (String::new(), String::from("."));
+        let _ = reader.read_line(&mut asked);
         while !matches!(line.as_str(), "\r\n" | "") {
             line.clear();
             let _ = reader.read_line(&mut line);
         }
+        let mut send = |status: &str, body: &str| {
+            let length = body.len();
+            let answer = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+            );
+            let _ = reader.get_mut().write_all(answer.as_bytes());
+        };
+        if asked.contains(INFO.0) {
+            return send(INFO.1, INFO.2);
+        }
         std::thread::sleep(std::time::Duration::from_secs(11));
-        let answer =
-            "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad";
-        let _ = reader.get_mut().write_all(answer.as_bytes());
+        send(GATEWAY, "bad");
     });
     let error = headers(url, &provisioned("slow")).unwrap_err();
     assert!(
         error.contains("502 Bad Gateway") && !error.contains("tries"),
         "{error}"
     );
+    assert_eq!(*knocks.lock().unwrap(), 2, "its client info, then once");
+}
+
+/// Silent from the first question on: left in seconds (three here, 20 as it's released) for the next server.
+#[test]
+fn a_silent_server_is_left_soon() {
+    let (url, knocks) = counting(|stream| {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            drop(stream);
+        });
+    });
+    let began = std::time::Instant::now();
+    let error = headers(url, &provisioned("silent")).unwrap_err();
+    assert_eq!(error, Said::NoAnisette.to_string());
+    assert!(began.elapsed() < std::time::Duration::from_secs(10));
     assert_eq!(*knocks.lock().unwrap(), 1);
 }
 
