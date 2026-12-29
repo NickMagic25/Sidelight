@@ -1,6 +1,7 @@
 //! Code-approved server pairing on the Apple TV's LAN. This path never opens
 //! desktop settings, copies a saved pairing or logs a code or pairing record.
-use super::{PairAs, SEARCH, Waiting, pair_fresh, waiting};
+use super::{PairAs, Waiting, pair_fresh, waiting};
+use crate::by_code::{PairedTv, SEARCH};
 use crate::enrollment::matches_product;
 use idevice::remote_pairing::RpPairingFile;
 use std::io::{IsTerminal, Write};
@@ -125,7 +126,7 @@ pub async fn pair(
 
 async fn package(
     selected: &Waiting,
-    (tv, pairing, tunnel): (super::PairedTv, RpPairingFile, super::TunnelLink),
+    (tv, pairing, tunnel): (PairedTv, RpPairingFile, super::TunnelLink),
 ) -> Result<Vec<u8>> {
     let open = tunnel.0.lock().await;
     let product = open

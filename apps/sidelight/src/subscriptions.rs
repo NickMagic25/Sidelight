@@ -10,7 +10,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::{StreamExt as _, future, stream};
 use iced::advanced::subscription as recipe;
 use iced::{Subscription, window};
-use sidelight_utils::{Device, DeviceEvent, apple_tv, once_it_answers};
+use sidelight_utils::{Device, DeviceEvent, by_code, once_it_answers};
 #[cfg(not(target_os = "linux"))]
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
@@ -217,7 +217,7 @@ pub(crate) fn apple_tvs() -> Subscription<Message> {
             // UDID to its number in the list and the looks missed in a row.
             let mut listed: HashMap<String, (u32, u32)> = HashMap::new();
             while !send.is_closed() {
-                let here = match apple_tv::present(&dir, apple_tv::SEARCH).await {
+                let here = match by_code::present(&dir, by_code::SEARCH).await {
                     Ok(here) => here,
                     Err(e) => {
                         log::warn!("Apple TVs not looked for: {e}");
@@ -225,7 +225,7 @@ pub(crate) fn apple_tvs() -> Subscription<Message> {
                         continue;
                     }
                 };
-                let paired = apple_tv::paired(&dir);
+                let paired = by_code::paired(&dir);
                 let mut messages = Vec::new();
                 for tv in &paired {
                     let device = tv.device();

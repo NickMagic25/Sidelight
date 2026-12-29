@@ -7,7 +7,7 @@ use super::{Details, Error, Target, send, targets};
 use idevice::remote_pairing::RpPairingFile;
 use reqwest::Client;
 use serde_json::{Value, json};
-use sidelight_utils::apple_tv::{PairedTv, paired};
+use sidelight_utils::by_code::{PairedTv, paired};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;

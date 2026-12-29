@@ -1,7 +1,8 @@
 //! Discovery and fresh server pairing without any terminal or desktop data.
 //! The caller receives opaque choices, never a way to supply a destination.
 use super::{PairAs, Result, SEARCH, Waiting, matches_product, package, pair_fresh};
-use crate::apple_tv::{PAIRING_PAGE, browse, text};
+use crate::apple_tv::PAIRING_PAGE;
+use crate::by_code::{browse, text};
 use sidelight_core::developer::Platform;
 use std::cell::Cell;
 use std::net::{IpAddr, SocketAddr};

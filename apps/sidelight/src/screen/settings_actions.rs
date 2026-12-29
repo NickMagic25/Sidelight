@@ -68,7 +68,7 @@ impl Sidelight {
                     crate::remote::to_bin(path).map_err(sidelight_utils::Error::Other)
                 };
                 let dir = crate::defaults::get_data_path();
-                if let Err(e) = sidelight_utils::apple_tv::forget(&dir, &tv.udid, bin) {
+                if let Err(e) = sidelight_utils::by_code::forget(&dir, &tv.udid, bin) {
                     let text = t!("notice_not_removed", name = tv.shown_name(), error = e);
                     crate::remote::notice(&text);
                     return Task::none();

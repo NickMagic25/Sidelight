@@ -9,7 +9,8 @@ use bytes::Bytes;
 use reqwest::{Client, Method, RequestBuilder, StatusCode, Url, header};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
-use sidelight_utils::apple_tv::{PairedTv, saved_package};
+use sidelight_utils::apple_tv::saved_package;
+use sidelight_utils::by_code::PairedTv;
 use zeroize::Zeroizing;
 
 use crate::enrollment::{self, Private};

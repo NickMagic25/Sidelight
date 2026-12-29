@@ -1,6 +1,6 @@
 //! The one file format that carries an Apple TV pairing to a server, and the
 //! desktop's saved pairing put into it. Reading never changes what is saved.
-use super::{PairedTv, paired, pairing_path};
+use crate::by_code::{PairedTv, paired, pairing_path};
 use crate::enrollment::{matches_product, valid_device};
 use idevice::remote_pairing::RpPairingFile;
 use serde::{Deserialize, Serialize};
@@ -161,7 +161,7 @@ fn read_pairing(input: impl Read) -> Option<RpPairingFile> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::apple_tv::{LIST, save_paired};
+    use crate::by_code::{LIST, save_paired};
     use sidelight_core::replace_file;
     use std::path::PathBuf;
 

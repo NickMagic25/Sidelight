@@ -9,6 +9,7 @@ use iced::{Element, Fill, Task, padding};
 use rust_i18n::t;
 use sidelight_utils::Device;
 use sidelight_utils::apple_tv::{self, Waiting};
+use sidelight_utils::by_code::SEARCH;
 
 use super::code_entry::{self, DIGITS};
 use super::parts::{self, choices, help, lined, menu_item};
@@ -71,7 +72,7 @@ impl Pairing {
         let attempt = self.attempt;
         background::task(
             Threads::One,
-            || async { apple_tv::waiting(apple_tv::SEARCH).await },
+            || async { apple_tv::waiting(SEARCH).await },
             move |found| Message::Found(attempt, found.map_err(|e| e.to_string())),
         )
     }

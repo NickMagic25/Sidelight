@@ -525,11 +525,11 @@ impl Reach for Devices {
     }
 
     async fn ready(&self, device: Device) -> Result<Device, Why> {
-        sidelight_utils::apple_tv::ready(&crate::defaults::get_data_path(), &device)
+        sidelight_utils::by_code::ready(&crate::defaults::get_data_path(), &device)
             .await
             .map_err(|e| {
                 log::warn!("{} not reached: {e}", device.shown_name());
-                let paired = sidelight_utils::apple_tv::paired(&crate::defaults::get_data_path());
+                let paired = sidelight_utils::by_code::paired(&crate::defaults::get_data_path());
                 match e {
                     sidelight_utils::Error::PairingRefused => Why::Pair,
                     _ if device.silent() => Why::Reach,

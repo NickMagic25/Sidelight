@@ -8,7 +8,7 @@ use futures::channel::oneshot;
 use iced::widget::{Column, column};
 use iced::{Element, Task};
 use rust_i18n::t;
-use sidelight_utils::apple_tv::{self, PairedTv};
+use sidelight_utils::by_code::{self, PairedTv};
 
 use super::enrollment::shown;
 use super::parts;
@@ -109,7 +109,7 @@ fn new_attempt() -> u64 {
 }
 
 fn source() -> Step {
-    Step::Source(apple_tv::paired(&get_data_path()), None)
+    Step::Source(by_code::paired(&get_data_path()), None)
 }
 
 pub(super) fn update(dialog: &mut Option<Box<Sync>>, message: Message) -> Task<Message> {

@@ -7,7 +7,7 @@ use clap::Args;
 use dialoguer::Select;
 use idevice::IdeviceError;
 use rust_i18n::t;
-use sidelight_utils::{Bundle, Device, Package, apple_tv, get_device_for_id};
+use sidelight_utils::{Bundle, Device, Package, by_code, get_device_for_id};
 
 #[derive(Args)]
 #[command(arg_required_else_help = true)]
@@ -117,11 +117,11 @@ pub fn right_kind(device: &Device, app: &Bundle) -> Result<()> {
 /// The device `number` names, else one picked from those in reach.
 pub async fn pick_device(number: Option<String>) -> Result<Device> {
     let dir = super::data_folder();
-    let tvs = apple_tv::paired(&dir);
+    let tvs = by_code::paired(&dir);
     if let Some(number) = number {
         if let Some(tv) = tvs.iter().find(|tv| tv.udid == number) {
             log::info!("Reaching {} over the network...", tv.shown_name());
-            return Ok(apple_tv::reach(&dir, tv).await?);
+            return Ok(by_code::reach(&dir, tv).await?);
         }
         let found = get_device_for_id(&number).await;
         #[cfg(target_os = "macos")]
@@ -137,11 +137,11 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
         {
             return Ok(phone);
         }
-        return Ok(apple_tv::ready(&dir, &found.map_err(asking_failed)?).await?);
+        return Ok(by_code::ready(&dir, &found.map_err(asking_failed)?).await?);
     }
     let here = match tvs.is_empty() {
         true => Vec::new(),
-        false => apple_tv::present(&dir, apple_tv::SEARCH).await?,
+        false => by_code::present(&dir, by_code::SEARCH).await?,
     };
     let tvs: Vec<_> = tvs
         .into_iter()
@@ -174,11 +174,11 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
         log::warn!("{e}");
     }
     devices.retain(|d| !tvs.iter().any(|tv| tv.udid == d.udid));
-    devices.extend(tvs.iter().map(apple_tv::PairedTv::device));
+    devices.extend(tvs.iter().map(by_code::PairedTv::device));
     let names: Vec<_> = devices.iter().map(Device::to_string).collect();
     let select = Select::new().with_prompt("Select a device to register and install to");
     let picked = select.items(&names).default(0).interact()?;
-    Ok(apple_tv::ready(&dir, &devices[picked]).await?)
+    Ok(by_code::ready(&dir, &devices[picked]).await?)
 }
 
 /// An app the user installed on `device`, picked by its bundle ID.

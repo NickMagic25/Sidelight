@@ -6,6 +6,7 @@ pub mod apple_tv;
 mod blocked;
 mod bundle;
 mod bundle_id;
+pub mod by_code;
 mod cgbi;
 pub mod contents;
 mod device;

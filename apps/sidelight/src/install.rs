@@ -528,7 +528,7 @@ fn right_kind(device: &Device, package: &Package) -> Result<(), String> {
 
 /// `device` ready to install to: an Apple TV is reached over the network first (`apple_tv.rs`).
 pub(crate) async fn reach_apple_tv(device: &Device) -> Result<Device, String> {
-    sidelight_utils::apple_tv::ready(&get_data_path(), device)
+    sidelight_utils::by_code::ready(&get_data_path(), device)
         .await
         .map_err(|e| {
             log::warn!("{} not reached: {e}", device.shown_name());
