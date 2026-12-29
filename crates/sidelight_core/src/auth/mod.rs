@@ -4,7 +4,7 @@ pub mod account;
 pub mod anisette_data;
 mod said;
 
-pub use said::Said;
+pub use said::{Said, after_sign_in, next_step_failed};
 
 use std::sync::Arc;
 

@@ -1,0 +1,4 @@
+503 (asked 1): asks again: Apple couldn't send the code to your devices (HTTP 503). Use Send via SMS instead.
+a web page (asked 1): signed in
+empty (asked 1): signed in
+dropped (asked 1): asks again: Apple's sign-in service couldn't be reached. Check the internet connection and try again.

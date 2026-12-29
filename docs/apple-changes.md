@@ -281,8 +281,8 @@ Every sign-in step and developer-service call adds one JSON line to `results.log
 - `server` and `mac`: the route, on `anisette`, `anisette reset` (not the button's), `password step`, `app token` and
   `keep route` lines. `mac` is the identity presented to Apple, not the user's computer.
 - `outcome`: `ok`, `signed in`, `code needed`, `apple <code>` (Apple's error code), `apple <code> (http <status>)`
-  (developer service), `http <status>`, `refused, HTTP 503`, `refused, -20970` (the Mac or the request turned away), `code refused`, `sign-in expired`, `stopped in Sidelight`
-  (cancelled by the user), `anisette server failed`, `not set up` (the server doesn't know the computer, or its set-up's
+  (developer service), `http <status>`, `refused, HTTP 503`, `refused, -20970` (the Mac or the request turned away; after an accepted code, the sign-in), `code refused`, `sign-in expired`, `set-up, apple <code>` (Apple
+  refused to set the computer up), `stopped in Sidelight` (cancelled by the user), `anisette server failed`, `not set up` (the server doesn't know the computer, or its set-up's
   file is gone), `no connection`, `not readable` (an answer, or the settings file, that isn't what it
   should be), `file error, <kind>`, or `error`.
 - `by`: present only when the environment variable `SIDELIGHT_RESULTS_BY` is set, so lines added by a maintainer's

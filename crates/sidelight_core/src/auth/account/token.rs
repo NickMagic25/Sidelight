@@ -55,10 +55,7 @@ impl Account {
         }
         let (header, rest) = sealed.split_at(SEALED.len());
         if header != SEALED {
-            return Err(Error::AuthSrpWithMessage(
-                0,
-                "Encrypted token is in an unknown format.".into(),
-            ));
+            return Err(Error::Parse);
         }
         if sk.len() != 32 {
             return Err(Error::Parse);

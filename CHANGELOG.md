@@ -13,6 +13,16 @@ Newest first. Most entries link to the document that explains how the change wor
 - **An app for the wrong kind of device is refused straight away.** Sidelight looks inside the file before installing and
   says who it's for. Before, it was signed first, using up an App ID, and only the device turned it down.
 - **The server lists Apple TV apps from a source too,** marked tvOS. It used to leave them out.
+- **Apple failing during sign-in says so.** When Apple answered a computer's first set-up with a busy page or other
+  words, the sign-in showed "Plist serialization error". It now says Apple's sign-in service failed and to try again in
+  a few minutes.
+- **Every other sign-in failure is in plain words too.** A code Apple gives without an explanation, such as -36607,
+  showed as "Authentication SRP error -36607". It now says Apple can't sign you in right now and to try again later. A
+  wrong password, an Apple ID that needs something done first, and an Anisette server that isn't working properly have
+  sentences of their own as well. ([troubleshooting.md](docs/troubleshooting.md))
+- **A new computer's set-up holds when Apple is busy.** If Apple's service failed for a moment during the set-up,
+  Sidelight could finish it in a way Apple then refused (-29004). It now asks again the same way.
+- **An Anisette server that doesn't answer is passed over sooner**, after 20 seconds instead of a minute.
 - **A damaged app file says so.** A download or copy that had gone wrong showed wording like "I/O error: corrupt deflate
   stream". Sidelight now says the app file is damaged and to download it again.
 - **Apps with a test bundle or plug-in inside are signed all the way through.** A program inside a `.xctest`, `.bundle`,

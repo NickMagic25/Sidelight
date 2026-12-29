@@ -1,5 +1,5 @@
 (
-    "Authentication SRP error -22406: Your Apple ID or password was entered incorrectly.",
+    "Apple error -22406: Your Apple ID or password was entered incorrectly.",
     AuthSrpWithMessage(
         -22406,
         "Your Apple ID or password was entered incorrectly.",

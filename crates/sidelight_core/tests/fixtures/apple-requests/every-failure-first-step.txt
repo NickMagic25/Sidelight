@@ -1,0 +1,9 @@
+503 (asked 1): Apple refused the sign-in at its first step (HTTP 503), through every Anisette server and Mac identity tried. Try again later, or update Sidelight.
+a web page (asked 1): Apple refused the sign-in at its first step (a web page), through every Anisette server and Mac identity tried. Try again later, or update Sidelight.
+empty (asked 1): Apple refused the sign-in at its first step (a web page), through every Anisette server and Mac identity tried. Try again later, or update Sidelight.
+dropped (asked 1): Apple's sign-in service couldn't be reached. Check the internet connection and try again.
+-20970 (asked 2): Apple says this email or password is wrong (-20970). Check the email for typing mistakes, then type your password again.
+-20209 (asked 1): Apple has locked this Apple ID after too many sign-in attempts. Stop trying for now, unlock it at iforgot.apple.com, then sign in once.
+-36607 (asked 1): Apple can't sign you in right now (-36607). Try again later.
+-22406 (asked 1): Apple says this email or password is wrong (-22406). Check the email for typing mistakes, then type your password again.
+-99999 (asked 1): Apple can't sign you in right now (-99999). Try again later.

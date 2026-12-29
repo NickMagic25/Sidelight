@@ -123,6 +123,7 @@ phone numbers, and `error`, the reason the code is asked for again. The app show
 | The same happens after a second accepted code | resets that route's anisette data once, or moves to another server if saved accounts use it (below), and asks for a new code: more codes alone won't change Apple's view of the computer |
 | It happens again after that reset | ends: "... even with new Anisette data. Try again later." |
 | Apple accepts the code, then the sign-in after it meets a server error, a web page or a dropped connection | tries twice more, 1 and 3 seconds apart; then ends: "Apple accepted the code, then refused the sign-in (HTTP 503). Try again in a few minutes." (`Error::RefusedAfterCode`; the brackets may also say "a web page", "not readable" or "no connection"). Any other HTTP status, such as 429, is Apple's decision and ends it at once. It never moves to another route, as the code belongs to this one's identity |
+| Apple accepts the code, then says the email or password is wrong (-20970, -22406 or -20101) | ends at once, with the same words and the number in the brackets: both were right a moment ago, so it's the sign-in Apple refuses |
 | The user presses Cancel | ends |
 
 Before any code, a server error or a web page in place of Apple's answer to the password is tried again too, then
@@ -134,8 +135,19 @@ couldn't be reached. Check the internet connection and try again."
 When it is the anisette server that can't be reached, or that drops the connection at every try, the app says:
 "Sidelight couldn't reach an Anisette server, which signing in needs. Check the internet connection and try again." At
 the start that is about the last route tried, later about this sign-in's own. A new computer's set-up asks Apple too, so
-`Said::of` tells the two apart by the address that failed. A server that answers with an error keeps its technical words
-(`AnisetteError::unreachable`).
+`Said::of` tells the two apart by the address that failed. When every server is reached but fails, it says: "The Anisette
+servers aren't working properly just now, and signing in needs one. Try again in a few minutes."
+
+### Every failure has words
+
+`Said::of` (`crates/sidelight_core/src/auth/said.rs`) gives an error at any step its sentence, naming every kind of
+anisette error, so a new kind doesn't compile without one; `after_sign_in` does it for the steps after an accepted
+sign-in. A code of Apple's that comes with a server error counts only when it's a known decision (`decided`): any other
+may be a fault of its own, and is asked again. A code of Apple's with no sentence of its own is shown with
+Apple's words and its number, or as "Apple can't sign you in right now (-36607). Try again later." when Apple gives no
+words. `every_failure` in `tests/apple_requests.rs` signs in with each step failing in each way (a 503, a web page,
+nothing, a dropped connection and Apple's codes) and keeps what is said and how often Apple was asked, in
+`tests/fixtures/apple-requests/every-failure-*.txt`. A set-up's failures are in `remote_anisette_v3.rs`, `every_failure`.
 
 ### After the sign-in
 
@@ -230,15 +242,16 @@ server hung up during setup"), and every request has limits:
 | Requests | Connect | Total |
 |---|---|---|
 | Apple's sign-in, codes and developer service (`sidelight_core::client`) | 30 s | 120 s each |
-| The anisette server, and Apple's provisioning addresses during set-up (`make_reqwest`) | 20 s | 60 s each |
+| The anisette server, and Apple's provisioning addresses during set-up (`make_reqwest`) | 20 s | 60 s each; 20 s for the server's client info, a sign-in's first question to it |
 | The anisette set-up as a whole (`AnisetteClient::provision`) | | 60 s |
 
 A bad answer from the anisette server (a gateway's 502 in plain text, a server error, a connection dropped before the
 answer) is asked again up to 3 times, 1 s then 2 s apart, but only within 10 s of the first try (`server_json`), so one
 question takes about 71 s at worst and a server slow to fail (a 522 after 15 s) is left at once. A server that can't be
 reached, a 429 and any other refusal are final at once. A set-up the server fails partway (its session not opened or
-quiet for 20 s, dropped, or a bad message) starts again inside its minute; Apple's own refusals during it are final, so
-an outage at Apple isn't met with a burst of set-ups.
+quiet for 20 s, dropped, or a bad message) starts again inside its minute. When Apple itself is busy during it (a server
+error or a web page), it starts again once, with the same serial number; Apple's own refusals are final, so an outage at
+Apple isn't met with a burst of set-ups.
 
 ### The password scheme
 
@@ -284,7 +297,7 @@ Apple's round count only between 1 and 1,000,000.
   `verify_2fa`, `verify_sms_2fa`, `code_headers`, tests.
 - `crates/sidelight_core/src/auth/account/token.rs`: the app token, with the identity's user agent.
 - `crates/sidelight_core/src/auth/mod.rs`: `TwoFactorRequest`, `TrustedPhoneNumber`.
-- `crates/sidelight_core/src/auth/said.rs`: `Said`, every message the code step shows, in English for sidelight-cli
+- `crates/sidelight_core/src/auth/said.rs`: `Said`, every message a failed step shows, in English for sidelight-cli
   and the log.
 - `crates/sidelight_core/src/lib.rs`: `Error::TwoFactor`, `Error::SignInExpired`, `Error::SignInRefused`,
   `Error::StillRefused`, `client()`.

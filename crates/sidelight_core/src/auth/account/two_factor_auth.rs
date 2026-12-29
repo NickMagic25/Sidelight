@@ -21,6 +21,14 @@ pub enum SmsSent {
     No(Said, Vec<TrustedPhoneNumber>),
 }
 
+/// What a refused code check says when Apple gives no reason: a fault of its server's says nothing about the code.
+fn unexplained(status: u16) -> Said {
+    match status {
+        500.. => Said::NoAnswer(status),
+        _ => Said::NotAccepted(status),
+    }
+}
+
 /// A code check Apple refused because the sign-in itself has run out: start again.
 fn expired(status: u16) -> Option<Error> {
     matches!(status, 401 | 403).then_some(Error::SignInExpired)
@@ -218,7 +226,7 @@ impl Account {
             && !reply.contains_key("Status")
             && !reply.contains_key("ec")
         {
-            return Err(Error::TwoFactor(Said::NotAccepted(status)));
+            return Err(Error::TwoFactor(unexplained(status)));
         }
         check_error(&reply).map_err(code_refused)?;
         Ok(LoginState::NeedsLogin)
@@ -253,7 +261,7 @@ impl Account {
             let said = answer
                 .service_errors
                 .first()
-                .map_or(Said::NotAccepted(status), ServiceError::said);
+                .map_or_else(|| unexplained(status), ServiceError::said);
             return Err(Error::TwoFactor(said));
         }
         Ok(LoginState::NeedsLogin)
@@ -297,7 +305,10 @@ impl Account {
 fn code_refused(e: Error) -> Error {
     match e {
         Error::AuthSrpWithMessage(ec, message) if ec != crate::ACCOUNT_LOCKED => {
-            Error::TwoFactor(Said::Apple(message))
+            Error::TwoFactor(match message.is_empty() {
+                true => Said::AppleCode(ec.to_string()),
+                false => Said::Apple(message),
+            })
         }
         e => e,
     }

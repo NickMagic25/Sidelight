@@ -30,7 +30,7 @@ pub use utils::{caught_halfway, test_p12, test_profile};
 pub enum Error {
     // Apple's sign-in
     /// Apple's sign-in refused a step, with its code and words (code 0: stopped by Sidelight itself).
-    #[error("Authentication SRP error {0}: {1}")]
+    #[error("Apple error {0}: {1}")]
     AuthSrpWithMessage(i64, String),
     /// A step the sign-in can't take for the user, named in Apple's words.
     #[error("Authentication extra step required: {0}")]
@@ -49,7 +49,7 @@ pub enum Error {
     #[error("Apple accepted the code, then refused the sign-in ({0}). Try again in a few minutes.")]
     RefusedAfterCode(String),
     /// Apple refused the password step again after Sidelight had reset the Anisette data: its code and words.
-    #[error("{1} Sidelight has already reset this computer's Anisette data; try again later.")]
+    #[error("{} Sidelight has already reset this computer's Anisette data; try again later.", auth::Said::of_code(*.0, .1))]
     StillRefused(i64, String),
     /// Apple refused the Anisette data, for this reason, and no other server is left to move to.
     #[error(
@@ -129,6 +129,8 @@ pub const ACCOUNT_LOCKED: i64 = -20209;
 
 /// An address nobody has, or any at all when Apple turns the Mac or request away.
 const ENTERED_WRONG: i64 = -20970;
+/// That, or a password that isn't the address's (the other two).
+const WRONG_DETAILS: [i64; 3] = [ENTERED_WRONG, -22406, -20101];
 
 /// The developer services' answer to a saved sign-in Apple no longer accepts: only signing in again ends it.
 pub const SIGN_IN_ENDED: i64 = 1100;
@@ -251,7 +253,7 @@ mod tests {
             error(11001).to_string(),
             error(7460).to_string(),
             "The sign-in has expired. Sign in again for a new code.".into(),
-            "Authentication SRP error -20209: This Apple Account has been locked.".into(),
+            "Apple error -20209: This Apple Account has been locked.".into(),
             String::new(),
         ] {
             assert!(!sign_in_ended(&other), "{other}");

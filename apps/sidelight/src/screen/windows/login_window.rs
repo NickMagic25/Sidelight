@@ -983,7 +983,7 @@ mod tests {
             phones: Vec::new(),
             error: None,
         };
-        for answer in [ask, Message::Failed(Refusal::EnteredWrong)] {
+        for answer in [ask, Message::Failed(Refusal::EnteredWrong(-20970))] {
             let (mut window, _) = LoginWindow::new();
             window.password = "made-up".into();
             window.waiting = true;
@@ -1001,7 +1001,7 @@ mod tests {
         for (why, newer, update) in [
             (away.clone(), true, true),
             (away.clone(), false, false),
-            (Refusal::EnteredWrong, true, false),
+            (Refusal::EnteredWrong(-22406), true, false),
         ] {
             let _ = window.update(Message::Failed(why));
             let go = pressed(&window, newer);

@@ -578,6 +578,12 @@ impl Sidelight {
                         }),
                         Ok("unreachable") => plain_error::said(&Said::Unreachable),
                         Ok("anisette") => plain_error::said(&Said::NoAnisette),
+                        Ok("anisette-failed") => plain_error::said(&Said::AnisetteFailed),
+                        Ok("not-now") => plain_error::said(&Said::NotNow(-36607)),
+                        Ok("files-failed") => {
+                            plain_error::said(&Said::FilesFailed("no storage space".into()))
+                        }
+                        Ok("extra-step") => sign_in_error(&Error::ExtraStep("repair".into())),
                         Ok("not-finished") => after_sign_in_error(&Error::AuthSrpWithMessage(
                             -22410,
                             "This action could not be completed. Try again.".into(),
@@ -588,7 +594,7 @@ impl Sidelight {
                         _ => sign_in_error(&Error::SignInRefused("HTTP 503".into())),
                     };
                     let why = match which.as_deref() {
-                        Ok("wrong") => Refusal::EnteredWrong,
+                        Ok("wrong") => Refusal::EnteredWrong(-20970),
                         Ok("turned-away") => Refusal::TurnedAway { told: true },
                         Ok("turned-away-untold") => Refusal::TurnedAway { told: false },
                         _ => Refusal::Said(words),

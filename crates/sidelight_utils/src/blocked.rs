@@ -46,7 +46,7 @@ mod tests {
             "Install error: 0xe800801c (No code signature found.)",
             "Install error: 0xe8008029 (The code signature version is no longer supported.)",
             "Error: Developer API error 1100: Your session has expired. Please log in.",
-            "Authentication SRP error -20209: This Apple Account has been locked for security reasons.",
+            "Apple error -20209: This Apple Account has been locked for security reasons.",
             "",
         ] {
             assert!(!signing_blocked(words), "{words}");

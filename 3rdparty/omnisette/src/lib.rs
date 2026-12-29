@@ -4,6 +4,8 @@
 //!
 //! If you want remote anisette, make sure the `remote-anisette` feature is enabled. (it's currently on by default)
 
+#![allow(clippy::result_large_err)] // the websocket library's error
+
 use crate::anisette_headers_provider::AnisetteHeadersProvider;
 use std::io;
 use std::path::PathBuf;
@@ -34,10 +36,17 @@ pub enum AnisetteError {
     SerdeError(#[from] serde_json::Error),
     #[error("IO error {0}")]
     IOError(#[from] io::Error),
+    /// Apple, not the anisette server, gave a set-up no readable answer: its HTTP status, or "not readable".
+    #[error("Apple's sign-in service failed ({0}). Try again in a few minutes.")]
+    AppleFailed(String),
     #[error("the anisette server didn't answer in time")]
     NoAnswer,
+    /// The anisette server was reached, but failed.
     #[error("{0}")]
-    Anyhow(#[from] anyhow::Error),
+    ServerFailed(String),
+    /// Apple's refusal of a set-up: its code (0 if it gave none) and words.
+    #[error("Apple refused to set this computer up ({0}) {1}")]
+    AppleRefused(i64, String),
 }
 
 pub const DEFAULT_ANISETTE_URL: &str = "https://ani.f1sh.me/";

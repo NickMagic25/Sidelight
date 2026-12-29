@@ -12,7 +12,7 @@ use sidelight_core::auth::{
 use sidelight_core::developer::DeveloperSession;
 use sidelight_core::developer::qh::certs::Cert;
 use sidelight_core::routes::Route;
-use sidelight_core::{Error, Saved, asked_again};
+use sidelight_core::{AnisetteError, Error, Saved, asked_again};
 use sidelight_store::{AccountStore, GsaAccount};
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, IsTerminal, Read, Write};
@@ -227,8 +227,13 @@ fn said(said: &Said, typed: bool) -> Why {
         Said::KeepsAsking => Why::ComputerRefused,
         Said::NewAnisette => Why::NewIdentity,
         Said::AskedAgain => Why::CodeAskedAgain,
-        Said::Unreachable => Why::AppleUnavailable,
-        Said::NoAnisette => Why::AnisetteUnavailable,
+        Said::Unreachable | Said::ServiceFailed(_) => Why::AppleUnavailable,
+        Said::NoAnisette | Said::AnisetteFailed => Why::AnisetteUnavailable,
+        Said::EnteredWrong(_) => Why::CredentialsRefused,
+        Said::Locked => Why::AccountLocked,
+        Said::NotNow(_) | Said::Refused(..) => Why::AppleRefused,
+        Said::ExtraStep(_) => Why::ExtraStepRequired,
+        Said::FilesFailed(_) => Why::InternalError,
         Said::Other(_) => Why::TryAgain,
     }
 }
@@ -249,13 +254,17 @@ fn fault(error: &Error) -> Why {
         Error::SignInExpired => Why::SignInExpired,
         refused if refused.turned_away() => Why::VersionRefused,
         Error::NotReset(_) => Why::NotReset,
-        Error::SignInRefused(_) | Error::RefusedAfterCode(_) | Error::StillRefused(..) => {
-            Why::ComputerRefused
-        }
+        Error::SignInRefused(_) | Error::StillRefused(..) => Why::ComputerRefused,
+        Error::RefusedAfterCode(_) => Why::AppleRefused,
         Error::TwoFactor(why) => said(why, true),
+        Error::Anisette(AnisetteError::IOError(e)) | Error::Io(e)
+            if e.kind() == std::io::ErrorKind::StorageFull =>
+        {
+            Why::NoSpace
+        }
         Error::Anisette(_) => match Said::of(error) {
-            Said::Unreachable => Why::AppleUnavailable,
-            _ => Why::AnisetteUnavailable,
+            Said::Other(_) => Why::AnisetteUnavailable,
+            why => said(&why, true),
         },
         Error::DeveloperApi {
             http_code: Some(500..),
@@ -264,9 +273,11 @@ fn fault(error: &Error) -> Why {
         | Error::GeneralHttpError { .. }
         | Error::DeveloperSessionRequestFailed
         | Error::Reqwest(_)
-        | Error::Plist(_) => Why::AppleUnavailable,
+        | Error::Plist(_)
+        | Error::Parse
+        | Error::SerdeJson(_)
+        | Error::AesGcm(_) => Why::AppleUnavailable,
         Error::DeveloperApi { .. } => Why::DeveloperRefused,
-        Error::Io(e) if e.kind() == std::io::ErrorKind::StorageFull => Why::NoSpace,
         _ => Why::InternalError,
     }
 }
@@ -794,6 +805,12 @@ mod tests {
     }
 
     #[test]
+    fn apple_failing_while_setting_up_is_apple_unavailable() {
+        let busy = sidelight_core::AnisetteError::AppleFailed("HTTP 503".into());
+        assert_eq!(fault(&Error::Anisette(busy)), Why::AppleUnavailable);
+    }
+
+    #[test]
     fn a_certificate_is_revoked_by_the_serial_number_listed_for_it() {
         let cert = |id: &str, serial: &str| Cert {
             name: "Apple Development".into(),
@@ -1035,7 +1052,7 @@ mod tests {
             http_code: Some(http_code),
             message: String::new(),
         };
-        let full = std::io::ErrorKind::StorageFull.into();
+        let full = || std::io::ErrorKind::StorageFull.into();
         for (error, code) in [
             (srp(-22406), Why::CredentialsRefused),
             (srp(-20101), Why::CredentialsRefused),
@@ -1053,8 +1070,11 @@ mod tests {
             (api(7460, 200), Why::DeveloperRefused),
             (api(1, 503), Why::AppleUnavailable),
             (Error::TwoFactor(Said::NoAnisette), Why::AnisetteUnavailable),
-            (Error::Io(full), Why::NoSpace),
-            (Error::Parse, Why::InternalError),
+            (Error::Io(full()), Why::NoSpace),
+            (AnisetteError::IOError(full()).into(), Why::NoSpace),
+            (Error::Parse, Why::AppleUnavailable),
+            (Error::RefusedAfterCode("-20970".into()), Why::AppleRefused),
+            (Error::CertificatePemMissing, Why::InternalError),
         ] {
             assert_eq!(fault(&error), code, "{error}");
             // The server passes it on, and the page has words for it.

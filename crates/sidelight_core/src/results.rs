@@ -72,6 +72,9 @@ pub fn outcome(e: &Error) -> String {
         Error::SignInExpired => "sign-in expired".into(),
         Error::TwoFactor(_) => "code refused".into(),
         Error::Anisette(AnisetteError::AnisetteNotProvisioned) => "not set up".into(),
+        // Apple's fault, in the words the same answers get elsewhere here
+        Error::Anisette(AnisetteError::AppleFailed(why)) => why.to_ascii_lowercase(),
+        Error::Anisette(AnisetteError::AppleRefused(code, _)) => format!("set-up, apple {code}"),
         Error::Anisette(_) => "anisette server failed".into(),
         Error::Reqwest(_) => "no connection".into(),
         Error::Parse | Error::Plist(_) | Error::SerdeJson(_) | Error::AesGcm(_) => {
