@@ -294,3 +294,15 @@ async fn a_network_that_comes_later_is_announced_on() {
     assert_eq!(*made.announced.borrow(), each);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Windows' installer lets phones in at the port listened on, and takes its rules away again.
+#[test]
+fn the_windows_installer_opens_the_port_listened_on() {
+    let installer = include_str!("../../../../package/windows/installer.nsi");
+    assert!(installer.contains(&format!("protocol=TCP localport={PORT}\"")));
+    let cleared = installer.matches("!insertmacro ClearFirewall").count();
+    assert_eq!(
+        cleared, 2,
+        "before adding them again, and by the uninstaller"
+    );
+}
