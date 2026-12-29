@@ -261,12 +261,8 @@ impl Package {
         *settings = SignerOptions::new_for_app(self.kind());
     }
 
-    /// Made for the Apple TV: Xcode's `DTPlatformName`, or 3 (Apple TV) in `UIDeviceFamily`.
     pub fn for_apple_tv(&self) -> bool {
-        let family = self.info.get("UIDeviceFamily").and_then(Value::as_array);
-        let tv = |v: &Value| v.as_unsigned_integer() == Some(3);
         self.platform() == sidelight_core::developer::Platform::Tvos
-            || family.is_some_and(|f| f.iter().any(tv))
     }
 
     fn payload(&self) -> PathBuf {
@@ -275,8 +271,8 @@ impl Package {
 }
 
 impl PlistInfoTrait for Package {
-    fn info_string(&self, key: &str) -> Option<String> {
-        Some(self.info.get(key)?.as_string()?.to_owned())
+    fn info_value(&self, key: &str) -> Option<Value> {
+        self.info.info_value(key)
     }
 }
 

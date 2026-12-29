@@ -268,9 +268,9 @@ impl Bundle {
 }
 
 impl PlistInfoTrait for Bundle {
-    fn info_string(&self, key: &str) -> Option<String> {
+    fn info_value(&self, key: &str) -> Option<Value> {
         let info = Value::from_file(&self.info_plist_path).ok()?;
-        Some(info.as_dictionary()?.get(key)?.as_string()?.to_owned())
+        info.into_dictionary()?.remove(key)
     }
 }
 

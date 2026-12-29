@@ -179,6 +179,27 @@ fn a_damaged_settings_file_is_said_in_plain_words() {
     assert_eq!(kept.unwrap(), "torn");
 }
 
+/// An Apple TV app is refused before it's signed or sent anywhere, here with this Mac as the device.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn an_app_for_another_kind_of_device_is_refused() {
+    let mut case = Case::new("other-kind");
+    let app = case.dir.join("Tiny.app");
+    fs::create_dir_all(&app).unwrap();
+    let info = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+        <key>CFBundleIdentifier</key><string>com.example.tiny</string>
+        <key>CFBundleExecutable</key><string>Tiny</string>
+        <key>DTPlatformName</key><string>appletvos</string></dict></plist>"#;
+    fs::write(app.join("Info.plist"), info).unwrap();
+    fs::write(app.join("Tiny"), "").unwrap();
+    let sign = ["sign", "--package", "{dir}/Tiny.app"];
+    case.run(&["device", "--mac", "--install", "{dir}/Tiny.app"])
+        .run(&[&sign[..], &["--register-and-install", "--mac"]].concat());
+    let refused = "This app is made for Apple TV, so it can't go on My Mac.";
+    assert_eq!(case.out.matches(refused).count(), 2, "{}", case.out);
+    assert_eq!(fs::read_to_string(app.join("Info.plist")).unwrap(), info);
+}
+
 #[cfg(unix)]
 #[test]
 fn server_pairing_leaves_desktop_settings_and_existing_files_alone() {

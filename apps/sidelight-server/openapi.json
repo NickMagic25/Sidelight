@@ -3022,6 +3022,14 @@
           "prerelease": {
             "type": "boolean",
             "description": "Whether GitHub marks the release as a pre-release."
+          },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "ios",
+              "tvos"
+            ],
+            "description": "Only if the source says which it is for. The imported app has the platform its file gives."
           }
         }
       },

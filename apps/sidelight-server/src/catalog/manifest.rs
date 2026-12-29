@@ -137,8 +137,10 @@ fn describe(mut file: File, size: u64) -> Result<(App, Option<Bytes>)> {
     let version = if short.is_empty() { build } else { short };
     ensure!(!version.is_empty(), Rejected::Invalid);
     // As the signing helper tells them apart before it installs one.
-    let tv = info.platform.iter().any(|name| name == "appletvos")
-        || info.families.iter().any(|family| family == "3");
+    let built_for = |platform: &str| info.platform.iter().any(|name| name == platform);
+    let family = |kind: &str| info.families.iter().any(|family| family == kind);
+    let tv = built_for("appletvos")
+        || !built_for("iphoneos") && family("3") && !family("1") && !family("2");
     let addons = addons(&mut zip, &root);
     // Last, as it may use up what the archive may still have read of it.
     let icon = icon::find(&mut zip, &root, &info.icons);

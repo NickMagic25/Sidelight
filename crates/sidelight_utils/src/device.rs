@@ -1,7 +1,7 @@
 //! A phone or iPad: its name, the apps on it, and putting apps, profiles and pairing files onto it.
 
 use crate::{
-    Error,
+    Error, PlistInfoTrait,
     link::DeviceLink,
     options::{SignerApp, SignerAppReal},
     remote::TunnelLink,
@@ -206,6 +206,15 @@ impl Device {
             true => Platform::Tvos,
             false => Platform::Ios,
         }
+    }
+
+    /// Why `app` can't go on it, as a line's key: made for the other kind of device. Its Info.plist decides, whatever
+    /// its source, page or file name said.
+    pub fn refuses(&self, app: &impl PlistInfoTrait) -> Option<&'static str> {
+        (app.platform() != self.platform()).then_some(match self.apple_tv {
+            true => "error_app_not_for_tv",
+            false => "error_app_only_for_tv",
+        })
     }
 
     /// The way to the phone's services: the tunnel if one is open, else lockdown.
@@ -1011,6 +1020,40 @@ mod tests {
     };
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     use super::{InstalledCopy, Path, PathBuf, mac_apps};
+
+    /// The app's own Info.plist decides which device it goes on: an Apple TV app may be marked only by its family, and
+    /// an iPhone app may list the Apple TV's family too.
+    #[test]
+    fn an_app_goes_on_its_own_kind_of_device_only() {
+        let app = |platform: Option<&str>, families: &[u64]| {
+            let families = families.iter().map(|f| Value::from(*f)).collect();
+            let mut info = Dictionary::from_iter([("UIDeviceFamily", Value::Array(families))]);
+            if let Some(name) = platform {
+                info.insert("DTPlatformName".into(), name.into());
+            }
+            info
+        };
+        let phone = Device::saved("Phone", "U1", false, false);
+        let mac = Device::saved("Mac", "U2", true, false);
+        let tv = Device::saved("TV", "U3", false, true);
+        for (info, for_tv) in [
+            (app(Some("iphoneos"), &[1, 2]), false),
+            (app(Some("iphoneos"), &[1, 2, 3]), false),
+            (app(None, &[1]), false),
+            (app(None, &[1, 2, 3]), false),
+            (Dictionary::new(), false),
+            (app(Some("appletvos"), &[3]), true),
+            (app(None, &[3]), true),
+        ] {
+            let (on_tv, elsewhere) = match for_tv {
+                true => (None, Some("error_app_only_for_tv")),
+                false => (Some("error_app_not_for_tv"), None),
+            };
+            assert_eq!(tv.refuses(&info), on_tv, "{info:?}");
+            assert_eq!(phone.refuses(&info), elsewhere, "{info:?}");
+            assert_eq!(mac.refuses(&info), elsewhere, "{info:?}");
+        }
+    }
 
     #[test]
     fn sidestore_and_livecontainer_are_told_apart_on_the_device() {

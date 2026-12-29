@@ -516,7 +516,7 @@ Open **Sources** in the library and paste a public `https://` link to one of the
 
 - an `.ipa` or `.tipa` file
 - a GitHub repository, for its latest stable release by default. To include test versions, turn on **Include GitHub pre-releases** before previewing the repository. This also applies to future checks for that subscription.
-- an AltStore-style source
+- an AltStore-style source. Apps it marks for Apple TV are listed with **tvOS**
 
 Choose the app and import it, then install it as usual. The link can't contain a password, a token or anything after a `?`.
 Private repositories and addresses on your own network don't work. Following compares version numbers inside the IPA.

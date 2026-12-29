@@ -552,6 +552,8 @@ auto_refresh_last_app = "Đây là app cuối cùng trên %{device} bật Tự �
 auto_refresh_last_app_tv = "Đây là app cuối cùng trên %{device} bật Tự động làm mới ứng dụng. Nếu tắt, %{device} sẽ không còn được thiết lập cho Làm mới từ mọi nơi nữa."
 error_no_device = "Chưa kết nối thiết bị nào."
 error_apple_tv_away = "%{tv} không phản hồi. Thiết bị phải được cắm điện và trên cùng Wi-Fi với máy tính này (đang ngủ cũng được)."
+error_app_not_for_tv = "App này dành cho iPhone và iPad nên không thể cài lên %{device}. Hãy tìm phiên bản dành cho Apple TV hoặc chọn thiết bị khác."
+error_app_only_for_tv = "App này dành cho Apple TV nên không thể cài lên %{device}. Hãy tìm phiên bản dành cho iPhone và iPad hoặc chọn một Apple TV."
 error_install_cancelled = "Đã hủy cài đặt."
 
 startup_move_first = "Hãy chuyển Sidelight vào thư mục Ứng dụng trước, rồi chọn lại Khởi động cùng hệ điều hành."

@@ -307,6 +307,11 @@ pub(in crate::catalog) mod tests {
                 Platform::Ios,
             ),
             (json!({"UIDeviceFamily":[3]}), Platform::Tvos),
+            (json!({"UIDeviceFamily":[1,2,3]}), Platform::Ios),
+            (
+                json!({"DTPlatformName":"iphoneos","UIDeviceFamily":[1,2,3]}),
+                Platform::Ios,
+            ),
             // As Nightjar has it, with the icon only in Assets.car.
             (
                 json!({"DTPlatformName":"appletvos","CFBundleIcons":{"CFBundlePrimaryIcon":"App Icon"}}),

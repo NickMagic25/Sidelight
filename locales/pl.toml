@@ -552,6 +552,8 @@ auto_refresh_last_app = "To ostatnia aplikacja z auto-odświeżaniem na %{device
 auto_refresh_last_app_tv = "To ostatnia aplikacja z auto-odświeżaniem na %{device}. Gdy je wyłączysz, urządzenie %{device} nie będzie już skonfigurowane do odświeżania z dowolnego miejsca."
 error_no_device = "Brak podłączonego urządzenia."
 error_apple_tv_away = "%{tv} nie odpowiada. Musi być podłączone do zasilania i w tej samej sieci Wi-Fi co ten komputer (może być uśpione)."
+error_app_not_for_tv = "Ta aplikacja jest przeznaczona dla iPhone'a i iPada, więc nie można jej zainstalować na %{device}. Poszukaj wersji dla Apple TV albo wybierz inne urządzenie."
+error_app_only_for_tv = "Ta aplikacja jest przeznaczona dla Apple TV, więc nie można jej zainstalować na %{device}. Poszukaj wersji dla iPhone'a i iPada albo wybierz Apple TV."
 error_install_cancelled = "Instalacja anulowana."
 
 startup_move_first = "Najpierw przenieś Sidelight do folderu Aplikacje, a potem ponownie zaznacz „Uruchamiaj przy starcie systemu”."

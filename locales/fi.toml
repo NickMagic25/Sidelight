@@ -552,6 +552,8 @@ auto_refresh_last_app = "Tämä on laitteen %{device} viimeinen appi, jossa Auto
 auto_refresh_last_app_tv = "Tämä on laitteen %{device} viimeinen appi, jossa Automaattinen päivitys on päällä. Kun se on pois päältä, laitetta %{device} ei ole enää määritetty Päivitä mistä tahansa -toimintoa varten."
 error_no_device = "Laitetta ei ole yhdistetty."
 error_apple_tv_away = "%{tv} ei vastaa. Sen täytyy olla kytkettynä virtaan ja samassa Wi-Fi-verkossa kuin tämä tietokone (lepotila käy)."
+error_app_not_for_tv = "Tämä appi on tehty iPhonelle ja iPadille, joten sitä ei voi asentaa laitteeseen %{device}. Etsi apin Apple TV -versio tai valitse toinen laite."
+error_app_only_for_tv = "Tämä appi on tehty Apple TV:lle, joten sitä ei voi asentaa laitteeseen %{device}. Etsi apin iPhone- ja iPad-versio tai valitse Apple TV."
 error_install_cancelled = "Asennus peruttiin."
 
 startup_move_first = "Siirrä Sidelight ensin Ohjelmat-kansioon ja valitse sitten uudelleen Avaa käynnistyksen yhteydessä."

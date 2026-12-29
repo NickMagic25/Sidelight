@@ -552,6 +552,8 @@ auto_refresh_last_app = "Bu, %{device} cihazında Otomatik Yenileme açık olan 
 auto_refresh_last_app_tv = "Bu, %{device} cihazında Otomatik Yenileme açık olan son uygulama. Kapatırsan %{device} artık her yerden yenileme için kurulu olmaz."
 error_no_device = "Bağlı cihaz yok."
 error_apple_tv_away = "%{tv} yanıt vermiyor. Prize takılı ve bu bilgisayarla aynı Wi-Fi'de olmalı (uyku modunda olabilir)."
+error_app_not_for_tv = "Bu uygulama iPhone ve iPad için yapılmış, bu yüzden %{device} cihazına yüklenemez. Uygulamanın Apple TV sürümünü bul ya da başka bir cihaz seç."
+error_app_only_for_tv = "Bu uygulama Apple TV için yapılmış, bu yüzden %{device} cihazına yüklenemez. Uygulamanın iPhone ve iPad sürümünü bul ya da bir Apple TV seç."
 error_install_cancelled = "Kurulum iptal edildi."
 
 startup_move_first = "Önce Sidelight'ı Uygulamalar klasörüne taşı, sonra Başlangıçta Çalıştır'ı yeniden işaretle."

@@ -939,14 +939,11 @@ async fn retain(s: &Shared, candidate: &Candidate) -> Result<App> {
 async fn latest(s: &Shared, old: &Subscription, scheduled: bool) -> Result<Latest> {
     let prior = &old.info;
     let (kind, choices) = feed::preview(&prior.url, prior.include_prereleases).await?;
-    let mut matched = choices
-        .into_iter()
-        .filter(|c| c.selector == old.selector && kind == prior.kind);
-    // A new release can be out before its files are.
-    let choice = matched.next().ok_or(Error::NoApps)?;
-    if matched.next().is_some() {
-        return Err(Error::AssetChanged);
+    if kind != prior.kind {
+        return Err(Error::NoApps);
     }
+    let tv = platform(s, prior).await == Some(Platform::Tvos);
+    let choice = feed::followed(choices, &old.selector, tv)?;
     // A manual library deletion must not cause a scheduled re-download.
     if choice.key == prior.key {
         return Ok(Latest::Current(choice));

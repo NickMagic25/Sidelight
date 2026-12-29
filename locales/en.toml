@@ -556,6 +556,8 @@ auto_refresh_last_app = "This is %{device}'s last app on Auto Refresh. With it o
 auto_refresh_last_app_tv = "This is %{device}'s last app on Auto Refresh. With it off, %{device} is no longer set up for Refresh from anywhere."
 error_no_device = "No device connected."
 error_apple_tv_away = "%{tv} isn't answering. It must be plugged in and on the same Wi-Fi as this computer (asleep is fine)."
+error_app_not_for_tv = "This app is made for iPhone and iPad, so it can't go on %{device}. Look for the app's Apple TV version, or choose another device."
+error_app_only_for_tv = "This app is made for Apple TV, so it can't go on %{device}. Look for the app's iPhone and iPad version, or choose an Apple TV."
 error_install_cancelled = "Installation cancelled."
 
 startup_move_first = "Move Sidelight into the Applications folder first, then tick Launch on Startup again."

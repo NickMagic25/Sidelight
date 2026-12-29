@@ -552,6 +552,8 @@ auto_refresh_last_app = "這是 %{device} 上最後一個開啟「自動重新�
 auto_refresh_last_app_tv = "這是 %{device} 上最後一個開啟「自動重新整理」的 App。關閉後，%{device} 將不再設定為可用於「隨處重新整理」。"
 error_no_device = "未連接裝置。"
 error_apple_tv_away = "%{tv} 沒有回應。它必須接上電源，並與這台電腦連接相同的 Wi-Fi（睡眠中也沒關係）。"
+error_app_not_for_tv = "此 App 是為 iPhone 和 iPad 製作的，無法安裝到 %{device}。請尋找它的 Apple TV 版本，或選擇其他裝置。"
+error_app_only_for_tv = "此 App 是為 Apple TV 製作的，無法安裝到 %{device}。請尋找它的 iPhone 和 iPad 版本，或選擇一台 Apple TV。"
 error_install_cancelled = "已取消安裝。"
 
 startup_move_first = "請先將 Sidelight 移到「應用程式」檔案夾，然後再次勾選「開機自動啟動」。"

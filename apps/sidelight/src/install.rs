@@ -173,6 +173,10 @@ pub(crate) async fn run_installation(
         _ => device.cloned(),
     };
     let device = reached.as_ref();
+    // First: signing the wrong app uses up an App ID.
+    if let (Some(device), false) = (device, saving) {
+        right_kind(device, package)?;
+    }
     // A phone on Wi-Fi is kept awake to the end: locked there, it dozes, closing every connection.
     let mut waking = Waking::start(device);
 
@@ -511,6 +515,14 @@ async fn leave_auto_refresh(store: &mut AccountStore, device: &Device, bundle_id
     crate::reminders::remove_reminders(device.shown_name(), std::slice::from_ref(&gone)).await;
     if gone.path.starts_with(get_data_path().join("refresh_store")) {
         remove_copy(gone.path).await;
+    }
+}
+
+/// Why `package` can't go on this kind of device.
+fn right_kind(device: &Device, package: &Package) -> Result<(), String> {
+    match device.refuses(package) {
+        Some(why) => Err(t!(why, device = device.shown_name()).to_string()),
+        None => Ok(()),
     }
 }
 

@@ -1,5 +1,6 @@
 // Only the authenticated API contacts a source. Never navigate to, embed or send browser credentials to its URLs.
 import { mayHaveHappened, APPLY } from './api.js';
+import { PLATFORMS } from './library.js';
 
 const id = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const text = (value) => typeof value === 'string' ? value.slice(0, 500) : '';
@@ -247,12 +248,12 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
         : !found.length ? 'No matching apps.' : '';
       count.hidden = !count.textContent;
       submit.disabled = !single;
-      list.replaceChildren(...found.slice(0, 100).map(({ key, name, bundleId, version, prerelease }) => {
+      list.replaceChildren(...found.slice(0, 100).map(({ key, name, bundleId, version, prerelease, platform }) => {
         const radio = el('input', { type: 'radio', name: 'release', value: key, checked: single });
         return el('label', { class: 'pick' }, radio, el('span', {},
           el('bdi', { class: 'whose' }, text(name) || 'IPA file'), ' ', el('bdi', {}, text(version)),
           prerelease ? el('span', { class: 'badge' }, 'Pre-release') : null,
-          text(bundleId) ? el('small', {}, el('bdi', {}, bundleId)) : null));
+          text(bundleId) ? el('small', {}, el('bdi', {}, [PLATFORMS[platform], text(bundleId)].filter(Boolean).join(' · '))) : null));
       }));
       list.scrollTop = 0;
     };
