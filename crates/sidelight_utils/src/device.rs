@@ -268,10 +268,10 @@ impl Device {
         self.name.is_empty() && self.usbmuxd_device.is_some() && self.wifi_pairing.is_none()
     }
 
-    /// It can show the "Trust This Computer?" box: an iPhone or iPad. An Apple TV is paired by its code, and a silent
-    /// device may be one.
+    /// It can show the "Trust This Computer?" box: an iPhone or iPad the device service lists. An Apple TV is paired by
+    /// its code, and a silent device may be one.
     pub fn asks_trust(&self) -> bool {
-        !self.is_mac && !self.apple_tv && !self.silent()
+        !self.is_mac && !self.apple_tv && !self.silent() && !self.by_code()
     }
 
     /// What Apple registers it as.
@@ -1228,6 +1228,8 @@ mod tests {
         assert!(!device.asks_trust(), "an Apple TV has no Trust to tap");
         device.apple_tv = false;
         assert!(device.asks_trust());
+        let by_code = Device::coded("Den".into(), "U1".into(), (false, false), None);
+        assert!(!by_code.asks_trust(), "its code did that already");
     }
 
     /// An app's folder `name` in `dir`, with `keys` in its Info.plist.

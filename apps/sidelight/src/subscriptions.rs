@@ -203,13 +203,13 @@ pub(crate) fn wifi_phones() -> Subscription<Message> {
     Subscription::none()
 }
 
-/// How often the paired Apple TVs are looked for on the network.
-const TV_LOOK: Duration = Duration::from_secs(15);
-/// Looks in a row a listed Apple TV may miss (an answer can come late) before it leaves the list.
-const TV_MISSES: u32 = 2;
+/// How often they're looked for.
+const LOOK: Duration = Duration::from_secs(15);
+/// Looks in a row one may miss (an answer can come late) before it leaves the list.
+const MISSES: u32 = 2;
 
-/// Paired Apple TVs, listed while they answer on this network (asleep too), each without its tunnel.
-pub(crate) fn apple_tvs() -> Subscription<Message> {
+/// Devices paired by a code, listed while they answer on this network (asleep too), each without its tunnel.
+pub(crate) fn by_code() -> Subscription<Message> {
     Subscription::run(|| {
         let (send, received) = unbounded();
         let _ = background::run(Threads::One, move || async move {
@@ -220,21 +220,21 @@ pub(crate) fn apple_tvs() -> Subscription<Message> {
                 let here = match by_code::present(&dir, by_code::SEARCH).await {
                     Ok(here) => here,
                     Err(e) => {
-                        log::warn!("Apple TVs not looked for: {e}");
-                        tokio::time::sleep(TV_LOOK).await;
+                        log::warn!("Devices paired by a code not looked for: {e}");
+                        tokio::time::sleep(LOOK).await;
                         continue;
                     }
                 };
                 let paired = by_code::all(&dir);
                 let mut messages = Vec::new();
-                for tv in &paired {
-                    let device = tv.device();
+                for one in &paired {
+                    let device = one.device();
                     let number = device.device_id;
-                    match (here.contains(&tv.udid), listed.get_mut(&tv.udid)) {
+                    match (here.contains(&one.udid), listed.get_mut(&one.udid)) {
                         (true, Some(entry)) => entry.1 = 0,
                         (true, None) => {
-                            log::info!("Apple TV {} is on this network", tv.udid);
-                            listed.insert(tv.udid.clone(), (number, 0));
+                            log::info!("{} is on this network", one.udid);
+                            listed.insert(one.udid.clone(), (number, 0));
                             messages.push(Message::DeviceConnected(device));
                         }
                         (false, Some(entry)) => entry.1 += 1,
@@ -242,9 +242,9 @@ pub(crate) fn apple_tvs() -> Subscription<Message> {
                     }
                 }
                 listed.retain(|udid, (number, misses)| {
-                    let kept = *misses < TV_MISSES && paired.iter().any(|tv| &tv.udid == udid);
+                    let kept = *misses < MISSES && paired.iter().any(|one| &one.udid == udid);
                     if !kept {
-                        log::info!("Apple TV {udid} has left this network, or was forgotten");
+                        log::info!("{udid} has left this network, or was forgotten");
                         messages.push(Message::DeviceDisconnected(*number));
                     }
                     kept
@@ -255,7 +255,7 @@ pub(crate) fn apple_tvs() -> Subscription<Message> {
                 {
                     return;
                 }
-                tokio::time::sleep(TV_LOOK).await;
+                tokio::time::sleep(LOOK).await;
             }
         });
         received

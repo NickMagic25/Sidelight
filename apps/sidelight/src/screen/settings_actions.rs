@@ -60,21 +60,21 @@ impl Sidelight {
                 screen.auto_start = crate::startup::auto_start_enabled();
                 Task::none()
             }
-            Asked::ForgetTv => {
-                let Some(tv) = screen.device.device.clone().filter(|d| d.by_code()) else {
+            Asked::Forget => {
+                let Some(device) = screen.device.device.clone().filter(|d| d.by_code()) else {
                     return Task::none();
                 };
                 let bin = |path: &std::path::Path| {
                     crate::remote::to_bin(path).map_err(sidelight_utils::Error::Other)
                 };
                 let dir = crate::defaults::get_data_path();
-                if let Err(e) = sidelight_utils::by_code::forget(&dir, &tv.udid, bin) {
-                    let text = t!("notice_not_removed", name = tv.shown_name(), error = e);
+                if let Err(e) = sidelight_utils::by_code::forget(&dir, &device.udid, bin) {
+                    let text = t!("notice_not_removed", name = device.shown_name(), error = e);
                     crate::remote::notice(&text);
                     return Task::none();
                 }
-                crate::remote::forget_state(&tv.udid);
-                Task::done(Message::DeviceDisconnected(tv.device_id))
+                crate::remote::forget_state(&device.udid);
+                Task::done(Message::DeviceDisconnected(device.device_id))
             }
             // A preview's teams are made up (preview.rs), never asked of Apple.
             Asked::FetchTeams(_) if preview::board().is_some() => Task::none(),

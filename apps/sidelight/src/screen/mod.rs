@@ -878,9 +878,12 @@ impl Sidelight {
                 };
                 if seen != sidelight_utils::trust::Seen::Trusted {
                     self.untrusted.insert(id, seen);
-                    return Task::none();
+                    self.settle(&device.udid);
+                    return self.settings_device_changed();
                 }
                 self.untrusted.remove(&id);
+                self.settle(&device.udid);
+                let changed = self.settings_device_changed();
                 self.wifi.insert(device.udid.clone(), wifi::Wifi::Checking);
                 let check = wifi::check(device.clone());
                 // Refresh from anywhere: an Auto Refresh phone plugged in by cable gets its pairing, which needs this one.
@@ -896,7 +899,7 @@ impl Sidelight {
                     _ => Task::none(),
                 };
                 // The reminder's question needs that trust too.
-                Task::batch([check, apps, self.check_systems()])
+                Task::batch([changed, check, apps, self.check_systems()])
             }
             // An answer from a plug-in that has gone (unplugged, or plugged in again since) is left out.
             Message::Wifi(id, state) => {
@@ -1229,45 +1232,77 @@ impl Sidelight {
     /// A device came: listed (a phone on the cable is watched until it trusts this computer), chosen if it is the
     /// first or the one last chosen, and handed to Auto Refresh.
     fn connected(&mut self, device: Device) -> Task<Message> {
-        // u32::MAX is this Mac's own number.
-        let phone = device.device_id != u32::MAX;
         if crate::remote::known_kind(&device) {
             self.store = Some(saved_settings());
         }
+        let mut watch = Task::none();
+        if self.list(&device) && on_cable(&device) && !device.is_mac {
+            watch = trust::watch(device);
+        }
+        Task::batch([watch, self.settings_device_changed(), self.check_systems()])
+    }
+
+    /// Puts a device in the list, and chooses it if it's to be; false for an entry already there.
+    fn list(&mut self, device: &Device) -> bool {
+        // u32::MAX is this Mac's own number.
+        let phone = device.device_id != u32::MAX;
         // One Sidelight found on the network itself says nothing about the device service.
         if phone && !device.by_code() && device.wifi_pairing.is_none() {
             self.device_service = device_service::after_phone(self.device_service.take());
         }
-        let mut watch = Task::none();
-        if !self.devices.iter().any(|d| d.device_id == device.device_id) {
+        let new = !self.devices.iter().any(|d| d.device_id == device.device_id);
+        if new {
             self.devices.push(device.clone());
-            if on_cable(&device) && !device.is_mac {
-                watch = trust::watch(device.clone());
-            }
             let first = self.selected_device.is_none() && phone;
             if first
                 || sidelight_utils::choose_again(
                     self.chosen.as_deref(),
                     self.selected_device.as_ref(),
-                    &device,
+                    device,
                 )
             {
                 self.chosen.get_or_insert_with(|| device.udid.clone());
                 self.selected_device = Some(device.clone());
             }
         }
-        // A device on the cable and on Wi-Fi is listed twice; the refresh uses the cable.
+        // A device in reach more than one way is listed once for each; the refresh uses the best.
         if let Some(connected) = CONNECTED.get()
             && let Ok(mut connected) = connected.lock()
         {
-            let cable_kept = connected
+            let kept = connected
                 .get(&device.udid)
-                .is_some_and(|known| on_cable(known) && !on_cable(&device));
-            if !cable_kept {
-                connected.insert(device.udid.clone(), device);
+                .is_some_and(|known| self.way(known) > self.way(device));
+            if !kept {
+                connected.insert(device.udid.clone(), device.clone());
             }
         }
-        Task::batch([watch, self.settings_device_changed(), self.check_systems()])
+        new
+    }
+
+    /// How good a way to its device an entry is; none for a phone on the cable that doesn't trust this computer.
+    fn way(&self, device: &Device) -> Option<u8> {
+        let untrusted = device.asks_trust() && self.untrusted.contains_key(&device.device_id);
+        (!untrusted).then(|| sidelight_utils::way(device))
+    }
+
+    /// The device `udid` is used by the best of its ways: by the refresh, and by the window if it's the one chosen.
+    fn settle(&mut self, udid: &str) {
+        let entries = self.devices.iter().filter(|d| d.udid == udid);
+        let best = entries.max_by_key(|d| self.way(d)).cloned();
+        if let Some((best, chosen)) = best.as_ref().zip(self.selected_device.as_ref())
+            && chosen.udid == udid
+            && self.way(best) > self.way(chosen)
+        {
+            self.selected_device = Some(best.clone());
+        }
+        if let Some(connected) = CONNECTED.get()
+            && let Ok(mut connected) = connected.lock()
+        {
+            match best {
+                Some(best) => connected.insert(udid.into(), best),
+                None => connected.remove(udid),
+            };
+        }
     }
 
     /// A device went: off the list, and another chosen in its place if it was the chosen one.
@@ -1283,14 +1318,8 @@ impl Sidelight {
                 sidelight_utils::choice_after_leaving(&self.devices, udid.as_deref()).cloned();
         }
         // Unplugged but still on Wi-Fi: the refresh carries on over Wi-Fi.
-        if let (Some(udid), Some(connected)) = (udid, CONNECTED.get())
-            && let Ok(mut connected) = connected.lock()
-        {
-            let left = self.devices.iter().filter(|d| d.udid == udid);
-            match left.max_by_key(|d| on_cable(d)) {
-                Some(other) => connected.insert(udid, other.clone()),
-                None => connected.remove(&udid),
-            };
+        if let Some(udid) = udid {
+            self.settle(&udid);
         }
         self.settings_device_changed()
     }
@@ -1822,7 +1851,7 @@ impl Sidelight {
             None => Subscription::batch([
                 subscriptions::devices(),
                 subscriptions::wifi_phones(),
-                subscriptions::apple_tvs(),
+                subscriptions::by_code(),
             ]),
         };
         let dropped_files = match (&self.add_certificate, &self.screen) {
@@ -2600,6 +2629,70 @@ mod tests {
             !answered(&mut [other], &mut None, &tv),
             "its number is another's"
         );
+    }
+
+    /// The phone `PHONE` by its code, and as the device service lists it: on the cable, and over Wi-Fi.
+    pub(super) fn one_phone() -> [Device; 3] {
+        use idevice::usbmuxd::{Connection, UsbmuxdDevice};
+        let listed = |device_id, connection_type| {
+            let mut device = Device::saved("Den", "PHONE", false, false);
+            let udid = "PHONE".into();
+            device.device_id = device_id;
+            device.usbmuxd_device = Some(UsbmuxdDevice {
+                connection_type,
+                udid,
+                device_id,
+            });
+            device
+        };
+        let (udid, name, model) = ("PHONE".into(), "Den".into(), "iPhone18,3".into());
+        let by_code = sidelight_utils::by_code::Paired { udid, name, model }.device();
+        let wifi = Connection::Network([192, 168, 1, 9].into());
+        [by_code, listed(1, Connection::Usb), listed(2, wifi)]
+    }
+
+    #[test]
+    fn unplugged_it_goes_on_by_its_code() {
+        use sidelight_utils::trust::Seen;
+        let [by_code, cable, _] = one_phone();
+        let mut window = Sidelight::at_rest(AccountStore::default());
+        let chosen = |window: &Sidelight| window.selected_device.as_ref().map(|d| d.device_id);
+        assert!(window.list(&by_code) && window.list(&cable));
+        assert_eq!(chosen(&window), Some(1), "plugged in: the cable");
+        let _ = window.update(Message::Trust(1, Seen::Waiting));
+        let code = Some(by_code.device_id);
+        assert_eq!(chosen(&window), code, "nobody has tapped Trust");
+        window.untrusted.clear();
+        window.settle("PHONE");
+        assert_eq!(chosen(&window), Some(1), "trusted");
+        let _ = window.disconnected(1);
+        assert_eq!(chosen(&window), code, "unplugged");
+        // Another device in use stays in use.
+        let mut other = Device::saved("Other", "OTHER", false, false);
+        other.device_id = 5;
+        (window.chosen, window.selected_device) = (Some("OTHER".into()), Some(other));
+        assert!(window.list(&cable));
+        assert_eq!(chosen(&window), Some(5));
+    }
+
+    #[test]
+    fn a_phone_by_a_code_says_nothing_of_the_device_service() {
+        let [by_code, _, wifi] = one_phone();
+        let mut window = Sidelight::at_rest(AccountStore::default());
+        window.device_service = Some(device_service::Setup::Ready);
+        window.list(&by_code);
+        assert!(window.device_service.is_some());
+        window.list(&wifi);
+        assert!(window.device_service.is_none());
+    }
+
+    #[test]
+    fn forgetting_a_phone_takes_its_row_away() {
+        let [by_code, ..] = one_phone();
+        let mut window = Sidelight::at_rest(AccountStore::default());
+        window.list(&by_code);
+        let _ = window.disconnected(by_code.device_id);
+        assert!(window.devices.is_empty() && window.selected_device.is_none());
     }
 
     /// The update box opens and the sign-in ends; an install waiting for it doesn't go on without one.

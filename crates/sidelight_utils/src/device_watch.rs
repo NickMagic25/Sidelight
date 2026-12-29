@@ -151,22 +151,30 @@ pub async fn once_it_answers(
 
 /// Whether a phone that has just appeared should be the one chosen in the list: it's the phone last chosen (its number
 /// changes when the service restarts or it's plugged in again) and something else is chosen, or the same phone over
-/// Wi-Fi while this entry is on the cable.
+/// a lesser way than this entry (`way`).
 pub fn choose_again(chosen: Option<&str>, current: Option<&Device>, new: &Device) -> bool {
     if chosen != Some(new.udid.as_str()) {
         return false;
     }
     match current {
-        Some(current) if current.udid == new.udid => !on_cable(current) && on_cable(new),
+        Some(current) if current.udid == new.udid => way(new) > way(current),
         _ => true,
     }
 }
 
-/// What to choose once the chosen entry has gone: the same phone's other entry (unplugged but still on Wi-Fi), else
+/// What to choose once the chosen entry has gone: the same phone's best other entry (unplugged but still on Wi-Fi), else
 /// the first in the list.
 pub fn choice_after_leaving<'a>(devices: &'a [Device], gone: Option<&str>) -> Option<&'a Device> {
     let same = devices.iter().filter(|d| Some(d.udid.as_str()) == gone);
-    same.max_by_key(|d| on_cable(d)).or(devices.first())
+    same.max_by_key(|d| way(d)).or(devices.first())
+}
+
+/// How good a way to its device an entry is: the cable, then the service's Wi-Fi or an Apple TV's code, then a phone's.
+pub fn way(device: &Device) -> u8 {
+    match on_cable(device) {
+        true => 2,
+        false => (!device.phone_by_code()).into(),
+    }
 }
 
 /// Whether the entry is the phone on the cable rather than over Wi-Fi.
@@ -715,5 +723,24 @@ mod tests {
             Some(u32::MAX)
         );
         assert!(choice_after_leaving(&[], Some("IPAD")).is_none());
+    }
+
+    #[test]
+    fn a_phones_code_gives_way_to_the_device_service() {
+        let coded = |apple_tv| Device::coded("Den".into(), "IPAD".into(), (apple_tv, false), None);
+        let (by_code, cable, wifi) = (
+            coded(false),
+            phone(7, "IPAD", true),
+            phone(9, "IPAD", false),
+        );
+        assert!(choose_again(Some("IPAD"), Some(&by_code), &cable));
+        assert!(choose_again(Some("IPAD"), Some(&by_code), &wifi));
+        assert!(!choose_again(Some("IPAD"), Some(&wifi), &by_code));
+        for left in [[wifi.clone(), by_code.clone()], [by_code, wifi.clone()]] {
+            let next = choice_after_leaving(&left, Some("IPAD")).unwrap();
+            assert_eq!(next.device_id, 9);
+        }
+        // An Apple TV's code is as good as the service's Wi-Fi.
+        assert!(!choose_again(Some("IPAD"), Some(&coded(true)), &wifi));
     }
 }

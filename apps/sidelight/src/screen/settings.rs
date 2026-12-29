@@ -1,5 +1,6 @@
 //! Settings: the Apple IDs, General, Refresh from anywhere, Home server, This device, Pairing files
 //! and Troubleshooting, in one page that scrolls.
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use super::enrollment;
@@ -80,7 +81,7 @@ pub enum Message {
     /// Apps and Profiles, for this device.
     OpenApps,
     /// Forget This Apple TV.
-    ForgetTv,
+    Forget,
     ResetAnisetteData,
     // Refresh from anywhere (screen/remote.rs)
     ToggleRemote(bool),
@@ -667,7 +668,7 @@ impl SettingsScreen {
         Some(card.into())
     }
 
-    /// The chosen device's name, UDID (pressed, it is copied) and, for a phone, its Wi-Fi; for an Apple TV, Forget.
+    /// The chosen device's name, UDID (pressed, it is copied) and, for a phone, its Wi-Fi; for one paired by a code, Forget.
     fn this_device(&self, look: Look, wifi: &BTreeMap<String, Wifi>) -> Element<'_, Message> {
         let utilities = &self.device;
         let Some(device) = &utilities.device else {
@@ -690,16 +691,16 @@ impl SettingsScreen {
             setting(look, t!("settings_udid"), None, udid),
         ];
         if device.by_code() {
+            let (forget_it, help) = forget_words(device);
             let forget = small(
                 look,
                 t!("settings_forget").into(),
                 Some(Symbol::Minus),
-                Some(Message::ForgetTv),
+                Some(Message::Forget),
             );
-            let help = Some(t!("settings_forget_tv_help").into());
-            body =
-                body.push(line(look))
-                    .push(setting(look, t!("settings_forget_tv"), help, forget));
+            body = body
+                .push(line(look))
+                .push(setting(look, forget_it, Some(help.into()), forget));
         } else if device.asks_trust() {
             let state = wifi.get(&device.udid);
             body = body
@@ -775,6 +776,16 @@ impl SettingsScreen {
     }
 }
 
+/// Forget's name and help, for a device paired by a code.
+fn forget_words(device: &Device) -> (Cow<'static, str>, Cow<'static, str>) {
+    let name = match device.tablet {
+        _ if device.apple_tv => return (t!("settings_forget_tv"), t!("settings_forget_tv_help")),
+        true => t!("settings_forget_tablet"),
+        false => t!("settings_forget_phone"),
+    };
+    (name, t!("settings_forget_phone_help"))
+}
+
 /// A line of words in a group: what a step answered, or that there is nothing to show.
 fn note_row(words_: String, color: Color) -> Element<'static, Message> {
     container(words(words_, appearance::TEXT_HELP, color))
@@ -804,6 +815,19 @@ mod tests {
             name: name.into(),
             id: id.into(),
         }
+    }
+
+    #[test]
+    fn forget_names_the_kind_of_device() {
+        rust_i18n::set_locale("en");
+        let said = |model: &str| {
+            let (udid, name, model) = ("U1".into(), "Den".into(), model.into());
+            let device = sidelight_utils::by_code::Paired { udid, name, model }.device();
+            forget_words(&device).0.to_string()
+        };
+        assert_eq!(said("iPhone18,3"), "Forget This iPhone");
+        assert_eq!(said("iPad14,8"), "Forget This iPad");
+        assert_eq!(said("AppleTV14,1"), "Forget This Apple TV");
     }
 
     #[test]

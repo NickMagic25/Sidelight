@@ -28,7 +28,7 @@ pub(super) fn name(device: &Device) -> String {
     appearance::fit(&name, NAME_W, appearance::TEXT, INTER_SEMIBOLD)
 }
 
-/// How `device` is connected: USB or Wi-Fi (always, for an Apple TV paired by its code); none for this Mac or a device
+/// How `device` is connected: USB or Wi-Fi (always, for one paired by its code); none for this Mac or a device
 /// reached from anywhere.
 fn tag(device: &Device) -> Option<String> {
     if device.by_code() {
@@ -107,16 +107,24 @@ fn sized<'a>(
         .into()
 }
 
-/// Whether `device` is an Apple TV also in the list by its other way (paired by its code, listed by Apple's device
-/// service), so it's shown once: the chosen one, or else the paired.
-fn listed_already(devices: &[Device], device: &Device, chosen: Option<u32>) -> bool {
+/// Whether `device` is also in the list by its other way (paired by its code, listed by Apple's device service), so
+/// it's shown once: the chosen one, or else an Apple TV by its code and a phone by its better `way`.
+fn listed_already(
+    devices: &[Device],
+    device: &Device,
+    chosen: Option<u32>,
+    way: impl Fn(&Device) -> Option<u8>,
+) -> bool {
     let is_chosen = |d: &Device| chosen == Some(d.device_id);
-    device.apple_tv
-        && devices.iter().any(|d| {
-            d.udid == device.udid
-                && d.by_code() != device.by_code()
-                && (is_chosen(d) || d.by_code() && !is_chosen(device))
-        })
+    let first = |d: &Device| match device.apple_tv {
+        true => d.by_code(),
+        false => way(d) > way(device),
+    };
+    devices.iter().any(|d| {
+        d.udid == device.udid
+            && d.by_code() != device.by_code()
+            && (is_chosen(d) || first(d) && !is_chosen(device))
+    })
 }
 
 impl Sidelight {
@@ -192,7 +200,7 @@ impl Sidelight {
     fn device_menu(&self, look: Look) -> Element<'_, Message> {
         let chosen = self.selected_device.as_ref().map(|d| d.device_id);
         let shown = self.devices.iter();
-        let rows = shown.filter(|d| !listed_already(&self.devices, d, chosen));
+        let rows = shown.filter(|d| !listed_already(&self.devices, d, chosen, |d| self.way(d)));
         let rows = rows.map(|device| {
             let on = chosen == Some(device.device_id);
             let row = label(look, device)
@@ -233,6 +241,27 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_listed_both_ways_is_one_row() {
+        let [by_code, cable, wifi] = super::super::tests::one_phone();
+        assert_eq!(tag(&by_code).as_deref(), Some(&*t!("wifi")));
+        let code = by_code.device_id;
+        let all = [by_code, cable, wifi.clone()];
+        let shown = |all: &[Device], chosen, trusted: bool| {
+            let way = |d: &Device| (trusted || d.device_id != 1).then(|| sidelight_utils::way(d));
+            let shown = all.iter().filter(|d| !listed_already(all, d, chosen, way));
+            shown.map(|d| d.device_id).collect::<Vec<_>>()
+        };
+        for chosen in [None, Some(1), Some(77)] {
+            assert_eq!(shown(&all[..2], chosen, true), [1], "{chosen:?}");
+        }
+        assert_eq!(shown(&all[..2], Some(code), true), [code]);
+        assert_eq!(shown(&all[..2], Some(77), false), [code], "no Trust yet");
+        assert_eq!(shown(&[all[0].clone(), wifi], None, true), [2]);
+        // On the cable and on Wi-Fi, the service's two entries stay as they were.
+        assert_eq!(shown(&all, Some(1), true), [1, 2]);
+    }
+
+    #[test]
     fn an_apple_tv_in_reach_both_ways_is_shown_once() {
         let paired = Device::apple_tv("TV".into(), "UDID".into(), None);
         let mut listed = paired.clone();
@@ -246,7 +275,8 @@ mod tests {
         let (first, other) = (paired.device_id, den.device_id);
         let all = [listed, paired, den];
         let shown = |chosen| {
-            let shown = all.iter().filter(|d| !listed_already(&all, d, chosen));
+            let way = |d: &Device| Some(sidelight_utils::way(d));
+            let shown = all.iter().filter(|d| !listed_already(&all, d, chosen, way));
             shown.map(|d| d.device_id).collect::<Vec<_>>()
         };
         assert_eq!(shown(None), [first, other]);

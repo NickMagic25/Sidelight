@@ -50,7 +50,7 @@ pub use device::{
 };
 pub use device_watch::{
     DeviceEvent, choice_after_leaving, choose_again, follow_devices, left_out, on_cable,
-    once_it_answers,
+    once_it_answers, way,
 };
 pub use options::{
     SignerApp, SignerAppReal, SignerEmbedding, SignerFeatures, SignerInstallMode, SignerMode,
