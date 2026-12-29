@@ -161,6 +161,19 @@ impl LoginWindow {
         )
     }
 
+    pub fn signing_in(&self) -> bool {
+        self.waiting || self.asked.is_some()
+    }
+
+    /// "Sign in again" while this window is open: that Apple ID is filled in, unless one is signing in.
+    pub fn fill(&mut self, email: String) {
+        if !self.signing_in() && email != self.email {
+            self.email = email;
+            self.password.clear();
+            self.error = None;
+        }
+    }
+
     /// Test builds' board 18 while signing in (`SIDELIGHT_PREVIEW_BUSY`).
     pub fn preview_busy(&mut self) {
         self.waiting = true;
