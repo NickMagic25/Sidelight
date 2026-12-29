@@ -43,6 +43,12 @@ idevice = { git = "https://github.com/jkcoxson/idevice", rev = "5171e34e3a236842
     "full",
     "ring",
 ] }
+# The same library, newer, for the one thing the fixed revision can't do: a phone pairing with this computer by a code.
+pairing_host = { package = "idevice", git = "https://github.com/jkcoxson/idevice", rev = "b907d7887b8c71290970c94972ece1dc1d1bbe6a", default-features = false, features = [
+    "ring",
+    "remote_pairing",
+    "tcp",
+] }
 tokio = { version = "1.43", features = ["rt-multi-thread"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 reqwest = { version = "0.13", default-features = false, features = [
