@@ -1,10 +1,11 @@
 //! `sidelight-cli device`: puts an app or a pairing record on a phone, or an app on this Mac.
 
-use std::path::PathBuf;
+use std::{io::ErrorKind, path::PathBuf};
 
 use anyhow::{Result, anyhow};
 use clap::Args;
 use dialoguer::Select;
+use idevice::IdeviceError;
 use rust_i18n::t;
 use sidelight_utils::{Bundle, Device, Package, apple_tv, get_device_for_id};
 
@@ -136,7 +137,7 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
         {
             return Ok(phone);
         }
-        return Ok(apple_tv::ready(&dir, &found?).await?);
+        return Ok(apple_tv::ready(&dir, &found.map_err(asking_failed)?).await?);
     }
     let here = match tvs.is_empty() {
         true => Vec::new(),
@@ -149,20 +150,28 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
     let usbmuxd = sidelight_utils::usbmuxd();
     #[cfg(target_os = "macos")]
     sidelight_utils::wifi::listed_again(usbmuxd.clone()).await;
-    let mut connected = match usbmuxd.connect(0).await {
-        Ok(mut usbmuxd) => usbmuxd.get_devices().await?,
+    // Without the service, a phone on Wi-Fi or an Apple TV can still be picked.
+    let (mut connected, failed) = match sidelight_utils::service_devices(&usbmuxd).await {
+        Ok(listed) => (listed, None),
         // Linux's usbmuxd runs only while a phone is plugged in.
-        Err(_) if cfg!(target_os = "linux") => Vec::new(),
-        Err(e) => return Err(e.into()),
+        Err(IdeviceError::Socket(e))
+            if cfg!(target_os = "linux") && e.kind() != ErrorKind::TimedOut =>
+        {
+            (Vec::new(), None)
+        }
+        Err(e) => (Vec::new(), Some(asking_failed(e.into()))),
     };
     connected.retain(|dev| !sidelight_utils::left_out(dev));
     let mut devices = futures::future::join_all(connected.into_iter().map(Device::new)).await;
     #[cfg(any(windows, target_os = "linux"))]
     devices.extend(sidelight_utils::wifi::on_wifi_now().await);
     if devices.is_empty() && tvs.is_empty() {
-        return Err(anyhow!(
-            "No devices connected. Please connect a device or give its UDID with --udid"
-        ));
+        return Err(failed.unwrap_or_else(|| {
+            anyhow!("No devices connected. Please connect a device or give its UDID with --udid")
+        }));
+    }
+    if let Some(e) = failed {
+        log::warn!("{e}");
     }
     devices.retain(|d| !tvs.iter().any(|tv| tv.udid == d.udid));
     devices.extend(tvs.iter().map(apple_tv::PairedTv::device));
@@ -191,4 +200,43 @@ async fn pick_app(device: &Device) -> Result<String> {
         .default(0)
         .interact()?;
     Ok(ids.swap_remove(picked))
+}
+
+/// What to do when the service that finds devices on the cable doesn't answer.
+const NO_SERVICE: &str = if cfg!(windows) {
+    "Apple's device service isn't answering on this PC. Restart the PC, or if it was never set up, open Sidelight and \
+     press Set up."
+} else if cfg!(target_os = "linux") {
+    "usbmuxd isn't answering, so no device can be found. Check it's installed, and that your device is plugged in."
+} else {
+    "This Mac's device service isn't answering. Restart the Mac, then try again."
+};
+
+/// Asking the service for its devices went wrong: said with what to do, above the library's own words.
+fn asking_failed(e: sidelight_utils::Error) -> anyhow::Error {
+    let no_service = matches!(e, sidelight_utils::Error::Idevice(_));
+    let e = anyhow::Error::from(e);
+    match no_service {
+        true => e.context(NO_SERVICE),
+        false => e,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A service that isn't there is told from a device that isn't: only the first is about this computer.
+    #[tokio::test]
+    async fn a_missing_device_service_says_what_to_do() {
+        let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = nobody.local_addr().unwrap();
+        drop(nobody);
+        let refused = tokio::net::TcpStream::connect(at).await.unwrap_err();
+        let e = asking_failed(sidelight_utils::Error::Idevice(refused.into()));
+        assert_eq!(e.to_string(), NO_SERVICE);
+        assert!(format!("{e:#}").contains("socket"), "{e:#}");
+        let e = asking_failed(sidelight_utils::Error::Other("Device X not found".into()));
+        assert!(e.to_string().ends_with("Device X not found"), "{e}");
+    }
 }

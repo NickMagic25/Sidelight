@@ -281,6 +281,9 @@ impl Signer {
     /// gets none, or the custom ones with `single_profile`.
     fn sign_part(&self, part: &Bundle, mut settings: SigningSettings<'_>) -> Result<(), Error> {
         if *part.bundle_type() == BundleType::Unknown {
+            if let Some(program) = part.names_a_program() {
+                log::warn!("{program:?} can't be signed, so it's left as it came");
+            }
             return Ok(());
         }
         if self.options.mode == SignerMode::Adhoc {
@@ -998,6 +1001,105 @@ mod tests {
             let list = std::fs::read_to_string(list.join("_CodeSignature/CodeResources"));
             assert!(!list.unwrap().contains("signing-part"), "{part}");
         }
+    }
+
+    /// A framework is always signed, so one holding no program ends the signing with an error, not the whole app.
+    #[tokio::test]
+    async fn a_framework_that_is_a_static_library_is_refused() {
+        let stage = crate::Stage::new("sign-static").unwrap();
+        let bundle = app(stage.path(), &[], true);
+        let framework = bundle.bundle_dir().join("Frameworks/F.framework");
+        assert!(framework.is_dir(), "the test app's own framework");
+        std::fs::write(framework.join("F"), crate::bundle::tests::static_library()).unwrap();
+        let signed = Signer::new(None, SignerOptions::default());
+        let refused = signed.sign_bundle(&bundle).await.unwrap_err().to_string();
+        assert!(refused.contains("no program inside"), "{refused}");
+    }
+
+    /// A damaged or hand-made app gives an error: no number in a program's header may end Sidelight itself.
+    #[test]
+    fn a_program_with_a_spoiled_header_never_ends_the_signing_app() {
+        let stage = crate::Stage::new("sign-spoiled").unwrap();
+        let at = stage.path().join("Spoiled.dylib");
+        let signer = UnifiedSigner::new(SigningSettings::default());
+        let unsigned = std::fs::read(crate::bundle::tests::TWEAK).unwrap();
+        let mut stops = Vec::new();
+        for good in [unsigned, crate::bundle::tests::signed_library().0] {
+            let number = |at: usize| u32::from_le_bytes(good[at..at + 4].try_into().unwrap());
+            for place in (0..32 + number(20) as usize).step_by(4) {
+                let was = number(place);
+                for spoiled in [0, 1, was ^ 16, was ^ 0x4000, i32::MAX as u32, u32::MAX] {
+                    let mut file = good.clone();
+                    file[place..place + 4].copy_from_slice(&spoiled.to_le_bytes());
+                    std::fs::write(&at, file).unwrap();
+                    let signing =
+                        std::panic::AssertUnwindSafe(|| signer.sign_macho(&at, &at).is_ok());
+                    if std::panic::catch_unwind(signing).is_err() {
+                        stops.push((place, spoiled));
+                    }
+                }
+            }
+        }
+        assert!(stops.is_empty(), "{stops:?}");
+    }
+
+    /// A device refuses a program another team signed, whatever kind of folder holds it: a test runner keeps its tests
+    /// in an `.xctest`, with frameworks of their own, and a tweak can bring a `.bundle` with one.
+    #[tokio::test]
+    async fn every_folder_with_a_program_is_signed() {
+        let stage = crate::Stage::new("sign-kinds").unwrap();
+        let bundle = app(stage.path(), &[], true);
+        let part = |folder: &str, program: &[u8]| {
+            let folder = bundle.bundle_dir().join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let info = [
+                // As a test runner built by Xcode has it: the app's own ID.
+                ("CFBundleIdentifier", "io.github.second-light.UpdateTest"),
+                ("CFBundleExecutable", "Program"),
+            ];
+            let info = info.map(|(key, value)| (key.to_owned(), Value::from(value)));
+            Value::Dictionary(info.into_iter().collect())
+                .to_file_xml(folder.join("Info.plist"))
+                .unwrap();
+            std::fs::write(folder.join("Program"), program).unwrap();
+            folder
+        };
+        let program = std::fs::read(fixture("Tweak.dylib")).unwrap();
+        let signed = [
+            "PlugIns/Tests.xctest",
+            "PlugIns/Tests.xctest/Frameworks/Lib.framework",
+            "Tweak.bundle",
+            "Frameworks/Code.bundle",
+            "Other/Part.plugin",
+            "Frameworks/Engine",
+        ]
+        .map(|folder| part(folder, &program));
+        let resources = part("Resources.bundle", b"no program");
+
+        let options = SignerOptions {
+            custom_identifier: Some("com.example.new".into()),
+            ..Default::default()
+        };
+        let mut signer = Signer::new(None, options);
+        signer.modify_bundle(&bundle, &None).await.unwrap();
+        signer.sign_bundle(&bundle).await.unwrap();
+
+        for folder in signed {
+            let now = std::fs::read(folder.join("Program")).unwrap();
+            assert!(now != program, "{folder:?} keeps its old signature");
+            assert!(
+                folder.join("_CodeSignature/CodeResources").is_file(),
+                "{folder:?}"
+            );
+            assert!(
+                !folder.join("embedded.mobileprovision").exists(),
+                "{folder:?}"
+            );
+        }
+        let kept = std::fs::read(resources.join("Program")).unwrap();
+        assert_eq!(kept, b"no program");
+        assert!(!resources.join("_CodeSignature").exists());
+        assert_eq!(entitled_parts(&bundle).unwrap().len(), 2, "no App ID each");
     }
 
     fn named(pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {

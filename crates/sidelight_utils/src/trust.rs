@@ -5,10 +5,10 @@
 use std::time::Duration;
 
 use idevice::lockdown::LockdownClient;
-use idevice::usbmuxd::UsbmuxdDevice;
+use idevice::usbmuxd::{UsbmuxdAddr, UsbmuxdDevice};
 use idevice::{IdeviceError, IdeviceService};
 
-use crate::device::INSTALLATION_LABEL;
+use crate::device::{INSTALLATION_LABEL, ThroughService, ask_service, service_devices};
 use crate::{Device, Error, on_cable};
 
 mod pairing;
@@ -55,15 +55,15 @@ impl Device {
     pub async fn trust(&self) -> Result<Trust, Error> {
         let cable = self.cable()?;
         let addr = crate::usbmuxd();
-        let record = match addr.connect(0).await?.get_pair_record(&self.udid).await {
-            Ok(record) => record,
+        let kept = async { addr.connect(0).await?.get_pair_record(&self.udid).await };
+        let record = match ask_service(kept).await {
             Err(IdeviceError::UnexpectedResponse(why)) if why.contains("PairRecordData") => {
                 return Ok(Trust::Missing);
             }
-            Err(e) => return Err(e.into()),
+            record => record?,
         };
-        let mut lockdown =
-            LockdownClient::connect(&cable.to_provider(addr, INSTALLATION_LABEL)).await?;
+        let way = ThroughService::new(addr, cable, INSTALLATION_LABEL);
+        let mut lockdown = LockdownClient::connect(&way).await?;
         match lockdown.start_session(&record).await {
             Ok(()) => Ok(Trust::Trusted),
             Err(IdeviceError::InvalidHostID) => Ok(Trust::Forgotten),
@@ -76,30 +76,31 @@ impl Device {
     async fn pair(&self, made: &mut Option<pairing::Certificates>) -> Result<(), Error> {
         let cable = self.cable()?;
         let addr = crate::usbmuxd();
-        let mut usbmuxd = addr.connect(0).await?;
-        let mut lockdown =
-            LockdownClient::connect(&cable.to_provider(addr, INSTALLATION_LABEL)).await?;
+        let mut usbmuxd = ask_service(addr.connect(0)).await?;
+        let way = ThroughService::new(addr, cable, INSTALLATION_LABEL);
+        let mut lockdown = LockdownClient::connect(&way).await?;
         let host_id = uuid::Uuid::new_v4().to_string().to_uppercase();
-        let buid = usbmuxd.get_buid().await?;
+        let buid = ask_service(usbmuxd.get_buid()).await?;
         let mut record = pairing::pair(&mut lockdown, made, host_id, buid).await?;
         record.udid = Some(self.udid.clone());
-        usbmuxd
-            .save_pair_record(&self.udid, record.serialize()?)
-            .await?;
+        ask_service(usbmuxd.save_pair_record(&self.udid, record.serialize()?)).await?;
         Ok(())
     }
+}
 
-    /// The phone is still on the device service under the same number.
-    async fn listed(&self) -> bool {
-        let addr = crate::usbmuxd();
-        let Ok(mut usbmuxd) = addr.connect(0).await else {
-            return false;
-        };
-        usbmuxd
-            .get_devices()
-            .await
-            .is_ok_and(|all| all.iter().any(|d| d.device_id == self.device_id))
+/// The phone is still on the device service under the same number. A service too slow to answer doesn't say it left.
+async fn still_listed(service: &UsbmuxdAddr, device: &Device) -> bool {
+    match service_devices(service).await {
+        Ok(all) => among(&all, device),
+        Err(IdeviceError::Socket(e)) => e.kind() == std::io::ErrorKind::TimedOut,
+        Err(_) => false,
     }
+}
+
+/// A service that has started again may give its number to another phone.
+fn among(all: &[UsbmuxdDevice], device: &Device) -> bool {
+    all.iter()
+        .any(|d| d.device_id == device.device_id && d.udid == device.udid)
 }
 
 /// Watches a phone just plugged in until it trusts this computer, refuses, or is unplugged; `report` hears each change.
@@ -111,7 +112,8 @@ pub async fn watch(device: &Device, mut report: impl FnMut(Seen)) {
         }
     };
     let (mut fails, mut made) = (0, None);
-    while device.listed().await {
+    let service = crate::usbmuxd();
+    while still_listed(&service, device).await {
         let seen = match device.trust().await {
             Ok(Trust::Trusted) => Ok(Seen::Trusted),
             Ok(_) if RAISES => {
@@ -141,7 +143,7 @@ pub async fn watch(device: &Device, mut report: impl FnMut(Seen)) {
         }
         tokio::time::sleep(EVERY).await;
     }
-    while device.listed().await {
+    while still_listed(&service, device).await {
         if let Ok(Trust::Trusted) = device.trust().await {
             return tell(Seen::Trusted);
         }
@@ -163,7 +165,7 @@ fn answered(answer: Result<(), Error>) -> Result<Seen, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use idevice::usbmuxd::Connection;
+    use idevice::{provider::IdeviceProvider, usbmuxd::Connection};
 
     fn device(connection: Connection) -> Device {
         Device {
@@ -191,6 +193,36 @@ mod tests {
         assert_eq!(said(IdeviceError::UserDeniedPairing), Some(Seen::Refused));
         assert_eq!(said(IdeviceError::PasswordProtected), Some(Seen::Waiting));
         assert_eq!(said(IdeviceError::GetProhibited), None);
+    }
+
+    /// A service that takes the connection and never answers: every question to it ends, and the phone hasn't left. One
+    /// that has gone took its phones with it.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_service_is_given_up_on_but_keeps_its_phones() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let service = UsbmuxdAddr::TcpSocket(silent.local_addr().unwrap());
+        let phone = device(Connection::Usb);
+        let way = ThroughService::new(service.clone(), phone.cable().unwrap(), "test");
+        let late =
+            |e| matches!(e, IdeviceError::Socket(e) if e.kind() == std::io::ErrorKind::TimedOut);
+        assert!(way.connect(1).await.is_err_and(late));
+        assert!(way.get_pairing_file().await.is_err_and(late));
+        assert!(still_listed(&service, &phone).await);
+        // Hangs up at once: some systems never say that nobody is at an address.
+        let closing = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stopped = UsbmuxdAddr::TcpSocket(closing.local_addr().unwrap());
+        tokio::spawn(async move { while closing.accept().await.is_ok() {} });
+        tokio::time::resume();
+        assert!(!still_listed(&stopped, &phone).await);
+    }
+
+    #[test]
+    fn another_phone_under_the_same_number_isnt_the_one_watched() {
+        let phone = device(Connection::Usb);
+        let mut listed = phone.usbmuxd_device.clone().unwrap();
+        assert!(among(std::slice::from_ref(&listed), &phone));
+        listed.udid = "00008150-0000000000000001".into();
+        assert!(!among(&[listed], &phone));
     }
 
     #[test]

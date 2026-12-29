@@ -118,6 +118,50 @@ impl Case {
     }
 }
 
+/// A device service that isn't there, and one that takes the call and never says a word, each with and without `--udid`:
+/// what to do is said, in good time. (Without one, Windows and Linux look for the computer's own phones on Wi-Fi.)
+#[test]
+fn a_device_service_that_says_nothing_is_given_up_on() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = silent.local_addr().map(|at| (silent, at)).unwrap();
+    let case = Case::new("silent-service");
+    let run = |service: String, udid: &[&str]| {
+        let started = std::time::Instant::now();
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_sidelight-cli"))
+            .args(["device", "--install", "nothing.ipa"])
+            .args(udid)
+            .env("HOME", &case.dir)
+            .env("USERPROFILE", &case.dir)
+            .env("XDG_CONFIG_HOME", &case.dir)
+            .env("APPDATA", &case.dir)
+            .env("USBMUXD_SOCKET_ADDRESS", service)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        while cli.try_wait().unwrap().is_none() {
+            if started.elapsed().as_secs() >= 40 {
+                cli.kill().unwrap();
+                panic!("still waiting: {udid:?}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let said = cli.wait_with_output().unwrap().stderr;
+        let said = String::from_utf8_lossy(&said).into_owned();
+        assert!(said.contains("isn't answering"), "{udid:?}: {said}");
+    };
+    std::thread::scope(|all| {
+        for service in ["127.0.0.1:1".to_owned(), silent.1.to_string()] {
+            for udid in [&["--udid", "00008150-00000000000000A1"][..], &[]] {
+                if cfg!(target_os = "macos") || !udid.is_empty() {
+                    let (run, service) = (&run, service.clone());
+                    all.spawn(move || run(service, udid));
+                }
+            }
+        }
+    });
+}
+
 /// The log lines kept (see the top), and any other output; a dropped log line's continuation lines go with it.
 fn kept_lines(text: &str) -> Vec<String> {
     let uuid = regex::Regex::new(

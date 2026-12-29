@@ -13,7 +13,9 @@ pub use utils::revocation;
 use std::time::Duration;
 
 pub use apple_codesign::cryptography::count_digested_bytes;
-pub use apple_codesign::{AppleCodesignError, SettingsScope, SigningSettings, UnifiedSigner};
+pub use apple_codesign::{
+    AppleCodesignError, MachFile, SettingsScope, SigningSettings, UnifiedSigner,
+};
 pub use omnisette::{AnisetteConfiguration, AnisetteError, CURRENT_MAC_CLIENT_INFO};
 pub use utils::{
     AtTheLimit, CertKind, CertSummary, CertificateIdentity, MachO, MachOExt, MobileProvision, P12,

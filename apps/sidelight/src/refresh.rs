@@ -1177,6 +1177,41 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Every way of renewing an app saves its new end through `set_schedule`: the date shown moves for that app alone,
+    /// for each app of a pass.
+    #[tokio::test]
+    async fn every_app_renewed_shows_its_new_end() {
+        let dir = sidelight_utils::Stage::new("ends").unwrap();
+        let store_path = dir.path().join("accounts.json");
+        let old = Utc::now() - chrono::Duration::days(2);
+        let app = |path: &str| RefreshApp {
+            path: path.into(),
+            scheduled_refresh: old,
+            resign_owed: true,
+            ..Default::default()
+        };
+        let apps = vec![app("One.app"), app("Two.app"), app("Left.app")];
+        let mut store = AccountStore::load_sync(&Some(store_path.clone())).unwrap();
+        store
+            .add_or_update_refresh_device_sync(entry("name@example.com", apps.clone()))
+            .unwrap();
+        let refresher = Refresher {
+            store_path,
+            ..Refresher::new()
+        };
+        let next = Utc::now() + chrono::Duration::days(6);
+        for (app, resigned) in [(&apps[0], false), (&apps[1], true)] {
+            let saved = refresher.set_schedule("LIST-1", app, next, resigned).await;
+            assert_eq!(saved, Ok(()));
+        }
+        let saved = refresher.saved().unwrap();
+        let shown = &saved.get_refresh_device("LIST-1").unwrap().apps;
+        let ends: Vec<_> = shown.iter().map(|a| (runs_out(a), a.resign_owed)).collect();
+        let early = chrono::Duration::days(DAYS_EARLY);
+        let expected = [(next, true), (next, false), (old, true)].map(|(d, o)| (d + early, o));
+        assert_eq!(ends, expected);
+    }
+
     /// A phone's apps may be from several Apple IDs: one that Apple blocks, or that must sign in again, mustn't stop
     /// the others' being renewed.
     #[test]

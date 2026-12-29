@@ -28,6 +28,8 @@ pub enum Setup {
     Ready,
     /// Set up, but Apple's device service isn't running: a restart of the PC starts it.
     Restart,
+    /// The same of one installed before, which stopped or never started: said until it answers.
+    Silent,
     /// It didn't work, and why, in plain words.
     Failed(String),
 }
@@ -58,6 +60,14 @@ pub fn can_set_up() -> bool {
     #[cfg(windows)]
     return !sidelight_utils::device_service_setup::installed()
         && sidelight_utils::device_service_setup::supported();
+    #[cfg(not(windows))]
+    false
+}
+
+/// Apple Mobile Device Support is on this PC, so its service should be answering.
+pub fn installed() -> bool {
+    #[cfg(windows)]
+    return sidelight_utils::device_service_setup::installed();
     #[cfg(not(windows))]
     false
 }
@@ -130,12 +140,19 @@ pub fn after_setup(result: Result<(), String>, answering: bool, phone: bool) -> 
 }
 
 /// The line once a wait for the service ends: ready, but silent for the whole wait, needs a restart. `silent_for`: how
-/// long the service hasn't answered (`None` while it answers).
-pub fn after_wait(line: Option<Setup>, silent_for: Option<std::time::Duration>) -> Option<Setup> {
+/// long the service hasn't answered (`None` while it answers). Where there's no line yet its silence is said, as no phone
+/// on the cable shows: installed on this PC (`installed`), or taken off it since it stopped (`can_set_up`).
+pub fn after_wait(
+    line: Option<Setup>,
+    silent_for: Option<std::time::Duration>,
+    installed: bool,
+    can_set_up: bool,
+) -> Option<Setup> {
+    let silent = silent_for.is_some_and(|silent| silent >= SERVICE_START);
     match line {
-        Some(Setup::Ready) if silent_for.is_some_and(|silent| silent >= SERVICE_START) => {
-            Some(Setup::Restart)
-        }
+        Some(Setup::Ready) if silent => Some(Setup::Restart),
+        None if silent && installed => Some(Setup::Silent),
+        None if silent && can_set_up => Some(Setup::Missing),
         line => line,
     }
 }
@@ -200,7 +217,7 @@ pub fn view(look: Look, setup: &Setup) -> Element<'_, Message> {
             t!("devsvc_ready_help"),
             None,
         ),
-        Setup::Restart => (
+        Setup::Restart | Setup::Silent => (
             Tone::Action,
             t!("devsvc_restart"),
             t!("devsvc_restart_help"),
@@ -368,22 +385,80 @@ mod tests {
         let second = std::time::Duration::from_secs(1);
         // Silent for the whole wait (Windows wanted a restart, say).
         assert_eq!(
-            after_wait(Some(Setup::Ready), Some(SERVICE_START)),
+            after_wait(Some(Setup::Ready), Some(SERVICE_START), false, true),
             Some(Setup::Restart)
         );
         // Answering, or silent only since a later stop that has its own wait.
-        assert_eq!(after_wait(Some(Setup::Ready), None), Some(Setup::Ready));
         assert_eq!(
-            after_wait(Some(Setup::Ready), Some(SERVICE_START - second)),
+            after_wait(Some(Setup::Ready), None, true, false),
             Some(Setup::Ready)
         );
-        assert_eq!(after_wait(None, Some(SERVICE_START)), None);
+        assert_eq!(
+            after_wait(
+                Some(Setup::Ready),
+                Some(SERVICE_START - second),
+                true,
+                false
+            ),
+            Some(Setup::Ready)
+        );
+        assert_eq!(after_wait(None, Some(SERVICE_START), false, false), None);
         // Once the service answers it's ready again, until a phone appears.
         assert_eq!(
             after_service(Some(Setup::Restart), true, false),
             Some(Setup::Ready)
         );
         assert_eq!(after_phone(Some(Setup::Restart)), None);
+    }
+
+    /// Installed long ago, but stopped, switched off or not started with Windows: no phone shows, and the line says why.
+    #[test]
+    fn an_installed_service_that_stays_silent_asks_for_a_restart() {
+        let second = std::time::Duration::from_secs(1);
+        let line = after_service(None, false, false);
+        assert_eq!(line, None, "a moment's silence says nothing");
+        let wait = |line, silent_for| after_wait(line, silent_for, true, false);
+        assert_eq!(wait(None, Some(SERVICE_START - second)), None);
+        assert_eq!(wait(None, None), None);
+        let line = wait(line, Some(SERVICE_START));
+        assert_eq!(line, Some(Setup::Silent));
+        assert_eq!(after_service(line.clone(), false, false), line);
+        assert_eq!(after_service(line.clone(), true, false), None);
+        assert_eq!(after_phone(line), None);
+        // The offer to set it up, or how that went, is never written over.
+        for line in [Setup::Missing, Setup::Failed("why".into())] {
+            let kept = wait(Some(line.clone()), Some(SERVICE_START));
+            assert_eq!(kept, Some(line));
+        }
+    }
+
+    /// Another iTunes takes the place of the one that brought the service: it's stopped first, and removed after.
+    #[test]
+    fn a_service_removed_after_it_stopped_is_offered_again() {
+        let line = after_service(None, false, false);
+        assert_eq!(line, None, "still installed as it stops");
+        let line = after_wait(line, Some(SERVICE_START), false, true);
+        assert_eq!(line, Some(Setup::Missing));
+    }
+
+    /// The window itself waits out a silence and then says so, as this computer has the service or not.
+    #[test]
+    fn the_window_says_so_once_the_service_has_been_silent() {
+        let mut window = crate::screen::Sidelight::at_rest(Default::default());
+        let waits = window.update(Message::DeviceServiceAnswering(false));
+        assert_eq!(
+            waits.units() > 0,
+            !can_set_up(),
+            "offered at once, or waited for"
+        );
+        window.device_service = None;
+        window.service_silent_since = std::time::Instant::now().checked_sub(SERVICE_START);
+        let _ = window.update(Message::DeviceServiceWaited);
+        let said = after_wait(None, Some(SERVICE_START), installed(), can_set_up());
+        assert_eq!(window.device_service, said);
+        let _ = window.update(Message::DeviceServiceAnswering(true));
+        assert_eq!(window.device_service, None);
+        assert_eq!(window.service_silent_since, None);
     }
 
     #[test]

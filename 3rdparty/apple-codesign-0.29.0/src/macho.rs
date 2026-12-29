@@ -104,17 +104,22 @@ impl<'a> MachOBinary<'a> {
                 .ok_or(AppleCodesignError::MissingLinkedit)?;
 
             let linkedit_segment_start_offset = linkedit.fileoff as usize;
-            let linkedit_segment_end_offset = linkedit_segment_start_offset + linkedit.data.len();
             let signature_file_start_offset = linkedit_data_command.dataoff as usize;
             let signature_file_end_offset =
                 signature_file_start_offset + linkedit_data_command.datasize as usize;
-            let signature_segment_start_offset =
-                linkedit_data_command.dataoff as usize - linkedit.fileoff as usize;
+            // A damaged header can place it anywhere.
+            let outside = || AppleCodesignError::InvalidBinary("signature outside __LINKEDIT".into());
+            let signature_segment_start_offset = signature_file_start_offset
+                .checked_sub(linkedit_segment_start_offset)
+                .ok_or_else(outside)?;
+            let linkedit_segment_end_offset = linkedit_segment_start_offset + linkedit.data.len();
             let signature_segment_end_offset =
                 signature_segment_start_offset + linkedit_data_command.datasize as usize;
 
-            let signature_data =
-                &linkedit.data[signature_segment_start_offset..signature_segment_end_offset];
+            let signature_data = linkedit
+                .data
+                .get(signature_segment_start_offset..signature_segment_end_offset)
+                .ok_or_else(outside)?;
 
             Ok(Some(MachOSignatureData {
                 linkedit_segment_index,
@@ -309,6 +314,7 @@ impl<'a> MachOBinary<'a> {
     /// signed signature), so this limitation hopefully isn't impactful.
     pub fn check_signing_capability(&self) -> Result<(), AppleCodesignError> {
         let last_segment = self.linkedit_segment_assert_last()?;
+        self.find_signature_data()?;
 
         // Rules:
         //
@@ -347,7 +353,8 @@ impl<'a> MachOBinary<'a> {
             let load_commands_end_offset =
                 last_load_command.offset + last_load_command.command.cmdsize();
 
-            if first_section.0.offset as usize - load_commands_end_offset
+            // A first section with no place in the file has no room before it.
+            if (first_section.0.offset as usize).saturating_sub(load_commands_end_offset)
                 >= SIZEOF_LINKEDIT_DATA_COMMAND
             {
                 Ok(())
