@@ -115,7 +115,13 @@ impl Pairing {
             Step::Waiting { long } => {
                 let mut said = column![box_words(look, t!("phone_pair_where").into()), steps(look)];
                 said = match long {
-                    true => said.push(lined(help(t!("phone_pair_check"), look.amber_dot))),
+                    true => {
+                        said.push(lined(help(t!("phone_pair_check"), look.amber_dot)))
+                            // The installer lets phones in; the portable copy, or a firewall once told no, doesn't.
+                            .push(cfg!(windows).then(|| {
+                                lined(help(t!("phone_pair_check_firewall"), look.amber_dot))
+                            }))
+                    }
                     false => said
                         .push(lined(help(t!("phone_pair_needs"), look.dim)))
                         .push(lined(help(t!("phone_pair_waiting"), look.dim))),
