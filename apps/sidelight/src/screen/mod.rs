@@ -952,7 +952,7 @@ impl Sidelight {
                 let phone = self
                     .devices
                     .iter()
-                    .any(|device| device.device_id != u32::MAX && !device.paired_tv());
+                    .any(|device| device.device_id != u32::MAX && !device.by_code());
                 let answering = self.service_silent_since.is_none();
                 self.device_service = device_service::after_setup(result, answering, phone);
                 match self.device_service {
@@ -1235,7 +1235,7 @@ impl Sidelight {
             self.store = Some(saved_settings());
         }
         // One Sidelight found on the network itself says nothing about the device service.
-        if phone && !device.paired_tv() && device.wifi_pairing.is_none() {
+        if phone && !device.by_code() && device.wifi_pairing.is_none() {
             self.device_service = device_service::after_phone(self.device_service.take());
         }
         let mut watch = Task::none();
@@ -1576,7 +1576,7 @@ impl Sidelight {
             Action::ReadSource(url) => {
                 // Its system version, unless it's an Apple TV not reached yet, or this Mac.
                 let device = self.selected_device.clone();
-                let device = device.filter(|d| !d.is_mac && !d.paired_tv());
+                let device = device.filter(|d| !d.is_mac && !d.by_code());
                 let asked = url.clone();
                 task(
                     Threads::One,

@@ -61,7 +61,7 @@ impl Sidelight {
                 Task::none()
             }
             Asked::ForgetTv => {
-                let Some(tv) = screen.device.device.clone().filter(|d| d.paired_tv()) else {
+                let Some(tv) = screen.device.device.clone().filter(|d| d.by_code()) else {
                     return Task::none();
                 };
                 let bin = |path: &std::path::Path| {

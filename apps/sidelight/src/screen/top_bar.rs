@@ -31,7 +31,7 @@ pub(super) fn name(device: &Device) -> String {
 /// How `device` is connected: USB or Wi-Fi (always, for an Apple TV paired by its code); none for this Mac or a device
 /// reached from anywhere.
 fn tag(device: &Device) -> Option<String> {
-    if device.paired_tv() {
+    if device.by_code() {
         return Some(t!("wifi").to_string());
     }
     match device.usbmuxd_device.as_ref()?.connection_type {
@@ -114,8 +114,8 @@ fn listed_already(devices: &[Device], device: &Device, chosen: Option<u32>) -> b
     device.apple_tv
         && devices.iter().any(|d| {
             d.udid == device.udid
-                && d.paired_tv() != device.paired_tv()
-                && (is_chosen(d) || d.paired_tv() && !is_chosen(device))
+                && d.by_code() != device.by_code()
+                && (is_chosen(d) || d.by_code() && !is_chosen(device))
         })
 }
 

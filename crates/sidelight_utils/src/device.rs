@@ -54,13 +54,14 @@ pub struct Device {
     pub is_mac: bool,
     /// An iPad, by its `DeviceClass`.
     pub tablet: bool,
-    /// An Apple TV, whichever way it's reached (`paired_tv`).
+    /// An Apple TV, however it's reached.
     pub apple_tv: bool,
     /// Its system's version, if it said it with its name.
     pub system: Option<String>,
     /// For a phone Sidelight found on Wi-Fi itself (Windows and Linux): this computer's pairing with it, to reach it
     /// there.
     pub wifi_pairing: Option<KeptPairing>,
+    pub(crate) coded: bool,
 }
 
 /// A test build sees no real device unless `SIDELIGHT_TEST_DEVICES` asks.
@@ -173,6 +174,7 @@ impl Device {
             apple_tv: said.apple_tv,
             system: said.system,
             wifi_pairing,
+            coded: false,
         }
     }
 
@@ -189,6 +191,7 @@ impl Device {
             apple_tv,
             system: None,
             wifi_pairing: None,
+            coded: false,
         }
     }
 
@@ -215,12 +218,22 @@ impl Device {
             apple_tv: false,
             system: None,
             wifi_pairing: None,
+            coded: false,
         }
     }
 
     /// An Apple TV, with its tunnel once reached. Its number in lists comes from its UDID, above any the device
     /// service gives.
     pub fn apple_tv(name: DeviceName, udid: String, tunnel: Option<TunnelLink>) -> Self {
+        Self::coded(name, udid, (true, false), tunnel)
+    }
+
+    pub(crate) fn coded(
+        name: DeviceName,
+        udid: String,
+        (apple_tv, tablet): (bool, bool),
+        tunnel: Option<TunnelLink>,
+    ) -> Self {
         name.given().into_iter().for_each(crate::log_mask::hide);
         Self {
             name,
@@ -229,16 +242,17 @@ impl Device {
             usbmuxd_device: None,
             tunnel,
             is_mac: false,
-            tablet: false,
-            apple_tv: true,
+            tablet,
+            apple_tv,
             system: None,
             wifi_pairing: None,
+            coded: true,
         }
     }
 
-    /// An Apple TV reached by the pairing its code made (`apple_tv.rs`), not one the device service lists.
-    pub fn paired_tv(&self) -> bool {
-        self.apple_tv && self.usbmuxd_device.is_none()
+    /// Reached by the pairing a code made (`by_code.rs`), not by the device service.
+    pub fn by_code(&self) -> bool {
+        self.usbmuxd_device.is_none() && (self.apple_tv || self.coded)
     }
 
     /// Its name, or its kind when it gave none.

@@ -689,7 +689,7 @@ impl SettingsScreen {
             line(look),
             setting(look, t!("settings_udid"), None, udid),
         ];
-        if device.paired_tv() {
+        if device.by_code() {
             let forget = small(
                 look,
                 t!("settings_forget").into(),

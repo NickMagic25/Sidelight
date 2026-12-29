@@ -8,7 +8,7 @@ use futures::channel::oneshot;
 use iced::widget::{Column, column};
 use iced::{Element, Task};
 use rust_i18n::t;
-use sidelight_utils::by_code::{self, PairedTv};
+use sidelight_utils::by_code::{self, Paired};
 
 use super::enrollment::shown;
 use super::parts;
@@ -53,13 +53,13 @@ struct Form {
 
 #[derive(Debug)]
 enum Step {
-    Source(Vec<PairedTv>, Option<usize>),
-    Server(PairedTv),
-    Finding(PairedTv, Details),
-    Entry(PairedTv, Details, Vec<Target>, Option<usize>),
-    Confirm(PairedTv, Details, Target, bool),
-    Sending(PairedTv),
-    Done(PairedTv, Result<(), Error>),
+    Source(Vec<Paired>, Option<usize>),
+    Server(Paired),
+    Finding(Paired, Details),
+    Entry(Paired, Details, Vec<Target>, Option<usize>),
+    Confirm(Paired, Details, Target, bool),
+    Sending(Paired),
+    Done(Paired, Result<(), Error>),
 }
 
 #[derive(Debug)]
@@ -109,7 +109,7 @@ fn new_attempt() -> u64 {
 }
 
 fn source() -> Step {
-    Step::Source(by_code::paired(&get_data_path()), None)
+    Step::Source(by_code::tvs(&get_data_path()), None)
 }
 
 pub(super) fn update(dialog: &mut Option<Box<Sync>>, message: Message) -> Task<Message> {
@@ -243,7 +243,7 @@ fn ending(id: &str) -> String {
 }
 
 /// A name to show, kept from turning the words round it, and the details beside it.
-fn tv_label(tv: &PairedTv) -> (String, String) {
+fn tv_label(tv: &Paired) -> (String, String) {
     let model = shown(&tv.model);
     let id = ending(&tv.udid);
     let about = if model.is_empty() {
@@ -271,7 +271,7 @@ fn named(name: &str) -> String {
 
 impl Sync {
     /// Reads the server's Apple TV entries. Only the owner's token goes there.
-    fn find(&mut self, tv: PairedTv, details: Details) -> Task<Message> {
+    fn find(&mut self, tv: Paired, details: Details) -> Task<Message> {
         let attempt = new_attempt();
         self.attempt = attempt;
         self.step = Step::Finding(tv, details.clone());
@@ -286,7 +286,7 @@ impl Sync {
     }
 
     /// What was confirmed, taken once: only by the confirmation showing now, and once its button can be pressed.
-    fn approve(&mut self, id: u64) -> Option<(PairedTv, Details, Target, oneshot::Receiver<()>)> {
+    fn approve(&mut self, id: u64) -> Option<(Paired, Details, Target, oneshot::Receiver<()>)> {
         let Step::Confirm(tv, details, target, true) = &self.step else {
             return None;
         };
@@ -454,8 +454,8 @@ mod tests {
 
     const ORIGIN: &str = "https://store.example:8443";
 
-    fn tv(name: &str) -> PairedTv {
-        PairedTv {
+    fn tv(name: &str) -> Paired {
+        Paired {
             udid: "00008110-0000000012345678".into(),
             name: name.into(),
             model: "AppleTV14,1".into(),

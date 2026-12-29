@@ -54,15 +54,15 @@ stops only this computer: the server keeps its copy.
 - **Finding the TV.** On its pairing page the TV advertises `_remotepairing-manual-pairing._tcp` over Bonjour, with
   its name and model in the record (`apple_tv::waiting`). Once paired, it advertises `_remotepairing._tcp` under a
   name that changes; Sidelight knows its own TV by the record's `authTag`, which only a holder of the pairing can
-  check (`apple_tv::find`).
+  check (`by_code::find`).
 - **Pairing.** Sidelight asks the TV to pair (`setupManualPairing`); the TV shows its code and answers with its SRP
   salt and key, and the code typed in proves the computer to it (`RemotePairingClient` in idevice). The pairing is kept
   as `plume_<UDID>.plist` beside the settings, readable by the owner only, and the TV's name and model in
-  `apple-tvs.json` (`apple_tv::pair`, `paired`).
+  `apple-tvs.json` (`apple_tv::pair`, `by_code::tvs`).
 - **Reaching it.** The pairing opens an encrypted tunnel to the TV, and its service list (RSD) gives the TV's UDID
   and the ports of the services an install needs: file transfer (AFC), the installer and the profile service
-  (`apple_tv::open`). The tunnel lasts while the work that opened it runs, so the device menu lists a TV without one
-  and each install or refresh reaches the TV as it starts (`apple_tv::ready`). Sidelight looks for paired TVs on the
+  (`by_code::open`). The tunnel lasts while the work that opened it runs, so the device menu lists a TV without one
+  and each install or refresh reaches the TV as it starts (`by_code::ready`). Sidelight looks for paired TVs on the
   network every 15 seconds, and takes one off the menu after two looks in a row miss it.
 - **Through Tailscale.** Bonjour doesn't cross Tailscale, so a TV that isn't on the network is looked for among the
   account's Apple TVs (`tvOS` in Tailscale's status, `could_be` in `apps/sidelight/src/remote/setup.rs`), online ones
@@ -81,7 +81,7 @@ stops only this computer: the server keeps its copy.
 - **Not listed twice.** A TV in reach both ways is shown once. While a TV shows its pairing page, the device service also
   lists it under a made-up number built from its network address; nothing can be installed through that entry, so
   Sidelight leaves it out of the device menu (`device_watch::left_out`). Add an Apple TV shows one row for each TV,
-  whatever this computer hears it on, and tries each of its addresses until one answers (`apple_tv::connect_first`).
+  whatever this computer hears it on, and tries each of its addresses until one answers (`by_code::connect_first`).
 
 ## Limits and known issues
 

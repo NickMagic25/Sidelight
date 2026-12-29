@@ -936,7 +936,7 @@ pub(crate) mod tests {
         let (tv, _gone) = Device::on_wifi(UDID, at("127.0.0.45"), ours.clone())
             .await
             .expect("the Apple TV gave its name");
-        assert!(tv.apple_tv && !tv.tablet && !tv.paired_tv());
+        assert!(tv.apple_tv && !tv.tablet && !tv.by_code());
         assert_eq!(tv.system.as_deref(), Some("26.2"));
     }
 

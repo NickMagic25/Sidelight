@@ -1,6 +1,6 @@
 //! The one file format that carries an Apple TV pairing to a server, and the
 //! desktop's saved pairing put into it. Reading never changes what is saved.
-use crate::by_code::{PairedTv, paired, pairing_path};
+use crate::by_code::{Paired, pairing_path, tvs};
 use crate::enrollment::{matches_product, valid_device};
 use idevice::remote_pairing::RpPairingFile;
 use serde::{Deserialize, Serialize};
@@ -97,8 +97,8 @@ impl Package {
 /// trust, not a new pairing: removing it on the TV ends access for both.
 /// `tv` must still be exactly as listed. The file can't prove which TV it is
 /// for, so the server checks the TV's own answer whenever it connects.
-pub fn saved_package(dir: &Path, tv: &PairedTv) -> Result<Vec<u8>> {
-    let list = paired(dir);
+pub fn saved_package(dir: &Path, tv: &Paired) -> Result<Vec<u8>> {
+    let list = tvs(dir);
     let mut listed = list
         .iter()
         .filter(|saved| saved.udid.eq_ignore_ascii_case(&tv.udid));
@@ -161,7 +161,7 @@ fn read_pairing(input: impl Read) -> Option<RpPairingFile> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::by_code::{LIST, save_paired};
+    use crate::by_code::{TVS, save};
     use sidelight_core::replace_file;
     use std::path::PathBuf;
 
@@ -226,17 +226,17 @@ pub(super) mod tests {
     }
 
     /// A data folder as the desktop leaves it: its own list and pairing file.
-    fn desktop(name: &str) -> (PathBuf, PairedTv, RpPairingFile) {
+    fn desktop(name: &str) -> (PathBuf, Paired, RpPairingFile) {
         let dir = std::env::temp_dir().join(format!("sidelight-{name}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
-        let tv = PairedTv {
+        let tv = Paired {
             udid: DEVICE.into(),
             name: "Living Room".into(),
             model: PRODUCT.into(),
         };
         let pairing = fixture();
         replace_file(&pairing_path(&dir, DEVICE), &pairing.to_bytes()).unwrap();
-        save_paired(&dir, std::slice::from_ref(&tv)).unwrap();
+        save(&dir, TVS, std::slice::from_ref(&tv)).unwrap();
         (dir, tv, pairing)
     }
 
@@ -265,26 +265,26 @@ pub(super) mod tests {
     fn only_a_tv_exactly_as_listed_is_packaged() {
         let (dir, tv, _) = desktop("stale");
         for stale in [
-            PairedTv {
+            Paired {
                 name: "Den".into(),
                 ..tv.clone()
             },
-            PairedTv {
+            Paired {
                 model: "AppleTV11,1".into(),
                 ..tv.clone()
             },
-            PairedTv {
+            Paired {
                 udid: "00008110-0000000000000002".into(),
                 ..tv.clone()
             },
         ] {
             assert_eq!(saved_package(&dir, &stale), Err(STALE));
         }
-        save_paired(&dir, &[tv.clone(), tv.clone()]).unwrap();
+        save(&dir, TVS, &[tv.clone(), tv.clone()]).unwrap();
         assert_eq!(saved_package(&dir, &tv), Err(STALE));
-        save_paired(&dir, &[]).unwrap();
+        save(&dir, TVS, &[]).unwrap();
         assert_eq!(saved_package(&dir, &tv), Err(STALE));
-        std::fs::write(dir.join(LIST), b"damaged").unwrap();
+        std::fs::write(dir.join(TVS), b"damaged").unwrap();
         assert_eq!(saved_package(&dir, &tv), Err(STALE));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -295,19 +295,19 @@ pub(super) mod tests {
         // Readable through the path the ID would make, so only the ID check stops it.
         std::fs::create_dir(dir.join("plume_x")).unwrap();
         std::fs::write(dir.join("other.plist"), pairing.to_bytes()).unwrap();
-        let outside = PairedTv {
+        let outside = Paired {
             udid: "x/../other".into(),
             ..tv.clone()
         };
         assert!(pairing_path(&dir, &outside.udid).exists());
-        save_paired(&dir, std::slice::from_ref(&outside)).unwrap();
+        save(&dir, TVS, std::slice::from_ref(&outside)).unwrap();
         assert_eq!(saved_package(&dir, &outside), Err(STALE));
         for model in ["", "J255AP", "iPhone18,3", "AppleTV"] {
-            let listed = PairedTv {
+            let listed = Paired {
                 model: model.into(),
                 ..tv.clone()
             };
-            save_paired(&dir, std::slice::from_ref(&listed)).unwrap();
+            save(&dir, TVS, std::slice::from_ref(&listed)).unwrap();
             assert_eq!(saved_package(&dir, &listed), Err(MODEL));
         }
         std::fs::remove_dir_all(dir).unwrap();

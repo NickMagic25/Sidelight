@@ -225,7 +225,7 @@ pub(crate) fn apple_tvs() -> Subscription<Message> {
                         continue;
                     }
                 };
-                let paired = by_code::paired(&dir);
+                let paired = by_code::all(&dir);
                 let mut messages = Vec::new();
                 for tv in &paired {
                     let device = tv.device();

@@ -9,12 +9,8 @@ use std::time::Duration;
 
 use idevice::remote_pairing::{RemotePairingClient, RpPairingFile, RpPairingSocket};
 use mdns_sd::ResolvedService;
-use sidelight_core::replace_file;
 
-use crate::by_code::{
-    PairedTv, addresses_of, browse, connect_first, find, open, pairing_path, save_paired, text,
-    to_change,
-};
+use crate::by_code::{Paired, addresses_of, browse, connect_first, find, open, remember, text};
 use crate::remote::TunnelLink;
 use crate::{Device, Error};
 
@@ -82,12 +78,8 @@ where
     Fut: Future<Output = String>,
 {
     let (tv, pairing, tunnel) = pair_fresh(tv, PairAs::Desktop, code).await?;
-    replace_file(&pairing_path(dir, &tv.udid), &pairing.to_bytes())?;
-    let mut list = to_change(dir)?;
-    list.retain(|old| old.udid != tv.udid);
-    list.push(tv.clone());
-    save_paired(dir, &list)?;
-    Ok(Device::apple_tv(tv.name, tv.udid, Some(tunnel)))
+    remember(dir, &tv, &pairing.to_bytes())?;
+    Ok(tv.reached(Some(tunnel)))
 }
 
 /// Create an independent pairing using the code displayed by the selected TV.
@@ -96,7 +88,7 @@ async fn pair_fresh<F, Fut>(
     tv: &Waiting,
     purpose: PairAs,
     code: F,
-) -> Result<(PairedTv, RpPairingFile, TunnelLink), Error>
+) -> Result<(Paired, RpPairingFile, TunnelLink), Error>
 where
     F: Fn() -> Fut,
     Fut: Future<Output = String>,
@@ -127,7 +119,7 @@ where
         return Err(Error::Other("invalid TV service port".into()));
     }
     let (tunnel, udid) = open(doors, &mut pairing).await?;
-    let tv = PairedTv {
+    let tv = Paired {
         udid,
         name: peer.name.into(),
         model: peer.model,

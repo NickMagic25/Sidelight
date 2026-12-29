@@ -529,11 +529,11 @@ impl Reach for Devices {
             .await
             .map_err(|e| {
                 log::warn!("{} not reached: {e}", device.shown_name());
-                let paired = sidelight_utils::by_code::paired(&crate::defaults::get_data_path());
+                let paired = sidelight_utils::by_code::all(&crate::defaults::get_data_path());
                 match e {
                     sidelight_utils::Error::PairingRefused => Why::Pair,
                     _ if device.silent() => Why::Reach,
-                    _ if !paired.iter().any(|tv| tv.udid == device.udid) => Why::Pair,
+                    _ if !paired.iter().any(|one| one.udid == device.udid) => Why::Pair,
                     _ => Why::Reach,
                 }
             })

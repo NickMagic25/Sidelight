@@ -7,7 +7,7 @@ use super::{Details, Error, Target, send, targets};
 use idevice::remote_pairing::RpPairingFile;
 use reqwest::Client;
 use serde_json::{Value, json};
-use sidelight_utils::by_code::{PairedTv, paired};
+use sidelight_utils::by_code::{Paired, tvs};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
@@ -29,7 +29,7 @@ impl Desktop {
             let udid = format!("00008110-{n:016}");
             let file = desktop.0.join(format!("plume_{udid}.plist"));
             fs::write(file, pairing.to_bytes()).unwrap();
-            list.push(PairedTv {
+            list.push(Paired {
                 udid,
                 name: name.into(),
                 model: "AppleTV14,1".into(),
@@ -40,7 +40,7 @@ impl Desktop {
             serde_json::to_vec(&list).unwrap(),
         )
         .unwrap();
-        assert!(paired(&desktop.0) == list);
+        assert!(tvs(&desktop.0) == list);
         desktop
     }
 
@@ -216,7 +216,7 @@ async fn desktop_to_server() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let desktop = Desktop::new();
     let before = desktop.snapshot();
-    let tvs = paired(&desktop.0);
+    let tvs = tvs(&desktop.0);
     let tv = &tvs[1];
     let copy =
         |details, target: &Target| send(details, desktop.0.clone(), tv.clone(), target.clone());

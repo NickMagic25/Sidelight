@@ -117,7 +117,7 @@ pub async fn execute(args: AppleTvArgs) -> Result<()> {
         AppleTvCommand::List => {
             let dir = data_folder();
             let here = by_code::present(&dir, SEARCH).await?;
-            for tv in by_code::paired(&dir) {
+            for tv in by_code::tvs(&dir) {
                 let state = match here.contains(&tv.udid) {
                     true => "on this network",
                     false => "not found on this network",

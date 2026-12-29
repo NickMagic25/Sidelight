@@ -17,30 +17,49 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::remote::{TunnelLink, open_tunnel};
 use crate::{Device, Error};
 
-/// What a TV offers to the computers paired with it (iPhones and iPads offer it too).
+/// What a device offers to the computers paired with it.
 const PAIRED: &str = "_remotepairing._tcp.local.";
-/// The TVs paired with this computer, in the data folder. Each one's pairing is beside it as `plume_<udid>.plist`,
-/// named as a phone's is.
-pub(crate) const LIST: &str = "apple-tvs.json";
+/// The devices paired with this computer by a code, in the data folder. Each one's pairing is beside them as
+/// `plume_<udid>.plist`. Phones have a list of their own: an older Sidelight would show one on the TVs' as an Apple TV.
+pub(crate) const TVS: &str = "apple-tvs.json";
+const PHONES: &str = "paired-phones.json";
 /// How long a search of the network waits for answers.
 pub const SEARCH: Duration = Duration::from_secs(4);
 
-/// A TV paired with this computer.
+/// A device paired with this computer by a code.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PairedTv {
+pub struct Paired {
     pub udid: String,
     pub name: DeviceName,
     pub model: String,
 }
 
-impl PairedTv {
-    /// The TV as a place to install, not yet reached (`reach` opens its tunnel).
+impl Paired {
+    /// An iPhone or iPad, by its model. Anything else is an Apple TV: older lists hold some with no model, or a board's
+    /// name.
+    pub(crate) fn phone(&self) -> bool {
+        ["iPhone", "iPad", "iPod"]
+            .iter()
+            .any(|kind| self.model.starts_with(kind))
+    }
+
+    /// Whether it's an Apple TV, and whether an iPad.
+    fn kind(&self) -> (bool, bool) {
+        (!self.phone(), self.model.starts_with("iPad"))
+    }
+
+    /// The device as a place to install, not yet reached (`reach` opens its tunnel).
     pub fn device(&self) -> Device {
-        Device::apple_tv(self.name.clone(), self.udid.clone(), None)
+        self.reached(None)
+    }
+
+    pub(crate) fn reached(&self, tunnel: Option<TunnelLink>) -> Device {
+        Device::coded(self.name.clone(), self.udid.clone(), self.kind(), tunnel)
     }
 
     pub fn shown_name(&self) -> &str {
-        self.name.or_kind(true, false)
+        let (apple_tv, tablet) = self.kind();
+        self.name.or_kind(apple_tv, tablet)
     }
 }
 
@@ -48,32 +67,71 @@ pub(crate) fn pairing_path(dir: &Path, udid: &str) -> PathBuf {
     dir.join(format!("plume_{udid}.plist"))
 }
 
-/// The TVs this computer has paired with, from `dir`.
-pub fn paired(dir: &Path) -> Vec<PairedTv> {
-    let saved = read_saved(&dir.join(LIST));
+/// The Apple TVs this computer has paired with, from `dir`.
+pub fn tvs(dir: &Path) -> Vec<Paired> {
+    listed(dir, TVS)
+}
+
+/// The iPhones and iPads it has paired with by a code.
+pub fn phones(dir: &Path) -> Vec<Paired> {
+    listed(dir, PHONES)
+}
+
+pub fn all(dir: &Path) -> Vec<Paired> {
+    let mut all = tvs(dir);
+    all.extend(phones(dir));
+    all
+}
+
+fn listed(dir: &Path, list: &str) -> Vec<Paired> {
+    let saved = read_saved(&dir.join(list));
     saved.ok().flatten().unwrap_or_default()
 }
 
-/// The list, to be changed and saved: one that can't be read just now is left alone, and a damaged one kept aside.
-pub(crate) fn to_change(dir: &Path) -> Result<Vec<PairedTv>, Error> {
-    Ok(read_or_set_aside(&dir.join(LIST))?.or_new()?)
+/// A list to be changed and saved: one that can't be read just now is left alone, and a damaged one kept aside.
+fn to_change(dir: &Path, list: &str) -> Result<Vec<Paired>, Error> {
+    Ok(read_or_set_aside(&dir.join(list))?.or_new()?)
 }
 
-pub(crate) fn save_paired(dir: &Path, list: &[PairedTv]) -> Result<(), Error> {
-    let json = serde_json::to_vec_pretty(list).map_err(|e| Error::Other(e.to_string()))?;
-    Ok(replace_file(&dir.join(LIST), &json)?)
+pub(crate) fn save(dir: &Path, list: &str, devices: &[Paired]) -> Result<(), Error> {
+    let json = serde_json::to_vec_pretty(devices).map_err(|e| Error::Other(e.to_string()))?;
+    Ok(replace_file(&dir.join(list), &json)?)
 }
 
-/// Forgets the TV: off the list, its pairing moved to `bin` (the TV keeps listing Sidelight until it's removed
-/// there too, in Remote App and Devices).
+/// Keeps a device just paired: its pairing first, then its place on its kind's list.
+pub(crate) fn remember(dir: &Path, one: &Paired, pairing: &[u8]) -> Result<(), Error> {
+    let list = match one.phone() {
+        true => PHONES,
+        false => TVS,
+    };
+    replace_file(&pairing_path(dir, &one.udid), pairing)?;
+    let mut devices = to_change(dir, list)?;
+    devices.retain(|old| old.udid != one.udid);
+    devices.push(one.clone());
+    save(dir, list, &devices)
+}
+
+/// Forgets a device: off its list, its pairing moved to `bin` (the device keeps listing Sidelight until it's removed
+/// there too: Remote App and Devices on a TV, Developer Mode on a phone).
 pub fn forget(
     dir: &Path,
     udid: &str,
     bin: impl Fn(&Path) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let mut list = to_change(dir)?;
-    list.retain(|tv| tv.udid != udid);
-    save_paired(dir, &list)?;
+    let holds = |devices: &[Paired]| devices.iter().any(|one| one.udid == udid);
+    for list in [PHONES, TVS] {
+        let without = |saved: Option<Vec<Paired>>| !saved.is_some_and(|devices| holds(&devices));
+        if read_saved(&dir.join(list)).is_ok_and(without) {
+            continue; // the other list is left as it is
+        }
+        let mut devices = to_change(dir, list)?;
+        let held = holds(&devices);
+        devices.retain(|one| one.udid != udid);
+        save(dir, list, &devices)?;
+        if held {
+            break;
+        }
+    }
     let pairing = pairing_path(dir, udid);
     if pairing.exists() {
         bin(&pairing)?;
@@ -81,45 +139,41 @@ pub fn forget(
     Ok(())
 }
 
-/// Reaches a paired TV on this network: finds its door by the tag only its pairing can read, opens the tunnel, and
-/// gives the TV as a place to install that uses it. The tunnel lasts while this runtime runs.
-pub async fn reach(dir: &Path, tv: &PairedTv) -> Result<Device, Error> {
-    let mut pairing = RpPairingFile::read_from_file(pairing_path(dir, &tv.udid))
+/// Reaches a paired device on this network: finds its door by the tag only its pairing can read, opens the tunnel,
+/// and gives the device as a place to install that uses it. The tunnel lasts while this runtime runs.
+pub async fn reach(dir: &Path, one: &Paired) -> Result<Device, Error> {
+    let mut pairing = RpPairingFile::read_from_file(pairing_path(dir, &one.udid))
         .await
-        .map_err(|_| Error::Other(format!("{} isn't paired with Sidelight", tv.shown_name())))?;
+        .map_err(|_| Error::Other(format!("{} isn't paired with Sidelight", one.shown_name())))?;
     let doors = find(&pairing, None).await.map_err(|_| {
         Error::Other(format!(
             "{} isn't on this network (it must be on, and on the same Wi-Fi as this computer)",
-            tv.shown_name()
+            one.shown_name()
         ))
     })?;
     let (tunnel, _) = open(doors, &mut pairing).await?;
-    Ok(Device::apple_tv(
-        tv.name.clone(),
-        tv.udid.clone(),
-        Some(tunnel),
-    ))
+    Ok(one.reached(Some(tunnel)))
 }
 
-/// `device` ready to use: an Apple TV paired by its code is reached (its tunnel lasts while this runtime runs), and a
+/// `device` ready to use: one paired by a code is reached (its tunnel lasts while this runtime runs), and a
 /// silent device asked again. One still silent isn't ready: Apple would have it for good with no name, as an iPhone.
 pub async fn ready(dir: &Path, device: &Device) -> Result<Device, Error> {
     if let (true, Some(at)) = (device.silent(), &device.usbmuxd_device) {
         return heard(Device::new(at.clone()).await);
     }
-    if !device.paired_tv() || device.tunnel.is_some() {
+    if !device.by_code() || device.tunnel.is_some() {
         return Ok(device.clone());
     }
-    let tv = paired(dir)
+    let one = all(dir)
         .into_iter()
-        .find(|tv| tv.udid == device.udid)
+        .find(|one| one.udid == device.udid)
         .ok_or_else(|| {
             Error::Other(format!(
                 "{} isn't paired with Sidelight",
                 device.shown_name()
             ))
         })?;
-    reach(dir, &tv).await
+    reach(dir, &one).await
 }
 
 fn heard(device: Device) -> Result<Device, Error> {
@@ -132,14 +186,14 @@ fn heard(device: Device) -> Result<Device, Error> {
     }
 }
 
-/// The UDIDs of the paired TVs answering on this network now.
+/// The UDIDs of the paired devices answering on this network now.
 pub async fn present(dir: &Path, wait: Duration) -> Result<Vec<String>, Error> {
-    let tags: Vec<(String, Vec<u8>)> = paired(dir)
+    let tags: Vec<(String, Vec<u8>)> = all(dir)
         .into_iter()
-        .filter_map(|tv| {
-            let bytes = std::fs::read(pairing_path(dir, &tv.udid)).ok()?;
+        .filter_map(|one| {
+            let bytes = std::fs::read(pairing_path(dir, &one.udid)).ok()?;
             let irk = RpPairingFile::from_bytes(&bytes).ok()?.alt_irk?;
-            Some((tv.udid, irk))
+            Some((one.udid, irk))
         })
         .collect();
     if tags.is_empty() {
@@ -153,8 +207,8 @@ pub async fn present(dir: &Path, wait: Duration) -> Result<Vec<String>, Error> {
         .collect())
 }
 
-/// The paired door of the TV `pairing` is for, at `near` if given (where it was just paired), else at each address it
-/// gives: its Bonjour tag is checked against the pairing's key, so another TV or phone is never taken for it.
+/// The paired door of the device `pairing` is for, at `near` if given (where it was just paired), else at each address it
+/// gives: its Bonjour tag is checked against the pairing's key, so another device is never taken for it.
 pub(crate) async fn find(
     pairing: &RpPairingFile,
     near: impl Into<Option<IpAddr>>,
@@ -162,7 +216,7 @@ pub(crate) async fn find(
     let near = near.into();
     let irk = pairing
         .alt_irk()
-        .ok_or_else(|| Error::Other("the pairing has no key for finding the TV".into()))?
+        .ok_or_else(|| Error::Other("the pairing has no key for finding the device".into()))?
         .to_vec();
     let doors = |service: &ResolvedService| {
         let mut doors = addresses_of(service);
@@ -176,17 +230,17 @@ pub(crate) async fn find(
         .iter()
         .map(doors)
         .find(|doors| !doors.is_empty())
-        .ok_or_else(|| Error::Other("the Apple TV isn't answering on this network".into()))
+        .ok_or_else(|| Error::Other("the device isn't answering on this network".into()))
 }
 
-/// A connection to a TV that ends when the TV goes quiet (asleep, switched off), not waited on for good.
+/// A connection to a device that ends when the device goes quiet (asleep, switched off), not waited on for good.
 async fn connection(address: SocketAddr) -> std::io::Result<TcpStream> {
     let stream = TcpStream::connect(address).await?;
     crate::wifi::notice_when_gone(&stream, false)?;
     Ok(stream)
 }
 
-/// A connection to the first of `addresses` that takes one: of a TV's two, one may be out of reach.
+/// A connection to the first of `addresses` that takes one: of a device's two, one may be out of reach.
 pub(crate) async fn connect_first(addresses: &[SocketAddr]) -> std::io::Result<TcpStream> {
     let mut failed = std::io::ErrorKind::NotFound.into();
     for address in addresses {
@@ -199,7 +253,7 @@ pub(crate) async fn connect_first(addresses: &[SocketAddr]) -> std::io::Result<T
     Err(failed)
 }
 
-/// Opens the tunnel through the first of `doors` that answers, and reads the TV's UDID from its service list.
+/// Opens the tunnel through the first of `doors` that answers, and reads the device's UDID from its service list.
 pub(crate) async fn open(
     doors: Vec<SocketAddr>,
     pairing: &mut RpPairingFile,
@@ -219,7 +273,7 @@ pub(crate) async fn open(
         .get("UniqueDeviceID")
         .and_then(|value| value.as_string())
         .map(str::to_owned)
-        .ok_or_else(|| Error::Other("the Apple TV didn't give its UDID".into()))?;
+        .ok_or_else(|| Error::Other("the device didn't give its UDID".into()))?;
     Ok((tunnel, udid))
 }
 
@@ -314,8 +368,8 @@ mod tests {
         dir
     }
 
-    fn tv(udid: &str, name: &str) -> PairedTv {
-        PairedTv {
+    fn tv(udid: &str, name: &str) -> Paired {
+        Paired {
             udid: udid.into(),
             name: name.into(),
             model: "AppleTV14,1".into(),
@@ -333,9 +387,10 @@ mod tests {
     #[test]
     fn the_list_is_kept_and_forgotten() {
         let dir = dir("list");
-        assert!(paired(&dir).is_empty());
-        save_paired(
+        assert!(tvs(&dir).is_empty());
+        save(
             &dir,
+            TVS,
             &[
                 tv("00008110-0000000000000001", "Living Room"),
                 tv("00008110-0000000000000002", "Den"),
@@ -343,7 +398,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(pairing_path(&dir, "00008110-0000000000000001"), b"pairing").unwrap();
-        assert_eq!(paired(&dir).len(), 2);
+        assert_eq!(tvs(&dir).len(), 2);
 
         let binned = std::cell::RefCell::new(Vec::new());
         forget(&dir, "00008110-0000000000000001", |path| {
@@ -351,7 +406,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(paired(&dir), vec![tv("00008110-0000000000000002", "Den")]);
+        assert_eq!(tvs(&dir), vec![tv("00008110-0000000000000002", "Den")]);
         assert_eq!(
             *binned.borrow(),
             vec![pairing_path(&dir, "00008110-0000000000000001")]
@@ -364,12 +419,12 @@ mod tests {
     fn the_list_of_tvs_is_saved_whole() {
         let dir = dir("whole");
         let one = [tv("00008110-0000000000000001", "Living Room")];
-        save_paired(&dir, &one).unwrap();
-        let old = std::fs::read(dir.join(LIST)).unwrap();
-        std::fs::hard_link(dir.join(LIST), dir.join("old")).unwrap();
-        save_paired(&dir, &[]).unwrap();
+        save(&dir, TVS, &one).unwrap();
+        let old = std::fs::read(dir.join(TVS)).unwrap();
+        std::fs::hard_link(dir.join(TVS), dir.join("old")).unwrap();
+        save(&dir, TVS, &[]).unwrap();
         assert_eq!(std::fs::read(dir.join("old")).unwrap(), old);
-        assert!(paired(&dir).is_empty());
+        assert!(tvs(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -377,13 +432,13 @@ mod tests {
     #[test]
     fn an_unreadable_list_of_tvs_is_never_written_over() {
         let dir = dir("damaged");
-        std::fs::write(dir.join(LIST), b"[{\xff").unwrap();
-        assert!(paired(&dir).is_empty());
-        assert!(to_change(&dir).unwrap().is_empty());
+        std::fs::write(dir.join(TVS), b"[{\xff").unwrap();
+        assert!(tvs(&dir).is_empty());
+        assert!(to_change(&dir, TVS).unwrap().is_empty());
         let aside = std::fs::read(dir.join("apple-tvs.unreadable.json")).unwrap();
         assert_eq!(aside, b"[{\xff");
-        std::fs::create_dir(dir.join(LIST)).unwrap(); // there, and not to be read
-        assert!(to_change(&dir).is_err());
+        std::fs::create_dir(dir.join(TVS)).unwrap(); // there, and not to be read
+        assert!(to_change(&dir, TVS).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -392,8 +447,8 @@ mod tests {
         let dir = dir("halfway");
         let den = [tv("00008110-0000000000000002", "Den")];
         let whole = serde_json::to_string(&den).unwrap();
-        for read in [|dir: &Path| to_change(dir).unwrap(), paired] {
-            let saving = sidelight_core::caught_halfway(&dir.join(LIST), &whole);
+        for read in [|dir: &Path| to_change(dir, TVS).unwrap(), tvs] {
+            let saving = sidelight_core::caught_halfway(&dir.join(TVS), &whole);
             assert_eq!(read(&dir), den);
             saving.join().unwrap();
         }
@@ -440,7 +495,7 @@ mod tests {
         };
         let said = crate::device::Said::new("Attic", Some("AppleTV"));
         let device = Device::described(said, at, None);
-        assert!(device.apple_tv && !device.paired_tv());
+        assert!(device.apple_tv && !device.by_code());
         assert_eq!(device.platform(), sidelight_core::developer::Platform::Tvos);
         let ready = ready(&dir, &device).await.unwrap();
         assert!(ready.apple_tv && ready.tunnel.is_none());
@@ -457,5 +512,134 @@ mod tests {
             device.device_id,
             tv("00008110-0000000000000002", "Den").device().device_id
         );
+    }
+    fn phone(udid: &str, name: &str, model: &str) -> Paired {
+        Paired {
+            udid: udid.into(),
+            name: name.into(),
+            model: model.into(),
+        }
+    }
+
+    /// Word for word as Sidelight 1.5.0 saves it.
+    #[test]
+    fn an_older_list_of_tvs_still_reads() {
+        let dir = dir("older");
+        let saved = r#"[
+  {
+    "udid": "00008110-0000000000000001",
+    "name": "Living Room",
+    "model": "AppleTV14,1"
+  }
+]"#;
+        std::fs::write(dir.join("apple-tvs.json"), saved).unwrap();
+        let living = tv("00008110-0000000000000001", "Living Room");
+        assert_eq!(tvs(&dir), [living.clone()]);
+        assert_eq!(all(&dir), [living.clone()]);
+        remember(&dir, &living, b"pairing").unwrap();
+        let again = std::fs::read_to_string(dir.join("apple-tvs.json")).unwrap();
+        assert_eq!(again, saved);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An older Sidelight shows whatever is on the TVs' list as an Apple TV.
+    #[test]
+    fn a_phone_is_never_written_into_the_tvs_list() {
+        let dir = dir("phones");
+        let iphone = phone("00008150-0000000000000006", "Pocket", "iPhone18,3");
+        remember(&dir, &iphone, b"first").unwrap();
+        remember(&dir, &iphone, b"second").unwrap();
+        assert!(!dir.join("apple-tvs.json").exists());
+        assert_eq!(phones(&dir), [iphone.clone()]);
+        let pairing = pairing_path(&dir, &iphone.udid);
+        assert_eq!(std::fs::read(&pairing).unwrap(), b"second");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&pairing).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let den = tv("00008110-0000000000000002", "Den");
+        remember(&dir, &den, b"pairing").unwrap();
+        assert_eq!((tvs(&dir), phones(&dir)), (vec![den], vec![iphone]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_list_of_phones_is_kept_aside() {
+        let dir = dir("damaged-phones");
+        std::fs::write(dir.join("paired-phones.json"), b"[{\"udid\":").unwrap();
+        assert!(phones(&dir).is_empty());
+        let ipad = phone("00008132-0000000000000007", "Slate", "iPad16,3");
+        remember(&dir, &ipad, b"pairing").unwrap();
+        let aside = std::fs::read(dir.join("paired-phones.unreadable.json")).unwrap();
+        assert_eq!(aside, b"[{\"udid\":");
+        assert_eq!(phones(&dir), [ipad]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_model_gives_the_kind() {
+        let kind = |model: &str| {
+            let one = phone("00008132-0000000000000007", "", model);
+            let device = one.device();
+            assert!(device.by_code() && device.tunnel.is_none());
+            assert_eq!(one.shown_name(), device.shown_name());
+            (device.apple_tv, device.tablet)
+        };
+        assert_eq!(kind("AppleTV14,1"), (true, false));
+        assert_eq!(kind("iPad16,3"), (false, true));
+        assert_eq!(kind("iPhone18,3"), (false, false));
+        // Older lists hold a TV that gave no model, or its board's name.
+        assert_eq!((kind(""), kind("J255AP")), ((true, false), (true, false)));
+    }
+
+    #[test]
+    fn forgetting_a_phone_leaves_the_tvs() {
+        let dir = dir("forget-phone");
+        let iphone = phone("00008150-0000000000000006", "Pocket", "iPhone18,3");
+        remember(&dir, &iphone, b"pairing").unwrap();
+        // Even one that's damaged: it isn't set aside for a phone's sake.
+        std::fs::write(dir.join("apple-tvs.json"), b"[{").unwrap();
+        let binned = std::cell::RefCell::new(Vec::new());
+        forget(&dir, &iphone.udid, |path| {
+            binned.borrow_mut().push(path.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert!(phones(&dir).is_empty());
+        assert_eq!(*binned.borrow(), [pairing_path(&dir, &iphone.udid)]);
+        assert_eq!(std::fs::read(dir.join("apple-tvs.json")).unwrap(), b"[{");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A list that can't be read may hold the device, so it isn't half forgotten.
+    #[test]
+    fn nothing_is_binned_while_a_list_cannot_be_read() {
+        let dir = dir("forget-locked");
+        std::fs::create_dir(dir.join("paired-phones.json")).unwrap(); // there, and not to be read
+        let gone = forget(&dir, "00008150-0000000000000006", |_| {
+            panic!("binned a pairing still listed")
+        });
+        assert!(gone.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)] // the search's 10 seconds pass at once
+    async fn errors_name_the_phone_not_an_apple_tv() {
+        let dir = dir("errors");
+        let iphone = phone("00008150-0000000000000006", "", "iPhone18,3");
+        let unpaired = reach(&dir, &iphone).await.unwrap_err().to_string();
+        assert!(
+            unpaired.ends_with("iPhone isn't paired with Sidelight"),
+            "{unpaired}"
+        );
+        let mut pairing = RpPairingFile::generate("sidelight-test");
+        for key in [None, Some(vec![7; 16])] {
+            pairing.alt_irk = key;
+            let lost = find(&pairing, None).await.unwrap_err().to_string();
+            assert!(!lost.contains("TV"), "{lost}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

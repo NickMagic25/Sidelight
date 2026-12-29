@@ -117,11 +117,11 @@ pub fn right_kind(device: &Device, app: &Bundle) -> Result<()> {
 /// The device `number` names, else one picked from those in reach.
 pub async fn pick_device(number: Option<String>) -> Result<Device> {
     let dir = super::data_folder();
-    let tvs = by_code::paired(&dir);
+    let paired = by_code::all(&dir);
     if let Some(number) = number {
-        if let Some(tv) = tvs.iter().find(|tv| tv.udid == number) {
-            log::info!("Reaching {} over the network...", tv.shown_name());
-            return Ok(by_code::reach(&dir, tv).await?);
+        if let Some(one) = paired.iter().find(|one| one.udid == number) {
+            log::info!("Reaching {} over the network...", one.shown_name());
+            return Ok(by_code::reach(&dir, one).await?);
         }
         let found = get_device_for_id(&number).await;
         #[cfg(target_os = "macos")]
@@ -139,13 +139,13 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
         }
         return Ok(by_code::ready(&dir, &found.map_err(asking_failed)?).await?);
     }
-    let here = match tvs.is_empty() {
+    let here = match paired.is_empty() {
         true => Vec::new(),
         false => by_code::present(&dir, by_code::SEARCH).await?,
     };
-    let tvs: Vec<_> = tvs
+    let paired: Vec<_> = paired
         .into_iter()
-        .filter(|tv| here.contains(&tv.udid))
+        .filter(|one| here.contains(&one.udid))
         .collect();
     let usbmuxd = sidelight_utils::usbmuxd();
     #[cfg(target_os = "macos")]
@@ -165,7 +165,7 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
     let mut devices = futures::future::join_all(connected.into_iter().map(Device::new)).await;
     #[cfg(any(windows, target_os = "linux"))]
     devices.extend(sidelight_utils::wifi::on_wifi_now().await);
-    if devices.is_empty() && tvs.is_empty() {
+    if devices.is_empty() && paired.is_empty() {
         return Err(failed.unwrap_or_else(|| {
             anyhow!("No devices connected. Please connect a device or give its UDID with --udid")
         }));
@@ -173,8 +173,8 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
     if let Some(e) = failed {
         log::warn!("{e}");
     }
-    devices.retain(|d| !tvs.iter().any(|tv| tv.udid == d.udid));
-    devices.extend(tvs.iter().map(by_code::PairedTv::device));
+    devices.retain(|d| !paired.iter().any(|one| one.udid == d.udid));
+    devices.extend(paired.iter().map(by_code::Paired::device));
     let names: Vec<_> = devices.iter().map(Device::to_string).collect();
     let select = Select::new().with_prompt("Select a device to register and install to");
     let picked = select.items(&names).default(0).interact()?;
