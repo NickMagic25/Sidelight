@@ -56,7 +56,10 @@ struct Announced(ServiceDaemon);
 
 impl Drop for Announced {
     fn drop(&mut self) {
-        let _ = self.0.shutdown(); // it says goodbye first, and phones stop listing it
+        // It says goodbye first, and phones stop listing it.
+        if let Ok(gone) = self.0.shutdown() {
+            let _ = gone.recv_timeout(Duration::from_secs(1));
+        }
     }
 }
 

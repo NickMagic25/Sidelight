@@ -73,6 +73,14 @@ impl Sidelight {
         });
         let keeping = move || async move {
             let held = async {
+                // One paired by a code is asked through its tunnel.
+                let device = match device.phone_by_code() {
+                    true => match crate::install::reach_by_code(&device).await {
+                        Ok(reached) => reached,
+                        Err(_) => return,
+                    },
+                    false => device,
+                };
                 if let Ok(_kept) = device.kept_awake().await {
                     tokio::time::sleep(PAGE_HOLD).await;
                 }

@@ -61,7 +61,7 @@ impl Sidelight {
                 Task::none()
             }
             Asked::Forget => {
-                let Some(device) = screen.device.device.clone().filter(|d| d.by_code()) else {
+                let Some(device) = screen.to_forget().cloned() else {
                     return Task::none();
                 };
                 let bin = |path: &std::path::Path| {
@@ -74,8 +74,15 @@ impl Sidelight {
                     return Task::none();
                 }
                 crate::remote::forget_state(&device.udid);
+                screen.coded.remove(&device.udid);
                 self.phones_by_code = crate::remote::setup::phones_by_code().len();
-                Task::done(Message::DeviceDisconnected(device.device_id))
+                // Plugged in or listed over Wi-Fi too, that way stays.
+                let mut entries = self.devices.iter();
+                let by_code = entries.find(|d| d.by_code() && d.udid == device.udid);
+                match by_code.map(|d| d.device_id) {
+                    Some(id) => self.disconnected(id),
+                    None => self.settings_device_changed(),
+                }
             }
             // A preview's teams are made up (preview.rs), never asked of Apple.
             Asked::FetchTeams(_) if preview::board().is_some() => Task::none(),

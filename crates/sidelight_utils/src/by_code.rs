@@ -377,6 +377,16 @@ mod tests {
     }
 
     /// Without this a TV that fell asleep during a refresh was waited on for good, and Auto Refresh with it.
+    #[test]
+    fn a_phone_is_labelled_wifi_and_a_tv_as_a_tv() {
+        let label = |model: &str| {
+            let (udid, name, model) = ("U1".into(), "Den".into(), model.into());
+            Paired { udid, name, model }.device().to_string()
+        };
+        assert_eq!(label("iPhone18,3"), "[WiFi] Den");
+        assert_eq!(label("AppleTV14,1"), "[Apple TV] Den");
+    }
+
     #[tokio::test]
     async fn a_connection_to_a_tv_that_goes_quiet_ends() {
         let tv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -7,7 +7,9 @@ use clap::Args;
 use dialoguer::Select;
 use idevice::IdeviceError;
 use rust_i18n::t;
-use sidelight_utils::{Bundle, Device, Package, by_code, get_device_for_id};
+use sidelight_utils::by_code::{self, Paired};
+use sidelight_utils::trust::Trust;
+use sidelight_utils::{Bundle, Device, Package, get_device_for_id, on_cable};
 
 #[derive(Args)]
 #[command(arg_required_else_help = true)]
@@ -120,8 +122,15 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
     let paired = by_code::all(&dir);
     if let Some(number) = number {
         if let Some(one) = paired.iter().find(|one| one.udid == number) {
-            log::info!("Reaching {} over the network...", one.shown_name());
-            return Ok(by_code::reach(&dir, one).await?);
+            let mut others = listed().await.0;
+            others.retain(|d| d.udid == number);
+            let ways = beside_paired(others, std::slice::from_ref(one)).await;
+            let best = ways.iter().max_by_key(|d| sidelight_utils::way(d));
+            let best = best.cloned().unwrap_or_else(|| one.device());
+            if best.by_code() {
+                log::info!("Reaching {} over the network...", one.shown_name());
+            }
+            return Ok(by_code::ready(&dir, &best).await?);
         }
         let found = get_device_for_id(&number).await;
         #[cfg(target_os = "macos")]
@@ -147,6 +156,24 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
         .into_iter()
         .filter(|one| here.contains(&one.udid))
         .collect();
+    let (devices, failed) = listed().await;
+    if devices.is_empty() && paired.is_empty() {
+        return Err(failed.unwrap_or_else(|| {
+            anyhow!("No devices connected. Please connect a device or give its UDID with --udid")
+        }));
+    }
+    if let Some(e) = failed {
+        log::warn!("{e}");
+    }
+    let devices = beside_paired(devices, &paired).await;
+    let names: Vec<_> = devices.iter().map(Device::to_string).collect();
+    let select = Select::new().with_prompt("Select a device to register and install to");
+    let picked = select.items(&names).default(0).interact()?;
+    Ok(by_code::ready(&dir, &devices[picked]).await?)
+}
+
+/// The devices listed by the service, and on Windows and Linux the phones on Wi-Fi; and why it couldn't be asked.
+async fn listed() -> (Vec<Device>, Option<anyhow::Error>) {
     let usbmuxd = sidelight_utils::usbmuxd();
     #[cfg(target_os = "macos")]
     sidelight_utils::wifi::listed_again(usbmuxd.clone()).await;
@@ -162,23 +189,34 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
         Err(e) => (Vec::new(), Some(asking_failed(e.into()))),
     };
     connected.retain(|dev| !sidelight_utils::left_out(dev));
-    let mut devices = futures::future::join_all(connected.into_iter().map(Device::new)).await;
+    let devices = futures::future::join_all(connected.into_iter().map(Device::new)).await;
     #[cfg(any(windows, target_os = "linux"))]
-    devices.extend(sidelight_utils::wifi::on_wifi_now().await);
-    if devices.is_empty() && paired.is_empty() {
-        return Err(failed.unwrap_or_else(|| {
-            anyhow!("No devices connected. Please connect a device or give its UDID with --udid")
-        }));
+    let devices = [devices, sidelight_utils::wifi::on_wifi_now().await].concat();
+    (devices, failed)
+}
+
+/// `devices`, and those `paired` by a code: a phone on the cable carries nothing until Trust is tapped.
+async fn beside_paired(devices: Vec<Device>, paired: &[Paired]) -> Vec<Device> {
+    let mut untrusted = Vec::new();
+    let coded = |d: &Device| paired.iter().any(|one| one.udid == d.udid);
+    for phone in devices.iter().filter(|d| on_cable(d) && coded(d)) {
+        if let Ok(Trust::Missing | Trust::Forgotten) = phone.trust().await {
+            untrusted.push(phone.device_id);
+        }
     }
-    if let Some(e) = failed {
-        log::warn!("{e}");
-    }
-    devices.retain(|d| !paired.iter().any(|one| one.udid == d.udid));
-    devices.extend(paired.iter().map(by_code::Paired::device));
-    let names: Vec<_> = devices.iter().map(Device::to_string).collect();
-    let select = Select::new().with_prompt("Select a device to register and install to");
-    let picked = select.items(&names).default(0).interact()?;
-    Ok(by_code::ready(&dir, &devices[picked]).await?)
+    with_paired(devices, paired, &untrusted)
+}
+
+/// An Apple TV goes by its code; a phone only with no better way, as in the window.
+fn with_paired(mut devices: Vec<Device>, paired: &[Paired], untrusted: &[u32]) -> Vec<Device> {
+    devices.retain(|d| {
+        let coded = paired.iter().find(|one| one.udid == d.udid);
+        coded.is_none_or(|one| !one.device().apple_tv && !untrusted.contains(&d.device_id))
+    });
+    let mut paired: Vec<_> = paired.iter().map(Paired::device).collect();
+    paired.retain(|one| !devices.iter().any(|d| d.udid == one.udid));
+    devices.extend(paired);
+    devices
 }
 
 /// An app the user installed on `device`, picked by its bundle ID.
@@ -225,6 +263,42 @@ fn asking_failed(e: sidelight_utils::Error) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As the window chooses: a cable nobody tapped Trust on carries nothing yet, and an Apple TV goes by its code.
+    #[test]
+    fn a_phone_goes_by_its_code_only_with_no_better_way() {
+        use idevice::usbmuxd::{Connection, UsbmuxdDevice};
+        let paired = |udid: &str, model: &str| Paired {
+            udid: udid.into(),
+            name: "Den".into(),
+            model: model.into(),
+        };
+        let listed = |udid: &str, device_id, connection_type| {
+            let mut device = Device::saved("Den", udid, false, false);
+            let udid = udid.into();
+            device.device_id = device_id;
+            device.usbmuxd_device = Some(UsbmuxdDevice {
+                connection_type,
+                udid,
+                device_id,
+            });
+            device
+        };
+        let phone = [paired("PHONE", "iPhone18,3")];
+        let ways = |devices: Vec<Device>, untrusted: &[u32]| {
+            let chosen = with_paired(devices, &phone, untrusted);
+            chosen.iter().map(Device::by_code).collect::<Vec<_>>()
+        };
+        let cable = listed("PHONE", 1, Connection::Usb);
+        let wifi = listed("PHONE", 2, Connection::Network([192, 168, 1, 9].into()));
+        assert_eq!(ways(vec![], &[]), [true]);
+        assert_eq!(ways(vec![cable.clone()], &[]), [false]);
+        assert_eq!(ways(vec![wifi], &[]), [false]);
+        assert_eq!(ways(vec![cable], &[1]), [true], "not trusted");
+        let tv = [paired("TV", "AppleTV14,1")];
+        let chosen = with_paired(vec![listed("TV", 3, Connection::Usb)], &tv, &[]);
+        assert!(chosen.len() == 1 && chosen[0].by_code());
+    }
 
     /// A service that isn't there is told from a device that isn't: only the first is about this computer.
     #[tokio::test]

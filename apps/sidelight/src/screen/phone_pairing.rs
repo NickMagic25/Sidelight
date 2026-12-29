@@ -48,6 +48,8 @@ pub struct Pairing {
     attempt: u32,
     /// Dropped, the wait ends and this computer is no longer announced.
     stop: Option<oneshot::Sender<()>>,
+    /// Ends once this computer has said it's gone.
+    over: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 impl Pairing {
@@ -69,11 +71,20 @@ impl Pairing {
             step,
             attempt: 0,
             stop: None,
+            over: None,
+        }
+    }
+
+    /// Closed as Sidelight quits: waits until this computer has said it's gone, or phones would go on listing it.
+    pub fn close(mut self) {
+        self.stop = None;
+        if let Some(over) = &self.over {
+            let _ = over.recv_timeout(Duration::from_secs(2));
         }
     }
 
     fn wait(&mut self) -> Task<Message> {
-        self.attempt += 1;
+        self.attempt = code_entry::next_attempt();
         self.step = Step::Waiting { long: false };
         let (stop, stopped) = oneshot::channel();
         self.stop = Some(stop);
@@ -81,7 +92,12 @@ impl Pairing {
         let attempt = self.attempt;
         // A test announces nothing on the network.
         if !cfg!(test) {
-            crate::background::thread(move || waited(attempt, stopped, told));
+            let (ending, over) = std::sync::mpsc::channel::<()>();
+            self.over = Some(over);
+            crate::background::thread(move || {
+                let _ending = ending;
+                waited(attempt, stopped, told)
+            });
         }
         Task::stream(tell)
     }
@@ -267,10 +283,13 @@ pub fn preview() -> Option<Pairing> {
 mod tests {
     use super::*;
 
+    const OLD: u32 = u32::MAX - 1;
+    const NOW: u32 = u32::MAX;
+
     fn waiting() -> (Pairing, oneshot::Receiver<()>) {
         let mut pairing = Pairing::at(Step::Waiting { long: false });
         let (stop, stopped) = oneshot::channel();
-        (pairing.attempt, pairing.stop) = (2, Some(stop));
+        (pairing.attempt, pairing.stop) = (NOW, Some(stop));
         (pairing, stopped)
     }
 
@@ -278,25 +297,25 @@ mod tests {
     fn an_old_attempts_code_is_left_out() {
         let (mut pairing, _stopped) = waiting();
         for old in [
-            Message::Code(1, "111111".into()),
-            Message::Minute(1),
-            Message::Paired(1, Err("old".into())),
+            Message::Code(OLD, "111111".into()),
+            Message::Minute(OLD),
+            Message::Paired(OLD, Err("old".into())),
         ] {
             let _ = pairing.update(old);
             assert_eq!(pairing.step, Step::Waiting { long: false });
         }
-        let _ = pairing.update(Message::Code(2, "222222".into()));
+        let _ = pairing.update(Message::Code(NOW, "222222".into()));
         assert_eq!(pairing.step, Step::Code("222222".into()));
     }
 
     #[test]
     fn after_a_minute_it_says_what_to_check_and_goes_on_waiting() {
         let (mut pairing, mut stopped) = waiting();
-        let _ = pairing.update(Message::Minute(2));
+        let _ = pairing.update(Message::Minute(NOW));
         assert_eq!(pairing.step, Step::Waiting { long: true });
         assert_eq!(stopped.try_recv(), Ok(None), "still waiting");
-        let _ = pairing.update(Message::Code(2, "222222".into()));
-        let _ = pairing.update(Message::Minute(2));
+        let _ = pairing.update(Message::Code(NOW, "222222".into()));
+        let _ = pairing.update(Message::Minute(NOW));
         assert_eq!(pairing.step, Step::Code("222222".into()), "the code stays");
     }
 
@@ -307,16 +326,40 @@ mod tests {
         assert!(stopped.try_recv().is_err());
     }
 
+    /// Without its goodbye, phones go on listing this computer for up to two hours.
+    #[test]
+    fn quitting_waits_for_the_goodbye() {
+        let (mut pairing, stopped) = waiting();
+        let (ending, over) = std::sync::mpsc::channel::<()>();
+        pairing.over = Some(over);
+        let said = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saying = said.clone();
+        std::thread::spawn(move || {
+            let _ending = ending;
+            let _ = futures::executor::block_on(stopped);
+            std::thread::sleep(Duration::from_millis(100));
+            saying.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        pairing.close();
+        assert!(said.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_closed_boxs_end_isnt_the_next_ones() {
+        let (closed, open) = (Pairing::open().0, Pairing::open().0);
+        assert!(!open.latest(closed.attempt));
+    }
+
     #[test]
     fn a_failure_offers_another_try_with_a_new_code() {
         let (mut pairing, mut stopped) = waiting();
-        let _ = pairing.update(Message::Code(2, "222222".into()));
-        let _ = pairing.update(Message::Paired(2, Err("wrong code".into())));
+        let _ = pairing.update(Message::Code(NOW, "222222".into()));
+        let _ = pairing.update(Message::Paired(NOW, Err("wrong code".into())));
         assert_eq!(pairing.step, Step::Failed);
         assert!(stopped.try_recv().is_err(), "that wait is over");
         let _ = pairing.update(Message::TryAgain);
         assert_eq!(pairing.step, Step::Waiting { long: false });
-        assert!(pairing.latest(3), "a wait of its own");
+        assert!(!pairing.latest(NOW), "a wait of its own");
     }
 
     #[test]

@@ -712,6 +712,7 @@ impl fmt::Display for Device {
             Some(Connection::Network(_)) => "WiFi",
             Some(Connection::Unknown(_)) => "Unknown",
             None if self.apple_tv => "Apple TV",
+            None if self.phone_by_code() => "WiFi",
             None => "LOCAL",
         };
         write!(f, "[{how}] {}", self.shown_name())
@@ -1300,9 +1301,11 @@ mod tests {
                 .collect(),
             uuid: String::new(),
         };
-        let both = tokio::sync::Mutex::new((adapter.to_async_handle(), services));
         let mut phone = Device::saved("Phone", "U1", false, false);
-        phone.tunnel = Some(crate::remote::TunnelLink(std::sync::Arc::new(both)));
+        phone.tunnel = Some(crate::remote::TunnelLink::new(
+            adapter.to_async_handle(),
+            services,
+        ));
         phone
     }
 

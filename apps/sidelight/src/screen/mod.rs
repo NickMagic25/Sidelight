@@ -1206,6 +1206,9 @@ impl Sidelight {
             Message::Quit => {
                 crate::window_place::keep();
                 self.tray = None;
+                if let Some(pairing) = self.phone_pairing.take() {
+                    pairing.close();
+                }
                 // exit runs no drops: the chosen app's work folder is removed here first
                 self.install_page = None;
                 self.before_settings = None;
@@ -1732,9 +1735,10 @@ impl Sidelight {
                 let wait = std::time::Duration::from_secs(10);
                 let reader = crate::app_updates::reader();
                 let asked = async {
-                    let device = match crate::install::reach_by_code(&device).await {
-                        Ok(reached) => reached,
-                        Err(_) => device.clone(),
+                    let reached = crate::install::reach_by_code(&device);
+                    let device = match tokio::time::timeout(wait, reached).await {
+                        Ok(Ok(reached)) => reached,
+                        _ => device.clone(),
                     };
                     tokio::join!(
                         tokio::time::timeout(wait, device.store_apps()),
@@ -2781,13 +2785,23 @@ mod tests {
         assert!(window.device_service.is_none());
     }
 
+    /// Plugged in too, its other way stays; with none, it's gone.
     #[test]
-    fn forgetting_a_phone_takes_its_row_away() {
-        let [by_code, ..] = one_phone();
-        let mut window = Sidelight::at_rest(AccountStore::default());
-        window.list(&by_code);
-        let _ = window.disconnected(by_code.device_id);
-        assert!(window.devices.is_empty() && window.selected_device.is_none());
+    fn forgetting_a_phone_takes_its_way_by_the_code_away() {
+        let [by_code, cable, _] = one_phone();
+        for (others, left) in [(vec![], None), (vec![cable], Some(1))] {
+            let mut window = Sidelight::at_rest(AccountStore::default());
+            window.list(&by_code);
+            others.iter().for_each(|other| {
+                window.list(other);
+            });
+            let mut page = settings::SettingsScreen::new(window.selected_device.clone());
+            page.coded.insert("PHONE".into());
+            window.screen = Screen::Settings(page);
+            let _ = window.update(Message::Settings(settings::Message::Forget));
+            assert!(!window.devices.iter().any(Device::by_code));
+            assert_eq!(window.selected_device.map(|d| d.device_id), left);
+        }
     }
 
     /// The update box opens and the sign-in ends; an install waiting for it doesn't go on without one.

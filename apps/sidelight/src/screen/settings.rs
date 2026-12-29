@@ -1,7 +1,7 @@
 //! Settings: the Apple IDs, General, Refresh from anywhere, Home server, This device, Pairing files
 //! and Troubleshooting, in one page that scrolls.
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::enrollment;
 use super::guide::Guide;
@@ -194,6 +194,8 @@ pub struct SettingsScreen {
     pub guide: Option<Guide>,
     pub(super) enrollment: Option<Box<enrollment::Setup>>,
     pub(super) tv_sync: Option<Box<tv_sync::Sync>>,
+    /// The phones paired by a code, by UDID.
+    pub(super) coded: HashSet<String>,
     /// What came of Reset Anisette Data, shown in its row until Settings is left.
     reset: Option<Result<(), String>>,
 }
@@ -215,8 +217,15 @@ impl SettingsScreen {
             guide: None,
             enrollment: None,
             tv_sync: None,
+            coded: crate::remote::setup::phones_by_code(),
             reset: None,
         }
+    }
+
+    /// The chosen device, if a code paired it: one plugged in too can still be forgotten.
+    pub(super) fn to_forget(&self) -> Option<&Device> {
+        let coded = |d: &&Device| d.by_code() || self.coded.contains(&d.udid);
+        self.device.device.as_ref().filter(coded)
     }
 
     /// Lists the device's apps, when there is a device whose apps can be read.
@@ -233,6 +242,7 @@ impl SettingsScreen {
 
     /// The chosen device changed: its name, UDID and apps instead.
     pub fn device_changed(&mut self, device: Option<Device>) -> Task<Message> {
+        self.coded = crate::remote::setup::phones_by_code();
         let known = |device: &Option<Device>| device.as_ref().map(|d| (d.device_id, d.silent()));
         if known(&self.device.device) == known(&device) {
             return Task::none();
@@ -690,7 +700,7 @@ impl SettingsScreen {
             line(look),
             setting(look, t!("settings_udid"), None, udid),
         ];
-        if device.by_code() {
+        if self.to_forget().is_some() {
             let (forget_it, help) = forget_words(device);
             let forget = small(
                 look,
@@ -701,7 +711,8 @@ impl SettingsScreen {
             body = body
                 .push(line(look))
                 .push(setting(look, forget_it, Some(help.into()), forget));
-        } else if device.asks_trust() {
+        }
+        if device.asks_trust() {
             let state = wifi.get(&device.udid);
             body = body
                 .push(line(look))

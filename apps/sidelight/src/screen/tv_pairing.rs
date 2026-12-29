@@ -66,7 +66,7 @@ impl Pairing {
     }
 
     fn look(&mut self) -> Task<Message> {
-        self.attempt += 1;
+        self.attempt = code_entry::next_attempt();
         self.step = Step::Looking(Vec::new());
         self.answer = None;
         let attempt = self.attempt;
@@ -80,7 +80,7 @@ impl Pairing {
     /// Asks `tv` to pair; it shows its code, which `Pair` sends on.
     fn pair(&mut self, tv: Waiting) -> Task<Message> {
         sidelight_utils::log_mask::hide(&tv.name);
-        self.attempt += 1;
+        self.attempt = code_entry::next_attempt();
         self.code.clear();
         let (answer, answered) = oneshot::channel();
         self.answer = Some(answer);
@@ -296,6 +296,8 @@ pub fn preview() -> Option<Pairing> {
 mod tests {
     use super::*;
 
+    const NOW: u32 = u32::MAX;
+
     fn tv(name: &str) -> Waiting {
         Waiting {
             name: name.into(),
@@ -308,9 +310,15 @@ mod tests {
         Pairing {
             step: Step::Looking(Vec::new()),
             code: String::new(),
-            attempt: 1,
+            attempt: NOW,
             answer: None,
         }
+    }
+
+    #[test]
+    fn a_closed_boxs_end_isnt_the_next_ones() {
+        let (closed, open) = (Pairing::open().0, Pairing::open().0);
+        assert!(!open.latest(closed.attempt));
     }
 
     #[test]
@@ -318,7 +326,7 @@ mod tests {
         let mut box_ = looking();
         let _ = box_.update(Message::Found(0, Ok(vec![tv("Den")])));
         assert!(matches!(&box_.step, Step::Looking(found) if found.is_empty()));
-        let _ = box_.update(Message::Found(1, Ok(vec![tv("Den"), tv("Living Room")])));
+        let _ = box_.update(Message::Found(NOW, Ok(vec![tv("Den"), tv("Living Room")])));
         assert!(matches!(&box_.step, Step::Looking(found) if found.len() == 2));
     }
 
@@ -326,13 +334,14 @@ mod tests {
     #[test]
     fn a_look_that_cant_be_made_waits_for_try_again() {
         let mut box_ = looking();
-        let _ = box_.update(Message::Found(1, Err("no network".into())));
+        let _ = box_.update(Message::Found(NOW, Err("no network".into())));
         assert!(matches!(box_.step, Step::Failed(None)));
-        assert!(box_.latest(1), "no other look was started");
+        assert!(box_.latest(NOW), "no other look was started");
         let _ = box_.update(Message::TryAgain);
-        assert!(matches!(box_.step, Step::Looking(_)) && box_.latest(2));
-        let _ = box_.update(Message::Found(2, Ok(Vec::new())));
-        assert!(box_.latest(3), "a look that found none goes on looking");
+        assert!(matches!(box_.step, Step::Looking(_)) && !box_.latest(NOW));
+        let look = box_.attempt;
+        let _ = box_.update(Message::Found(look, Ok(Vec::new())));
+        assert!(!box_.latest(look), "a look that found none goes on looking");
     }
 
     #[test]
@@ -362,7 +371,7 @@ mod tests {
             matches!(box_.step, Step::Pairing(_)),
             "an earlier attempt's end is left out"
         );
-        let _ = box_.update(Message::Paired(1, Err("refused".into())));
+        let _ = box_.update(Message::Paired(NOW, Err("refused".into())));
         assert!(matches!(box_.step, Step::Failed(_)));
     }
 

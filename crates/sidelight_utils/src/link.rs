@@ -39,4 +39,5 @@ impl DeviceLink {
     service!(springboard, SpringBoardServicesClient);
     service!(os_trace, OsTraceRelayClient);
     service!(lockdown, LockdownClient);
+    service!(assertion_agent, crate::wifi::awake::Agent);
 }

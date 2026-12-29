@@ -37,6 +37,8 @@ Your phone is then in the device menu, marked Wi-Fi, and installs and refreshes 
 **Forget This iPhone** in Settings.
 
 If Sidelight isn't listed on your phone, turn off any VPN on it, and check that Windows' firewall allows Sidelight.
+On Linux with a firewall on, let your phone in on TCP port 27627: `sudo ufw allow 27627/tcp` with ufw, or
+`sudo firewall-cmd --permanent --add-port=27627/tcp` and then `sudo firewall-cmd --reload` with firewalld.
 
 ## The pairing-file switch
 

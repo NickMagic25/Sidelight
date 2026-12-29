@@ -151,7 +151,17 @@ impl<R: ReadWrite> RpPairingSocketProvider for PairingXpc<R> {
 /// An open tunnel to one phone and its service list. Lives for one refresh pass only: its adapter
 /// runs on the refresh daemon's runtime, which runs only during a pass.
 #[derive(Clone)]
-pub struct TunnelLink(pub Arc<tokio::sync::Mutex<(AdapterHandle, RsdHandshake)>>);
+pub struct TunnelLink(
+    pub Arc<tokio::sync::Mutex<(AdapterHandle, RsdHandshake)>>,
+    pub(crate) Arc<crate::wifi::awake::Keeper>,
+);
+
+impl TunnelLink {
+    pub fn new(handle: AdapterHandle, services: RsdHandshake) -> Self {
+        let both = tokio::sync::Mutex::new((handle, services));
+        Self(Arc::new(both), Default::default())
+    }
+}
 
 impl fmt::Debug for TunnelLink {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -219,9 +229,7 @@ where
         let mut handle = adapter.to_async_handle();
         starting(TunnelStage::Discovery);
         let services = RsdHandshake::new(handle.connect(rsd).await?).await?;
-        Ok(TunnelLink(Arc::new(tokio::sync::Mutex::new((
-            handle, services,
-        )))))
+        Ok(TunnelLink::new(handle, services))
     };
     timeout(Duration::from_secs(30), open)
         .await
