@@ -68,6 +68,19 @@ pub fn view<'a, M: Clone + 'a>(
     .into()
 }
 
+/// A code to be typed on a phone.
+pub fn shown<'a, M: 'a>(code: &str) -> Element<'a, M> {
+    let mut digits = row![].spacing(10);
+    for (i, digit) in code.chars().enumerate() {
+        if i == 3 {
+            digits = digits.push(Space::new().width(12));
+        }
+        let digit = text(digit.to_string()).size(34).font(INTER_SEMIBOLD);
+        digits = digits.push(digit.line_height(1.0).width(28).align_x(Center));
+    }
+    container(left_to_right(digits)).center_x(Fill).into()
+}
+
 /// The see-through field over the slots.
 pub fn field<'a, M: Clone + 'a, R: iced::advanced::text::Renderer>(
     code: &str,

@@ -1,5 +1,7 @@
 //! The top row: the device menu and the cogwheel on the start screen and its pages; on Settings,
 //! the back arrow and the page's name first, the device menu on the right.
+use std::borrow::Cow;
+
 use iced::Alignment::Center;
 use iced::Length::Fill;
 use iced::alignment::Vertical;
@@ -73,7 +75,8 @@ fn label<'a>(look: Look, device: &Device) -> Row<'a, Message> {
 
 /// The menu's width: the design's 250, or enough for its longest line.
 fn menu_width(devices: &[Device]) -> f32 {
-    let pair = appearance::text_width(&t!("tv_pair_menu"), appearance::TEXT, INTER_SEMIBOLD);
+    let add = [t!("phone_pair_menu"), t!("tv_pair_menu")];
+    let add = add.map(|line| appearance::text_width(&line, appearance::TEXT, INTER_SEMIBOLD));
     let widest = devices
         .iter()
         .map(|d| {
@@ -82,7 +85,8 @@ fn menu_width(devices: &[Device]) -> f32 {
             });
             appearance::text_width(&name(d), appearance::TEXT, INTER_SEMIBOLD) + tag
         })
-        .fold(pair, f32::max);
+        .chain(add)
+        .fold(0.0, f32::max);
     // Around the name and tag: the menu's padding and border 12, a row's padding 18, symbol 16, tick 14, gaps 32.
     MENU_W.max((92.0 + widest).ceil())
 }
@@ -208,16 +212,18 @@ impl Sidelight {
                 .push(on.then(|| symbol(Symbol::Check, 14.0, look.accent)));
             menu_item(look, on, row, Message::DeviceChosen(device.device_id))
         });
-        let pair = row![
-            symbol(Symbol::Plus, 16.0, look.dim),
-            text(t!("tv_pair_menu")).font(INTER_SEMIBOLD),
-        ]
-        .spacing(8)
-        .align_y(Center);
-        let pair = menu_item(look, false, pair, Message::PairTv);
+        let add = |words: Cow<'static, str>, message| {
+            let mark = symbol(Symbol::Plus, 16.0, look.dim);
+            let line = row![mark, text(words).font(INTER_SEMIBOLD)];
+            menu_item(look, false, line.spacing(8).align_y(Center), message)
+        };
+        let add = [
+            add(t!("phone_pair_menu"), Message::PairPhone),
+            add(t!("tv_pair_menu"), Message::PairTv),
+        ];
         let rows: Vec<_> = match self.devices.is_empty() {
-            true => vec![pair],
-            false => rows.chain([line(look), pair]).collect(),
+            true => add.into(),
+            false => rows.chain([line(look)]).chain(add).collect(),
         };
         menu(look, menu_width(&self.devices), rows)
     }

@@ -74,6 +74,7 @@ impl Sidelight {
                     return Task::none();
                 }
                 crate::remote::forget_state(&device.udid);
+                self.phones_by_code = crate::remote::setup::phones_by_code().len();
                 Task::done(Message::DeviceDisconnected(device.device_id))
             }
             // A preview's teams are made up (preview.rs), never asked of Apple.

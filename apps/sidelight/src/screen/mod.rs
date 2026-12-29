@@ -36,6 +36,7 @@ pub(crate) mod link_source;
 mod package;
 pub(crate) use package::icon_png;
 mod parts;
+mod phone_pairing;
 pub(crate) mod plain_error;
 pub(crate) mod preview;
 pub(crate) mod progress;
@@ -149,7 +150,7 @@ fn poll_ticks(secs: &u64) -> futures::channel::mpsc::UnboundedReceiver<Message> 
 
 /// A test build's remote control (`SIDELIGHT_TEST_COMMANDS=<file>`): each new line of the file does what the
 /// button or menu item it names does (`settings`, `on`, `off`, `check`, `sign-out`, `sign-in-update`, `end`, `add-tv`,
-/// `code <digits>`, `pair`, `open <app file>`, `auto-refresh`, `install`, `refresh <udid> <kept app>`,
+/// `add-phone`, `code <digits>`, `pair`, `open <app file>`, `auto-refresh`, `install`, `refresh <udid> <kept app>`,
 /// `choose-tv <udid>`, `choose <udid>`, `update`, `later`, `sign-in`, `email`, `password`, `next`, `github <link>`,
 /// `github-next`, `github-cancel`, `check-now`, `notice <words>`, `sidestore…`, `again` and `put-off` (the ended
 /// sign-in's box), `remind <on or off>`, `reminder-seen`, `show`, `hide`, `shot <file>`: the window's picture).
@@ -169,6 +170,7 @@ fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Mes
                 let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
                 let message = match word {
                     "add-tv" => Message::PairTv,
+                    "add-phone" => Message::PairPhone,
                     "choose-tv" => Message::DeviceChosen(
                         Device::apple_tv(<_>::default(), rest.into(), None).device_id,
                     ),
@@ -341,6 +343,11 @@ pub enum Message {
     /// "Pair an Apple TV…" chosen in the device menu, and its box's own messages.
     PairTv,
     TvPairing(tv_pairing::Message),
+    /// The same for "Add an iPhone or iPad…".
+    PairPhone,
+    PhonePairing(phone_pairing::Message),
+    /// The main page is drawn again, for its offer.
+    Offer,
 
     // The tray, and the apps kept for Auto Refresh (each by its device's UDID and its folder)
     TrayIcon,
@@ -468,6 +475,11 @@ pub struct Sidelight {
     reminder: update_reminder::Reminder,
     /// The box pairing an Apple TV, while it shows.
     tv_pairing: Option<tv_pairing::Pairing>,
+    /// The box adding an iPhone or iPad by a code, while it shows.
+    phone_pairing: Option<phone_pairing::Pairing>,
+    /// How many phones are paired by a code, and when Sidelight opened: the main page's offer goes by both.
+    phones_by_code: usize,
+    opened: std::time::Instant,
     /// A newer Sidelight offered, or being installed, over the window.
     update: Option<update::UpdateBox>,
     /// The newest release GitHub has told of, while newer than this copy.
@@ -539,6 +551,7 @@ impl Sidelight {
                 &crate::defaults::get_data_path(),
             ),
             github_link: github_link::LinkBox::preview(),
+            phones_by_code: crate::remote::setup::phones_by_code().len(),
             locale,
             mode: preview::mode().unwrap_or_else(subscriptions::desktop_mode_now),
             update: update::preview().or_else(|| {
@@ -561,7 +574,12 @@ impl Sidelight {
             true => crate::self_update::check(),
             false => Task::none(),
         };
-        (app, Task::batch([opening, mode, look]))
+        let offer = crate::background::task(
+            crate::background::Threads::One,
+            || tokio::time::sleep(phone_pairing::OFFER_AFTER),
+            |()| Message::Offer,
+        );
+        (app, Task::batch([opening, mode, look, offer]))
     }
 
     /// The start page with nothing in hand and nothing read from the computer but `store`.
@@ -598,6 +616,9 @@ impl Sidelight {
             put_off: BTreeSet::new(),
             reminder: Default::default(),
             tv_pairing: None,
+            phone_pairing: None,
+            phones_by_code: 0,
+            opened: std::time::Instant::now(),
             update: None,
             update_found: None,
             update_checked: None,
@@ -824,15 +845,35 @@ impl Sidelight {
                 if !self.tv_pairing.as_ref().is_some_and(|p| p.latest(attempt)) {
                     return Task::none();
                 }
-                // Paired: listed (it's on this Wi-Fi) and chosen.
-                crate::remote::forget_state(&tv.udid);
-                crate::app_updates::try_again();
                 self.tv_pairing = None;
-                self.chosen = Some(tv.udid.clone());
-                let listed = self.connected(tv.clone());
-                self.selected_device = self.devices.iter().find(|d| d.udid == tv.udid).cloned();
-                Task::batch([listed, self.settings_device_changed()])
+                self.paired(tv)
             }
+            Message::PairPhone => {
+                self.device_menu = false;
+                let (pairing, wait) = phone_pairing::Pairing::open();
+                self.phone_pairing = Some(pairing);
+                wait.map(Message::PhonePairing)
+            }
+            Message::PhonePairing(phone_pairing::Message::Close) => {
+                self.phone_pairing = None;
+                Task::none()
+            }
+            Message::PhonePairing(phone_pairing::Message::Paired(attempt, Ok(phone))) => {
+                let latest = |p: &phone_pairing::Pairing| p.latest(attempt);
+                if !self.phone_pairing.as_ref().is_some_and(latest) {
+                    return Task::none();
+                }
+                self.phone_pairing = None;
+                self.phones_by_code = crate::remote::setup::phones_by_code().len();
+                // One already on Auto Refresh gets its Tailscale name again.
+                crate::remote::setup::pair_in_background(phone.clone());
+                self.paired(phone)
+            }
+            Message::PhonePairing(message) => match &mut self.phone_pairing {
+                Some(pairing) => pairing.update(message).map(Message::PhonePairing),
+                None => Task::none(),
+            },
+            Message::Offer => Task::none(),
             Message::TvPairing(message) => match &mut self.tv_pairing {
                 Some(pairing) => pairing.update(message).map(Message::TvPairing),
                 None => Task::none(),
@@ -1147,6 +1188,8 @@ impl Sidelight {
                 crate::macos_app::show_in_dock(false);
                 crate::macos_app::note_front(); // still in front for a moment: not a return to it
                 self.let_go_of_package();
+                // Nor to type a code: this computer is no longer announced.
+                self.phone_pairing = None;
                 // The window library moves its clipboard to a window still open, by a new link.
                 #[cfg(target_os = "linux")]
                 crate::wayland_drop::recheck_soon();
@@ -1227,6 +1270,18 @@ impl Sidelight {
                 Task::none()
             }
         }
+    }
+
+    /// A device was just paired by its code: listed (it's on this network) and chosen.
+    fn paired(&mut self, device: Device) -> Task<Message> {
+        crate::remote::forget_state(&device.udid);
+        crate::app_updates::try_again();
+        let udid = device.udid.clone();
+        self.chosen = Some(udid.clone());
+        let listed = self.connected(device);
+        self.selected_device = self.devices.iter().find(|d| d.udid == udid).cloned();
+        self.settle(&udid);
+        Task::batch([listed, self.settings_device_changed()])
     }
 
     /// A device came: listed (a phone on the cable is watched until it trusts this computer), chosen if it is the
@@ -2019,6 +2074,7 @@ impl Sidelight {
             || self.github_link.is_some()
             || self.sidestore.is_some()
             || self.tv_pairing.is_some()
+            || self.phone_pairing.is_some()
             || (self.update.is_some() && !installing)
             || settings_box;
         if self.questions.is_empty()
@@ -2047,6 +2103,11 @@ impl Sidelight {
         {
             return Some(dialog.map(Message::Settings));
         }
+        if self.questions.is_empty()
+            && let Some(pairing) = &self.phone_pairing
+        {
+            return Some(pairing.view(self.look()).map(Message::PhonePairing));
+        }
         match (self.questions.front(), &self.tv_pairing, &self.update) {
             (Some(question), _, _) => Some(self.view_question(question)),
             (None, Some(pairing), _) => Some(pairing.view(self.look()).map(Message::TvPairing)),
@@ -2070,14 +2131,18 @@ impl Sidelight {
             return Vec::new();
         };
         let look = self.look();
-        let service = self.device_service.iter();
+        let (service, by_code) = (self.device_service.as_ref(), self.phones_by_code);
+        let offered =
+            phone_pairing::offered(&self.devices, by_code, service, self.opened.elapsed());
         let phones = self.untrusted.iter().filter_map(|(id, seen)| {
             let phone = self.devices.iter().find(|d| d.device_id == *id)?;
             trust::view(look, phone, *seen)
         });
         service
             .map(|setup| device_service::view(look, setup))
+            .into_iter()
             .chain(phones)
+            .chain(offered.then(|| phone_pairing::offer(look, service)))
             .collect()
     }
 
@@ -2673,6 +2738,36 @@ mod tests {
         (window.chosen, window.selected_device) = (Some("OTHER".into()), Some(other));
         assert!(window.list(&cable));
         assert_eq!(chosen(&window), Some(5));
+    }
+
+    #[test]
+    fn paired_it_closes_and_chooses_the_phone() {
+        let [mut phone, mut other, _] = one_phone();
+        (phone.udid, phone.device_id) = ("NEW".into(), 9);
+        other.device_id = 5;
+        let mut window = Sidelight::at_rest(AccountStore::default());
+        window.list(&other);
+        window.list(&phone); // paired once before
+        window.phone_pairing = Some(phone_pairing::Pairing::still());
+        let ended = |attempt| {
+            let ended = phone_pairing::Message::Paired(attempt, Ok(phone.clone()));
+            Message::PhonePairing(ended)
+        };
+        let _ = window.update(ended(7));
+        assert!(window.phone_pairing.is_some(), "another wait's phone");
+        let _ = window.update(ended(0));
+        assert!(window.phone_pairing.is_none());
+        assert_eq!(window.chosen.as_deref(), Some("NEW"));
+        assert_eq!(window.selected_device.map(|d| d.device_id), Some(9));
+    }
+
+    #[test]
+    fn hiding_the_window_ends_the_wait_for_a_phone() {
+        let mut window = Sidelight::at_rest(AccountStore::default());
+        window.main_window = Some(window::Id::unique());
+        window.phone_pairing = phone_pairing::Pairing::still().into();
+        let _ = window.update(Message::HideWindow);
+        assert!(window.phone_pairing.is_none());
     }
 
     #[test]

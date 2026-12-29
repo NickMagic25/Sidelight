@@ -199,6 +199,8 @@ impl Sidelight {
             self.preview_certificates(shown);
         }
         self.tv_pairing = super::tv_pairing::preview();
+        self.phone_pairing = super::phone_pairing::preview();
+        self.opened -= super::phone_pairing::OFFER_AFTER;
         if std::env::var("SIDELIGHT_PREVIEW_SIGNED_OUT").as_deref() == Ok("later") {
             self.put_off.insert("name@example.com".into());
         }
@@ -244,6 +246,10 @@ impl Sidelight {
         match board {
             3 => Task::done(Message::Main(general::Message::Hovered(true))),
             4 => Task::done(Message::DeviceMenu(true)),
+            // `SIDELIGHT_PREVIEW_DEVICE_SERVICE=none`: a Mac's, without that line.
+            5 if std::env::var("SIDELIGHT_PREVIEW_DEVICE_SERVICE").as_deref() == Ok("none") => {
+                Task::none()
+            }
             5 => {
                 self.device_service = Some(
                     super::device_service::preview()
