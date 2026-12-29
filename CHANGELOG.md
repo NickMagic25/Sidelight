@@ -23,6 +23,10 @@ Newest first. Most entries link to the document that explains how the change wor
 - **A new computer's set-up holds when Apple is busy.** If Apple's service failed for a moment during the set-up,
   Sidelight could finish it in a way Apple then refused (-29004). It now asks again the same way.
 - **An Anisette server that doesn't answer is passed over sooner**, after 20 seconds instead of a minute.
+- **One sign-in window at a time.** Every "add account" or "sign in again" opened another, so two sign-ins could run at
+  once, each asking for its own code.
+- **A new computer's set-up can get past a dropped connection.** People using other sideloading apps have reported Apple
+  cutting that request off. Sidelight now asks again, then tries with a shorter description of itself.
 - **A damaged app file says so.** A download or copy that had gone wrong showed wording like "I/O error: corrupt deflate
   stream". Sidelight now says the app file is damaged and to download it again.
 - **Apps with a test bundle or plug-in inside are signed all the way through.** A program inside a `.xctest`, `.bundle`,
