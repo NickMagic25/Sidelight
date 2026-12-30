@@ -69,6 +69,7 @@ pub struct KeptPairing {
 #[derive(Default)]
 pub struct KeptAwake {
     _awake: Option<Arc<awake::Awake>>,
+    _through: Option<awake::Through>,
 }
 
 impl fmt::Debug for KeptPairing {
@@ -90,15 +91,10 @@ impl Device {
     /// tunnel, and worked on whatever it answers.
     pub async fn kept_awake(&self) -> Result<KeptAwake, Error> {
         if let (true, Some(tunnel)) = (self.phone_by_code(), &self.tunnel) {
-            let way = crate::link::DeviceLink::Tunnel(tunnel.clone());
-            let awake = tunnel
-                .1
-                .hold(self.device_id, way, awake::PACE, awake::TUNNEL_WAIT);
-            let awake = awake.await;
-            if awake.is_err() {
-                log::info!("The device wasn't kept awake: locked, it may close a long install");
-            }
-            return Ok(KeptAwake { _awake: awake.ok() });
+            return Ok(KeptAwake {
+                _through: Some(awake::through(self.device_id, tunnel.clone()).await),
+                ..KeptAwake::default()
+            });
         }
         #[cfg(any(windows, target_os = "linux"))]
         if let (Some(kept), Some(device)) = (&self.wifi_pairing, &self.usbmuxd_device)
@@ -110,6 +106,7 @@ impl Device {
                 .hold(self.device_id, way, awake::PACE, awake::WAKE_WAIT);
             return Ok(KeptAwake {
                 _awake: Some(awake.await?),
+                _through: None,
             });
         }
         Ok(KeptAwake::default())

@@ -294,6 +294,50 @@ impl Keeper {
     }
 }
 
+/// The phones kept awake through a tunnel, by device number, whichever job asked.
+static TUNNELLED: std::sync::Mutex<Vec<(u32, Weak<Awake>)>> = std::sync::Mutex::new(Vec::new());
+
+/// What keeps a phone awake for one job: its own asking, which goes on in the background while another's hold does.
+pub(crate) struct Through {
+    _theirs: Option<Arc<Awake>>,
+    own: JoinHandle<Result<Arc<Awake>, Error>>,
+}
+
+impl Drop for Through {
+    fn drop(&mut self) {
+        self.own.abort();
+    }
+}
+
+/// Keeps the phone `id` awake through this job's own `tunnel`. Ready at once if another job's tunnel already does.
+pub(crate) async fn through(id: u32, tunnel: crate::remote::TunnelLink) -> Through {
+    let own = spawn(async move {
+        let way = DeviceLink::Tunnel(tunnel.clone());
+        let awake = tunnel.1.hold(id, way, PACE, TUNNEL_WAIT).await?;
+        let mut all = TUNNELLED.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|(_, awake)| awake.strong_count() > 0);
+        all.push((id, Arc::downgrade(&awake)));
+        Ok(awake)
+    });
+    let mut through = Through { _theirs: None, own };
+    loop {
+        let theirs = {
+            let all = TUNNELLED.lock().unwrap_or_else(|e| e.into_inner());
+            let mut its = all.iter().filter(|(of, _)| *of == id);
+            its.find_map(|(_, awake)| awake.upgrade().filter(|awake| !awake.lost()))
+        };
+        if theirs.is_some() {
+            through._theirs = theirs;
+            return through;
+        }
+        if through.own.is_finished() {
+            log::info!("The device wasn't kept awake: locked, it may close a long install");
+            return through;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 #[cfg(test)]
 mod tunnelled;
 

@@ -104,8 +104,13 @@ async fn far_end(mut link: DuplexStream, heard: Arc<Heard>) {
     }
 }
 
-/// A phone paired by a code, reached, whose tunnel offers `agent` as its assertion agent.
+/// A phone paired by a code, reached, whose tunnel offers `agent` as its assertion agent: another phone each time.
 fn reached(agent: &str) -> (Device, Arc<Heard>) {
+    static PHONES: AtomicUsize = AtomicUsize::new(0);
+    tunnel_to(&format!("U{}", PHONES.fetch_add(1, SeqCst)), agent)
+}
+
+fn tunnel_to(udid: &str, agent: &str) -> (Device, Arc<Heard>) {
     let (ours, theirs) = tokio::io::duplex(1 << 16);
     let heard = Arc::new(Heard::default());
     tokio::spawn(far_end(theirs, heard.clone()));
@@ -126,7 +131,7 @@ fn reached(agent: &str) -> (Device, Arc<Heard>) {
     };
     let tunnel = TunnelLink::new(adapter.to_async_handle(), services);
     let name = DeviceName::from("Phone".to_owned());
-    let phone = Device::coded(name, "U1".into(), (false, false), Some(tunnel));
+    let phone = Device::coded(name, udid.into(), (false, false), Some(tunnel));
     (phone, heard)
 }
 
@@ -189,4 +194,27 @@ async fn one_phone_is_asked_once_for_everything_working_on_it() {
     assert_eq!(heard.held.load(SeqCst), 1);
     drop(two);
     assert!(comes_to(&heard.held, 0).await);
+}
+
+/// Each job on it has a tunnel of its own: one that starts late is ready as soon as the first, and isn't let go with it.
+#[tokio::test]
+async fn a_later_tunnel_starts_from_what_another_has_waited() {
+    const AGENT: &str = "com.apple.mobile.assertion_agent.shim.remote";
+    let (page, _) = tunnel_to("TWICE", AGENT);
+    let (install, heard) = tunnel_to("TWICE", AGENT);
+    let started = tokio::time::Instant::now();
+    let page = page.kept_awake_task();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let _kept = install.kept_awake().await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(15), "waited afresh");
+    drop(page.await);
+    // Its own first, and the one that takes its place.
+    let own = async {
+        while (heard.asked.load(SeqCst), heard.held.load(SeqCst)) != (2, 1) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(12), own)
+        .await
+        .expect("never kept awake by its own");
 }
