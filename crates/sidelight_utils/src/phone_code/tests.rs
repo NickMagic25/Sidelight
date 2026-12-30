@@ -1,6 +1,6 @@
 use super::*;
 use crate::by_code::{pairing_path, phones, tvs};
-use pairing_host::remote_pairing::RpPairingSocketProvider;
+use pairing_host::remote_pairing::{RpPairingSocket, RpPairingSocketProvider};
 use stand_in::Phone;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -129,15 +129,51 @@ async fn the_right_code_makes_a_pairing_both_versions_read() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn another(digits: &str) -> String {
+    format!("{:06}", (digits.parse::<u32>().unwrap() + 1) % 1_000_000)
+}
+
 #[tokio::test]
-async fn a_wrong_code_ends_it_and_saves_nothing() {
+async fn after_a_wrong_code_a_new_one_can_be_typed() {
+    let (dir, made) = (dir("again"), Made::default());
+    let phone = async |port, mut shown: mpsc::UnboundedReceiver<String>| {
+        let mut phone = Phone::connect(port, "iPhone18,3").await;
+        phone.ask().await;
+        for _ in 1..TRIES {
+            assert!(
+                !phone
+                    .type_code(&another(&shown.recv().await.unwrap()))
+                    .await
+            );
+            assert!(!phone.hears(Duration::from_millis(200)).await);
+            phone.ask_again().await;
+        }
+        assert!(phone.type_code(&shown.recv().await.unwrap()).await);
+    };
+    let (one, ()) = pair(&dir, &made, Ok(()), phone).await.unwrap();
+    assert_eq!(phones(&dir), vec![one]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn wrong_codes_end_it_and_save_nothing() {
     let (dir, made) = (dir("wrong"), Made::default());
     let phone = async |port, mut shown: mpsc::UnboundedReceiver<String>| {
         let mut phone = Phone::connect(port, "iPhone18,3").await;
         phone.ask().await;
-        let digits: u32 = shown.recv().await.unwrap().parse().unwrap();
-        let another = format!("{:06}", (digits + 1) % 1_000_000);
-        assert!(!phone.type_code(&another).await);
+        for tried in 1..=TRIES {
+            assert!(
+                !phone
+                    .type_code(&another(&shown.recv().await.unwrap()))
+                    .await
+            );
+            // Hung up on, an iPhone says "Internal logic error" in place of what it was told.
+            assert!(!phone.hears(Duration::from_secs(1)).await);
+            if tried < TRIES {
+                phone.ask_again().await;
+            }
+        }
+        assert!(shown.recv().await.is_none(), "one more code was shown");
     };
     assert!(pair(&dir, &made, Ok(()), phone).await.is_err());
     assert_eq!((files(&dir), Rc::strong_count(&made.still)), (0, 1));

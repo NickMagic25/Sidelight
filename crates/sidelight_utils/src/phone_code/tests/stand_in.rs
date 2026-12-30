@@ -43,8 +43,18 @@ impl Phone {
         let hello = json!({"request": {"_0": {"handshake": {"_0": hello}}}});
         self.socket.send_plain(hello, 0).await.unwrap();
         self.socket.recv_plain().await.unwrap();
+        self.ask_again().await;
+    }
+
+    /// Told its code was wrong, it lets another be typed on the same connection, and only then asks again.
+    pub async fn ask_again(&mut self) {
         self.say(&[(METHOD, vec![0]), (STATE, vec![1])]).await;
         self.offer = self.hear().await.unwrap();
+    }
+
+    /// Whether the computer says anything, or hangs up, within `wait`.
+    pub async fn hears(&mut self, wait: Duration) -> bool {
+        timeout(wait, self.socket.inner.read_u8()).await.is_ok()
     }
 
     /// Whether the computer took the code and paired.

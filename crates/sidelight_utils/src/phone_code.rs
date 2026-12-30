@@ -9,8 +9,10 @@ use std::time::Duration;
 use idevice::remote_pairing::RpPairingFile;
 use if_addrs::Interface;
 use mdns_sd::{IfKind, ServiceDaemon, ServiceInfo};
+use pairing_host::IdeviceError;
+use pairing_host::remote_pairing::errors::RemotePairingError;
 use pairing_host::remote_pairing::{
-    PAIRABLE_HOST_SERVICE_TYPE, PairableHost, PairableHostInfo, PeerDevice, RpPairingSocket,
+    PAIRABLE_HOST_SERVICE_TYPE, PairableHost, PairableHostInfo, PeerDevice,
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
@@ -18,6 +20,9 @@ use tokio::time::timeout;
 use crate::by_code::{Paired, find, open, remember};
 use crate::networks::{Network, home, local, network};
 use crate::{Device, Error};
+use line::Line;
+
+mod line;
 
 /// Always the same one, so that a firewall can be told of it.
 pub(crate) const PORT: u16 = 27627;
@@ -25,6 +30,10 @@ pub(crate) const PORT: u16 = 27627;
 const LOOK: Duration = Duration::from_secs(5);
 /// How long the code can take to be typed.
 const TYPING: Duration = Duration::from_secs(5 * 60);
+/// How many codes can be typed wrong before the pairing ends.
+const TRIES: usize = 5;
+/// How long a phone told its code was wrong has to read that and hang up, before it's hung up on.
+const HANG_UP: Duration = Duration::from_secs(5);
 
 /// Waits for one iPhone or iPad to pair, telling `code` the six digits to show. Dropped, it stops announcing.
 pub async fn wait_for_phone(dir: &Path, code: impl Fn(String)) -> Result<Device, Error> {
@@ -187,7 +196,7 @@ async fn add<T>(
 /// Pairs with one visitor. Nothing if it went no further than knocking; once the code is shown, a failure is told.
 async fn answer(
     host: &mut Host,
-    stream: TcpStream,
+    mut stream: TcpStream,
     code: &impl Fn(String),
     silence: Duration,
 ) -> Result<Option<PeerDevice>, Error> {
@@ -196,18 +205,43 @@ async fn answer(
         shown.store(true, Relaxed);
         code(digits);
     };
-    let mut visit = PairableHost::new(RpPairingSocket::new_device(stream), host.info.clone());
-    let mut pairing = std::pin::pin!(visit.accept(&mut host.pairing, show));
-    let mut ended = timeout(silence, &mut pairing).await;
-    if ended.is_err() && shown.load(Relaxed) {
-        ended = timeout(TYPING, &mut pairing).await;
-    }
+    let ended = {
+        let mut line = Line::new(&mut stream);
+        let (mut tries, mut patience) = (1, silence);
+        loop {
+            if tries > 1 {
+                line.again();
+            }
+            let mut visit = PairableHost::new(&mut line, host.info.clone());
+            let mut pairing = std::pin::pin!(visit.accept(&mut host.pairing, show));
+            let mut ended = timeout(patience, &mut pairing).await;
+            if ended.is_err() && tries == 1 && shown.load(Relaxed) {
+                ended = timeout(TYPING, &mut pairing).await;
+            }
+            let wrong = matches!(
+                ended,
+                Ok(Err(IdeviceError::RemotePairing(
+                    RemotePairingError::SrpAuthFailed
+                )))
+            );
+            if !wrong || tries == TRIES {
+                break ended;
+            }
+            log::info!("A wrong code was typed: a new one is shown");
+            (tries, patience) = (tries + 1, TYPING);
+        }
+    };
     let why = match ended {
         Ok(Ok(peer)) => return Ok(Some(peer)),
         Ok(Err(e)) => e.to_string(),
         Err(_) => "it went quiet".into(),
     };
     if shown.load(Relaxed) {
+        let _ = timeout(
+            HANG_UP,
+            tokio::io::copy(&mut stream, &mut tokio::io::sink()),
+        )
+        .await;
         return Err(Error::Other(format!("the code wasn't accepted ({why})")));
     }
     log::info!("A visitor left without pairing: {why}");
