@@ -397,6 +397,7 @@ devsvc_install_failed = "Apple's installer stopped with code %{code}."
 devsvc_try_again = "Try again"
 
 progress_preparing = "Preparing package…"
+progress_waking = "Waiting for %{phone} to wake. Unlock it to start now."
 progress_account = "Checking the Apple ID…"
 progress_device = "Registering the device…"
 progress_extracting = "Extracting package…"

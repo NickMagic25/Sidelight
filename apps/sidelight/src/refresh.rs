@@ -477,7 +477,13 @@ impl Refresher {
         device: &Device,
         remote: Option<bool>,
     ) -> Result<(), String> {
-        let device = &crate::install::reach_once_awake(device).await?;
+        let device = &crate::install::reach_once_awake(device, || {
+            // Someone is waiting for it, unlike Auto Refresh's own.
+            if self.who == Holder::RefreshNow {
+                notice(&t!("progress_waking", phone = phone.shown_name()));
+            }
+        })
+        .await?;
         // Kept awake from here on: locked, a phone on Wi-Fi dozes within seconds, closing every connection.
         let mut waking = crate::install::Waking::start(Some(device));
         log::info!("Refreshing {:?}", app.path);

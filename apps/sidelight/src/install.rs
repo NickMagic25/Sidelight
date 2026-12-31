@@ -157,7 +157,11 @@ pub(crate) async fn run_installation(
     // A device paired by a code is reached now, so its tunnel is opened in this install's own runtime, where it lasts.
     let reached = match device {
         Some(device) if options.install_mode == SignerInstallMode::Install => {
-            let reached = reach_once_awake(device).await;
+            let reached = reach_once_awake(device, || {
+                let waiting = t!("progress_waking", phone = device.shown_name());
+                let _ = steps.send((waiting.to_string(), 10));
+            })
+            .await;
             Some(reached.map_err(|e| {
                 match e == t!("device_view_no_answer") {
                     true => t!(
@@ -532,9 +536,9 @@ pub(crate) async fn reach_by_code(device: &Device) -> Result<Device, String> {
     ready.map_err(|e| why_not_reached(device, e))
 }
 
-/// The same for an install or a refresh, which waits for a locked phone to wake.
-pub(crate) async fn reach_once_awake(device: &Device) -> Result<Device, String> {
-    let ready = sidelight_utils::by_code::ready_once_awake(&get_data_path(), device).await;
+/// The same for an install or a refresh, which waits for a locked phone to wake, telling `asleep` once if it must.
+pub(crate) async fn reach_once_awake(device: &Device, asleep: impl Fn()) -> Result<Device, String> {
+    let ready = sidelight_utils::by_code::ready_once_awake(&get_data_path(), device, asleep).await;
     ready.map_err(|e| why_not_reached(device, e))
 }
 

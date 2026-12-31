@@ -180,17 +180,23 @@ pub async fn ready(dir: &Path, device: &Device) -> Result<Device, Error> {
 }
 
 /// `ready`, once it's awake: a locked phone paired by a code dozes, off the network but for short wakes.
-pub async fn ready_once_awake(dir: &Path, device: &Device) -> Result<Device, Error> {
+/// `asleep` is told once if it has to be waited for.
+pub async fn ready_once_awake(
+    dir: &Path,
+    device: &Device,
+    asleep: impl Fn(),
+) -> Result<Device, Error> {
     if !device.phone_by_code() || device.tunnel.is_some() {
         return ready(dir, device).await;
     }
     let paired = || pairing_path(dir, &device.udid).exists();
-    once_awake(paired, async || ready(dir, device).await).await
+    once_awake(paired, asleep, async || ready(dir, device).await).await
 }
 
 /// `attempt` until it works, the phone has gone unheard for `DOZES`, or waiting can't help: it isn't `paired`.
 async fn once_awake<T>(
     paired: impl Fn() -> bool,
+    asleep: impl Fn(),
     attempt: impl AsyncFn() -> Result<T, Error>,
 ) -> Result<T, Error> {
     let until = Instant::now() + DOZES;
@@ -201,6 +207,7 @@ async fn once_awake<T>(
             Err(e) if paired() && Instant::now() < until => {
                 if !std::mem::replace(&mut waited, true) {
                     log::info!("The device may be asleep, so its next wake is waited for: {e}");
+                    asleep();
                 }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
@@ -679,11 +686,18 @@ mod tests {
                 false => Err(Error::Other("not on this network".into())),
             }
         };
-        once_awake(|| true, async || asleep_for(9).await)
+        let told = std::cell::Cell::new(0);
+        let tell = || told.set(told.get() + 1);
+        once_awake(|| true, tell, async || asleep_for(9).await)
             .await
             .unwrap();
+        assert_eq!(told.get(), 1, "told once, though it was tried many times");
+        once_awake(|| true, tell, async || asleep_for(9).await)
+            .await
+            .unwrap();
+        assert_eq!(told.get(), 1, "awake, there's nothing to tell");
         let since = Instant::now();
-        let gone = once_awake(|| true, async || asleep_for(90).await).await;
+        let gone = once_awake(|| true, || {}, async || asleep_for(90).await).await;
         assert!(gone.is_err() && since.elapsed() < Duration::from_secs(11 * 60));
 
         for (paired, error) in [
@@ -694,13 +708,14 @@ mod tests {
             let error = std::cell::Cell::new(Some(error));
             let refused = once_awake(
                 || paired,
+                tell,
                 async || {
                     tries.set(tries.get() + 1);
                     Err::<(), _>(error.take().unwrap())
                 },
             );
             assert!(refused.await.is_err());
-            assert_eq!(tries.get(), 1);
+            assert_eq!((tries.get(), told.get()), (1, 1), "nothing to wait for");
         }
     }
 

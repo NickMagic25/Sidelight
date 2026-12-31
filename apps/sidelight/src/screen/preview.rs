@@ -368,7 +368,11 @@ impl Sidelight {
                 }
             }
             11 => {
-                self.screen = progress(&t!("progress_signing"), 70);
+                // `SIDELIGHT_PREVIEW_ASLEEP=1`: waiting for a locked phone to wake.
+                self.screen = match std::env::var_os("SIDELIGHT_PREVIEW_ASLEEP") {
+                    Some(_) => progress(&t!("progress_waking", phone = "iPhone 17"), 10),
+                    None => progress(&t!("progress_signing"), 70),
+                };
                 Task::none()
             }
             12 => {
