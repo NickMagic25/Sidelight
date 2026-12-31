@@ -39,7 +39,8 @@ docker network inspect sidelight-tv-lan
 docker compose config --quiet
 ```
 
-Check that the network exists and its subnet includes the TV. Compose only checks the configuration. Then use the
+Check that the network exists and its subnet includes the TV. Compose only checks the configuration.
+For S3, append `:compose.s3.yaml` to `COMPOSE_FILE` before running the check. Then use the
 [startup commands](../docs/server-worker.md#1-start-the-server), with `SIDELIGHT_ALLOW_WEB_SETUP=1` during setup.
 [`compose.apple-tv.yaml`](../compose.apple-tv.yaml) attaches the LAN to **network**, which holds the shared network
 for **tailscale**, **api** and **web**. The storage network remains the default route. Tailscale Serve still handles HTTPS.

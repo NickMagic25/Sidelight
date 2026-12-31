@@ -84,7 +84,7 @@ def check_sidecar(model, env):
     }
 
 
-def check_compose(setup, external=False):
+def check_compose(s3, external=False):
     env = compose_env()
     unlimited = dict.fromkeys(("SIDELIGHT_FOLLOWED_MAX_APPS", "SIDELIGHT_FOLLOWED_APP_MAX_MB",
                                "SIDELIGHT_FOLLOWED_TOTAL_MAX_MB", "SIDELIGHT_FOLLOWED_TOTAL_MAX_RELEASES"), "-1")
@@ -94,14 +94,17 @@ def check_compose(setup, external=False):
     if external:
         files.append("compose.tailscale.yaml")
         env["COMPOSE_FILE"] = os.pathsep.join(files)
-        if not setup:
+        if not s3:
             missing = subprocess.run(["docker", *config], cwd=ROOT, env=env, capture_output=True, timeout=15)
             assert missing.returncode and b"SIDELIGHT_TAILSCALE_AUTHKEY_FILE" in missing.stderr
         else:
             env["SIDELIGHT_TAILSCALE_HOSTNAME"] = "fixture-store"
         env["SIDELIGHT_TAILSCALE_AUTHKEY_FILE"] = "/unused/auth-key"
-    if setup:
-        env["SIDELIGHT_ALLOW_WEB_SETUP"] = "1"
+    if s3:
+        files.append("compose.s3.yaml")
+        env.update(SIDELIGHT_S3_BUCKET="fixture", SIDELIGHT_S3_REGION="fixture",
+                   SIDELIGHT_S3_ENDPOINT="https://storage.example.invalid", SIDELIGHT_ALLOW_WEB_SETUP="1",
+                   SIDELIGHT_S3_ACCESS_KEY_FILE="/unused/access-key", SIDELIGHT_S3_SECRET_KEY_FILE="/unused/secret-key")
     env["COMPOSE_FILE"] = os.pathsep.join(files)
     model = json.loads(docker(*config, cwd=ROOT, env=env))
     staging_env = dict(env, COMPOSE_FILE=os.pathsep.join([*files, "compose.staging.yaml"]),
@@ -149,13 +152,14 @@ def check_compose(setup, external=False):
         assert port["host_ip"] == "127.0.0.1" and port["target"] == 8080 and port["published"] == "8787"
         assert "storage" in api["networks"]
         assert api["environment"]["SIDELIGHT_LISTEN"] == "0.0.0.0:8080"
-    assert api["environment"]["SIDELIGHT_ALLOW_WEB_SETUP"] == ("1" if setup else "0")
+    assert api["environment"]["SIDELIGHT_ALLOW_WEB_SETUP"] == ("1" if s3 else "0")
     assert not api["environment"]["SIDELIGHT_TEAM_ID"] and not api["environment"]["SIDELIGHT_DEVICE_ADDRESS"]
     assert "SIDELIGHT_JOBS_DIR" not in api["environment"]
     for flag in ("SIDELIGHT_ALLOW_DEVICE_WRITES", "SIDELIGHT_ALLOW_NEW_CERTIFICATE"):
         assert api["environment"][flag] == "0"
     assert not web.get("secrets")
-    assert not api.get("secrets")
+    assert {s["source"] for s in api.get("secrets", [])} == ({"s3_access_key", "s3_secret_key"} if s3 else set())
+    assert (api["environment"].get("SIDELIGHT_STORAGE") == "s3") == s3
     print("PASS Compose", "+".join(files), "listeners, API egress and secret isolation")
 
 
@@ -210,7 +214,7 @@ def exercise(web, api, web_ip="127.0.0.1", network="embedded"):
     basic = "Basic " + base64.b64encode(b"sidelight:" + token).decode()
 
     def expect(method, path, status, headers=None, body="", host="store.example:8443"):
-        # Send via stdin to the container's loopback. No published ports or token in argv.
+        # Send via stdin to the Pod's loopback. No published ports or token in argv.
         fields = {"Host": host, "Connection": "close", "Content-Length": str(len(body))}
         fields.update(headers or {})
         wire = f"{method} {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in fields.items())
@@ -360,8 +364,8 @@ if __name__ == "__main__":
     parser.add_argument("--tag", default="latest", help="Use this local Docker image tag for both services")
     args = parser.parse_args()
     for external in (False, True):
-        for setup in (False, True):
-            check_compose(setup, external)
+        for s3 in (False, True):
+            check_compose(s3, external)
     check_settings_file()
     if args.docker:
         smoke_compose(args.tag)

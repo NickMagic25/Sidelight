@@ -364,7 +364,7 @@ async fn execute(
         return Receipt::retry("internal_error");
     }
     // The helper copies it and checks the copy.
-    let Ok(ipa) = s.catalog.file(&app.id).await else {
+    let Ok(ipa) = s.catalog.file(&app.id, &dir.join("app.ipa")).await else {
         return Receipt::retry("archive_unavailable");
     };
     let mut stop = s.stop.subscribe();

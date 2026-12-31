@@ -17,12 +17,19 @@ fn ensure_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn prepare(root: &Path) -> Result<PathBuf> {
-    let base = root.join("catalog");
+pub(super) fn prepare(root: &Path, remote: bool) -> Result<PathBuf> {
+    let (base, name) = if remote {
+        ("staging", "s3-staging")
+    } else {
+        ("catalog", "library")
+    };
+    let base = root.join(base);
     ensure_dir(&base)?;
-    let dir = base.join("library");
+    let dir = base.join(name);
     ensure_dir(&dir)?;
-    ensure_dir(&dir.join("apps"))?;
+    if !remote {
+        ensure_dir(&dir.join("apps"))?;
+    }
     let incoming = dir.join("incoming");
     if incoming.try_exists()? {
         ensure!(

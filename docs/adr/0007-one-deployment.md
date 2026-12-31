@@ -28,7 +28,7 @@ and only the worker mounts `/state`.
 **On Kubernetes, one storage volume holds everything,** in separate folders for the library, `/jobs` and `/state`. One claim is
 simpler to back up as a whole. If the worker stops responding, only its container is restarted.
 
-**The API can connect out, but nothing outside can connect to it directly.** It needs outbound HTTPS to download apps.
+**The API can connect out, but nothing outside can connect to it directly.** It needs outbound HTTPS to download apps and use S3.
 In Compose, only the web service publishes a port, on loopback.
 
 **Leaving the worker out is still supported.** The library works alone, and an app can use the API without the web service.

@@ -1093,7 +1093,7 @@ async fn check(s: &Shared, key: &str, scheduled: bool) -> Result<Value> {
 }
 
 async fn finish(s: &AppState, prior: &Subscription, mut outcome: Result<Latest>) -> Result<Value> {
-    // The catalog may take a while to answer. Never wait for it under
+    // The catalog may need to contact object storage. Never do that under
     // the subscription lock. Always recheck the same record before saving.
     let mut blocked = None;
     if prior.auto_update

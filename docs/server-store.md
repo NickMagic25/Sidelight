@@ -52,7 +52,7 @@ Import each release separately. Every distinct archive has its own SHA-256 ID, e
 
 ## Choose storage
 
-Run **one server per library**. Many clients can use that process. A private directory holds both the files and the metadata. [ADR 0003](adr/0003-immutable-ipa-storage.md) explains the single-writer design and when a PostgreSQL service would be useful.
+Run **one server per library**. Many clients can use that process. A private directory or a private bucket holds both the files and the metadata. [ADR 0003](adr/0003-immutable-ipa-storage.md) explains the single-writer design and when a PostgreSQL service would be useful. Switching storage does not migrate files. Retain the original volume or bucket until the replacement has been verified.
 
 ### Docker volume or local path
 
@@ -89,6 +89,34 @@ This mounts the working disk at `/staging` for the API container only. At startu
 `/staging/.sidelight-jobs` and clears interrupted signing jobs. Without a separate mount, the helper works
 under the job's private directory in `/state/tmp` and shares that disk's free space. Keep either location private.
 
+### S3-compatible storage
+
+S3 uses the same [followed-app retention settings](server-worker.md#limit-what-followed-apps-keep) as local storage.
+Set `SIDELIGHT_FOLLOWED_APP_MAX_MB=-1` and `SIDELIGHT_FOLLOWED_TOTAL_MAX_MB=-1` to keep release counts
+without limiting their combined size.
+
+Use an existing private bucket and a dedicated prefix with consistent listing. Grant the API credentials list access for the prefix and read, write and delete access to its objects. Put the access key ID and secret access key in separate files outside this folder, one value per file. On Linux, [Compose file secrets](https://docs.docker.com/compose/how-tos/use-secrets/) must be readable by the container user. For example, keep the files owned by UID 65532 with mode 0400 inside a private directory. Do not put credential values in environment variables.
+
+Put these in the [settings file](#settings-file), replacing the example host, region, bucket and paths. The endpoint is the service origin. The API uses path-style requests.
+
+```dotenv
+COMPOSE_FILE=compose.yaml:compose.s3.yaml
+SIDELIGHT_S3_ENDPOINT=https://s3.example.org
+SIDELIGHT_S3_REGION=garage
+SIDELIGHT_S3_BUCKET=private-apps
+SIDELIGHT_S3_PREFIX=sidelight
+SIDELIGHT_S3_ACCESS_KEY_FILE=/etc/sidelight/access-key
+SIDELIGHT_S3_SECRET_KEY_FILE=/etc/sidelight/secret-key
+```
+
+Then run `docker compose up -d --no-build --wait`. The [S3 overlay](../compose.s3.yaml) sets the API's storage options and mounts both secrets. If `COMPOSE_FILE` is already set, add `:compose.s3.yaml` to its end. Keep HTTPS enabled. The test-only `SIDELIGHT_S3_ALLOW_HTTP=true` option exists for an isolated disposable object server.
+
+The bucket holds the original IPAs, records and default choices. The local volume still holds the list of apps [the server manages](server-worker.md#back-up), so back it up together with `/state`. It also holds the token, a writer ID and temporary transfers. Keep this volume across restarts or provide a managed token. A fresh disk with no managed token generates a new password. Allow transfers to finish, then stop the old API cleanly before starting its replacement. Back up the bucket separately with writes stopped.
+
+- The API checks for another writer under `<prefix>/writers/` before it repairs incomplete changes. This is a safeguard against accidental overlap. Never run two replicas, clone an active staging disk or share the prefix with another application.
+- After a crash restart with the same data volume so the writer ID matches. If the volume was lost, first verify that every process using this prefix is stopped. Back up the prefix. Inspect the writer ID reported at startup and remove only the confirmed stale marker with the bucket administrator's tools. Never delete the whole prefix to clear a marker.
+- If startup reports a damaged record, keep the original intact and restore from a known-good backup. The server refuses to hide missing archives.
+
 ### Managed owner token
 
 Supply a file containing 64 random hexadecimal characters via a read-only secret mount and set `SIDELIGHT_TOKEN_FILE` to its path inside the API container, under the `api` service's `environment` in a Compose file of your own. The settings file doesn't reach it. Missing or invalid managed secrets prevent startup. To rotate the token, replace the file and recreate the API with the same setting. Keep the setting in place to avoid reverting to a generated token.
@@ -114,7 +142,7 @@ docker run -d --name sidelight-server-only -p 127.0.0.1:8788:8080 \
 docker exec sidelight-server-only sidelight-server token
 ```
 
-Compose puts the two services on a private network. The API also has a network for outbound connections: to app downloads, Apple and Tailscale. Only the web service publishes a port, on this computer's loopback address. With [`compose.tailscale.yaml`](../compose.tailscale.yaml), both services and the Tailscale sidecar join the namespace held by `network`. No port is published. The page then opens only at its Tailscale address, not at `127.0.0.1:8787`. When using a different orchestrator, give the web container a writable temporary filesystem at `/tmp` if its root is read-only.
+Compose puts the two services on a private network. The API also has a network for outbound connections: to S3, app downloads, Apple and Tailscale. Only the web service publishes a port, on this computer's loopback address. With [`compose.tailscale.yaml`](../compose.tailscale.yaml), both services and the Tailscale sidecar join the namespace held by `network`. No port is published. The page then opens only at its Tailscale address, not at `127.0.0.1:8787`. When using a different orchestrator, give the web container a writable temporary filesystem at `/tmp` if its root is read-only.
 
 To move the images to a trusted host that can't download them, run `docker image save -o sidelight-images.tar ghcr.io/second-light/sidelight-server ghcr.io/second-light/sidelight-web` on the build host and `docker image load -i sidelight-images.tar` on the target. Use images matching the target architecture. Transfer the Compose files separately. The archive contains no library data.
 
@@ -270,13 +298,13 @@ func capabilities(api: URL, token: String) async throws -> Capabilities {
 ## Limits
 
 - One upload is limited to 1 GiB, and the API accepts up to two at a time. An upload or download has a 30-minute deadline. Make room for temporary files as well as stored versions. Browsers assemble downloads in memory. Prefer a native file download task for large archives.
-- Up to four downloads run at once. A HEAD request uses metadata only.
+- Up to four downloads run at once. Each S3 download, including a range request, stages and verifies the whole object before sending bytes. The deadline also covers this step. A HEAD request uses metadata only.
 - The server reads the main app's XML or binary Info.plist with bounded inspection. Names, bundle identifiers and versions are supplied by the file. Importing an IPA establishes neither signature validity nor installability. Only import apps from sources you trust.
 - Icons come from the PNG files that Info.plist names, up to 1 MiB each to read and 256 KiB to keep. Apple TV apps usually keep theirs in a compiled asset catalog, which the server doesn't read. The library page then shows the icon of the same app for iPhone, or a letter.
-- Apps stored by an older version get their platform and icon once, in the background after the first start. The server reads each file again for this. If storage is out of reach, it tries again later.
+- Apps stored by an older version get their platform and icon once, in the background after the first start. The server reads each file again for this, so an S3 library is downloaded once. If storage is out of reach, it tries again later.
 
 ## Verify locally
 
-In a copy of the code, build the images with `docker compose --env-file /dev/null build` first. Run `python3 tools/test-store.py` from the repository root to exercise the API alone and behind the proxy with synthetic archives. It creates its own randomly named Compose project on a loopback port, replaces both containers, checks persistence and removes only its test project and volume. It doesn't contact a real device.
+In a copy of the code, build the images with `docker compose --env-file /dev/null build` first. Run `python3 tools/test-store.py` from the repository root to exercise the API alone and behind the proxy with synthetic archives. It creates its own randomly named Compose project on a loopback port, replaces both containers, checks persistence and removes only its test project and volume. It doesn't contact a real device. For the S3 path, first run `docker pull dxflrs/garage:v2.1.0@sha256:4c9b34c113e61358466e83fd6e7d66e6d18657ede14b776eb78a93ee8da7cf6a`, then `python3 tools/test-store-s3.py`. The test creates a private single-node Garage bucket with random credentials, starts twice with fresh API volumes, compares the original IPA bytes and verifies that rollback and deletion survive. It removes its own project after the run.
 
 Run `cargo test --locked -p sidelight-server` for the server's own tests, and `node --test tools/test-library.mjs` for how the page groups and orders versions.

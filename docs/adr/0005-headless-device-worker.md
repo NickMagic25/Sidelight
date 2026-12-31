@@ -76,7 +76,8 @@ reports the app as installed without writing anything. Otherwise it leaves the a
 check is looser, so an expired app can still be renewed. A scheduled refresh also stops if the installed copy has changed, even
 at the same version. A refresh the owner asks for counts as consent to replace it.
 
-**The list of managed apps stays in the API's data folder.**
+**The list of managed apps stays in the API's data folder,** even when the library is in a bucket. Authority over a device
+must not follow a bucket to another installation that happens to use it.
 
 **Automatic refreshes retry only when that is safe.** An unreachable device, worker or Apple service is retried within the hour,
 or every 6 hours once the app has expired. An unchanged expiry date waits until renewal is due. Anything unclear or needing a
