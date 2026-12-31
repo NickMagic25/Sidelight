@@ -4,6 +4,8 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-31
+
 ### Added
 - **Add an iPhone or iPad with no cable,** on iOS 27 or later. Pick "Add an iPhone or iPad…" from the device menu and
   type the code it shows into your device, on the same network as your computer. If the device is asleep when you
