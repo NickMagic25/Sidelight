@@ -1,0 +1,64 @@
+{{- $fullname := include "sidelight.fullname" . }}
+{{- with .Values.ingress }}
+{{- if .enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "sidelight.labels" $ | nindent 4 }}
+  {{- with .annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- range .hosts }}
+    - host: {{ . | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullname }}
+                port:
+                  name: http
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- with .Values.tailscale.ingress }}
+{{- if .enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullname }}-tailscale
+  labels:
+    {{- include "sidelight.labels" $ | nindent 4 }}
+  {{- $annotations := deepCopy .annotations }}
+  {{- with .tags }}{{ $_ := set $annotations "tailscale.com/tags" (join "," .) }}{{- end }}
+  {{- with $annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts:
+        - {{ .hostname }}
+  defaultBackend:
+    service:
+      name: {{ $fullname }}
+      port:
+        name: http
+{{- end }}
+{{- end }}

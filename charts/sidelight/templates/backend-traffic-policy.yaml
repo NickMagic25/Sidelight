@@ -1,0 +1,35 @@
+{{- with .Values.backendTrafficPolicy }}
+{{- if .enabled }}
+{{- $spec := deepCopy .spec }}
+{{- $_ := set $spec "timeout" (mustMergeOverwrite (deepCopy .timeout) (default dict $spec.timeout)) }}
+{{- $_ := set $spec "httpUpgrade" (append (default list $spec.httpUpgrade) (dict "type" "sidelight-enrollment-v1")) }}
+{{- $annotations := .annotations }}
+{{- $found := false }}
+{{- range $route := ternary $.Values.gatewayRoutes.items list $.Values.gatewayRoutes.enabled }}
+{{- $forwards := not $route.rules }}
+{{- range $route.rules }}{{ if not (include "sidelight.redirects" .) }}{{ $forwards = true }}{{ end }}{{ end }}
+{{- if and (eq $route.kind "HTTPRoute") $forwards }}
+{{- $found = true }}
+{{- $name := default (include "sidelight.fullname" $) $route.name }}
+{{- $target := dict "group" "gateway.networking.k8s.io" "kind" "HTTPRoute" "name" $name }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ default $.Release.Namespace $route.namespace }}
+  labels:
+    {{- include "sidelight.labels" $ | nindent 4 }}
+  {{- with $annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- toYaml (set (deepCopy $spec) "targetRefs" (list $target)) | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- if not $found }}
+{{- fail "backendTrafficPolicy.enabled needs an HTTPRoute to Sidelight in gatewayRoutes.items, with gatewayRoutes.enabled" }}
+{{- end }}
+{{- end }}
+{{- end }}

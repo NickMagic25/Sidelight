@@ -1,6 +1,6 @@
 # Run the Sidelight library in Docker
 
-Keep several builds of an app, give other clients one authenticated download link and switch that link back to an older IPA when needed. The web page and the server run in separate containers. The web proxy serves both the page and the API at one address, including for native clients.
+Keep several builds of an app, give other clients one authenticated download link and switch that link back to an older IPA when needed. The web page and the server run in separate containers. The web proxy serves both the page and the API at one address, including for native clients. See also the [Helm chart for Kubernetes](../charts/sidelight/README.md).
 
 **The same server can also install, update and refresh apps on your Apple devices, with every desktop computer switched off.** You [set up each device once](server-worker.md). This page covers the library, which works without any device. See the [architecture decisions](adr/README.md) for why.
 
@@ -84,8 +84,10 @@ links inside the payload. The helper skips links that point outside a tweak when
 - **In Compose**, put `SIDELIGHT_STAGING_DIR` in the [settings file](#settings-file), with the absolute path of an existing, private
   directory owned by `65532:65532` with mode `0700`. Set a disk quota on the host first, then add `:compose.staging.yaml` to the end of the
   file's `COMPOSE_FILE` line, or `COMPOSE_FILE=compose.yaml:compose.staging.yaml` if it has none. The bind mount alone does not set a quota.
+- **In Kubernetes**, set `staging.enabled` in the [Helm chart](../charts/sidelight/README.md). Use a StorageClass that enforces
+  capacity and supports the Pod's group permissions, and adjust the size for your workload.
 
-This mounts the working disk at `/staging` for the API container only. At startup, the server locks
+Both options mount the working disk at `/staging` for the API container only. At startup, the server locks
 `/staging/.sidelight-jobs` and clears interrupted signing jobs. Without a separate mount, the helper works
 under the job's private directory in `/state/tmp` and shares that disk's free space. Keep either location private.
 
@@ -116,6 +118,19 @@ The bucket holds the original IPAs, records and default choices. The local volum
 - The API checks for another writer under `<prefix>/writers/` before it repairs incomplete changes. This is a safeguard against accidental overlap. Never run two replicas, clone an active staging disk or share the prefix with another application.
 - After a crash restart with the same data volume so the writer ID matches. If the volume was lost, first verify that every process using this prefix is stopped. Back up the prefix. Inspect the writer ID reported at startup and remove only the confirmed stale marker with the bucket administrator's tools. Never delete the whole prefix to clear a marker.
 - If startup reports a damaged record, keep the original intact and restore from a known-good backup. The server refuses to hide missing archives.
+
+### Kubernetes
+
+The [Helm chart](../charts/sidelight/README.md) deploys the web page and server together in one Pod, with the library on a volume or in S3.
+
+Read its page first, because the images, storage and secrets have to be ready. Your private gateway must preserve the `Host`,
+`Origin`, `Upgrade` and `Authorization` headers. If your cluster restricts outbound traffic, allow the Pod to use DNS and make
+outbound HTTPS connections. Its Tailscale connections may need more.
+
+If you write your own manifests, use one replica with a `Recreate` strategy, dedicated writable storage at `/data` and `/state`, and UID and
+GID 65532. Prefer `ReadWriteOncePod` where it's supported, and check that the filesystem provides the operations listed above.
+
+Use a [mounted Secret](https://kubernetes.io/docs/concepts/configuration/secret/) with a readable token file and set `SIDELIGHT_TOKEN_FILE` to its path. This avoids remount issues on PVCs where [fsGroup changes permissions](https://kubernetes.io/docs/tasks/configure-pod-container/security-context/) and the API rejects a group-accessible generated token. Point an HTTP readiness probe at `/healthz` on port 8080, or run `/usr/local/bin/sidelight-server healthcheck` as an exec probe in the API container. Neither probe needs the token.
 
 ### Managed owner token
 

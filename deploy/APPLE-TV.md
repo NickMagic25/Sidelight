@@ -13,10 +13,10 @@ subnet or an mDNS reflector alone won't give the container a directly connected 
 - Choose a trusted LAN. The server accepts a directly connected TV with a private IPv4 address or an IPv6 unique local
   address. Keep the container’s LAN subnet distinct from its other networks. Allow multicast DNS (UDP 5353) and direct
   TCP connections to the TV’s advertised pairing services. Guest Wi-Fi with client isolation can prevent both.
-- Use the Tailscale overlays below. They bind the API to loopback and the web listener to loopback.
-  Keep the web listener off the extra LAN. Avoid host networking or publishing ports.
+- Use the Tailscale overlays below. They bind the API to loopback and the web listener to loopback in Docker or the
+  primary Pod IP in Kubernetes. Keep the web listener off the extra LAN. Avoid host networking or publishing ports.
 - These examples use an **existing** network and its address allocation. Changing the attachment can restart Sidelight.
-  Wait for active operations to finish and keep the same project, volumes, credentials and storage settings.
+  Wait for active operations to finish and keep the same project, volumes or claim, credentials and storage settings.
 
 ## Docker Compose
 
@@ -45,6 +45,16 @@ For S3, append `:compose.s3.yaml` to `COMPOSE_FILE` before running the check. Th
 [`compose.apple-tv.yaml`](../compose.apple-tv.yaml) attaches the LAN to **network**, which holds the shared network
 for **tailscale**, **api** and **web**. The storage network remains the default route. Tailscale Serve still handles HTTPS.
 
+## Kubernetes
+
+Use the [Helm chart](../charts/sidelight/README.md) with `tailscale.egress`. The cluster needs
+[Multus](https://github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md) or a compatible plugin and a
+`NetworkAttachmentDefinition` in Sidelight’s namespace. It must connect the Pod to the TV’s subnet, provide an address
+and leave the primary interface’s default route in place. Make sure every node eligible to run the Pod has this network.
+
+Name the attachment in `podAnnotations`, under `k8s.v1.cni.cncf.io/networks`. The web container then listens only on the
+primary Pod IP. Allow web setup while pairing.
+
 ## Pair and check
 
 On the Apple TV, keep **Settings → Remotes and Devices → Remote App and Devices** open. In the authenticated web page,
@@ -52,8 +62,9 @@ add an **Apple TV**, open its setup and choose **Find Apple TVs**. Pick the name
 six digits and choose **Pair** within three minutes of starting the search. If interrupted, reopen setup to see if the
 pairing was saved.
 
-[Check the connection](../docs/server-worker.md#check-the-connection) using the TV’s Tailscale address. After pairing all TVs, turn off web setup. You can remove the extra
-LAN by taking `:compose.apple-tv.yaml` out of that line and starting the server again with the same storage. Check the connection
+[Check the connection](../docs/server-worker.md#check-the-connection) using the TV’s Tailscale address. On Kubernetes
+that address must have a matching egress Service. After pairing all TVs, turn off web setup. You can remove the extra
+LAN by taking `:compose.apple-tv.yaml` out of that line, or by dropping the Pod annotation, and starting the server again with the same storage. Check the connection
 again after removing it.
 
 If the list is empty, check whether the container can see `_remotepairing-manual-pairing._tcp.local.` while the TV is

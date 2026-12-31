@@ -17,7 +17,7 @@ pub enum Guide {
 
 /// Where the library answers on the computer that runs it (compose.yaml's own port).
 const LIBRARY_ADDRESS: &str = "http://127.0.0.1:8787";
-/// Run inside the api container.
+/// The same command runs inside the api container on Compose and Kubernetes.
 const LIBRARY_TOKEN: &str = "/usr/local/bin/sidelight-server token";
 
 /// One heading and its lines, numbered when they're steps.

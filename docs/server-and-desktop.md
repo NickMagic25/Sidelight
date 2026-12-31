@@ -17,14 +17,15 @@ Follow the [setup guide](server-worker.md) to install it.
 
 - **Two Sidelight images,** one for the web page and one for everything else. Both are ready-made for x86_64 and 64-bit Arm, or you can
   [build them yourself](server-worker.md#build-it-yourself).
-- Runs with [Docker Compose](server-worker.md#set-up-once), on a Linux machine that stays on.
+- Runs with [Docker Compose](server-worker.md#set-up-once) or on [Kubernetes](../charts/sidelight/README.md), on a Linux machine that stays on.
 - **A web page** in English, light or dark, that also works from a phone.
 - **An [HTTP API](server-store.md)** that does everything the page does, for other apps to use.
 - One owner token gives full access. There are no separate users.
 
 ### Networking
 
-- **Through Tailscale (recommended):** one connection carries the page in over HTTPS and reaches the devices. It runs in Tailscale's own container.
+- **Through Tailscale (recommended):** one connection carries the page in over HTTPS and reaches the devices. It runs in Tailscale's own container, or
+  through its Kubernetes operator.
 - **The server's own Tailscale connections:** one sign-in for each device, and you supply the HTTPS address.
   [Compare the two](server-worker.md#other-ways-to-connect).
 - Devices can be at home or away. Each needs the Tailscale app connected, and an iPhone or iPad must be on Wi-Fi.
