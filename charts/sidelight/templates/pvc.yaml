@@ -21,6 +21,6 @@ spec:
   {{- end }}
   resources:
     requests:
-      storage: {{ .size | quote }}
+      storage: {{ .size | default (ternary "2Gi" "20Gi" $.Values.s3.enabled) | quote }}
 {{- end }}
 {{- end }}

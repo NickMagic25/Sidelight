@@ -45,7 +45,7 @@ spec:
               umask 077
               owner="$(id -u):$(id -g)"
               cd /volume
-              for dir in data state state/config state/config/Sidelight state/devices state/enrollment state/enrollment/apps state/assets state/exports state/tmp; do
+              for dir in data state state/config state/config/Sidelight state/devices state/enrollment state/enrollment/apps state/assets state/exports state/tmp{{ if .Values.s3.enabled }} /scratch/work /scratch/work/tmp{{ end }}; do
                 if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then
                   echo "Unsafe storage path $dir" >&2
                   exit 1
@@ -67,6 +67,10 @@ spec:
           volumeMounts:
             - name: storage
               mountPath: /volume
+            {{- if .Values.s3.enabled }}
+            - name: scratch
+              mountPath: /scratch
+            {{- end }}
       containers:
         {{- with .Values.web }}
         - name: web
@@ -142,6 +146,10 @@ spec:
               mountPath: /staging
             {{- end }}
             {{- if $.Values.s3.enabled }}
+            # One mount, because finished files are renamed within it.
+            - name: scratch
+              mountPath: /scratch
+              subPath: work
             - name: s3
               mountPath: /run/secrets/s3
               readOnly: true
@@ -179,6 +187,9 @@ spec:
         {{- end }}
         {{- with .Values.s3 }}
         {{- if .enabled }}
+        - name: scratch
+          emptyDir:
+            sizeLimit: {{ $.Values.scratch.sizeLimit | quote }}
         - name: s3
           secret:
             secretName: {{ .existingSecret }}

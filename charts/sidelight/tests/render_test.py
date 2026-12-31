@@ -53,6 +53,7 @@ def defaults():
     claim = found["PersistentVolumeClaim", "sidelight-data"]
     assert claim["metadata"]["annotations"] == {"helm.sh/resource-policy": "keep"}
     assert "storageClassName" not in claim["spec"]
+    assert claim["spec"]["resources"]["requests"]["storage"] == "20Gi"
     deploy = found["Deployment", "sidelight"]["spec"]
     assert deploy["replicas"] == 1 and deploy["strategy"] == {"type": "Recreate"}
     labels = deploy["template"]["metadata"]["labels"]
@@ -70,7 +71,9 @@ def defaults():
         assert env["SIDELIGHT_ALLOW_" + flag] == "0"
     assert env["SIDELIGHT_FOLLOWED_TOTAL_MAX_MB"] == "10000"
     assert not any(k.startswith(("SIDELIGHT_S3", "SIDELIGHT_TAILSCALE", "SIDELIGHT_TEAM")) for k in env)
-    assert not {"SIDELIGHT_NETWORK", "SIDELIGHT_STORAGE", "SIDELIGHT_TOKEN_FILE", "SIDELIGHT_STAGING_DIR"} & set(env)
+    assert {v["name"] for v in spec["volumes"]} == {"storage", "web-tmp"}
+    assert not {"SIDELIGHT_NETWORK", "SIDELIGHT_STORAGE", "SIDELIGHT_TOKEN_FILE", "SIDELIGHT_STAGING_DIR",
+                "SIDELIGHT_SCRATCH_DIR", "TMPDIR"} & set(env)
 
 
 def mock():
@@ -87,6 +90,14 @@ def mock():
     mounts = {m["name"]: m["mountPath"] for m in api["volumeMounts"]}
     assert mounts["s3"] == "/run/secrets/s3" and mounts["signing"] == env["SIDELIGHT_STAGING_DIR"]
     volumes = {v["name"]: v for v in pod(found)["volumes"]}
+    # One small claim. Everything a new Pod can do without is on the node's disk.
+    claim, = (r for (kind, _), r in found.items() if kind == "PersistentVolumeClaim")
+    assert claim["spec"]["resources"]["requests"]["storage"] == "2Gi"
+    assert volumes["scratch"]["emptyDir"] == {"sizeLimit": "20Gi"}
+    assert mounts["scratch"] == env["SIDELIGHT_SCRATCH_DIR"] and env["TMPDIR"] == mounts["scratch"] + "/tmp"
+    init, = pod(found)["initContainers"]
+    assert {"name": "scratch", "mountPath": "/scratch"} in init["volumeMounts"]
+    assert "/scratch/work /scratch/work/tmp;" in init["args"][0]
     for name in ("s3", "auth"):
         secret = volumes[name]["secret"]
         assert secret["defaultMode"] == 0o440 and ("ExternalSecret", secret["secretName"]) in found
@@ -117,6 +128,13 @@ def options():
     assert env["SIDELIGHT_TEAM_ID"] == "ABCDE12345"
     assert env["SIDELIGHT_FOLLOWED_MAX_APPS"] == "-1" and env["SIDELIGHT_FOLLOWED_APP_MAX_MB"] == "0"
     assert "SIDELIGHT_WEB_BIND" in container(found, "web")[1]
+
+    s3 = {"enabled": True, "endpoint": "https://s3.example.com", "region": "r", "bucket": "apps",
+          "existingSecret": "s"}
+    found = render({"s3": s3, "persistence": {"size": "5Gi"}, "scratch": {"sizeLimit": "8Gi"}})
+    assert found["PersistentVolumeClaim", "sidelight-data"]["spec"]["resources"]["requests"]["storage"] == "5Gi"
+    volumes = {v["name"]: v for v in pod(found)["volumes"]}
+    assert volumes["scratch"]["emptyDir"] == {"sizeLimit": "8Gi"} and "signing" not in volumes
 
     found = render({"ingress": {"enabled": True, "hosts": ["store.example.com"]},
                     "tailscale": {"ingress": {"enabled": True}}})
@@ -151,6 +169,7 @@ def refusals():
             {"name": n, "address": a} for n, a in devices]}}, **extra}
 
     refuse("replicaCount", {"replicaCount": 2})
+    refuse("sizeLimit", {"scratch": {"sizeLimit": ""}})
     refuse("maxApps", {"followedSources": {"maxApps": -2}})
     refuse("teamId", {"devices": {"teamId": "ABCDE12345"}})
     refuse("devices", egress())

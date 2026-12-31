@@ -8,6 +8,7 @@ Every setting is described in [values.yaml](values.yaml). To set up devices afte
 
 - **Storage** with working file locks, hard links, atomic renames, directory sync, Unix sockets, POSIX modes and `fsGroup`.
   Prefer `ReadWriteOncePod`.
+- **Node disk space**, with S3. See [Storage](#storage).
 - **A private HTTPS gateway** that keeps the `Host`, `Origin`, `Sec-Fetch-Site`, `Authorization` and `X-Sidelight-Client`
   headers. It has to pass the `sidelight-enrollment-v1` upgrade, uploads up to 1 GiB and transfers up to 30 minutes,
   without buffering, caching or retries.
@@ -34,6 +35,25 @@ into every node.
 helm upgrade --install sidelight charts/sidelight --namespace sidelight --create-namespace -f my-values.yaml
 ```
 
+## Storage
+
+The chart always needs one claim. It holds the pairings, Apple sign-ins, signing keys, the list of apps the server
+manages and the token, so losing it means setting up every device again.
+
+| | Claim | Node disk |
+| --- | --- | --- |
+| Without `s3` | 20 GiB: all of the above, the library and temporary files | |
+| With `s3` | 2 GiB: only the above | Up to 20 GiB of temporary files |
+
+- Change the sizes with `persistence.size` and `scratch.sizeLimit`. A claim can grow if its StorageClass allows it, but
+  never shrink. If you already have a larger one, set `persistence.size` to its size or the upgrade is refused.
+- The node must have that much space free. The limit doesn't reserve it, and a Pod that goes over is evicted. If your
+  namespace has a quota on temporary storage, set `ephemeral-storage` in `api.resources` too.
+- Finished exports are temporary files as well. With `s3`, a new Pod doesn't have them, so download them before an upgrade
+  or export again.
+- Several releases can share one bucket and prefix, each with its own claim.
+  [How that works](../../docs/server-store.md#several-servers-on-one-bucket).
+
 ## Choose access
 
 These are off by default and independent of each other.
@@ -56,8 +76,8 @@ Use `helm upgrade` instead of `kubectl set env`, which the next upgrade may reve
 `devices.allowWebSetup` to `true`, then back to `false`. Each change to the server restarts it, so wait for active
 operations to finish.
 
-The server allows one writer, so an upgrade stops the old Pod before starting the new one. Set `replicaCount: 0` to stop
-it for a backup.
+Only one server can use a claim, so an upgrade stops the old Pod before starting the new one. Expect a short outage. Set
+`replicaCount: 0` to stop it for a backup.
 
 `helm uninstall` keeps the claim unless `persistence.retain` is `false`. Installing again with the same release name and
 namespace picks it up.

@@ -1,4 +1,4 @@
-# Sidelight keeps a single writer. Only 1, or 0 to stop it for a backup.
+# One server per claim, even with s3. Only 1, or 0 to stop it for a backup.
 replicaCount: 1
 
 imagePullSecrets: []
@@ -103,17 +103,23 @@ followedSources:
     maxMB: 10000
 
 # Private state: pairings, Apple session, signing files, managed apps and token.
-# Also holds the library itself unless s3 is enabled. Required either way.
+# Also holds the library and temporary files unless s3 is enabled. Required either way.
 persistence:
   existingClaim: ""
   storageClassName: ""
   accessModes: [ReadWriteOnce] # ReadWriteOncePod if your driver supports it
-  size: 20Gi
+  size: "" # 2Gi with s3, otherwise 20Gi. A claim can't shrink later
   annotations: {}
   retain: true # keep the claim on helm uninstall
 
-# Optional scratch volume for unpacking and signing. Created and deleted with the
-# Pod. When disabled, signing uses the claim above.
+# Only with s3: uploads and downloads on their way to the bucket, signing files and
+# finished exports. It's the node's own disk (an emptyDir) and goes with the Pod.
+# Going over the limit evicts the Pod. The limit doesn't reserve the space.
+scratch:
+  sizeLimit: 20Gi
+
+# Optional volume of its own for unpacking and signing. Created and deleted with the
+# Pod. When disabled, signing uses scratch with s3, otherwise the claim above.
 staging:
   enabled: false
   storageClassName: ""
@@ -121,6 +127,7 @@ staging:
   size: 10Gi
 
 # Keep the library in a bucket. Only files that pass inspection are uploaded.
+# Several releases, each with its own claim, can share one bucket and prefix.
 s3:
   enabled: false
   endpoint: "" # HTTPS origin without a path

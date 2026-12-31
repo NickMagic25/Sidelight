@@ -38,7 +38,6 @@ followedSources:
 
 persistence:
   storageClassName: longhorn
-  size: 20Gi
 
 staging:
   enabled: true

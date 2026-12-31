@@ -116,6 +116,10 @@ HTTP off a second interface, but kubectl port-forward can't reach it. */}}
 {{- end }}
 {{- with .Values.s3 }}
 {{- if .enabled }}
+- name: SIDELIGHT_SCRATCH_DIR
+  value: /scratch
+- name: TMPDIR
+  value: /scratch/tmp
 - name: SIDELIGHT_STORAGE
   value: s3
 - name: SIDELIGHT_S3_ENDPOINT
