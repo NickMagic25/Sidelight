@@ -71,8 +71,10 @@ fn dir(name: &str) -> PathBuf {
     dir
 }
 
+/// What a pairing saved: everything but the computer's own number.
 fn files(dir: &Path) -> usize {
-    std::fs::read_dir(dir).unwrap().count()
+    let all = std::fs::read_dir(dir).unwrap().map(|file| file.unwrap());
+    all.filter(|file| file.file_name() != COMPUTER).count()
 }
 
 /// Runs the wait beside `phone`, which is given the port and the codes shown.
@@ -268,13 +270,41 @@ async fn dropped_with_the_code_showing_nothing_is_saved() {
 
 #[test]
 fn each_try_has_its_own_identity() {
-    let (one, other) = (Host::new(), Host::new());
+    let dir = dir("identity");
+    let (one, other) = (Host::new(&dir), Host::new(&dir));
     assert_ne!(one.pairing.identifier, other.pairing.identifier);
     assert_ne!(
         one.pairing.public_key_bytes(),
         other.pairing.public_key_bytes()
     );
     assert_ne!(one.info.alt_irk, other.info.alt_irk);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A phone takes computers with one serial number for one: it lists a single entry, and unpairs them together.
+#[tokio::test]
+async fn a_phone_knows_this_computer_from_others_and_again() {
+    let (here, there) = (dir("here"), dir("there"));
+    let mut told = Vec::new();
+    for dir in [&here, &here, &there] {
+        let phone = async |port, mut shown: mpsc::UnboundedReceiver<String>| {
+            let mut phone = Phone::connect(port, "iPhone18,3").await;
+            phone.ask().await;
+            assert!(phone.type_code(&shown.recv().await.unwrap()).await);
+            let after = b"remotepairing_serial_number";
+            let at = phone.told.windows(after.len()).position(|w| w == after);
+            // Its length, then its letters.
+            told.push(phone.told[at.unwrap() + after.len()..][1..13].to_vec());
+        };
+        pair(dir, &Made::default(), Ok(()), phone).await.unwrap();
+    }
+    assert_eq!(told[0], told[1]);
+    assert_ne!(told[0], told[2]);
+    assert!(told.iter().flatten().all(u8::is_ascii_hexdigit) && told[0] != b"AAAAAAAAAAAA");
+    let _ = (
+        std::fs::remove_dir_all(&here),
+        std::fs::remove_dir_all(&there),
+    );
 }
 
 #[tokio::test]

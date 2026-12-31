@@ -24,6 +24,8 @@ pub struct Phone {
     socket: RpPairingSocket<TcpStream>,
     model: &'static str,
     offer: Vec<(u8, Vec<u8>)>,
+    /// What the computer said of itself once paired, as Apple packs it.
+    pub told: Vec<u8>,
 }
 
 impl Phone {
@@ -33,6 +35,7 @@ impl Phone {
             socket: RpPairingSocket::new(stream),
             model,
             offer: Vec::new(),
+            told: Vec::new(),
         }
     }
 
@@ -89,12 +92,19 @@ impl Phone {
             .expand(b"Pair-Setup-Encrypt-Info", &mut key)
             .unwrap();
         let about = pack(&[(ABOUT, self.about())]);
-        let sealed = ChaCha20Poly1305::new(&key.into())
+        let cipher = ChaCha20Poly1305::new(&key.into());
+        let sealed = cipher
             .encrypt(b"\0\0\0\0PS-Msg05".into(), about.as_slice())
             .unwrap();
         self.say(&[(STATE, vec![5]), (SEALED, sealed)]).await;
-        let last = self.hear().await;
-        last.is_some_and(|last| all(&last, STATE) == [6])
+        let Some(last) = self.hear().await else {
+            return false;
+        };
+        let sealed = all(&last, SEALED);
+        self.told = cipher
+            .decrypt(b"\0\0\0\0PS-Msg06".into(), sealed.as_slice())
+            .unwrap();
+        all(&last, STATE) == [6]
     }
 
     /// Itself, as Apple packs it (OPACK).

@@ -24,6 +24,8 @@ use line::Line;
 
 mod line;
 
+/// Where this computer's number is kept, in the data folder.
+const COMPUTER: &str = "computer-id";
 /// Always the same one, so that a firewall can be told of it.
 pub(crate) const PORT: u16 = 27627;
 /// How often the network is looked at again, before the code is shown.
@@ -98,11 +100,16 @@ struct Host {
 }
 
 impl Host {
-    fn new() -> Self {
+    fn new(dir: &Path) -> Self {
+        let this_computer = this_computer(dir);
         let unique = format!("sidelight-{}", uuid::Uuid::new_v4().simple());
         Self {
             pairing: pairing_host::remote_pairing::RpPairingFile::generate(&unique),
-            info: PairableHostInfo::generate("Sidelight", "Mac17,7"),
+            info: PairableHostInfo {
+                serial_number: hex::encode_upper(this_computer),
+                mac: this_computer,
+                ..PairableHostInfo::generate("Sidelight", "Mac17,7")
+            },
         }
     }
 
@@ -128,6 +135,30 @@ impl Host {
     }
 }
 
+/// This computer's serial number and network address, as phones know it: made up once, and the same for every pairing. A
+/// phone takes computers that share them for one, so each needs its own; and one that changed would be listed again.
+fn this_computer(dir: &Path) -> [u8; 6] {
+    let kept = dir.join(COMPUTER);
+    let saved = std::fs::read_to_string(&kept).ok();
+    if let Some(Ok(saved)) = saved.map(|id| hex::decode(id.trim()).unwrap_or_default().try_into()) {
+        return saved;
+    }
+    let made = uuid::Uuid::new_v4().into_bytes();
+    // Marked as one no maker gave out.
+    let made = [
+        made[0] & 0xFC | 0x02,
+        made[1],
+        made[2],
+        made[3],
+        made[4],
+        made[5],
+    ];
+    if let Err(e) = sidelight_core::replace_file(&kept, hex::encode(made).as_bytes()) {
+        log::warn!("This computer's number isn't kept, so a phone may list it twice: {e}");
+    }
+    made
+}
+
 /// On IPv4 only: on Windows a listener for both takes no IPv4 visitors.
 async fn listen() -> Result<TcpListener, Error> {
     match TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT)).await {
@@ -144,7 +175,7 @@ async fn add<T>(
     code: impl Fn(String),
     reach: impl AsyncFnOnce(&mut RpPairingFile, IpAddr) -> Result<(T, String), Error>,
 ) -> Result<(Paired, T), Error> {
-    let mut host = Host::new();
+    let mut host = Host::new(dir);
     let port = listener.local_addr()?.port();
     let (mut announced, mut networks) = (None, Vec::new());
     let (peer, near) = loop {

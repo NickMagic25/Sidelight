@@ -3807,7 +3807,6 @@ dependencies = [
 [[package]]
 name = "idevice"
 version = "0.1.69"
-source = "git+https://github.com/jkcoxson/idevice?rev=b907d7887b8c71290970c94972ece1dc1d1bbe6a#b907d7887b8c71290970c94972ece1dc1d1bbe6a"
 dependencies = [
  "aes 0.8.4",
  "async-stream",
