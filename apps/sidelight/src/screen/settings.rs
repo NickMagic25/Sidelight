@@ -762,19 +762,19 @@ impl SettingsScreen {
                 text(id).size(11.5).font(HACK).color(look.dim),
             ]
             .spacing(2);
-            if let Some(status) = utilities.app_status(app) {
-                names = names.push(words(
-                    status.text.clone(),
-                    appearance::TEXT_HELP,
-                    status.color(look),
-                ));
-            }
+            let sending = utilities.is_sending(app);
+            let under = match utilities.app_status(app) {
+                _ if sending => Some((t!("progress_sending").to_string(), look.dim)),
+                status => status.map(|s| (s.text.clone(), s.color(look))),
+            };
+            names =
+                names.push(under.map(|(said, color)| words(said, appearance::TEXT_HELP, color)));
             let install = Message::Device(utilities::Message::InstallPairingFile(app.clone()));
             let install = small(
                 look,
                 t!("utilities_install_pairing").into(),
                 None,
-                Some(install),
+                (!sending).then_some(install),
             );
             let row = row![names.width(Fill), install].spacing(12).align_y(Center);
             body = body.push(container(row).padding([9, 12]));

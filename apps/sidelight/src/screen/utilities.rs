@@ -44,8 +44,8 @@ pub struct UtilitiesScreen {
     pub device: Option<Device>,
     pub installed_apps: Vec<SignerAppReal>,
     pub status_message: Option<StatusMessage>,
-    /// Each app's pairing-file outcome, by `app_key`.
-    sent: HashMap<String, StatusMessage>,
+    /// Each app's pairing-file outcome, by `app_key`; none while the file is being sent.
+    sent: HashMap<String, Option<StatusMessage>>,
     pub loading: bool,
 }
 
@@ -84,7 +84,7 @@ impl UtilitiesScreen {
         match message {
             Message::RefreshApps => {
                 self.status_message = None;
-                self.sent.clear();
+                self.sent.retain(|_, outcome| outcome.is_none());
                 match self.device.clone() {
                     // The Mac's own apps aren't listed, nor an Apple TV's (none takes a pairing file).
                     Some(device) if device.is_mac || device.apple_tv => Task::none(),
@@ -118,11 +118,13 @@ impl UtilitiesScreen {
                 };
                 Task::none()
             }
+            Message::InstallPairingFile(app) if self.is_sending(&app) => Task::none(),
             Message::InstallPairingFile(app) => {
                 let Some(device) = self.device.clone() else {
                     return Task::none();
                 };
                 let (udid, key) = (device.udid.clone(), Self::app_key(&app));
+                self.sent.insert(key.clone(), None);
                 let bundle_id = app.bundle_id.clone().unwrap_or_default();
                 answer(move || async move {
                     let _sending = crate::busy::sending_when_open(); // a quit waits for it
@@ -143,7 +145,7 @@ impl UtilitiesScreen {
                     Ok(()) => StatusMessage::new(t!("utilities_device_paired_success"), false),
                     Err(e) => StatusMessage::new(self.failed(&e), true),
                 };
-                self.sent.insert(key, outcome);
+                self.sent.insert(key, Some(outcome));
                 Task::none()
             }
             // Saved by the app; the apps' answers were for the other kind of file.
@@ -152,7 +154,11 @@ impl UtilitiesScreen {
     }
 
     pub fn app_status(&self, app: &SignerAppReal) -> Option<&StatusMessage> {
-        self.sent.get(&Self::app_key(app))
+        self.sent.get(&Self::app_key(app))?.as_ref()
+    }
+
+    pub fn is_sending(&self, app: &SignerAppReal) -> bool {
+        matches!(self.sent.get(&Self::app_key(app)), Some(None))
     }
 
     /// Whether `udid` is the chosen device's (none for no device).
@@ -198,6 +204,24 @@ mod tests {
         let _ = screen.update(Message::AppsLoaded("ipad".into(), Ok(vec![app])));
         assert_eq!(screen.installed_apps.len(), 1);
         assert!(!screen.loading);
+    }
+
+    #[test]
+    fn a_pairing_file_is_sent_once_and_shows_it() {
+        let mut screen = UtilitiesScreen::new(Some(device("ipad", false)));
+        let app = SignerAppReal::from_bundle_identifier(Some("com.example.one"));
+        let press = || Message::InstallPairingFile(app.clone());
+        assert!(!screen.is_sending(&app));
+        assert_eq!(screen.update(press()).units(), 1);
+        assert!(screen.is_sending(&app));
+        assert_eq!(screen.update(press()).units(), 0); // a second press sends nothing
+        let _ = screen.update(Message::RefreshApps); // still being sent
+        assert!(screen.is_sending(&app) && screen.app_status(&app).is_none());
+        let key = "com.example.one".to_string();
+        let _ = screen.update(Message::InstallPairingResult("ipad".into(), key, Ok(())));
+        assert!(!screen.is_sending(&app) && screen.app_status(&app).is_some());
+        let _ = screen.update(press());
+        assert!(screen.is_sending(&app) && screen.app_status(&app).is_none());
     }
 
     #[test]

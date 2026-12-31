@@ -193,6 +193,12 @@ fn test_commands(path: &String) -> futures::channel::mpsc::UnboundedReceiver<Mes
                     )),
                     "sidestore-install" => Message::SideStore(sidestore::Message::Install),
                     "sidestore-pairing" => Message::SideStore(sidestore::Message::SendPairing),
+                    "stikdebug-pairing" => Message::Settings(settings::Message::Device(
+                        utilities::Message::InstallPairingFile(sidelight_utils::SignerAppReal {
+                            app: sidelight_utils::SignerApp::StikDebug,
+                            bundle_id: Some(rest.into()),
+                        }),
+                    )),
                     "sidestore-cancel" => Message::SideStore(sidestore::Message::Cancel),
                     "check-now" => {
                         let list =
