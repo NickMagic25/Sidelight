@@ -64,23 +64,6 @@ HTTP off a second interface, but kubectl port-forward can't reach it. */}}
 {{- toJson $map -}}
 {{- end -}}
 
-{{/* ConfigMap or Secret with the identity provider's CA, or empty. A Bundle is
-cluster-wide, so its default name also tells releases and namespaces apart. */}}
-{{- define "sidelight.oidcCA" -}}
-{{- $tm := .Values.auth.oidc.ca.trustManager -}}
-{{- $found := compact (list .Values.auth.oidc.ca.existingConfigMap .Values.auth.oidc.ca.existingSecret) -}}
-{{- if $tm.enabled -}}
-{{- if not $tm.sources -}}{{- fail "auth.oidc.ca.trustManager.sources: name at least one source" -}}{{- end -}}
-{{- $full := include "sidelight.fullname" . -}}
-{{- $unique := printf "%s/%s" .Release.Namespace $full | sha256sum | trunc 8 -}}
-{{- $found = append $found (default (printf "%s-%s-oidc-ca-%s" .Release.Namespace $full $unique) $tm.name) -}}
-{{- end -}}
-{{- if gt (len $found) 1 -}}
-{{- fail "auth.oidc.ca: choose only one of existingConfigMap, existingSecret and trustManager" -}}
-{{- end -}}
-{{- join "" $found -}}
-{{- end -}}
-
 {{- define "sidelight.webEnv" -}}
 - name: SIDELIGHT_WEB_PORT
   value: "8081"
@@ -120,36 +103,6 @@ cluster-wide, so its default name also tells releases and namespaces apart. */}}
 {{- if .Values.auth.existingSecret }}
 - name: SIDELIGHT_TOKEN_FILE
   value: /run/secrets/auth/token
-{{- end }}
-{{- with .Values.auth.oidc }}
-{{- if .enabled }}
-- name: SIDELIGHT_OIDC_ISSUER
-  value: {{ .issuer | quote }}
-- name: SIDELIGHT_OIDC_CLIENT_ID
-  value: {{ .clientId | quote }}
-- name: SIDELIGHT_PUBLIC_URL
-  value: {{ trimSuffix "/" .publicUrl | quote }}
-- name: SIDELIGHT_OIDC_ADMIN_GROUPS
-  value: {{ join "," .adminGroups | quote }}
-- name: SIDELIGHT_OIDC_USER_GROUPS
-  value: {{ join "," .userGroups | quote }}
-- name: SIDELIGHT_OIDC_GROUPS_CLAIM
-  value: {{ .groupsClaim | quote }}
-- name: SIDELIGHT_OIDC_SESSION_HOURS
-  value: {{ int64 .sessionHours | quote }}
-{{- with .scopes }}
-- name: SIDELIGHT_OIDC_SCOPES
-  value: {{ join " " . | quote }}
-{{- end }}
-{{- if .existingSecret }}
-- name: SIDELIGHT_OIDC_CLIENT_SECRET_FILE
-  value: /run/secrets/oidc/client-secret
-{{- end }}
-{{- if include "sidelight.oidcCA" $ }}
-- name: SIDELIGHT_OIDC_CA_FILE
-  value: /run/secrets/oidc-ca/ca.crt
-{{- end }}
-{{- end }}
 {{- end }}
 {{- if .Values.staging.enabled }}
 - name: SIDELIGHT_STAGING_DIR
