@@ -1,7 +1,7 @@
 //! An iPhone or iPad on iOS 27 or later, paired without a cable: this computer is announced on the home network, the
 //! device connects from its Developer Mode page, and the code shown here is typed there (docs/without-the-cable.md).
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
@@ -167,6 +167,13 @@ async fn listen() -> Result<TcpListener, Error> {
     }
 }
 
+/// The next to connect, noticed within seconds if it goes without a word (its Wi-Fi off, say).
+async fn visitor(listener: &TcpListener) -> std::io::Result<(TcpStream, SocketAddr)> {
+    let (stream, from) = listener.accept().await?;
+    crate::wifi::notice_when_gone(&stream, true)?;
+    Ok((stream, from))
+}
+
 /// Pairs the first phone to be given the code and have it typed, and keeps it once `reach` has got to it.
 async fn add<T>(
     dir: &Path,
@@ -188,7 +195,7 @@ async fn add<T>(
                 announced = around.announce(&host, &links, port);
             }
         }
-        let (stream, from) = match timeout(LOOK, listener.accept()).await {
+        let (stream, from) = match timeout(LOOK, visitor(&listener)).await {
             Ok(Ok(visit)) => visit,
             Ok(Err(e)) => {
                 log::warn!("A visitor couldn't be taken: {e}");

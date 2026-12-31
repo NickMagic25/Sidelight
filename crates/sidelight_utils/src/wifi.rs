@@ -139,10 +139,11 @@ pub(crate) fn notice_when_gone(stream: &TcpStream, tells_leaving: bool) -> io::R
         false => (20_000, 5_000, 4),
     };
     let socket = socket2::SockRef::from(stream);
-    // Linux retries data not taken for minutes, and counts the gap in whole seconds
+    // Linux retries data not taken for minutes.
     #[cfg(target_os = "linux")]
     socket.set_tcp_user_timeout(Some(Duration::from_millis(quiet + apart * probes as u64)))?;
-    #[cfg(target_os = "linux")]
+    // Both count the gap in whole seconds: none at all is 75 s to macOS.
+    #[cfg(not(windows))]
     let apart = apart.max(1_000);
     let keepalive = socket2::TcpKeepalive::new()
         .with_time(Duration::from_millis(quiet))

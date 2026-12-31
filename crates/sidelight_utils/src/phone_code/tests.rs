@@ -106,6 +106,22 @@ async fn an_ipv4_visitor_gets_in() {
     assert_ne!(listen().await.unwrap().local_addr().unwrap().port(), port);
 }
 
+/// Off the network without a word, it would leave its code showing, and the phone couldn't try again.
+#[tokio::test]
+async fn a_phone_that_vanishes_is_noticed() {
+    let listener = listen().await.unwrap();
+    let at = ("127.0.0.1", listener.local_addr().unwrap().port());
+    let (_phone, visit) = tokio::join!(TcpStream::connect(at), visitor(&listener));
+    let (stream, _) = visit.unwrap();
+    let socket = socket2::SockRef::from(&stream);
+    assert!(socket.keepalive().unwrap());
+    let (apart, probes) = (
+        socket.tcp_keepalive_interval().unwrap(),
+        socket.tcp_keepalive_retries().unwrap(),
+    );
+    assert!(socket.tcp_keepalive_time().unwrap() + apart * probes <= Duration::from_secs(5));
+}
+
 #[tokio::test]
 async fn the_right_code_makes_a_pairing_both_versions_read() {
     let (dir, made) = (dir("right"), Made::default());
