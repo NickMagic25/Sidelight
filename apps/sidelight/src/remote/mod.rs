@@ -453,8 +453,9 @@ pub async fn sign_out() -> Result<(), String> {
     problem.map_or(Ok(()), Err)
 }
 
-/// How long "Check now" gives each phone.
-const CHECK_LIMIT: Duration = Duration::from_secs(30);
+/// How long "Check now" gives each phone: the search for its door, then 30 s for the tunnel.
+const CHECK_LIMIT: Duration =
+    sidelight_utils::remote::FIND_LIMIT.saturating_add(Duration::from_secs(30));
 
 /// "Check now": every iPhone, iPad and Apple TV in the Auto Refresh list reached through Tailscale at once,
 /// each within `CHECK_LIMIT`; where each was found is saved. Read from the file, not the screen's

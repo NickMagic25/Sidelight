@@ -6,6 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::StreamExt;
 use idevice::remote_pairing::errors::RemotePairingError;
 use idevice::remote_pairing::{
     RemotePairingClient, RpPairingFile, RpPairingSocket, RpPairingSocketProvider,
@@ -27,6 +28,8 @@ pub const TUNNEL_MSS: usize = 4000;
 /// The ports the phone's RemotePairing door has been seen on (49152, and the next ones up when it's taken).
 pub const DOOR_FIRST: u16 = 49152;
 pub const DOOR_LAST: u16 = 49215;
+/// The longest the door is looked for.
+pub const FIND_LIMIT: Duration = Duration::from_secs(60);
 
 /// The name Sidelight gives itself in RemotePairing messages (the pairing file holds its identity). Kept
 /// from before the rename, so the pairings already made aren't put at risk.
@@ -50,39 +53,43 @@ pub async fn knock(stream: Box<dyn ReadWrite>) -> bool {
     )
 }
 
-/// Finds the phone's RemotePairing door: 8 ports at a time, 3 s each, 30 s in all.
+/// Finds the phone's RemotePairing door: the usual ports, 8 at a time, then, on a phone that refuses some, every
+/// port a restarted one may take, 64 at a time. A minute in all, 3 s for a port that says nothing.
 pub async fn find_door<C, F>(connect: C, stored: Option<u16>) -> Option<u16>
 where
     C: Fn(u16) -> F,
     F: Future<Output = Result<Box<dyn ReadWrite>, Error>>,
 {
-    let ports = door_ports(stored);
+    let passes = [
+        (door_ports(stored), 8),
+        ((DOOR_LAST + 1..=u16::MAX).collect(), 64),
+    ];
     let search = async {
-        for batch in ports.chunks(8) {
-            let tries = batch.iter().map(|&port| {
+        let mut there = false;
+        for (ports, at_once) in passes {
+            let tries = ports.into_iter().map(|port| {
                 let stream = connect(port);
                 async move {
-                    timeout(Duration::from_secs(3), async {
-                        match stream.await {
-                            Ok(s) => knock(s).await,
-                            Err(_) => false,
-                        }
-                    })
-                    .await
-                    .unwrap_or(false)
+                    match timeout(Duration::from_secs(3), stream).await {
+                        Ok(Ok(stream)) => (port, knock(stream).await, false),
+                        refused => (port, false, refused.is_ok()),
+                    }
                 }
             });
-            let answered = futures::future::join_all(tries).await;
-            if let Some(i) = answered.iter().position(|&ok| ok) {
-                return Some(batch[i]);
+            let mut tries = futures::stream::iter(tries).buffer_unordered(at_once);
+            while let Some((port, door, refused)) = tries.next().await {
+                if door {
+                    return Some(port);
+                }
+                there |= refused;
+            }
+            if !there {
+                break;
             }
         }
         None
     };
-    timeout(Duration::from_secs(30), search)
-        .await
-        .ok()
-        .flatten()
+    timeout(FIND_LIMIT, search).await.ok().flatten()
 }
 
 /// Shows the device the pairing `rpc` has, which asks nothing on it: `PairingRefused` when it says it doesn't know it.
@@ -343,6 +350,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn find_door_takes_first_open() {
         assert_eq!(find_door(fake(49155, false), None).await, Some(49155));
+    }
+
+    /// A phone's pairing service that has restarted takes any port: 56044 on a real one.
+    #[tokio::test(start_paused = true)]
+    async fn find_door_looks_everywhere_on_a_phone_that_answers() {
+        assert_eq!(find_door(fake(56044, false), None).await, Some(56044));
+        assert_eq!(find_door(fake(65535, false), None).await, Some(65535));
     }
 
     #[tokio::test(start_paused = true)]
