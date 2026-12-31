@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+pub use crate::device_words::names_apple_tv;
+use crate::device_words::names_iphone;
 use crate::self_update::{Download, Source, web_client};
 pub use sidelight_store::AppVersion;
 
@@ -205,36 +207,6 @@ pub fn release_title(page_name: &str, tag: &str) -> String {
         true => tag.into(),
         false => format!("{page_name} {tag}"),
     }
-}
-
-/// The file's name says it's an Apple TV's.
-pub fn names_apple_tv(file_name: &str) -> bool {
-    let lower = file_name.to_lowercase();
-    ["tvos", "appletv", "apple-tv", "apple_tv"]
-        .iter()
-        .any(|tv| lower.contains(tv))
-}
-
-/// Words about an app that sound like an Apple TV one: as above, or TV as a word of its own ("Harbour-TV",
-/// "HarbourTV"), but not inside another ("IPTV", "tvbox").
-pub(crate) fn sounds_apple_tv(words: &str) -> bool {
-    let bytes = words.as_bytes();
-    let lower = words.to_ascii_lowercase();
-    names_apple_tv(words)
-        || lower.match_indices("tv").any(|(i, _)| {
-            let before = i.checked_sub(1).map_or(b' ', |b| bytes[b]);
-            let starts = !before.is_ascii_alphabetic()
-                || before.is_ascii_lowercase() && &bytes[i..i + 2] == b"TV";
-            starts && !bytes.get(i + 2).is_some_and(u8::is_ascii_alphabetic)
-        })
-}
-
-/// The name has iOS, iPhone or iPad as a word of its own ("iOS16" too).
-pub(crate) fn names_iphone(name: &str) -> bool {
-    name.to_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .map(|word| word.trim_end_matches(|c: char| c.is_ascii_digit()))
-        .any(|word| ["ios", "iphone", "ipad", "iphoneos"].contains(&word))
 }
 
 /// A file meant for an Apple TV, going by its name (the download is checked inside after).

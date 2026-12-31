@@ -1,7 +1,13 @@
 //! Read stable releases and optional GitHub pre-releases. A preview key
 //! binds an import to one exact offer. A saved selector follows its app across
 //! releases without storing temporary asset URLs.
-use std::{cmp::Ordering, collections::HashMap, fmt, sync::LazyLock};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, hash_map::Entry as Slot},
+    fmt,
+    hash::Hash,
+    sync::LazyLock,
+};
 
 use regex::Regex;
 use serde::{
@@ -13,6 +19,9 @@ use sha2::{Digest, Sha256};
 
 use super::{Error::*, Result, network};
 use crate::catalog::Platform;
+use crate::device_words::{
+    MadeFor, app_sounds_tv, names_apple_tv, names_iphone, platform_said, tv_words,
+};
 
 #[derive(Clone, Default, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +40,12 @@ pub(super) struct Choice {
     pub digest: String,
     #[serde(skip)]
     pub selector: String,
+    /// How much its words sound like an Apple TV app's (`device_words`).
+    #[serde(skip)]
+    pub tv_words: u8,
+    /// Its platform is only what those words make likely.
+    #[serde(skip)]
+    pub guessed: bool,
 }
 
 fn hash(parts: &[&str]) -> String {
@@ -289,18 +304,13 @@ struct Offer<'a> {
     platforms: Option<&'a RawValue>,
 }
 
-/// SideStore's number or a name.
-fn stated(platform: &RawValue) -> Option<Platform> {
-    match platform.get().to_ascii_lowercase().as_str() {
-        "0" | "\"ios\"" | "\"iphoneos\"" | "\"ipados\"" => Some(Platform::Ios),
-        "1" | "\"tvos\"" | "\"appletvos\"" => Some(Platform::Tvos),
-        _ => None,
-    }
+fn stated(platform: &RawValue) -> Option<MadeFor> {
+    platform_said(platform.get())
 }
 
-/// A version's file for each platform it has one for. `around` is what the app or the whole source says, if that's
-/// known; a version's own word that isn't is for neither.
-fn offered(raw: &RawValue, around: Option<Platform>) -> Vec<Choice> {
+/// A version's file for each platform it has one for. `around` is what the app, called `name`, or the whole source says,
+/// and `sounds_tv` whether their words do.
+fn offered(raw: &RawValue, name: &str, around: Option<MadeFor>, sounds_tv: bool) -> Vec<Choice> {
     #[derive(Deserialize)]
     struct PlatformLink<'a> {
         #[serde(borrow)]
@@ -318,49 +328,114 @@ fn offered(raw: &RawValue, around: Option<Platform>) -> Vec<Choice> {
         return Vec::new();
     }
     let links: Vec<_> = if platforms.is_empty() {
-        let said = v.platform.map(stated).or(around.map(Some));
-        let link = v.download.filter(|_| said != Some(None));
-        link.map(|link| (said.flatten(), link))
-            .into_iter()
+        let link = v.download.into_iter();
+        link.map(|link| (v.platform.and_then(stated), link))
             .collect()
     } else {
-        let rows = platforms.into_iter().filter_map(|item| {
-            let row = serde_json::from_str::<PlatformLink<'_>>(item.get()).ok()?;
-            Some((Some(stated(row.platform)?), row.download))
-        });
-        rows.collect()
+        let mut links: Vec<(Option<MadeFor>, String)> = Vec::new();
+        for item in platforms {
+            let Ok(row) = serde_json::from_str::<PlatformLink<'_>>(item.get()) else {
+                continue;
+            };
+            let said = stated(row.platform);
+            if said.is_none_or(|said| said == MadeFor::Other) {
+                continue;
+            }
+            // One file named for both kinds could be either's.
+            match links.iter_mut().find(|(_, link)| *link == row.download) {
+                Some(same) if same.0 != said => same.0 = None,
+                Some(_) => {}
+                None => links.push((said, row.download)),
+            }
+        }
+        links
     };
     let digest = v.sha256.unwrap_or_default().to_ascii_lowercase();
-    let is_phone = |(said, _): &&(Option<Platform>, String)| *said == Some(Platform::Ios);
+    let is_phone = |(said, _): &&(Option<MadeFor>, String)| *said == Some(MadeFor::Phone);
     let phone = links.iter().find(is_phone).map(|(_, link)| link.clone());
-    let choice = |(said, link): (Option<Platform>, String)| {
+    let choice = |(said, link): (Option<MadeFor>, String)| {
         // The one checksum is the iPhone file's when there's a file for each.
         let other = phone.as_ref().is_some_and(|phone| *phone != link);
         let u = network::link(&link, false).ok()?;
-        let file = u.path().rsplit('/').next()?.to_ascii_lowercase();
+        let file = u.path().rsplit('/').next()?;
+        // The version's own word, then the file's name, then what's said around it. Other words for a TV are only
+        // weighed against the app's other files (`feed`): one app alone is settled by the file.
+        let named = match file.to_ascii_lowercase().contains("tvos") {
+            true => Some(MadeFor::Tv),
+            false => names_iphone(file).then_some(MadeFor::Phone),
+        };
+        // An app marked for iPhone can have an Apple TV's file too.
+        let around = around.filter(|made| *made != MadeFor::Phone || !names_apple_tv(file));
+        let platform = match said.or(named).or(around) {
+            Some(MadeFor::Phone) => Some(Platform::Ios),
+            Some(MadeFor::Tv) => Some(Platform::Tvos),
+            Some(MadeFor::Other) => return None,
+            None => None,
+        };
         Some(Choice {
             link,
             version: v.version.clone(),
             digest: if other { String::new() } else { digest.clone() },
-            platform: said.or(file.contains("tvos").then_some(Platform::Tvos)),
+            platform,
+            tv_words: tv_words(name, sounds_tv, u.path()),
             ..Choice::default()
         })
     };
     links.into_iter().filter_map(choice).collect()
 }
 
-/// The saved app's offer among a source's `choices`. An Apple TV app saved before those had a selector of their own is
-/// saved by its ID alone.
-pub(super) fn followed(choices: Vec<Choice>, saved: &str, tv: bool) -> Result<Choice> {
-    let own = format!("{saved} tvos");
-    let own = (tv && choices.iter().any(|c| c.selector == own)).then_some(own);
-    let selector = own.as_deref().unwrap_or(saved);
-    let mut matched = choices.into_iter().filter(|c| c.selector == selector);
+/// The saved app's offer among a source's `choices`, with the `version` it's at. An Apple TV app saved before those had a
+/// selector of their own is saved by its ID alone. Which of an app's unmarked files is a TV's is a guess, so the other
+/// kind's offer is taken if it's one of those and its own has gone, or is older than what's followed.
+pub(super) fn followed(
+    choices: Vec<Choice>,
+    saved: &str,
+    platform: Option<Platform>,
+    version: &str,
+) -> Result<Choice> {
+    let id = saved.strip_suffix(" tvos").unwrap_or(saved);
+    let for_tv = format!("{id} tvos");
+    let (own, other) = match platform == Some(Platform::Tvos) || id != saved {
+        true => (for_tv.as_str(), id),
+        false => (id, for_tv.as_str()),
+    };
+    let find = |selector: &str| {
+        let mut matched = choices.iter().filter(|c| c.selector == selector);
+        match (matched.next(), matched.next()) {
+            (_, Some(_)) => Err(AssetChanged),
+            (found, None) => Ok(found),
+        }
+    };
+    let newer = |c: &&Choice| !higher(version, &c.version);
+    let own = find(own)?;
+    let choice = match own.filter(newer) {
+        Some(own) => Some(own),
+        None => find(other)?
+            .filter(|c| (c.guessed || c.platform.is_none()) && (own.is_none() || newer(c)))
+            .or(own),
+    };
     // A new release can be out before its files are.
-    let choice = matched.next().ok_or(NoApps)?;
-    match matched.next() {
-        Some(_) => Err(AssetChanged),
-        None => Ok(choice),
+    choice.cloned().ok_or(NoApps)
+}
+
+/// Adds the offer to `list`, or puts it in the place of a lower version with the same key.
+fn keep_highest<K: Eq + Hash>(
+    list: &mut Vec<Choice>,
+    places: &mut HashMap<K, usize>,
+    key: K,
+    offer: Choice,
+) {
+    match places.entry(key) {
+        Slot::Occupied(place) => {
+            let kept = &mut list[*place.get()];
+            if higher(&offer.version, &kept.version) {
+                *kept = offer
+            }
+        }
+        Slot::Vacant(place) => {
+            place.insert(list.len());
+            list.push(offer)
+        }
     }
 }
 
@@ -369,6 +444,10 @@ fn feed(raw: &RawValue) -> Result<Vec<Choice>> {
     struct Feed<'a> {
         #[serde(borrow)]
         apps: &'a RawValue,
+        #[serde(borrow)]
+        name: Option<&'a RawValue>,
+        #[serde(borrow)]
+        identifier: Option<&'a RawValue>,
         #[serde(borrow)]
         platform: Option<&'a RawValue>,
     }
@@ -393,8 +472,14 @@ fn feed(raw: &RawValue) -> Result<Vec<Choice>> {
     }
 
     let feed: Feed<'_> = serde_json::from_str(raw.get()).map_err(|_| InvalidSource)?;
-    let mut choices: Vec<Choice> = Vec::new();
-    let mut seen = HashMap::<String, usize>::new();
+    let word = |raw: Option<&RawValue>| -> String {
+        raw.and_then(|raw| serde_json::from_str(raw.get()).ok())
+            .unwrap_or_default()
+    };
+    let source_tv = app_sounds_tv(&word(feed.name), &word(feed.identifier), false);
+    // Only the highest of each kind: a source can list hundreds of thousands of versions.
+    let mut offers: Vec<Choice> = Vec::new();
+    let mut places = HashMap::new();
     for item in array(Some(feed.apps), 10_000)? {
         let Ok(entry) = serde_json::from_str::<Entry<'_>>(item.get()) else {
             continue;
@@ -424,25 +509,48 @@ fn feed(raw: &RawValue) -> Result<Vec<Choice>> {
             .unwrap_or_else(|| entry.id.clone());
         let around = [entry.platform, feed.platform];
         let around = around.into_iter().flatten().find_map(stated);
-        for mut offer in candidates.into_iter().flat_map(|v| offered(v, around)) {
-            offer.name = name.clone();
-            offer.bundle_id = entry.id.clone();
-            // An app's Apple TV version is an offer of its own, beside the one for iPhone and iPad.
-            offer.selector = match offer.platform {
-                Some(Platform::Tvos) => format!("{} tvos", entry.id),
-                _ => entry.id.clone(),
+        let sounds_tv = app_sounds_tv(&name, &entry.id, source_tv);
+        for offer in candidates
+            .into_iter()
+            .flat_map(|v| offered(v, &name, around, sounds_tv))
+        {
+            let key = (entry.id.clone(), offer.platform, offer.tv_words);
+            let offer = Choice {
+                name: name.clone(),
+                bundle_id: entry.id.clone(),
+                ..offer
             };
-            if let Some(&idx) = seen.get(&offer.selector) {
-                if higher(&offer.version, &choices[idx].version) {
-                    choices[idx] = offer
-                }
-            } else {
-                seen.insert(offer.selector.clone(), choices.len());
-                choices.push(offer)
-            }
+            keep_highest(&mut offers, &mut places, key, offer);
         }
     }
-    Ok(choices)
+    Ok(newest(offers))
+}
+
+/// The highest version of each app for each platform.
+fn newest(offers: Vec<Choice>) -> Vec<Choice> {
+    let mut least = HashMap::<String, u8>::new();
+    for offer in &offers {
+        if offer.platform != Some(Platform::Tvos) {
+            let words = least.entry(offer.bundle_id.clone()).or_insert(u8::MAX);
+            *words = offer.tv_words.min(*words);
+        }
+    }
+    let mut choices: Vec<Choice> = Vec::new();
+    let mut seen = HashMap::<String, usize>::new();
+    for mut offer in offers {
+        // Unmarked, and it sounds more like an Apple TV's than another of the app's files.
+        if offer.platform.is_none() && offer.tv_words > least[&offer.bundle_id] {
+            offer.platform = Some(Platform::Tvos);
+            offer.guessed = true;
+        }
+        // An app's Apple TV version is an offer of its own, beside the one for iPhone and iPad.
+        offer.selector = match offer.platform {
+            Some(Platform::Tvos) => format!("{} tvos", offer.bundle_id),
+            _ => offer.bundle_id.clone(),
+        };
+        keep_highest(&mut choices, &mut seen, offer.selector.clone(), offer);
+    }
+    choices
 }
 
 #[cfg(test)]
@@ -524,7 +632,7 @@ mod tests {
             assert_eq!(list[0].platform, Some(Tvos), "{source}");
             assert_eq!(list[0].selector, "a tvos", "{source}");
         }
-        // A word not known, on the app or the source, tells nothing. The version is still offered.
+        // Several, or a word for all, on the app or the source: never an Apple TV's alone. The version is still offered.
         let list = r#""versions":[{"version":"1","downloadURL":"https://a.example/a.ipa"}]"#;
         for odd in [r#""iOS, iPadOS""#, r#"["ios"]"#, r#""all""#] {
             for source in [
@@ -533,15 +641,72 @@ mod tests {
             ] {
                 let list = feed(raw(&source)).unwrap();
                 assert_eq!(list.len(), 1, "{source}");
-                assert_eq!(list[0].platform, None, "{source}");
+                assert_eq!(list[0].selector, "a", "{source}");
             }
         }
         // Made for neither, it isn't offered. One that nothing marks is, and the file settles it.
         let other = app.replace('{', r#"{"platform":"visionos","#);
         let list = feed(raw(&format!(r#"{{"apps":[{other}]}}"#))).unwrap();
         assert!(list.is_empty());
+        let list = feed(raw(&format!(r#"{{"platform":2,"apps":[{app}]}}"#))).unwrap();
+        assert!(list.is_empty());
         let list = feed(raw(&format!(r#"{{"apps":[{app}]}}"#))).unwrap();
         assert_eq!((list[0].platform, list[0].selector.as_str()), (None, "a"));
+    }
+
+    /// Issue #114: an app's two builds are two offers, however the source tells them apart.
+    #[test]
+    fn two_builds_of_one_app_are_both_offered() {
+        let offers = |files: &[&str], name: &str| {
+            let rows: Vec<_> = files
+                .iter()
+                .map(|f| format!(r#"{{"name":"{name}","bundleIdentifier":"a","version":"1","downloadURL":"https://a.example/{f}"}}"#))
+                .collect();
+            let list = feed(raw(&format!(r#"{{"apps":[{}]}}"#, rows.join(",")))).unwrap();
+            let shown = |c: Choice| (c.link.replace("https://a.example/", ""), c.selector);
+            list.into_iter().map(shown).collect::<Vec<_>>()
+        };
+        for (phone, tv, name) in [
+            ("App-iOS.ipa", "App-AppleTV.ipa", "App"),
+            ("ios/App.ipa", "tvos/App.ipa", "App"),
+            ("App.ipa", "AppTV.ipa", "App"),
+            ("App-iOS.ipa", "tvos/App.ipa", "App TV"),
+        ] {
+            let mut want = vec![
+                (phone.into(), "a".to_owned()),
+                (tv.into(), "a tvos".to_owned()),
+            ];
+            assert_eq!(offers(&[phone, tv], name), want);
+            want.reverse();
+            assert_eq!(offers(&[tv, phone], name), want);
+        }
+        // The app's own name in a file's name says nothing, so the newest stays the iPhone's.
+        let one = r#"{"name":"StreamTV","bundleIdentifier":"a","versions":[
+            {"version":"2","downloadURL":"https://a.example/StreamTV-2.ipa"},
+            {"version":"1","downloadURL":"https://a.example/streamtv-1.ipa"}]}"#;
+        let list = feed(raw(&format!(r#"{{"apps":[{one}]}}"#))).unwrap();
+        assert_eq!((list.len(), list[0].version.as_str()), (1, "2"));
+        // An app marked for iPhone can still have a file named for an Apple TV, and a file's name beats the mark.
+        for (phone, tv) in [("App.ipa", "App-AppleTV.ipa"), ("App.ipa", "App-tvOS.ipa")] {
+            let row = |v: u8, f: &str| {
+                format!(r#"{{"version":"{v}","downloadURL":"https://a.example/{f}"}}"#)
+            };
+            let app = format!(
+                r#"{{"platform":"ios","bundleIdentifier":"a","versions":[{},{}]}}"#,
+                row(2, tv),
+                row(1, phone)
+            );
+            let list = feed(raw(&format!(r#"{{"apps":[{app}]}}"#))).unwrap();
+            let shown: Vec<_> = list
+                .iter()
+                .map(|c| (c.selector.as_str(), c.platform))
+                .collect();
+            assert_eq!(shown, [("a tvos", Some(Tvos)), ("a", Some(Ios))], "{tv}");
+        }
+        // Alone, a word is no proof: the file settles it, and whoever follows it as an iPhone's still finds it.
+        for one in ["AppTV.ipa", "App-AppleTV-remote.ipa"] {
+            assert_eq!(offers(&[one], "App"), [(one.into(), "a".to_owned())]);
+        }
     }
 
     #[test]
@@ -550,7 +715,7 @@ mod tests {
         let phone = one.replace("tvos", "ios").replace("tv.ipa", "phone.ipa");
         let found = |apps: &str, saved: &str, tv: bool| {
             let list = feed(raw(&format!(r#"{{"apps":[{apps}]}}"#))).unwrap();
-            followed(list, saved, tv).map(|c| c.link)
+            followed(list, saved, tv.then_some(Tvos), "1").map(|c| c.link)
         };
         let both = format!("{one},{phone}");
         let (tv, phone) = ("https://a.example/tv.ipa", "https://a.example/phone.ipa");
@@ -559,6 +724,61 @@ mod tests {
         assert_eq!(found(&both, "a", true).unwrap(), tv);
         assert_eq!(found(&both, "a", false).unwrap(), phone);
         assert!(matches!(found(one, "a", false), Err(NoApps)));
+        assert!(matches!(
+            found(&one.replace("tvos", "ios"), "a tvos", true),
+            Err(NoApps)
+        ));
+    }
+
+    /// Which of an app's unmarked files sounds like a TV's is a guess, and can change with its other files.
+    #[test]
+    fn a_followed_app_outlives_a_guess() {
+        let found = |files: &[(&str, &str)], saved: &str, tv: bool, has: &str| {
+            let row = |(v, f): &(&str, &str)| {
+                format!(r#"{{"version":"{v}","downloadURL":"https://a.example/{f}"}}"#)
+            };
+            let rows: Vec<_> = files.iter().map(row).collect();
+            let app = format!(
+                r#"{{"name":"Demo","bundleIdentifier":"a","versions":[{}]}}"#,
+                rows.join(",")
+            );
+            let list = feed(raw(&format!(r#"{{"apps":[{app}]}}"#))).unwrap();
+            followed(list, saved, tv.then_some(Tvos), has)
+                .unwrap()
+                .link
+                .replace("https://a.example/", "")
+        };
+        // The iPhone's file has left the source.
+        assert_eq!(
+            found(&[("2", "tvos.d/x.ipa")], "a tvos", true, "1"),
+            "tvos.d/x.ipa"
+        );
+        // The one followed, or a newer one, is never passed over for one older than it.
+        let files = [("3", "Demo-3.ipa"), ("1", "DemoTV-1.ipa")];
+        for has in ["2", "3"] {
+            assert_eq!(found(&files, "a", true, has), "Demo-3.ipa");
+        }
+        let files = [("3", "Demo-TV-3.ipa"), ("1", "Demo-1.ipa")];
+        assert_eq!(found(&files, "a", false, "3"), "Demo-TV-3.ipa");
+        assert_eq!(found(&files, "a", false, "1"), "Demo-1.ipa");
+        assert_eq!(found(&files, "a", true, "1"), "Demo-TV-3.ipa");
+    }
+
+    /// One link named for both kinds is one offer, and could be either's.
+    #[test]
+    fn one_file_for_both_kinds_is_offered_once() {
+        let link = "https://a.example/a.ipa";
+        let row = |n: u8| format!(r#"{{"platform":{n},"downloadURL":"{link}"}}"#);
+        for rows in [[1, 0], [0, 1]] {
+            let source = format!(
+                r#"{{"apps":[{{"bundleIdentifier":"a","versions":[{{"version":"1","platformURLs":[{},{}]}}]}}]}}"#,
+                row(rows[0]),
+                row(rows[1])
+            );
+            let list = feed(raw(&source)).unwrap();
+            assert_eq!((list.len(), list[0].platform), (1, None));
+            assert_eq!(list[0].selector, "a");
+        }
     }
 
     #[test]
