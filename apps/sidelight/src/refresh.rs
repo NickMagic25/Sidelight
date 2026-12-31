@@ -477,7 +477,9 @@ impl Refresher {
         device: &Device,
         remote: Option<bool>,
     ) -> Result<(), String> {
-        let device = &crate::install::reach_by_code(device).await?;
+        let device = &crate::install::reach_once_awake(device).await?;
+        // Kept awake from here on: locked, a phone on Wi-Fi dozes within seconds, closing every connection.
+        let mut waking = crate::install::Waking::start(Some(device));
         log::info!("Refreshing {:?}", app.path);
         // A retry after a failure starts quietly; its outcome still shows.
         if !self.retry_at.lock().unwrap().contains_key(&app.path) {
@@ -524,8 +526,7 @@ impl Refresher {
         // Any copy signed with an old certificate must be signed again (`Asked::made_new`).
         let owed = identity.new || self.resign_owed(&phone.udid, &app.path).await;
 
-        // A phone on Wi-Fi is kept awake from here on: locked there, it dozes, closing every connection.
-        let _awake = device.kept_awake().await.map_err(|e| e.to_string())?;
+        waking.ready().await?;
         // The version on the device, None if the app isn't there. A Mac always installs again.
         let installed = match app.bundle_id.as_deref() {
             Some(bundle_id) if !device.is_mac => device

@@ -63,13 +63,13 @@ fn why_not(error: String, alone: bool) -> String {
 
 /// The device kept awake (about 12.6 s on Wi-Fi) while Apple's part goes on; steps that reach the device wait for
 /// `ready`. Dropped unfinished, the asking ends.
-struct Waking {
+pub(crate) struct Waking {
     asking: Option<tokio::task::JoinHandle<Result<KeptAwake, sidelight_utils::Error>>>,
     _awake: Option<KeptAwake>,
 }
 
 impl Waking {
-    fn start(device: Option<&Device>) -> Self {
+    pub(crate) fn start(device: Option<&Device>) -> Self {
         let asking = device.map(Device::kept_awake_task);
         Self {
             asking,
@@ -78,7 +78,7 @@ impl Waking {
     }
 
     /// Once the device is kept awake.
-    async fn ready(&mut self) -> Result<(), String> {
+    pub(crate) async fn ready(&mut self) -> Result<(), String> {
         if let Some(asking) = self.asking.as_mut() {
             let kept = asking.await.map_err(|e| e.to_string())?;
             self._awake = Some(kept.map_err(|e| e.to_string())?);
@@ -157,7 +157,7 @@ pub(crate) async fn run_installation(
     // A device paired by a code is reached now, so its tunnel is opened in this install's own runtime, where it lasts.
     let reached = match device {
         Some(device) if options.install_mode == SignerInstallMode::Install => {
-            let reached = reach_by_code(device).await;
+            let reached = reach_once_awake(device).await;
             Some(reached.map_err(|e| {
                 match e == t!("device_view_no_answer") {
                     true => t!(
@@ -528,14 +528,21 @@ fn right_kind(device: &Device, package: &Package) -> Result<(), String> {
 
 /// `device` ready to install to: one paired by a code is reached over the network first (`by_code.rs`).
 pub(crate) async fn reach_by_code(device: &Device) -> Result<Device, String> {
-    sidelight_utils::by_code::ready(&get_data_path(), device)
-        .await
-        .map_err(|e| {
-            log::warn!("{} not reached: {e}", device.shown_name());
-            let kept = crate::remote::setup::pairing_path(&device.udid).exists();
-            let refused = matches!(e, sidelight_utils::Error::PairingRefused);
-            not_reached(device, refused || !kept)
-        })
+    let ready = sidelight_utils::by_code::ready(&get_data_path(), device).await;
+    ready.map_err(|e| why_not_reached(device, e))
+}
+
+/// The same for an install or a refresh, which waits for a locked phone to wake.
+pub(crate) async fn reach_once_awake(device: &Device) -> Result<Device, String> {
+    let ready = sidelight_utils::by_code::ready_once_awake(&get_data_path(), device).await;
+    ready.map_err(|e| why_not_reached(device, e))
+}
+
+fn why_not_reached(device: &Device, e: sidelight_utils::Error) -> String {
+    log::warn!("{} not reached: {e}", device.shown_name());
+    let kept = crate::remote::setup::pairing_path(&device.udid).exists();
+    let refused = matches!(e, sidelight_utils::Error::PairingRefused);
+    not_reached(device, refused || !kept)
 }
 
 /// Why `device` wasn't reached, in the words for its kind.

@@ -18,7 +18,6 @@ use crate::link::DeviceLink;
 
 /// How long a phone may take to wake and take a connection before Sidelight gives up on it: a locked iPad dozed up to
 /// 9 minutes at a time.
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) const WAKE_WAIT: Duration = Duration::from_secs(600);
 /// The same through a tunnel, which has already reached it: one that ends doesn't come back.
 pub(crate) const TUNNEL_WAIT: Duration = Duration::from_secs(5);

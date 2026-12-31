@@ -208,6 +208,14 @@ const LOOK: Duration = Duration::from_secs(15);
 /// Looks in a row one may miss (an answer can come late) before it leaves the list.
 const MISSES: u32 = 2;
 
+/// Whether a device stays on the list after `misses` looks in a row without an answer.
+fn stays(device: &Device, misses: u32) -> bool {
+    match device.phone_by_code() {
+        true => (LOOK + by_code::SEARCH) * misses < by_code::DOZES, // locked, it dozes
+        false => misses < MISSES,
+    }
+}
+
 /// Devices paired by a code, listed while they answer on this network (asleep too), each without its tunnel.
 pub(crate) fn by_code() -> Subscription<Message> {
     Subscription::run(|| {
@@ -242,7 +250,8 @@ pub(crate) fn by_code() -> Subscription<Message> {
                     }
                 }
                 listed.retain(|udid, (number, misses)| {
-                    let kept = *misses < MISSES && paired.iter().any(|one| &one.udid == udid);
+                    let one = paired.iter().find(|one| &one.udid == udid);
+                    let kept = one.is_some_and(|one| stays(&one.device(), *misses));
                     if !kept {
                         log::info!("{udid} has left this network, or was forgotten");
                         messages.push(Message::DeviceDisconnected(*number));
@@ -634,6 +643,19 @@ mod tests {
 #[cfg(test)]
 mod settled_tests {
     use super::*;
+
+    /// Off the list while it dozes, a locked phone would be refreshed only if a look fell in one of its short wakes.
+    #[test]
+    fn a_dozing_phone_stays_listed_and_an_apple_tv_that_left_does_not() {
+        let paired = |model: &str| {
+            let (udid, name, model) = ("U1".into(), "Den".into(), model.into());
+            by_code::Paired { udid, name, model }.device()
+        };
+        let looks = |minutes: u32| minutes * 60 / (LOOK + by_code::SEARCH).as_secs() as u32;
+        assert!(stays(&paired("iPhone18,3"), looks(9)));
+        assert!(!stays(&paired("iPhone18,3"), looks(11)));
+        assert!(stays(&paired("AppleTV14,1"), 1) && !stays(&paired("AppleTV14,1"), 2));
+    }
 
     #[test]
     fn a_drag_is_told_of_at_its_start_and_once_settled() {

@@ -26,6 +26,9 @@ const PHONES: &str = "paired-phones.json";
 /// How long a search of the network waits for answers.
 pub const SEARCH: Duration = Duration::from_secs(4);
 
+/// How long a locked phone may go unheard while it dozes.
+pub const DOZES: Duration = crate::wifi::awake::WAKE_WAIT;
+
 /// A device paired with this computer by a code.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Paired {
@@ -174,6 +177,36 @@ pub async fn ready(dir: &Path, device: &Device) -> Result<Device, Error> {
             ))
         })?;
     reach(dir, &one).await
+}
+
+/// `ready`, once it's awake: a locked phone paired by a code dozes, off the network but for short wakes.
+pub async fn ready_once_awake(dir: &Path, device: &Device) -> Result<Device, Error> {
+    if !device.phone_by_code() || device.tunnel.is_some() {
+        return ready(dir, device).await;
+    }
+    let paired = || pairing_path(dir, &device.udid).exists();
+    once_awake(paired, async || ready(dir, device).await).await
+}
+
+/// `attempt` until it works, the phone has gone unheard for `DOZES`, or waiting can't help: it isn't `paired`.
+async fn once_awake<T>(
+    paired: impl Fn() -> bool,
+    attempt: impl AsyncFn() -> Result<T, Error>,
+) -> Result<T, Error> {
+    let until = Instant::now() + DOZES;
+    let mut waited = false;
+    loop {
+        match attempt().await {
+            Err(Error::PairingRefused) => return Err(Error::PairingRefused),
+            Err(e) if paired() && Instant::now() < until => {
+                if !std::mem::replace(&mut waited, true) {
+                    log::info!("The device may be asleep, so its next wake is waited for: {e}");
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            done => return done,
+        }
+    }
 }
 
 fn heard(device: Device) -> Result<Device, Error> {
@@ -633,6 +666,42 @@ mod tests {
         });
         assert!(gone.is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An iPhone locked for 16 minutes was on the network five times, for under a minute, up to 3 1/2 minutes apart.
+    #[tokio::test(start_paused = true)]
+    async fn a_dozing_phone_is_waited_for_but_not_one_that_refuses() {
+        let (start, tries) = (Instant::now(), std::cell::Cell::new(0));
+        let asleep_for = async |minutes: u64| {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            match start.elapsed() > Duration::from_secs(60 * minutes) {
+                true => Ok(()),
+                false => Err(Error::Other("not on this network".into())),
+            }
+        };
+        once_awake(|| true, async || asleep_for(9).await)
+            .await
+            .unwrap();
+        let since = Instant::now();
+        let gone = once_awake(|| true, async || asleep_for(90).await).await;
+        assert!(gone.is_err() && since.elapsed() < Duration::from_secs(11 * 60));
+
+        for (paired, error) in [
+            (true, Error::PairingRefused),
+            (false, Error::Other("".into())),
+        ] {
+            tries.set(0);
+            let error = std::cell::Cell::new(Some(error));
+            let refused = once_awake(
+                || paired,
+                async || {
+                    tries.set(tries.get() + 1);
+                    Err::<(), _>(error.take().unwrap())
+                },
+            );
+            assert!(refused.await.is_err());
+            assert_eq!(tries.get(), 1);
+        }
     }
 
     #[tokio::test(start_paused = true)] // the search's 10 seconds pass at once

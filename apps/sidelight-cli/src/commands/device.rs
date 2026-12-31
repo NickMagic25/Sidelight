@@ -132,7 +132,7 @@ pub async fn pick_device(number: Option<String>) -> Result<Device> {
             if best.by_code() {
                 log::info!("Reaching {} over the network...", one.shown_name());
             }
-            return Ok(by_code::ready(&dir, &best).await?);
+            return Ok(by_code::ready_once_awake(&dir, &best).await?);
         }
         let found = get_device_for_id(&number).await;
         #[cfg(target_os = "macos")]
