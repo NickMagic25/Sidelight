@@ -31,10 +31,11 @@ On iOS 27 or later you never need the cable. Your phone and computer have to be 
 2. On your phone, open Settings, then Privacy & Security, then Developer Mode. If it's off, turn it on, let the phone
    restart, and open that page again.
 3. Scroll to the bottom and tap **Pair with Sidelight**. Type your phone's own passcode.
-4. Sidelight shows a six-digit code. Type it on your phone.
+4. Sidelight shows a six-digit code. Type it on your phone. Get it wrong and Sidelight shows a new one to type.
 
 Your phone is then in the device menu, marked Wi-Fi, and installs and refreshes like any other. To undo it, use
-**Forget This iPhone** in Settings.
+**Forget This iPhone** in Settings. Your phone keeps its own side: to remove that too, open Settings on it, then
+Developer, then Paired Computers, tap **Sidelight** and then **Unpair**.
 
 If Sidelight isn't listed on your phone, turn off any VPN on it, and check that Windows' firewall allows Sidelight.
 On Linux with a firewall on, let your phone in on TCP port 27627: `sudo ufw allow 27627/tcp` with ufw, or
