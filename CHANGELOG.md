@@ -4,7 +4,14 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ## [Unreleased]
 
+### Added
+- **Add an iPhone or iPad with no cable,** on iOS 27 or later. Pick "Add an iPhone or iPad…" from the device menu and
+  type the code it shows into your device, on the same network as your computer. If the device is asleep when you
+  install or refresh, Sidelight waits for it and says so. ([without-the-cable.md](docs/without-the-cable.md))
+
 ### Fixed
+- **Refresh from anywhere finds a phone that has moved to another port.** Sidelight tried only the usual ones and gave up.
+- **Install Pairing shows it's sending.** The button greys out until the file has gone, so it can't be sent twice.
 - **Apps from Apple TV sources can be chosen again.** Most sources don't mark which device an app is for, and Sidelight
   went by the file's name alone, so many Apple TV apps were greyed out as "Only for iPhone and iPad". It now looks at the
   app's name and ID, the file's address and the source's name too. An app that mentions Apple TV nowhere is still greyed
