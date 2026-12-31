@@ -17,20 +17,21 @@ fn ensure_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn prepare(root: &Path, remote: bool) -> Result<PathBuf> {
-    let (base, name) = if remote {
-        ("staging", "s3-staging")
-    } else {
-        ("catalog", "library")
-    };
-    let base = root.join(base);
+/// The library's own folder, and the one for files on their way in. Only with a
+/// bucket can those be on another disk: a local library renames them into place.
+pub(super) fn prepare(
+    root: &Path,
+    remote: bool,
+    scratch: Option<&Path>,
+) -> Result<(PathBuf, PathBuf)> {
+    let base = root.join("catalog");
     ensure_dir(&base)?;
-    let dir = base.join(name);
+    let dir = base.join(if remote { "s3" } else { "library" });
     ensure_dir(&dir)?;
     if !remote {
         ensure_dir(&dir.join("apps"))?;
     }
-    let incoming = dir.join("incoming");
+    let incoming = scratch.filter(|_| remote).unwrap_or(&dir).join("incoming");
     if incoming.try_exists()? {
         ensure!(
             incoming.symlink_metadata()?.is_dir(),
@@ -39,7 +40,7 @@ pub(super) fn prepare(root: &Path, remote: bool) -> Result<PathBuf> {
         fs::remove_dir_all(&incoming)?;
     }
     ensure_dir(&incoming)?;
-    Ok(dir)
+    Ok((dir, incoming))
 }
 
 fn sync(path: &Path) -> Result<()> {

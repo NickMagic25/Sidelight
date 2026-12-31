@@ -45,6 +45,8 @@ type Shared = Arc<AppState>;
 struct AppState {
     data: PathBuf,
     state: PathBuf,
+    /// Holds `tmp` and `exports`, which a restart may lose. The state folder, unless set.
+    scratch: PathBuf,
     network: Option<network::Network>,
     catalog: catalog::Catalog,
     sources: sources::Sources,
@@ -279,6 +281,13 @@ fn prepare_accounts(state: &Path) -> Result<()> {
         }
     }
     private_dir(&parent.join("Sidelight"))
+}
+
+/// A disk for everything a restart may lose, so the other volumes can be small.
+fn scratch_root() -> Option<PathBuf> {
+    env::var_os("SIDELIGHT_SCRATCH_DIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
 }
 
 fn staging_root() -> Option<PathBuf> {
@@ -523,19 +532,31 @@ async fn main() -> Result<()> {
         .map(prepare_staging)
         .transpose()
         .context("check SIDELIGHT_STAGING_DIR and its permissions")?;
+    let scratch = scratch_root();
+    let _scratch_lock = scratch
+        .as_deref()
+        .map(|root| lock_volume(root, "server.lock"))
+        .transpose()
+        .context("check SIDELIGHT_SCRATCH_DIR and its permissions")?;
     let token = auth::token(&data, true)?;
     prepare_accounts(&state)?;
-    for child in ["enrollment", "devices", "tmp", "assets", "exports"] {
+    for child in ["enrollment", "devices", "assets"] {
         private_dir(&state.join(child))?;
+    }
+    let catalog_scratch = scratch.clone();
+    let scratch = scratch.unwrap_or_else(|| state.clone());
+    for child in ["tmp", "exports"] {
+        private_dir(&scratch.join(child))?;
     }
     devices::init(&state)?;
     assets::init(&state)?;
-    ops::init(&data, &state)?;
+    ops::init(&data, &scratch)?;
     let listener = tokio::net::TcpListener::bind(address).await?;
-    let catalog = catalog::Catalog::open(&data).await?;
+    let catalog = catalog::Catalog::open(&data, catalog_scratch.as_deref()).await?;
     let s = Arc::new(AppState {
         data,
         state,
+        scratch,
         network,
         catalog,
         gate: Mutex::new(()),
@@ -555,12 +576,15 @@ async fn main() -> Result<()> {
     let worker = tokio::spawn(ops::run(s.clone()));
     let library = s.catalog.clone();
     let details = tokio::spawn(async move { library.fill_in(Duration::from_secs(60)).await });
+    let library = s.catalog.clone();
+    let shared = s.clone();
+    let follow = tokio::spawn(async move { library.follow(shared).await });
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown(s.stop.clone()))
         .await;
     s.stop.send_replace(true);
     s.control.shutdown().await;
-    for task in [sources, details] {
+    for task in [sources, details, follow] {
         task.abort();
         let _ = task.await;
     }
@@ -591,6 +615,7 @@ async fn test_state(root: &Path) -> Shared {
     let catalog = catalog::Catalog::open_local(&data).await.unwrap();
     Arc::new(AppState {
         data,
+        scratch: state.clone(),
         state,
         network: None,
         catalog,

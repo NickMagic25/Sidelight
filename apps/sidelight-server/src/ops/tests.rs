@@ -186,6 +186,31 @@ async fn legacy_pairing_binds_before_an_upgrade_and_rejects_new_trust() {
 }
 
 #[tokio::test]
+async fn an_export_lost_with_its_scratch_disk_is_no_longer_offered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = test_state(tmp.path()).await;
+    let scratch = tmp.path().join("scratch");
+    for child in ["tmp", "exports"] {
+        private_dir(&scratch.join(child)).unwrap();
+    }
+    let mut l = Ledger::default();
+    let now = Utc::now();
+    for _ in 0..2 {
+        l.queue(job("tv", "export"));
+        l.finish(success("exported", now), now);
+    }
+    l.save(&s).unwrap();
+    let kept = format!("{}.ipa", l.operations[0].id);
+    fs::write(scratch.join("exports").join(&kept), b"signed").unwrap();
+    init(&s.data, &scratch).unwrap();
+    let l = load(&s).unwrap();
+    assert!(l.operations[0].export_until.is_some());
+    assert!(l.operations[1].export_until.is_none());
+    assert_eq!(l.operations[1].status, "succeeded");
+    assert!(scratch.join("exports").join(kept).exists());
+}
+
+#[tokio::test]
 async fn export_never_manages_an_app_and_is_unavailable_at_expiry() {
     let tmp = tempfile::tempdir().unwrap();
     let s = test_state(tmp.path()).await;

@@ -554,7 +554,8 @@ each device. Apps that contain your signing key can't have it.
 ### Limit what followed apps keep
 
 Put these in the [settings file](server-store.md#settings-file) and run `docker compose up -d --no-build --wait`. Then check the counters in
-**Sources**. The limits are the same for a library in S3. On Kubernetes, use `followedSources` in the chart.
+**Sources**. The limits are the same for a library in S3, where they count
+[everything the servers sharing it added](server-store.md#several-servers-on-one-bucket). On Kubernetes, use `followedSources` in the chart.
 
 | Setting | Default | What it controls |
 | --- | ---: | --- |

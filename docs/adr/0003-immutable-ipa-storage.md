@@ -35,8 +35,23 @@ download. For a local file, the client should check the digest against the ID to
 `GET /api/v1/bundles/{bundleId}/ipa` always serves it. [Uploading never changes the default](../../apps/sidelight-server/src/catalog/http.rs),
 even if the new file claims a higher version. The default can't be deleted until another is chosen or it is cleared. A client that lost the response to a change can ask for a settled list. The API returns 503 while a selection or deletion is pending.
 
-**One API process writes to a library.** It keeps the list of apps in memory and orders its own changes. A lock in the
-data folder stops a second process from using the same folder. In S3 mode, the API also [marks the prefix](../../apps/sidelight-server/src/catalog/bucket.rs) before recovery, checks for another writer and retires its own marker on a clean shutdown.
+**One API process uses a folder.** It keeps the list of apps in memory and orders its own changes. A lock in the data
+folder stops a second process from using the same folder.
+
+**Several can use a bucket.** None of them owns it, and there is no lock to clear after a crash. Some S3-compatible servers
+accept a conditional write and ignore the condition: Garage 2.1.0 and 2.6.0 both overwrote the object. So the servers
+[rely only on listings that show finished writes](../../apps/sidelight-server/src/catalog/bucket.rs).
+
+- An app exists once its record does, and the record is written after the file. Two servers adding the same app write the
+  same file.
+- Each app's default is an object of its own, so two servers choosing for different apps never undo each other. For the
+  same app, the last choice wins.
+- A server that needs an app for a device says so with an object under `uses/`. It renews it daily, and others ignore one
+  that is 30 days old.
+- To delete an app, a server first writes an object under `removing/`, then looks for uses and defaults. A server that wants
+  the app writes its use or default first, then looks for deletions. Whichever order these happen in, at least one of them
+  sees the other. A deletion that never finished is ignored after 15 minutes.
+- Every server reads the listing again before a change, and once a minute.
 
 ## What a rollback changes
 
@@ -61,11 +76,11 @@ itself.
 - Every version takes its full size. Nothing you add is removed automatically, only older versions of
   [apps you follow](0008-apps-from-links.md), to stay within your limits. A version the server manages on a device can't be
   deleted until the owner stops managing it.
-- The API can't run as several replicas. An upgrade must stop the old process before starting the new one, which means a
-  short outage.
-- The S3 safeguard needs up-to-date object listings and a unique data folder per installation. The deployment must
-  still prevent overlap. After a crash, keep the original data folder to reclaim the writer ID. The
-  [setup guide](../server-store.md#s3-compatible-storage) covers recovery if the folder was lost.
+- One installation can't run as several replicas, even with a bucket, because its data folder has one user. An upgrade must
+  stop the old process before starting the new one, which means a short outage.
+- Sharing a bucket needs up-to-date object listings and clocks that roughly agree. Limits on followed apps count the shared
+  library, so the servers [should have the same ones](../server-store.md#several-servers-on-one-bucket).
+- Servers sharing a bucket trust each other. One with wrong or stolen credentials can change what the others hand out.
 - A volume shared over a network must support file locks for the lock to work.
 - Downloads from a bucket are first copied to local disk and checked against the ID, so they start later and need spare
   space.
@@ -79,7 +94,7 @@ itself.
 
 Consider storing metadata in PostgreSQL and keeping IPAs in the chosen backend when any of these needs arise.
 
-- More than one API process must write, for example to avoid the outage during upgrades.
+- One installation has to run as several replicas, for example to avoid the outage during upgrades.
 - There are several users with permissions, or a history of changes that people need to search.
 - Device work outgrows [one operation at a time](0011-several-devices.md).
 - The library is large enough that reading every record at startup, or holding the list in memory, is measurably slow.

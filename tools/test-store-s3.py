@@ -61,17 +61,11 @@ def provision(compose, bucket, access_file, secret_file):
     print("PASS  One-node Garage layout, private bucket and disposable read/write key")
 
 
-def start_store(compose, previous_token=None):
-    # Remove the two store containers and their project-local /data and /state volumes.
-    # Only Garage stays up. Compose creates an empty library on the next up.
-    if previous_token:
-        compose("down", "--volumes", "web", "api")
-    compose(*UP, "api", "web")
-    host, port = compose("port", "web", "8080").rsplit(":", 1)
-    check(host == "127.0.0.1", "expected a loopback-only web server")
-    token = compose("exec", "-T", "api", "sidelight-server", "token")
-    check(re.fullmatch("[0-9a-f]{64}", token) and token != previous_token,
-          "expected a new store token on a blank volume")
+def client(compose, entry, api):
+    host, port = compose("port", entry, "8080").rsplit(":", 1)
+    check(host == "127.0.0.1", "expected a loopback-only server")
+    token = compose("exec", "-T", api, "sidelight-server", "token")
+    check(re.fullmatch("[0-9a-f]{64}", token), "expected a store token")
 
     def request(method, path, expected=200, body=None, auth=token):
         headers = {"Authorization": "Bearer " + auth} if auth else {}
@@ -90,6 +84,47 @@ def start_store(compose, previous_token=None):
         finally:
             conn.close()
 
+    return request, token
+
+
+def share(compose, request, first, second, third):
+    """A second server, with its own data and token, uses the same bucket at the same time."""
+    apps = "/api/v1/apps"
+    older, newer = apps + "/" + first["id"], apps + "/" + second["id"]
+    compose(*UP, "other")
+    other, _ = client(compose, "other", "other")
+    listed = [dict(second, isDefault=True), first]
+    check(other("GET", apps)["apps"] == listed, "the second server found a different library")
+    # The first server hasn't looked since, and must still respect the choice.
+    other("PUT", older + "/default", 204)
+    request("DELETE", older, 409)
+    request("PUT", newer + "/default", 204)
+    other("DELETE", newer, 409)
+    added = other("POST", apps, 201, third)
+    deadline = time.monotonic() + 90
+    while added["id"] not in [app["id"] for app in request("GET", apps)["apps"]]:
+        check(time.monotonic() < deadline, "the first server never listed the other's upload")
+        time.sleep(1)
+    path = apps + "/" + added["id"]
+    check(request("GET", path + "/ipa") == third, "the other server's upload differs")
+    request("DELETE", path, 204)
+    other("DELETE", path, 404)
+    # It stops without warning, which must not hold up anyone else.
+    compose("kill", "other")
+    compose("rm", "--force", "--volumes", "other")
+    check(request("GET", apps)["apps"] == listed, "sharing changed the library")
+    print("PASS  Two servers shared the bucket and respected each other's choices")
+
+
+def start_store(compose, previous_token=None):
+    # Remove the two store containers and their project-local /data and /state volumes.
+    # Only Garage stays up. Compose creates an empty library on the next up.
+    if previous_token:
+        compose("down", "--volumes", "web", "api")
+    compose(*UP, "api", "web")
+    request, token = client(compose, "web", "api")
+    check(token != previous_token, "expected a new store token on a blank volume")
+
     for path in ("/healthz", "/api/v1/openapi.json"):
         request("GET", path, auth=None)
         request("HEAD", path, auth=None)
@@ -107,14 +142,6 @@ def exercise(compose):
     apps = "/api/v1/apps"
     request, token = start_store(compose)
     check(request("GET", apps) == {"apps": []}, "expected an empty bucket")
-    # Distinct local lock and writer ID, same bucket and prefix.
-    try:
-        compose("run", "--no-deps", "--rm", "-T", "-v", "/data", "-v", "/state", "api")
-    except subprocess.CalledProcessError as exc:
-        check("S3 prefix is in use" in exc.stderr, "second writer failed for an unexpected reason")
-    else:
-        raise RuntimeError("second S3 writer started")
-    print("PASS  A second writer with an independent data directory was refused")
     first = request("POST", apps, 201, original)
     second = request("POST", apps, 201, update)
     for app, build, data in ((first, "1", original), (second, "2", update)):
@@ -128,6 +155,7 @@ def exercise(compose):
     request("PUT", newer + "/default", 204)
     check(request("GET", distribution) == update, "wrong distribution before restart")
     print("PASS  Uploaded two versions and explicitly selected the newer one")
+    share(compose, request, first, second, ipa("3", plistlib.FMT_XML))
 
     request, token = start_store(compose, token)
     check(request("GET", apps)["apps"] == [dict(second, isDefault=True), first],
@@ -159,7 +187,7 @@ def exercise(compose):
 
 
 def run(directory, garage_only):
-    project = "sidelight-s3-" + uuid.uuid4().hex
+    project = bucket = "sidelight-s3-" + uuid.uuid4().hex
     print(f"Disposable Compose project {project}", flush=True)
     config = directory / "garage.toml"
     config.write_text(f"""\
@@ -181,6 +209,23 @@ api_bind_addr = "0.0.0.0:3900"
             "image": GARAGE,
             "volumes": [f"{config}:/etc/garage.toml:ro"],
             "networks": ["storage"],
+        }, "other": {
+            "image": "ghcr.io/second-light/sidelight-server:latest",
+            "environment": {
+                "SIDELIGHT_LISTEN": "0.0.0.0:8080",
+                "SIDELIGHT_STORAGE": "s3",
+                "SIDELIGHT_S3_ENDPOINT": "http://garage:3900",
+                "SIDELIGHT_S3_REGION": "garage",
+                "SIDELIGHT_S3_BUCKET": bucket,
+                "SIDELIGHT_S3_PREFIX": "fixture",
+                "SIDELIGHT_S3_ACCESS_KEY_FILE": "/run/secrets/s3_access_key",
+                "SIDELIGHT_S3_SECRET_KEY_FILE": "/run/secrets/s3_secret_key",
+                "SIDELIGHT_S3_ALLOW_HTTP": "true",
+            },
+            "secrets": ["s3_access_key", "s3_secret_key"],
+            "volumes": ["/data", "/state"],
+            "ports": ["127.0.0.1::8080"],
+            "networks": ["default", "storage"],
         }},
         "networks": {"storage": {"internal": True}},
     }))
@@ -192,7 +237,7 @@ api_bind_addr = "0.0.0.0:3900"
         SIDELIGHT_LIBRARY="library",
         SIDELIGHT_S3_REGION="garage",
         SIDELIGHT_S3_ENDPOINT="http://garage:3900",
-        SIDELIGHT_S3_BUCKET=project,
+        SIDELIGHT_S3_BUCKET=bucket,
         SIDELIGHT_S3_PREFIX="fixture",
         SIDELIGHT_S3_ACCESS_KEY_FILE=str(access_file),
         SIDELIGHT_S3_SECRET_KEY_FILE=str(secret_file),
@@ -208,7 +253,7 @@ api_bind_addr = "0.0.0.0:3900"
         return result.stdout.strip()
 
     try:
-        provision(compose, project, access_file, secret_file)
+        provision(compose, bucket, access_file, secret_file)
         if not garage_only:
             exercise(compose)
     finally:

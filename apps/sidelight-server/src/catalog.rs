@@ -1,5 +1,5 @@
 //! One immutable IPA per SHA-256. The process lock on /data must be held
-//! before opening this catalog. S3 additionally protects the bucket prefix.
+//! before opening this catalog. A bucket can be shared.
 mod bucket;
 mod disk;
 mod fields;
@@ -89,6 +89,8 @@ struct Record {
 const DETAILS: u32 = 2;
 /// The longest pause before reading archives again that couldn't be read.
 const RETRY_AT_MOST: Duration = Duration::from_secs(6 * 60 * 60);
+/// How often to look for what other servers changed in a shared bucket.
+const FOLLOW: Duration = Duration::from_secs(60);
 /// Stopping waits for this write, and containers get 60 seconds to stop.
 const SAVE_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
 
@@ -177,7 +179,7 @@ fn record(bytes: &[u8], id: &str, size: u64) -> Result<Record> {
         app.addons.as_deref().is_none_or(valid_addons),
         "invalid add-on list"
     );
-    app.is_default = false; // defaults.json alone determines the current distribution.
+    app.is_default = false; // The saved defaults alone determine the current distribution.
     app.has_icon = rec.icon.is_some();
     Ok(rec)
 }
@@ -219,6 +221,9 @@ struct Index {
     // Unknown after an unconfirmed save. Never present a version as safe
     // to delete when the bucket may have published it as a default.
     defaults: Option<Defaults>,
+    // With a bucket: what other servers need, and this one's own notes there.
+    used: BTreeSet<String>,
+    uses: BTreeMap<String, DateTime<Utc>>,
     closed: bool,
 }
 impl Index {
@@ -265,6 +270,7 @@ impl Index {
                     && same_platform(app.platform, platform)
                     && default != Some(&app.id)
                     && !pins.contains(&app.id)
+                    && !self.used.contains(&app.id)
                     && next.is_none_or(|version| crate::sources::higher(version, &app.version))
             })
             .collect()
@@ -308,6 +314,7 @@ impl Index {
 
 struct Library {
     dir: PathBuf,
+    incoming: PathBuf,
     bucket: Option<Bucket>,
     index: RwLock<Index>,
     changes: Mutex<()>,
@@ -322,10 +329,10 @@ pub struct Catalog(Arc<Library>);
 impl Catalog {
     #[cfg(test)]
     pub async fn open_local(root: &Path) -> Result<Self> {
-        Self::load(disk::prepare(root, false)?, None).await
+        Self::load(disk::prepare(root, false, None)?, None).await
     }
 
-    pub async fn open(root: &Path) -> Result<Self> {
+    pub async fn open(root: &Path, scratch: Option<&Path>) -> Result<Self> {
         let remote = match std::env::var("SIDELIGHT_STORAGE")
             .unwrap_or_default()
             .as_str()
@@ -334,23 +341,26 @@ impl Catalog {
             "s3" => true,
             _ => bail!("SIDELIGHT_STORAGE must be local or s3"),
         };
-        let dir = disk::prepare(root, remote)?;
+        let dirs = disk::prepare(root, remote, scratch)?;
         let bucket = if remote {
-            Some(Bucket::from_env(&dir)?)
+            Some(Bucket::from_env(&dirs.0)?)
         } else {
             None
         };
-        Self::load(dir, bucket).await
+        Self::load(dirs, bucket).await
     }
 
-    async fn load(dir: PathBuf, bucket: Option<Bucket>) -> Result<Self> {
+    async fn load((dir, incoming): (PathBuf, PathBuf), bucket: Option<Bucket>) -> Result<Self> {
         let store = Self(Arc::new(Library {
             dir,
+            incoming,
             bucket,
             index: RwLock::new(Index {
                 records: Records::new(),
                 uncertain: false,
                 defaults: None,
+                used: BTreeSet::new(),
+                uses: BTreeMap::new(),
                 closed: false,
             }),
             changes: Mutex::new(()),
@@ -367,21 +377,88 @@ impl Catalog {
 
     async fn initialize(&self) -> Result<()> {
         if let Some(bucket) = &self.0.bucket {
-            bucket.acquire().await?;
+            bucket.start().await?;
         }
         self.reload_records().await?;
+        if self.0.bucket.is_some() {
+            return Ok(());
+        }
         self.reload_defaults().await
     }
 
-    // At startup or under the change lock. Reuse the existing writer lease.
-    async fn reload_records(&self) -> Result<()> {
-        let records = match &self.0.bucket {
-            Some(bucket) => bucket.load().await?,
-            None => {
-                let dir = self.0.dir.clone();
-                tokio::task::spawn_blocking(move || disk::load(&dir)).await??
+    /// Before a change to a bucket, sees what other servers did. Called with changes held.
+    async fn fresh(&self) -> Result<()> {
+        if self.0.bucket.is_none() {
+            return self.ensure_known().await;
+        }
+        ensure!(!self.0.index.read().await.closed, "catalog closed");
+        self.reload_records()
+            .await
+            .map_err(|_| anyhow!(Rejected::Unavailable))
+    }
+
+    /// Follows a bucket that other servers change too, and keeps this one's
+    /// uses there. A folder has nothing to follow.
+    pub async fn follow(&self, s: crate::Shared) {
+        let Some(bucket) = &self.0.bucket else { return };
+        let mut ticks = tokio::time::interval(FOLLOW);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let (mut turn, mut works) = (0u32, true);
+        loop {
+            ticks.tick().await;
+            let mut done = self.catch_up(&s).await.is_ok();
+            if done && turn.is_multiple_of(60) {
+                done = bucket.sweep(bucket::ORPHAN_AFTER).await.is_ok();
             }
+            turn = turn.wrapping_add(1);
+            if works && !done {
+                eprintln!("Could not read the S3 library. Showing it as it was. Trying again.");
+            }
+            works = done;
+        }
+    }
+
+    async fn catch_up(&self, s: &crate::AppState) -> Result<()> {
+        let Some(bucket) = &self.0.bucket else {
+            return Ok(());
         };
+        {
+            let _guard = self.0.changes.lock().await;
+            self.fresh().await?;
+        }
+        let uses = self.0.index.read().await.uses.clone();
+        let pins = crate::ops::pinned_apps(s)?;
+        for id in pins.iter().filter(|id| Bucket::due(uses.get(*id))) {
+            bucket.renew(id).await?;
+        }
+        if uses.keys().any(|id| !pins.contains(id)) {
+            // No job can start to need one of them until this is done.
+            let _gate = s.gate.lock().await;
+            let pins = crate::ops::pinned_apps(s)?;
+            for id in uses.keys().filter(|id| !pins.contains(*id)) {
+                bucket.disclaim(id).await?;
+            }
+        }
+        Ok(())
+    }
+
+    // At startup or under the change lock. From a bucket, it brings the defaults too.
+    async fn reload_records(&self) -> Result<()> {
+        if let Some(bucket) = &self.0.bucket {
+            let mut now = bucket.snapshot().await?;
+            now.defaults.retain(|bundle, id| {
+                let app = now.records.get(id);
+                app.is_some_and(|rec| rec.app.bundle_id == *bundle)
+            });
+            let mut idx = self.0.index.write().await;
+            idx.records = now.records;
+            idx.defaults = Some(now.defaults);
+            (idx.used, idx.uses) = (now.used, now.mine);
+            idx.uncertain = false;
+            return Ok(());
+        }
+        let dir = self.0.dir.clone();
+        let records = tokio::task::spawn_blocking(move || disk::load(&dir)).await??;
         let mut idx = self.0.index.write().await;
         idx.records = records;
         idx.uncertain = false;
@@ -391,17 +468,14 @@ impl Catalog {
     pub async fn close(&self) -> Result<()> {
         let _guard = self.0.changes.lock().await;
         self.0.index.write().await.closed = true;
-        if let Some(bucket) = &self.0.bucket {
-            bucket.release().await?;
-        }
         Ok(())
     }
 
     async fn reload_defaults(&self) -> Result<()> {
-        let data = match &self.0.bucket {
-            Some(b) => b.read("defaults.json").await?,
-            None => disk::read_if_exists(&self.0.dir.join("defaults.json"))?,
-        };
+        if self.0.bucket.is_some() {
+            return self.reload_records().await;
+        }
+        let data = disk::read_if_exists(&self.0.dir.join("defaults.json"))?;
         let mut values: Defaults = match data {
             Some(bytes) => serde_json::from_slice(&bytes)?,
             None => Defaults::new(),
@@ -458,7 +532,7 @@ impl Catalog {
     /// Unpublished files only. On startup, the exclusive writer reclaims the
     /// contents of this folder before accepting another source or HTTP upload.
     pub(crate) fn incoming(&self) -> PathBuf {
-        self.0.dir.join("incoming")
+        self.0.incoming.clone()
     }
 
     fn stage(&self) -> Result<TempDir> {
@@ -562,7 +636,7 @@ impl Catalog {
         // a failure too, so there is nothing to find out before trying again.
         let name = format!("apps/{id}/app.json");
         match &self.0.bucket {
-            Some(b) => tokio::time::timeout(SAVE_WITHIN, b.put(&name, bytes)).await??,
+            Some(b) => tokio::time::timeout(SAVE_WITHIN, b.describe(id, bytes)).await??,
             None => disk::replace(&self.0.dir, &name, &bytes)?,
         }
         let mut idx = self.0.index.write().await;
@@ -659,7 +733,7 @@ impl Catalog {
                 None
             };
             let _guard = store.0.changes.lock().await;
-            store.ensure_known().await?;
+            store.fresh().await?;
             let victims = {
                 let idx = store.0.index.read().await;
                 if idx.records.contains_key(&app.id) {
@@ -704,7 +778,11 @@ impl Catalog {
             // Publish first. Failed uploads must leave every old version
             // intact. If cleanup fails, the durable copy remains charged.
             for id in victims {
-                store.erase(&id).await?;
+                match store.erase(&id).await {
+                    // Another server has just begun to need it.
+                    Err(error) if error.is::<Rejected>() => (),
+                    done => done?,
+                }
             }
             Ok(app)
         })
@@ -733,8 +811,8 @@ impl Catalog {
 
     async fn choose(&self, id: &str, clear: bool) -> Result<()> {
         let _guard = self.0.changes.lock().await;
-        self.ensure_known().await?;
-        let next = {
+        self.fresh().await?;
+        let (bundle, next) = {
             let idx = self.0.index.read().await;
             let app = idx.app(id)?;
             let mut values = idx.defaults.clone().ok_or(Rejected::Unavailable)?;
@@ -742,9 +820,9 @@ impl Catalog {
                 ensure!(app.is_default, Rejected::NotDefault);
                 values.remove(&app.bundle_id);
             } else {
-                values.insert(app.bundle_id, id.into());
+                values.insert(app.bundle_id.clone(), id.into());
             }
-            values
+            (app.bundle_id, values)
         };
         let bytes = serde_json::to_vec(&next)?;
         ensure!(
@@ -752,7 +830,7 @@ impl Catalog {
             "too many distribution settings"
         );
         let saved = match &self.0.bucket {
-            Some(b) => b.put("defaults.json", bytes).await,
+            Some(b) => b.choose(&bundle, (!clear).then_some(id)).await,
             None => disk::replace(&self.0.dir, "defaults.json", &bytes),
         };
         if let Err(e) = saved {
@@ -766,7 +844,7 @@ impl Catalog {
 
     async fn remove(&self, id: &str, pinned: bool) -> Result<()> {
         let _guard = self.0.changes.lock().await;
-        self.ensure_known().await?;
+        self.fresh().await?;
         let app = self.0.index.read().await.app(id)?;
         ensure!(!app.is_default, Rejected::InUse);
         ensure!(!pinned, Rejected::Pinned);
@@ -778,6 +856,9 @@ impl Catalog {
         match &self.0.bucket {
             Some(b) => {
                 if let Err(error) = b.remove(id).await {
+                    if error.is::<Rejected>() {
+                        return Err(error);
+                    }
                     self.0.index.write().await.uncertain = true;
                     let _ = self.reload_records().await;
                     return Err(error);
@@ -790,12 +871,14 @@ impl Catalog {
     }
 
     /// The stored archive for the signing helper, which checks the copy it makes.
-    /// One kept in a bucket is first copied to `dest`, whole and checked.
+    /// One kept in a bucket is first copied to `dest`, whole and checked, and
+    /// noted there as needed, so that no other server deletes it.
     pub async fn file(&self, id: &str, dest: &Path) -> Result<PathBuf> {
         let app = self.get(id).await?;
         let Some(bucket) = &self.0.bucket else {
             return disk::file(&self.0.dir, id);
         };
+        bucket.claim(id).await?;
         let mut file = disk::create(dest).await?;
         checked_copy(bucket, &app, &mut file).await?;
         Ok(dest.to_owned())
@@ -891,10 +974,10 @@ mod automatic_limits {
         let Some(objects) = objects else {
             return Catalog::open_local(root).await.unwrap();
         };
-        let dir = disk::prepare(root, true).unwrap();
+        let dirs = disk::prepare(root, true, None).unwrap();
         let store: Arc<dyn ObjectStore> = objects.clone();
-        let bucket = Bucket::new(&dir, store, "owner/store".into()).unwrap();
-        Catalog::load(dir, Some(bucket)).await.unwrap()
+        let bucket = Bucket::new(&dirs.0, store, "owner/store".into()).unwrap();
+        Catalog::load(dirs, Some(bucket)).await.unwrap()
     }
 
     #[test]

@@ -69,9 +69,9 @@ fn key(path: &str) -> Key {
 }
 
 async fn remote(root: &Path, store: Arc<dyn ObjectStore>) -> Result<Catalog> {
-    let dir = disk::prepare(root, true)?;
-    let bucket = Bucket::new(&dir, store, "owner/store".into())?;
-    Catalog::load(dir, Some(bucket)).await
+    let dirs = disk::prepare(root, true, None)?;
+    let bucket = Bucket::new(&dirs.0, store, "owner/store".into())?;
+    Catalog::load(dirs, Some(bucket)).await
 }
 
 #[tokio::test]
@@ -199,62 +199,6 @@ async fn a_damaged_app_is_left_out_until_it_is_added_again() -> Result<()> {
 }
 
 #[tokio::test]
-async fn s3_guard_and_commit_markers_survive_restart() -> Result<()> {
-    let a = tempfile::tempdir()?;
-    let b = tempfile::tempdir()?;
-    let objects = Arc::new(InMemory::new());
-    // Same state folder after a crash must recognize its original Go writer marker.
-    let marker = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    let dir = a.path().join("staging/s3-staging");
-    fs::create_dir_all(&dir)?;
-    fs::write(dir.join("writer-id"), marker)?;
-    let writer = key(&format!("writers/{marker}"));
-    objects.put(&writer, Vec::new().into()).await?;
-    let store = remote(a.path(), objects.clone()).await?;
-    let source = a.path().join("input.ipa");
-    fs::write(&source, ipa("1"))?;
-    let app = store.add(&source).await?;
-    let id = &app.id;
-    store.choose(id, false).await?;
-    let record = key(&format!("apps/{id}/app.json"));
-    assert!(objects.head(&record).await.is_ok());
-    assert!(objects.head(&key("defaults.json")).await.is_ok());
-    let done = key(&format!("incoming/{id}"));
-    let partial_id = "a".repeat(64);
-    let incomplete = key(&format!("incoming/{partial_id}"));
-    let orphan = key(&format!("apps/{partial_id}/app.ipa"));
-    for k in [&done, &incomplete, &orphan] {
-        objects.put(k, Vec::new().into()).await?;
-    }
-    let err = remote(b.path(), objects.clone()).await.err().unwrap();
-    assert!(err.to_string().contains("S3 prefix is in use"));
-    assert!(objects.head(&writer).await.is_ok());
-    // A rejected second writer cannot clean up this writer's active upload.
-    assert!(objects.head(&orphan).await.is_ok());
-    store.close().await?;
-    assert!(objects.head(&writer).await.is_err());
-    let new = remote(b.path(), objects.clone()).await?;
-    for k in [&done, &incomplete, &orphan] {
-        assert!(objects.head(k).await.is_err());
-    }
-    assert!(new.get(id).await?.is_default);
-    let copy = b.path().join("job.ipa");
-    assert_eq!(new.file(id, &copy).await?, copy);
-    assert_eq!(fs::read(copy)?, fs::read(&source)?);
-    let uploaded = key(&format!("apps/{id}/app.ipa"));
-    objects
-        .put(&uploaded, vec![0; app.size_bytes as usize].into())
-        .await?;
-    assert!(new.open_download(&app).await.is_err());
-    new.choose(id, true).await?;
-    new.remove(id, false).await?;
-    assert!(objects.head(&record).await.is_err() && objects.head(&uploaded).await.is_err());
-    new.close().await?;
-    assert!(remote(a.path(), objects).await?.list().await?.is_empty());
-    Ok(())
-}
-
-#[tokio::test]
 async fn unknown_defaults_recover() -> Result<()> {
     let folder = tempfile::tempdir()?;
     let catalog = Catalog::open_local(folder.path()).await?;
@@ -294,18 +238,17 @@ async fn multipart_upload_and_unknown_defaults_recover() -> Result<()> {
     reader.read_to_end(&mut bytes).await?;
     assert_eq!(bytes.len() as u64, app.size_bytes);
     assert!(bytes == fs::read(&path)?);
-    objects
-        .put(&key("defaults.json"), b"unreadable".to_vec().into())
-        .await?;
+    let default = key(&bucket::default_name("org.example.test"));
+    objects.put(&default, b"unreadable".to_vec().into()).await?;
     catalog.0.index.write().await.defaults = None;
     assert!(!catalog.ready().await);
     assert!(catalog.list().await.is_err());
     // Memory still knows, without asking the storage.
     assert_eq!(catalog.platform(&app.id).await, Some(Platform::Ios));
     assert!(catalog.remove(&app.id, false).await.is_err());
-    let defaults = serde_json::json!({"org.example.test":app.id});
+    let defaults = serde_json::json!({"bundleId":"org.example.test","id":app.id});
     objects
-        .put(&key("defaults.json"), serde_json::to_vec(&defaults)?.into())
+        .put(&default, serde_json::to_vec(&defaults)?.into())
         .await?;
     assert!(catalog.ready().await);
     assert!(catalog.get(&app.id).await?.is_default);

@@ -1,29 +1,92 @@
-//! S3 and S3-compatible endpoints. A marker protects each two-object change.
-//! app.json is its commit point, so startup can finish a crashed operation.
-use super::{App, MAX_DOCUMENT, Records, disk, is_id, record};
-use anyhow::{Result, anyhow, bail, ensure};
+//! S3 and S3-compatible endpoints. Any number of servers can share a prefix, and
+//! nothing here needs a lock or a conditional write, which some endpoints accept
+//! and then ignore.
+//!
+//! - `apps/<id>/app.ipa`, then `app.json`: the record is what makes an app exist.
+//!   Both are the same whichever server writes them.
+//! - `defaults/<hash of the bundle ID>`: one choice each. The last one counts.
+//! - `uses/<id>/<server>`: that server still needs the archive for a device.
+//! - `removing/<id>/<server>`: about to be deleted.
+//!
+//! Whoever deletes writes `removing` first and looks for uses and defaults after.
+//! Whoever starts to need an app writes that first and looks for `removing` after.
+//! So at least one of the two sees the other, if a listing shows finished writes.
+use super::{App, Defaults, MAX_DOCUMENT, Record, Records, Rejected, is_id, record};
+use anyhow::{Result, anyhow, ensure};
+use chrono::{DateTime, Utc};
 use futures::{StreamExt, TryStreamExt, stream};
 use object_store::{
-    ClientOptions, ObjectStore, RetryConfig,
+    ClientOptions, ObjectMeta, ObjectStore, RetryConfig,
     aws::AmazonS3Builder,
     client::{HttpClient, HttpConnector},
     path::Path as Key,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
+#[cfg(test)]
+mod tests;
+
 const PART: usize = 8 << 20;
 const REQUEST: Duration = Duration::from_secs(60);
+/// A deletion gives up well before others stop waiting for it.
+const REMOVE_WITHIN: Duration = Duration::from_secs(5 * 60);
+const REMOVING: chrono::Duration = chrono::Duration::minutes(15);
+/// How long to wait for another server's deletion to end.
+const SETTLE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+/// Uses are renewed daily. One this old is from a server that is gone.
+const RENEW_AFTER: chrono::Duration = chrono::Duration::days(1);
+const USE_KEPT: chrono::Duration = chrono::Duration::days(30);
+/// An archive without a record may still be getting one until then.
+pub(super) const ORPHAN_AFTER: chrono::Duration = chrono::Duration::days(1);
 
 type Stream = stream::BoxStream<'static, Result<bytes::Bytes>>;
 
 pub(super) struct Bucket {
     store: Arc<dyn ObjectStore>,
     prefix: String,
-    writer: String,
+    /// Tells this server's uses from others'. If it is lost, the old ones run out.
+    server: String,
+    seen: Mutex<Seen>,
+}
+
+/// Documents as last read. They are read again only when they have changed.
+#[derive(Default)]
+struct Seen {
+    records: BTreeMap<String, (Stamp, Option<Record>)>,
+    defaults: BTreeMap<String, (Stamp, Choice)>,
+}
+type Stamp = (u64, DateTime<Utc>, Option<String>, u64);
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Choice {
+    bundle_id: String,
+    id: String,
+}
+
+/// The library as it is now, whoever changed it.
+pub(super) struct Snapshot {
+    pub(super) records: Records,
+    pub(super) defaults: Defaults,
+    /// Needed by another server's devices.
+    pub(super) used: BTreeSet<String>,
+    /// This server's own uses, and when each was last renewed.
+    pub(super) mine: BTreeMap<String, DateTime<Utc>>,
+}
+
+fn stamp(doc: &ObjectMeta, archive: u64) -> Stamp {
+    (doc.size, doc.last_modified, doc.e_tag.clone(), archive)
+}
+fn older(meta: &ObjectMeta, than: chrono::Duration) -> bool {
+    Utc::now() - meta.last_modified > than
+}
+pub(super) fn default_name(bundle: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("defaults/{}", hex::encode(Sha256::digest(bundle)))
 }
 
 // Use this configured origin exclusively, including on redirects. No system
@@ -36,20 +99,15 @@ impl HttpConnector for Direct {
     }
 }
 
-fn writer_id(dir: &Path) -> Result<String> {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-    if let Some(bytes) = disk::read_if_exists(&dir.join("writer-id"))? {
-        ensure!(
-            bytes.len() == 26 && bytes.iter().all(|b| ALPHABET.contains(b)),
-            "damaged writer ID"
-        );
-        return Ok(String::from_utf8(bytes)?);
+fn server_id(dir: &Path) -> Result<String> {
+    let path = dir.join("server-id.json");
+    if let Some(bytes) = super::disk::read_if_exists(&path)? {
+        let id: String = serde_json::from_slice(&bytes)?;
+        ensure!(is_id(&id), "damaged server ID");
+        return Ok(id);
     }
-    let id: String = rand::random::<[u8; 26]>()
-        .iter()
-        .map(|n| ALPHABET[(n & 31) as usize] as char)
-        .collect();
-    disk::replace(dir, "writer-id", id.as_bytes())?;
+    let id = crate::random_id();
+    crate::write_json(&path, &id)?;
     Ok(id)
 }
 
@@ -70,7 +128,12 @@ fn safe_error(_: object_store::Error) -> anyhow::Error {
 
 impl Bucket {
     pub(super) fn from_env(dir: &Path) -> Result<Self> {
-        let value = |name: &str| std::env::var(format!("SIDELIGHT_S3_{name}")).unwrap_or_default();
+        Self::open(dir, |name| {
+            std::env::var(format!("SIDELIGHT_S3_{name}")).unwrap_or_default()
+        })
+    }
+
+    fn open(dir: &Path, value: impl Fn(&str) -> String) -> Result<Self> {
         let endpoint = value("ENDPOINT");
         let parsed = url::Url::parse(&endpoint).map_err(|_| anyhow!("invalid S3 endpoint"))?;
         let allow_http = value("ALLOW_HTTP") == "true";
@@ -137,7 +200,8 @@ impl Bucket {
         Ok(Self {
             store,
             prefix,
-            writer: format!("writers/{}", writer_id(dir)?),
+            server: server_id(dir)?,
+            seen: Mutex::default(),
         })
     }
 
@@ -145,7 +209,7 @@ impl Bucket {
         Key::from(format!("{}/{path}", self.prefix))
     }
 
-    async fn list(&self, folder: &str) -> Result<BTreeMap<String, u64>> {
+    async fn list(&self, folder: &str) -> Result<BTreeMap<String, ObjectMeta>> {
         let prefix = format!("{}/", self.prefix);
         let mut objects = self.store.list(Some(&self.key(folder)));
         let mut found = BTreeMap::new();
@@ -155,40 +219,29 @@ impl Bucket {
                 .as_ref()
                 .strip_prefix(&prefix)
                 .ok_or_else(|| anyhow!("unexpected S3 listing"))?;
-            found.insert(name.to_owned(), meta.size);
+            found.insert(name.to_owned(), meta);
         }
         Ok(found)
     }
 
-    pub(super) async fn acquire(&self) -> Result<()> {
-        self.put(&self.writer, Vec::new()).await?;
-        let mut writers = self.list("writers").await?;
-        ensure!(
-            writers.remove(&self.writer).is_some(),
-            "could not confirm the S3 writer marker"
-        );
-        if !writers.is_empty() {
-            let known: Vec<_> = writers
-                .keys()
-                .filter(|s| {
-                    s.strip_prefix("writers/").is_some_and(|id| {
-                        id.len() == 26
-                            && id
-                                .bytes()
-                                .all(|b| b.is_ascii_uppercase() || (b'2'..=b'7').contains(&b))
-                    })
-                })
-                .collect();
-            bail!("S3 prefix is in use or has a stale writer marker: {known:?}");
+    async fn head(&self, path: &str) -> Result<Option<ObjectMeta>> {
+        match self.store.head(&self.key(path)).await {
+            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            other => Ok(Some(other.map_err(safe_error)?)),
+        }
+    }
+
+    /// Forgets deletions this server had begun when it last stopped.
+    pub(super) async fn start(&self) -> Result<()> {
+        for name in self.list("removing").await?.into_keys() {
+            if name.ends_with(&format!("/{}", self.server)) {
+                self.delete(&name).await?;
+            }
         }
         Ok(())
     }
 
-    pub(super) async fn release(&self) -> Result<()> {
-        self.delete(&self.writer).await
-    }
-
-    pub(super) async fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
+    async fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
         let result = match self.store.get(&self.key(path)).await {
             Err(object_store::Error::NotFound { .. }) => return Ok(None),
             other => other.map_err(safe_error)?,
@@ -206,7 +259,7 @@ impl Bucket {
         Ok(Some(bytes))
     }
 
-    pub(super) async fn put(&self, path: &str, bytes: Vec<u8>) -> Result<()> {
+    async fn put(&self, path: &str, bytes: Vec<u8>) -> Result<()> {
         self.store
             .put(&self.key(path), bytes.into())
             .await
@@ -221,52 +274,151 @@ impl Bucket {
         }
     }
 
-    pub(super) async fn load(&self) -> Result<Records> {
-        let mut sizes = self.list("").await?;
-        let interrupted: Vec<_> = sizes
-            .keys()
-            .filter_map(|key| key.strip_prefix("incoming/"))
-            .filter(|id| is_id(id))
-            .map(str::to_owned)
-            .collect();
-        for id in interrupted {
-            if !sizes.contains_key(&format!("apps/{id}/app.json")) {
-                let path = format!("apps/{id}/app.ipa");
-                self.delete(&path).await?;
-                sizes.remove(&path);
+    pub(super) async fn snapshot(&self) -> Result<Snapshot> {
+        let objects = &self.list("").await?;
+        // Without its archive, a record is one that landed late or an app
+        // that is just being deleted.
+        let mut ids = Vec::new();
+        for key in objects.keys() {
+            let id = key
+                .strip_prefix("apps/")
+                .and_then(|k| k.strip_suffix("/app.json"));
+            if let Some(id) = id.filter(|id| is_id(id))
+                && objects.contains_key(&format!("apps/{id}/app.ipa"))
+            {
+                ids.push(id.to_owned());
             }
-            self.delete(&format!("incoming/{id}")).await?;
         }
-        let ids: BTreeSet<_> = sizes
-            .keys()
-            .filter_map(|key| {
-                let (id, file) = key.strip_prefix("apps/")?.split_once('/')?;
-                (is_id(id) && matches!(file, "app.ipa" | "app.json")).then(|| id.to_owned())
-            })
-            .collect();
-        let sizes = &sizes;
-        stream::iter(ids)
+        let records: BTreeMap<_, _> = stream::iter(ids)
             .map(|id| async move {
-                // A write of the record that timed out here can still land
-                // after its archive was deleted. Not worth refusing to start.
-                let Some(size) = sizes.get(&format!("apps/{id}/app.ipa")) else {
+                let name = format!("apps/{id}/app.json");
+                let size = objects[&format!("apps/{id}/app.ipa")].size;
+                let stamp = stamp(&objects[&name], size);
+                let known = self.seen.lock().unwrap().records.get(&id).cloned();
+                if let Some(known) = known.filter(|known| known.0 == stamp) {
+                    return Ok(Some((id, known)));
+                }
+                let Some(bytes) = self.read(&name).await? else {
+                    return Ok(None); // deleted since the listing
+                };
+                let rec = record(&bytes, &id, size).ok();
+                if rec.is_none() {
                     eprintln!(
-                        "App {} has a record in S3 but no IPA. Leaving it out of the library.",
+                        "Stored app {} is damaged and left out. Import it again.",
                         &id[..12]
                     );
-                    return Ok(None);
-                };
-                let bytes = self
-                    .read(&format!("apps/{id}/app.json"))
-                    .await?
-                    .ok_or_else(|| anyhow!("stored metadata is missing"))?;
-                let app = record(&bytes, &id, *size)?;
-                Ok::<_, anyhow::Error>(Some((id, app)))
+                }
+                Ok::<_, anyhow::Error>(Some((id, (stamp, rec))))
             })
             .buffer_unordered(8)
             .try_filter_map(async |found| Ok(found))
             .try_collect()
+            .await?;
+        let mut names: Vec<_> = objects.keys().cloned().collect();
+        names.retain(|name| name.starts_with("defaults/"));
+        let defaults: BTreeMap<_, _> = stream::iter(names)
+            .map(|name| async move {
+                let stamp = stamp(&objects[&name], 0);
+                let known = self.seen.lock().unwrap().defaults.get(&name).cloned();
+                if let Some(known) = known.filter(|known| known.0 == stamp) {
+                    return Ok(Some((name, known)));
+                }
+                let Some(bytes) = self.read(&name).await? else {
+                    return Ok(None);
+                };
+                // Unlike a record, it can't be left out: that would let the
+                // version it protects be deleted.
+                let choice: Choice = serde_json::from_slice(&bytes)?;
+                ensure!(default_name(&choice.bundle_id) == name, "damaged default");
+                Ok::<_, anyhow::Error>(Some((name, (stamp, choice))))
+            })
+            .buffer_unordered(8)
+            .try_filter_map(async |found| Ok(found))
+            .try_collect()
+            .await?;
+        let (mut used, mut mine) = (BTreeSet::new(), BTreeMap::new());
+        for (key, meta) in objects {
+            let part = key.strip_prefix("uses/").and_then(|k| k.split_once('/'));
+            match part.filter(|(id, _)| is_id(id)) {
+                Some((id, server)) if server == self.server => {
+                    mine.insert(id.to_owned(), meta.last_modified);
+                }
+                Some((id, _)) if !older(meta, USE_KEPT) => {
+                    used.insert(id.to_owned());
+                }
+                _ => (),
+            }
+        }
+        let found = Snapshot {
+            records: records
+                .iter()
+                .filter_map(|(id, (_, rec))| Some((id.clone(), rec.clone()?)))
+                .collect(),
+            defaults: defaults
+                .values()
+                .map(|(_, choice)| (choice.bundle_id.clone(), choice.id.clone()))
+                .collect(),
+            used,
+            mine,
+        };
+        *self.seen.lock().unwrap() = Seen { records, defaults };
+        Ok(found)
+    }
+
+    /// Call it after writing what needs the app. Waits for a deletion that is
+    /// under way, then says whether the app is still there.
+    async fn settled(&self, id: &str) -> Result<bool> {
+        let wait = async {
+            loop {
+                let removing = self.list(&format!("removing/{id}")).await?;
+                if removing.values().all(|meta| older(meta, REMOVING)) {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        };
+        tokio::time::timeout(SETTLE, wait)
             .await
+            .map_err(|_| Rejected::Unavailable)??;
+        Ok(self.head(&format!("apps/{id}/app.json")).await?.is_some()
+            && self.head(&format!("apps/{id}/app.ipa")).await?.is_some())
+    }
+
+    /// Keeps every server from deleting an app that a device here needs.
+    pub(super) async fn claim(&self, id: &str) -> Result<()> {
+        self.renew(id).await?;
+        if !self.settled(id).await? {
+            let _ = self.disclaim(id).await;
+            return Err(Rejected::Missing.into());
+        }
+        Ok(())
+    }
+    pub(super) async fn renew(&self, id: &str) -> Result<()> {
+        self.put(&format!("uses/{id}/{}", self.server), Vec::new())
+            .await
+    }
+    pub(super) async fn disclaim(&self, id: &str) -> Result<()> {
+        self.delete(&format!("uses/{id}/{}", self.server)).await
+    }
+    pub(super) fn due(renewed: Option<&DateTime<Utc>>) -> bool {
+        renewed.is_none_or(|at| Utc::now() - *at > RENEW_AFTER)
+    }
+
+    pub(super) async fn choose(&self, bundle: &str, id: Option<&str>) -> Result<()> {
+        let name = default_name(bundle);
+        let Some(id) = id else {
+            return self.delete(&name).await;
+        };
+        let choice = Choice {
+            bundle_id: bundle.into(),
+            id: id.into(),
+        };
+        self.put(&name, serde_json::to_vec(&choice)?).await?;
+        if !self.settled(id).await? {
+            let _ = self.delete(&name).await;
+            return Err(Rejected::Missing.into());
+        }
+        Ok(())
     }
 
     pub(super) async fn stream(&self, id: &str) -> Result<Stream> {
@@ -274,7 +426,10 @@ impl Bucket {
             .store
             .get(&self.key(&format!("apps/{id}/app.ipa")))
             .await
-            .map_err(safe_error)?;
+            .map_err(|error| match error {
+                object_store::Error::NotFound { .. } => Rejected::Missing.into(),
+                other => safe_error(other),
+            })?;
         Ok(result.into_stream().map_err(safe_error).boxed())
     }
 
@@ -312,31 +467,85 @@ impl Bucket {
         result
     }
 
+    /// Nothing is taken back on failure: another server may be adding the same
+    /// app. `sweep` finds an archive that never got its record.
     pub(super) async fn publish(&self, dir: &Path, app: &App, record: Vec<u8>) -> Result<()> {
-        let id = &app.id;
-        self.put(&format!("incoming/{id}"), Vec::new()).await?;
-        let result = async {
-            self.upload(&dir.join("app.ipa"), app).await?;
-            self.put(&format!("apps/{id}/app.json"), record).await
-        }
-        .await;
-        if let Err(e) = result {
-            let _ = self.erase(id).await;
-            return Err(e);
-        }
-        // If this fails, startup sees app.json and keeps the finished upload.
-        let _ = self.delete(&format!("incoming/{id}")).await;
+        self.upload(&dir.join("app.ipa"), app).await?;
+        self.put(&format!("apps/{}/app.json", app.id), record)
+            .await?;
+        ensure!(self.settled(&app.id).await?, Rejected::Unavailable);
         Ok(())
     }
 
-    async fn erase(&self, id: &str) -> Result<()> {
-        self.delete(&format!("apps/{id}/app.json")).await?;
-        self.delete(&format!("apps/{id}/app.ipa")).await?;
-        self.delete(&format!("incoming/{id}")).await
+    /// Replaces the record of an app that is there. Lists nothing.
+    pub(super) async fn describe(&self, id: &str, record: Vec<u8>) -> Result<()> {
+        let name = format!("apps/{id}/app.json");
+        self.put(&name, record).await?;
+        if self.head(&format!("apps/{id}/app.ipa")).await?.is_none() {
+            self.delete(&name).await?; // deleted meanwhile
+        }
+        Ok(())
     }
 
+    /// Refuses if any server chose the app as a default, or another one needs it.
     pub(super) async fn remove(&self, id: &str) -> Result<()> {
-        self.put(&format!("incoming/{id}"), Vec::new()).await?;
-        self.erase(id).await
+        self.removing(id, async {
+            let now = self.snapshot().await?;
+            ensure!(!now.defaults.values().any(|d| d == id), Rejected::InUse);
+            ensure!(!now.used.contains(id), Rejected::Pinned);
+            self.delete(&format!("apps/{id}/app.json")).await?;
+            self.delete(&format!("apps/{id}/app.ipa")).await
+        })
+        .await?;
+        let _ = self.disclaim(id).await;
+        Ok(())
+    }
+
+    async fn removing(&self, id: &str, work: impl Future<Output = Result<()>>) -> Result<()> {
+        let marker = format!("removing/{id}/{}", self.server);
+        self.put(&marker, Vec::new()).await?;
+        let result = tokio::time::timeout(REMOVE_WITHIN, work)
+            .await
+            .unwrap_or_else(|_| Err(anyhow!("S3 deletion timed out")));
+        // After a fault, a deletion can still land. The marker then stays,
+        // and runs out by itself.
+        if result.as_ref().err().is_none_or(|e| e.is::<Rejected>()) {
+            self.delete(&marker).await?;
+        }
+        result
+    }
+
+    /// Clears what interrupted uploads and servers that are gone left behind.
+    pub(super) async fn sweep(&self, orphan_after: chrono::Duration) -> Result<()> {
+        let objects = self.list("").await?;
+        for (name, meta) in &objects {
+            let gone = name.starts_with("uses/") && older(meta, USE_KEPT)
+                || name.starts_with("removing/") && older(meta, orphan_after);
+            if gone {
+                self.delete(name).await?;
+            }
+            let archive = name
+                .strip_prefix("apps/")
+                .and_then(|n| n.strip_suffix("/app.ipa"))
+                .filter(|id| is_id(id));
+            let Some(id) = archive else { continue };
+            let record = format!("apps/{id}/app.json");
+            if objects.contains_key(&record) || !older(meta, orphan_after) {
+                continue;
+            }
+            self.removing(id, async {
+                // It may have been uploaded again since the listing.
+                let still = self
+                    .head(name)
+                    .await?
+                    .is_some_and(|m| older(&m, orphan_after));
+                if still && self.head(&record).await?.is_none() {
+                    self.delete(name).await?;
+                }
+                Ok(())
+            })
+            .await?;
+        }
+        Ok(())
     }
 }

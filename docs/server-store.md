@@ -52,7 +52,7 @@ Import each release separately. Every distinct archive has its own SHA-256 ID, e
 
 ## Choose storage
 
-Run **one server per library**. Many clients can use that process. A private directory or a private bucket holds both the files and the metadata. [ADR 0003](adr/0003-immutable-ipa-storage.md) explains the single-writer design and when a PostgreSQL service would be useful. Switching storage does not migrate files. Retain the original volume or bucket until the replacement has been verified.
+A private directory or a private bucket holds both the files and the metadata. **Run one server per directory.** [Several servers can share a bucket](#several-servers-on-one-bucket). Many clients can use each server. [ADR 0003](adr/0003-immutable-ipa-storage.md) explains the design and when a PostgreSQL service would be useful. Switching storage does not migrate files. Retain the original volume or bucket until the replacement has been verified.
 
 ### Docker volume or local path
 
@@ -91,6 +91,10 @@ Both options mount the working disk at `/staging` for the API container only. At
 `/staging/.sidelight-jobs` and clears interrupted signing jobs. Without a separate mount, the helper works
 under the job's private directory in `/state/tmp` and shares that disk's free space. Keep either location private.
 
+`SIDELIGHT_SCRATCH_DIR` moves everything else a restart may lose to a disk of its own: interrupted jobs, finished exports
+and, with S3, uploads and downloads on their way to the bucket. Point `TMPDIR` at its `tmp` folder as well. The Helm chart
+does both when the library is in S3. If the disk is emptied, exports have to be made again. Nothing else is affected.
+
 ### S3-compatible storage
 
 S3 uses the same [followed-app retention settings](server-worker.md#limit-what-followed-apps-keep) as local storage.
@@ -113,11 +117,28 @@ SIDELIGHT_S3_SECRET_KEY_FILE=/etc/sidelight/secret-key
 
 Then run `docker compose up -d --no-build --wait`. The [S3 overlay](../compose.s3.yaml) sets the API's storage options and mounts both secrets. If `COMPOSE_FILE` is already set, add `:compose.s3.yaml` to its end. Keep HTTPS enabled. The test-only `SIDELIGHT_S3_ALLOW_HTTP=true` option exists for an isolated disposable object server.
 
-The bucket holds the original IPAs, records and default choices. The local volume still holds the list of apps [the server manages](server-worker.md#back-up), so back it up together with `/state`. It also holds the token, a writer ID and temporary transfers. Keep this volume across restarts or provide a managed token. A fresh disk with no managed token generates a new password. Allow transfers to finish, then stop the old API cleanly before starting its replacement. Back up the bucket separately with writes stopped.
+The bucket holds the original IPAs, records and default choices. The local volume still holds the list of apps [the server manages](server-worker.md#back-up), so back it up together with `/state`. It also holds the token and temporary transfers. Keep this volume across restarts or provide a managed token. A fresh disk with no managed token generates a new password. Allow transfers to finish, then stop the old API cleanly before starting its replacement. Back up the bucket separately with writes stopped.
 
-- The API checks for another writer under `<prefix>/writers/` before it repairs incomplete changes. This is a safeguard against accidental overlap. Never run two replicas, clone an active staging disk or share the prefix with another application.
-- After a crash restart with the same data volume so the writer ID matches. If the volume was lost, first verify that every process using this prefix is stopped. Back up the prefix. Inspect the writer ID reported at startup and remove only the confirmed stale marker with the bucket administrator's tools. Never delete the whole prefix to clear a marker.
 - If startup reports a damaged record, keep the original intact and restore from a known-good backup. The server refuses to hide missing archives.
+
+#### Several servers on one bucket
+
+Servers with the same bucket and prefix share one library: the apps and which version is the default. Each still needs its
+own `/data` and `/state`, and looks after its own devices, token and followed apps. Never give two servers a copy of the
+same `/data` or `/state`.
+
+- A change made on one server shows on the others within about a minute.
+- An app that one server needs for its devices can't be deleted by another. Each server renews that claim daily. If a server
+  is gone for good, its claims end after 30 days.
+- **Limits on followed apps count the whole library,** so give every server the same ones. Otherwise the strictest one
+  decides what is removed.
+- The bucket must list an object as soon as it's written, as Amazon S3 and a one-node Garage do. The servers' clocks have to be right within
+  a few minutes.
+- If a server stops in the middle of a deletion, that one app can't be installed or chosen for up to 15 minutes. Everything else goes on.
+- A lost `/data` folder doesn't lock the library. The replacement server just opens it.
+- Anyone with the bucket's keys can change the library for all of the servers. Give them only to servers you trust equally.
+
+Don't share a prefix with another program, or with a server built before this was supported. Those don't check for others.
 
 ### Kubernetes
 
@@ -320,6 +341,6 @@ func capabilities(api: URL, token: String) async throws -> Capabilities {
 
 ## Verify locally
 
-In a copy of the code, build the images with `docker compose --env-file /dev/null build` first. Run `python3 tools/test-store.py` from the repository root to exercise the API alone and behind the proxy with synthetic archives. It creates its own randomly named Compose project on a loopback port, replaces both containers, checks persistence and removes only its test project and volume. It doesn't contact a real device. For the S3 path, first run `docker pull dxflrs/garage:v2.1.0@sha256:4c9b34c113e61358466e83fd6e7d66e6d18657ede14b776eb78a93ee8da7cf6a`, then `python3 tools/test-store-s3.py`. The test creates a private single-node Garage bucket with random credentials, starts twice with fresh API volumes, compares the original IPA bytes and verifies that rollback and deletion survive. It removes its own project after the run.
+In a copy of the code, build the images with `docker compose --env-file /dev/null build` first. Run `python3 tools/test-store.py` from the repository root to exercise the API alone and behind the proxy with synthetic archives. It creates its own randomly named Compose project on a loopback port, replaces both containers, checks persistence and removes only its test project and volume. It doesn't contact a real device. For the S3 path, first run `docker pull dxflrs/garage:v2.1.0@sha256:4c9b34c113e61358466e83fd6e7d66e6d18657ede14b776eb78a93ee8da7cf6a`, then `python3 tools/test-store-s3.py`. The test creates a private single-node Garage bucket with random credentials, shares the bucket between two servers, starts twice with fresh API volumes, compares the original IPA bytes and verifies that rollback and deletion survive. It removes its own project after the run.
 
 Run `cargo test --locked -p sidelight-server` for the server's own tests, and `node --test tools/test-library.mjs` for how the page groups and orders versions.

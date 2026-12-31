@@ -192,7 +192,7 @@ pub fn asset_pinned(s: &AppState, id: &str) -> bool {
             || l.installations.iter().any(|i| uses(&i.options))
     })
 }
-pub fn init(data: &Path, state: &Path) -> Result<()> {
+pub fn init(data: &Path, scratch: &Path) -> Result<()> {
     let path = data.join("operations.json");
     let mut ledger = if path.try_exists()? {
         read(data)?
@@ -212,10 +212,19 @@ pub fn init(data: &Path, state: &Path) -> Result<()> {
                 .unwrap_or_default();
         }
     }
-    if !path.exists() || ledger.installations.iter().any(|i| i.identity.is_empty()) {
+    // An export lost with its disk can't be offered any more.
+    let mut lost = false;
+    for op in &mut ledger.operations {
+        let file = scratch.join("exports").join(format!("{}.ipa", op.id));
+        if op.export_until.is_some() && !file.try_exists()? {
+            op.export_until = None;
+            lost = true;
+        }
+    }
+    if lost || !path.exists() || ledger.installations.iter().any(|i| i.identity.is_empty()) {
         write_json(&path, &ledger)?;
     }
-    dispatch::clean(state, &ledger, true)?;
+    dispatch::clean(scratch, &ledger, true)?;
     Ok(())
 }
 
@@ -239,7 +248,7 @@ pub(crate) fn remove_device(s: &AppState, id: &str) -> Result<()> {
     // Files go first: once the history is gone, nothing names them.
     for op in &gone {
         if op.action == "export" && valid_id(&op.id) {
-            match fs::remove_file(s.state.join("exports").join(format!("{}.ipa", op.id))) {
+            match fs::remove_file(s.scratch.join("exports").join(format!("{}.ipa", op.id))) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
                 _ => (),
             }
@@ -611,7 +620,7 @@ pub async fn run(s: Shared) {
         tokio::select! {
             _=stop.changed()=>break,
             _=sweep.tick()=>{
-                let done=load(&s).and_then(|l|dispatch::clean(&s.state,&l,false)).is_ok();
+                let done=load(&s).and_then(|l|dispatch::clean(&s.scratch,&l,false)).is_ok();
                 told(&mut swept,done,"Unable to remove expired exports.");
                 for dir in [&s.data,&s.state] {
                     let _=crate::keep_spare(dir); // Later, if there's no room now.
