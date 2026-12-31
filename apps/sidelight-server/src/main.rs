@@ -5,6 +5,8 @@ mod auth;
 mod bundle_id;
 mod catalog;
 mod control;
+#[path = "../../../crates/sidelight_utils/src/device_words.rs"]
+mod device_words;
 mod devices;
 // Parse the deployment's routing contract identically in both binaries.
 #[path = "../../sidelight-enroll/src/unix/tailnet/network.rs"]

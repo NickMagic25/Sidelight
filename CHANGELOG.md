@@ -13,6 +13,16 @@ Newest first. Most entries link to the document that explains how the change wor
 - **An app for the wrong kind of device is refused straight away.** Sidelight looks inside the file before installing and
   says who it's for. Before, it was signed first, using up an App ID, and only the device turned it down.
 - **The server lists Apple TV apps from a source too,** marked tvOS. It used to leave them out.
+- **The server can follow an app's iPhone and Apple TV versions at the same time,** even when they share a bundle ID.
+  ([#113](https://github.com/second-light/sidelight/issues/113))
+- **The server no longer mixes up an app's iPhone and Apple TV files.** When a source didn't mark them, one of the two
+  could go missing from the list. Now both are listed if their names tell them apart, and a download made for the other
+  kind of device is refused.
+  ([#114](https://github.com/second-light/sidelight/issues/114))
+- **An iPhone gets the iPhone file of an app with TV in its name.** Sidelight could pick the Apple TV one when it was
+  newer and the source didn't mark it. ([#115](https://github.com/second-light/sidelight/issues/115))
+- **Names like "Pluto.TV" aren't taken for Apple TV apps any more,** and a version a source marks for the Mac or
+  Vision Pro is left out. ([#116](https://github.com/second-light/sidelight/issues/116))
 - **Apple failing during sign-in says so.** When Apple answered a computer's first set-up with a busy page or other
   words, the sign-in showed "Plist serialization error". It now says Apple's sign-in service failed and to try again in
   a few minutes.

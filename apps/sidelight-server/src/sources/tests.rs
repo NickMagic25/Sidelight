@@ -653,6 +653,112 @@ async fn a_protected_release_pauses_imports_across_restarts_until_unpinned() {
     assert!(s.catalog.get(&kept.id).await.is_err());
 }
 
+/// Issue #113: an app's iPhone and Apple TV versions are two apps to follow.
+#[test]
+fn both_versions_of_an_app_can_be_followed() {
+    let row = |n: usize, platform| {
+        let mut row = followed();
+        row.info.id = format!("{n:064x}");
+        row.info.platform = platform;
+        row
+    };
+    let (ios, tvos) = (Some(Platform::Ios), Some(Platform::Tvos));
+    let read = |rows: &[Subscription]| parse(&serde_json::to_vec(rows).unwrap());
+    let both = [row(1, ios), row(2, tvos)];
+    assert_eq!(read(&both).unwrap(), both);
+    // A list saved before platforms were, and one twice over.
+    assert!(read(&[row(1, None)]).is_ok());
+    assert!(read(&[row(1, ios), row(2, ios)]).is_err());
+    let follow = |saved, platform| {
+        let app = App {
+            platform,
+            ..candidate()
+        };
+        can_follow(u64::MAX, &[row(1, saved)], &app)
+    };
+    assert_eq!(follow(ios, tvos), Ok(()));
+    // The same again, or one that could be.
+    for (saved, new) in [(tvos, tvos), (None, tvos)] {
+        assert_eq!(follow(saved, new), Err(Error::AlreadyFollowed));
+    }
+}
+
+/// A list saved before platforms were gets each app's from the library, so its other version can be followed too.
+#[tokio::test]
+async fn an_older_list_learns_its_apps_platforms() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = limited(dir.path(), 5, 1 << 20).await;
+    let stored = s
+        .catalog
+        .add(&demo(&s.catalog.incoming(), "1.0").file)
+        .await
+        .unwrap();
+    let mut row = followed();
+    row.info.app_id = stored.id.clone();
+    let mut saved = json!([row]);
+    saved[0].as_object_mut().unwrap().remove("platform");
+    std::fs::write(s.data.join("sources.json"), saved.to_string()).unwrap();
+    let rows = load(&s).await.unwrap();
+    assert!(stored.platform.is_some());
+    assert_eq!(rows[0].info.platform, stored.platform);
+    let mut other = stored.clone();
+    other.platform = Some(match stored.platform {
+        Some(Platform::Tvos) => Platform::Ios,
+        _ => Platform::Tvos,
+    });
+    assert_eq!(can_follow(5, &rows, &other), Ok(()));
+    assert_eq!(can_follow(5, &rows, &stored), Err(Error::AlreadyFollowed));
+}
+
+/// 1.5.0 took an app for iPhone, iPad and Apple TV for a TV's, and saved that. The library knows better.
+#[tokio::test]
+async fn a_wrongly_saved_platform_is_put_right() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = limited(dir.path(), 5, 1 << 20).await;
+    let file = demo(&s.catalog.incoming(), "1.0").file;
+    let stored = s.catalog.add(&file).await.unwrap();
+    let known = stored.platform;
+    let wrong = Some(match known {
+        Some(Platform::Tvos) => Platform::Ios,
+        _ => Platform::Tvos,
+    });
+    let mut row = followed();
+    (row.info.app_id, row.info.platform) = (stored.id.clone(), wrong);
+    save(&s, std::slice::from_ref(&row)).unwrap();
+    assert_eq!(load(&s).await.unwrap()[0].info.platform, known);
+    // Never into a list that wouldn't load again.
+    let mut other = row.clone();
+    (other.info.id, other.info.platform) = ("9".repeat(64), known);
+    save(&s, &[row, other]).unwrap();
+    let rows = load(&s).await.unwrap();
+    assert_eq!(rows[0].info.platform, wrong);
+    save(&s, &rows).unwrap();
+    assert!(load(&s).await.is_ok());
+}
+
+/// Issue #114: the file inside is for the device the offer and the followed app are for.
+#[test]
+fn the_other_kind_of_device_s_file_is_refused() {
+    let mut app = candidate();
+    let mut choice = offer(&app, true);
+    let mut old = prior().info;
+    let (ios, tvos) = (Some(Platform::Ios), Some(Platform::Tvos));
+    for (file, offered, saved, fits) in [
+        (tvos, ios, None, false),
+        (ios, tvos, None, false),
+        (tvos, None, ios, false),
+        (ios, None, tvos, false),
+        (tvos, tvos, tvos, true),
+        (ios, None, None, true),
+        (tvos, None, tvos, true),
+    ] {
+        (app.platform, choice.platform, old.platform) = (file, offered, saved);
+        let found = validate(&choice, &app, Some(&old));
+        assert_eq!(found.is_ok(), fits, "{file:?} {offered:?} {saved:?}");
+    }
+    assert!(Error::PlatformMismatch.doubts_release());
+}
+
 #[test]
 fn lowering_the_follow_limit_never_invalidates_existing_subscriptions() {
     let rows: Vec<_> = (1..=65)
@@ -665,14 +771,19 @@ fn lowering_the_follow_limit_never_invalidates_existing_subscriptions() {
         .collect();
     let loaded = parse(&serde_json::to_vec(&rows).unwrap()).unwrap();
     assert_eq!(loaded, rows);
+    let app = |id: &str| App {
+        bundle_id: id.into(),
+        ..candidate()
+    };
     assert_eq!(
-        can_follow(64, &loaded, "org.example.new"),
+        can_follow(64, &loaded, &app("org.example.new")),
         Err(Error::Limit)
     );
-    assert_eq!(can_follow(0, &[], "org.example.new"), Err(Error::Limit));
-    assert_eq!(can_follow(u64::MAX, &loaded, "org.example.new"), Ok(()));
+    let new = app("org.example.new");
+    assert_eq!(can_follow(0, &[], &new), Err(Error::Limit));
+    assert_eq!(can_follow(u64::MAX, &loaded, &new), Ok(()));
     assert_eq!(
-        can_follow(u64::MAX, &loaded, "org.example.item1"),
+        can_follow(u64::MAX, &loaded, &app("org.example.item1")),
         Err(Error::AlreadyFollowed)
     );
 }

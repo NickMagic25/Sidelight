@@ -29,7 +29,7 @@ pub const TRANSFER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 type Defaults = BTreeMap<String, String>;
 type Records = BTreeMap<String, Record>;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum Platform {
     Ios,
@@ -126,9 +126,7 @@ impl Usage {
     }
 }
 
-/// Bounds on automatic additions. A bundle has at most one followed source,
-/// so counting by bundle ID also survives unfollowing and following again.
-/// `app` holds for each platform by itself, also if both share a bundle ID.
+/// Bounds on automatic additions. `app` is for a bundle ID on one platform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     pub app: Usage,
@@ -432,9 +430,11 @@ impl Catalog {
         self.0.index.read().await.usage(bundle, platform)
     }
 
-    /// What a copy runs on, as far as memory says. Safe under the subscription lock too.
+    /// What a copy runs on, if read as `DETAILS` has it. Safe under the subscription lock too.
     pub async fn platform(&self, id: &str) -> Option<Platform> {
-        self.0.index.read().await.records.get(id)?.app.platform
+        let index = self.0.index.read().await;
+        let rec = index.records.get(id)?;
+        rec.app.platform.filter(|_| rec.details == DETAILS)
     }
 
     /// The icon as a PNG, if the archive has one that can be shown.
@@ -973,6 +973,15 @@ mod automatic_limits {
         let phone = add("1", "iphoneos", cap).await.unwrap();
         let tv = add("1", "appletvos", cap).await.unwrap();
         assert_eq!((phone.platform, tv.platform), (ios, tvos));
+        assert_eq!(store.platform(&tv.id).await, tvos);
+        // An older reading could be wrong.
+        let details = async |to| {
+            let mut index = store.0.index.write().await;
+            index.records.get_mut(&tv.id).unwrap().details = to;
+        };
+        details(DETAILS - 1).await;
+        assert_eq!(store.platform(&tv.id).await, None);
+        details(DETAILS).await;
         assert_eq!(store.list().await.unwrap().len(), 2);
         // Only the older copy for the same platform makes room.
         let next = add("2", "appletvos", cap).await.unwrap();
