@@ -113,10 +113,13 @@ persistence:
   retain: true # keep the claim on helm uninstall
 
 # Only with s3: uploads and downloads on their way to the bucket, signing files and
-# finished exports. It's the node's own disk (an emptyDir) and goes with the Pod.
-# Going over the limit evicts the Pod. The limit doesn't reserve the space.
+# finished exports. Created and deleted with the Pod.
 scratch:
-  sizeLimit: 20Gi
+  # Empty uses the node's own disk (an emptyDir): size is then a limit that evicts the
+  # Pod and doesn't reserve the space. Otherwise each Pod gets a volume of this class.
+  storageClassName: ""
+  accessModes: [ReadWriteOnce] # only with a storage class
+  size: 20Gi
 
 # Optional volume of its own for unpacking and signing. Created and deleted with the
 # Pod. When disabled, signing uses scratch with s3, otherwise the claim above.

@@ -188,8 +188,22 @@ spec:
         {{- with .Values.s3 }}
         {{- if .enabled }}
         - name: scratch
+          {{- with $.Values.scratch }}
+          {{- if .storageClassName }}
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                accessModes:
+                  {{- toYaml .accessModes | nindent 18 }}
+                storageClassName: {{ .storageClassName | quote }}
+                resources:
+                  requests:
+                    storage: {{ .size | quote }}
+          {{- else }}
           emptyDir:
-            sizeLimit: {{ $.Values.scratch.sizeLimit | quote }}
+            sizeLimit: {{ .size | quote }}
+          {{- end }}
+          {{- end }}
         - name: s3
           secret:
             secretName: {{ .existingSecret }}

@@ -8,7 +8,7 @@ Every setting is described in [values.yaml](values.yaml). To set up devices afte
 
 - **Storage** with working file locks, hard links, atomic renames, directory sync, Unix sockets, POSIX modes and `fsGroup`.
   Prefer `ReadWriteOncePod`.
-- **Node disk space**, with S3. See [Storage](#storage).
+- **Node disk space** or a second StorageClass, with S3. See [Storage](#storage).
 - **A private HTTPS gateway** that keeps the `Host`, `Origin`, `Sec-Fetch-Site`, `Authorization` and `X-Sidelight-Client`
   headers. It has to pass the `sidelight-enrollment-v1` upgrade, uploads up to 1 GiB and transfers up to 30 minutes,
   without buffering, caching or retries.
@@ -40,14 +40,16 @@ helm upgrade --install sidelight charts/sidelight --namespace sidelight --create
 The chart always needs one claim. It holds the pairings, Apple sign-ins, signing keys, the list of apps the server
 manages and the token, so losing it means setting up every device again.
 
-| | Claim | Node disk |
+| | Claim | Temporary disk |
 | --- | --- | --- |
 | Without `s3` | 20 GiB: all of the above, the library and temporary files | |
-| With `s3` | 2 GiB: only the above | Up to 20 GiB of temporary files |
+| With `s3` | 2 GiB: only the above | 20 GiB: temporary files |
 
-- Change the sizes with `persistence.size` and `scratch.sizeLimit`. A claim can grow if its StorageClass allows it, but
+- Change the sizes with `persistence.size` and `scratch.size`. A claim can grow if its StorageClass allows it, but
   never shrink. If you already have a larger one, set `persistence.size` to its size or the upgrade is refused.
-- The node must have that much space free. The limit doesn't reserve it, and a Pod that goes over is evicted. If your
+- The temporary disk is the node's own by default (an `emptyDir`). To use any StorageClass instead, set
+  `scratch.storageClassName`. Each Pod then gets a new volume, which Kubernetes deletes with the Pod.
+- With the node's own disk, that much space must be free. The limit doesn't reserve it, and a Pod that goes over is evicted. If your
   namespace has a quota on temporary storage, set `ephemeral-storage` in `api.resources` too.
 - Finished exports are temporary files as well. With `s3`, a new Pod doesn't have them, so download them before an upgrade
   or export again.

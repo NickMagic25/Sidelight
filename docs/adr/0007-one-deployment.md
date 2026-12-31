@@ -27,7 +27,7 @@ before starting the new one.
 and only the worker mounts `/state`.
 
 **On Kubernetes, one storage volume holds everything that has to last,** in separate folders for the library, `/jobs` and `/state`.
-With the library in a bucket, temporary files go to the node's own disk and the volume can be small. One claim is
+With the library in a bucket, temporary files go to a disk that is deleted with the Pod, and the volume can be small. One claim is
 simpler to back up as a whole. If the worker stops responding, only its container is restarted.
 
 **The API can connect out, but nothing outside can connect to it directly.** It needs outbound HTTPS to download apps and use S3.

@@ -131,10 +131,16 @@ def options():
 
     s3 = {"enabled": True, "endpoint": "https://s3.example.com", "region": "r", "bucket": "apps",
           "existingSecret": "s"}
-    found = render({"s3": s3, "persistence": {"size": "5Gi"}, "scratch": {"sizeLimit": "8Gi"}})
+    found = render({"s3": s3, "persistence": {"size": "5Gi"}, "scratch": {"size": "8Gi"}})
     assert found["PersistentVolumeClaim", "sidelight-data"]["spec"]["resources"]["requests"]["storage"] == "5Gi"
     volumes = {v["name"]: v for v in pod(found)["volumes"]}
     assert volumes["scratch"]["emptyDir"] == {"sizeLimit": "8Gi"} and "signing" not in volumes
+
+    found = render({"s3": s3, "scratch": {"storageClassName": "fast", "size": "8Gi"}})
+    volume, = (v for v in pod(found)["volumes"] if v["name"] == "scratch")
+    assert volume == {"name": "scratch", "ephemeral": {"volumeClaimTemplate": {"spec": {
+        "accessModes": ["ReadWriteOnce"], "storageClassName": "fast",
+        "resources": {"requests": {"storage": "8Gi"}}}}}}
 
     found = render({"ingress": {"enabled": True, "hosts": ["store.example.com"]},
                     "tailscale": {"ingress": {"enabled": True}}})
@@ -169,7 +175,7 @@ def refusals():
             {"name": n, "address": a} for n, a in devices]}}, **extra}
 
     refuse("replicaCount", {"replicaCount": 2})
-    refuse("sizeLimit", {"scratch": {"sizeLimit": ""}})
+    refuse("size", {"scratch": {"size": ""}})
     refuse("maxApps", {"followedSources": {"maxApps": -2}})
     refuse("teamId", {"devices": {"teamId": "ABCDE12345"}})
     refuse("devices", egress())
