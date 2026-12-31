@@ -66,7 +66,7 @@ pub(crate) async fn run(
     // As it's reached now: its cable may have come out while the question waited.
     let now = connected_devices().and_then(|c| c.lock().ok()?.get(&udid).cloned());
     let device = now.unwrap_or(device);
-    let became = match crate::install::reach_apple_tv(&device).await {
+    let became = match crate::install::reach_by_code(&device).await {
         Ok(device) => device.uninstall(&bundle_id).await,
         Err(why) => return failed(&app, &why),
     };

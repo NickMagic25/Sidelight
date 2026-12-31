@@ -21,8 +21,7 @@ use crate::{Device, Error};
 #[cfg(any(windows, target_os = "linux"))]
 mod arp;
 mod ask;
-#[cfg(any(windows, target_os = "linux"))]
-mod awake;
+pub(crate) mod awake;
 #[cfg(any(windows, target_os = "linux"))]
 mod follow;
 #[cfg(target_os = "macos")]
@@ -69,8 +68,8 @@ pub struct KeptPairing {
 #[must_use = "the phone is kept awake only while this is kept"]
 #[derive(Default)]
 pub struct KeptAwake {
-    #[cfg(any(windows, target_os = "linux"))]
     _awake: Option<Arc<awake::Awake>>,
+    _through: Option<awake::Through>,
 }
 
 impl fmt::Debug for KeptPairing {
@@ -84,26 +83,30 @@ impl Device {
     /// runtime the caller is on.
     pub fn kept_awake_task(&self) -> tokio::task::JoinHandle<Result<KeptAwake, Error>> {
         let device = self.clone();
-        let asking = async move { device.kept_awake().await };
-        #[cfg(any(windows, target_os = "linux"))]
-        return awake::spawn(asking);
-        #[cfg(not(any(windows, target_os = "linux")))]
-        tokio::spawn(asking)
+        awake::spawn(async move { device.kept_awake().await })
     }
 
     /// Keeps the phone awake while Sidelight works on it, if Sidelight found it on Wi-Fi itself (locked, it dozes and
-    /// drops every connection), waiting up to 10 minutes for it to wake.
+    /// drops every connection), waiting up to 10 minutes for it to wake. One paired by a code is asked through its
+    /// tunnel, and worked on whatever it answers.
     pub async fn kept_awake(&self) -> Result<KeptAwake, Error> {
+        if let (true, Some(tunnel)) = (self.phone_by_code(), &self.tunnel) {
+            return Ok(KeptAwake {
+                _through: Some(awake::through(self.device_id, tunnel.clone()).await),
+                ..KeptAwake::default()
+            });
+        }
         #[cfg(any(windows, target_os = "linux"))]
         if let (Some(kept), Some(device)) = (&self.wifi_pairing, &self.usbmuxd_device)
-            && let idevice::usbmuxd::Connection::Network(address) = device.connection_type
+            && let idevice::usbmuxd::Connection::Network(_) = device.connection_type
         {
-            let way = OnWifi::new(address, kept.pairing.clone(), INSTALLATION_LABEL);
+            let way = self.link(INSTALLATION_LABEL)?;
             let awake = kept
                 .keeper
                 .hold(self.device_id, way, awake::PACE, awake::WAKE_WAIT);
             return Ok(KeptAwake {
                 _awake: Some(awake.await?),
+                _through: None,
             });
         }
         Ok(KeptAwake::default())
@@ -136,10 +139,11 @@ pub(crate) fn notice_when_gone(stream: &TcpStream, tells_leaving: bool) -> io::R
         false => (20_000, 5_000, 4),
     };
     let socket = socket2::SockRef::from(stream);
-    // Linux retries data not taken for minutes, and counts the gap in whole seconds
+    // Linux retries data not taken for minutes.
     #[cfg(target_os = "linux")]
     socket.set_tcp_user_timeout(Some(Duration::from_millis(quiet + apart * probes as u64)))?;
-    #[cfg(target_os = "linux")]
+    // Both count the gap in whole seconds: none at all is 75 s to macOS.
+    #[cfg(not(windows))]
     let apart = apart.max(1_000);
     let keepalive = socket2::TcpKeepalive::new()
         .with_time(Duration::from_millis(quiet))

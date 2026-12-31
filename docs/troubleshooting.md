@@ -82,7 +82,8 @@ The line under it says why:
 - What to do: plug the phone in once and tap Trust if it asks, then unplug it. On the same network it shows in the
   device menu marked Wi-Fi within about 15 seconds. Do the same after the phone has forgotten the computer (Reset
   Location & Privacy, or erased): until then it doesn't show over Wi-Fi. A desktop firewall (ufw, firewalld) needs
-  no change; one set to block Bonjour (mDNS, UDP port 5353) stops it.
+  no change; one set to block Bonjour (mDNS, UDP port 5353) stops it. Adding a phone with no cable does need a change:
+  [let it in on TCP port 27627](without-the-cable.md#adding-a-phone-with-no-cable-at-all).
 
 ### Sidelight closes as soon as it opens on Linux
 - Cause: on an X11 desktop, the window needs `libxkbcommon-x11`. The AppImage carries it from 1.2.1; 1.2.0's

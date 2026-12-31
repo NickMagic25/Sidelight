@@ -209,7 +209,7 @@ When no device answers, Settings shows "Not found on your Tailscale" and the nam
 
 `remote::reach::reach()` and `crates/sidelight_utils/src/remote.rs`:
 
-1. The port. The RemotePairing service is usually on port 49152, but it can move to a higher port when the service restarts. `find_door()` tries the port that answered last time, then 49152 to 49215, 8 at a time so Tailscale's relay doesn't drop a burst, 3 s each and 30 s in all. Each attempt is a probe (`knock()`): the opening of pair-verify with a temporary identity, which needs no pairing and stores nothing on the phone.
+1. The port. The RemotePairing service is usually on port 49152, but it can move to a higher port when the service restarts. `find_door()` tries the port that answered last time, then 49152 to 49215, 8 at a time so Tailscale's relay doesn't drop a burst. A phone that refuses some of those is there with its service elsewhere (56044 on one iPhone, 31 December 2026), so every port up to 65535 is tried too, 64 at a time. Each gets 3 s, and the search a minute. Each attempt is a probe (`knock()`): the opening of pair-verify with a temporary identity, which needs no pairing and stores nothing on the phone.
 2. The tunnel. `open_tunnel()` runs pair-verify with the saved pairing file, asks the phone for a tunnel port, opens Apple's TLS-PSK tunnel (`connect_tls_psk_tunnel_native`) with the key from pair-verify, starts jktcp inside it with 4,000-byte packets, and reads the service list (`RsdHandshake`), all within 30 s. A refusal at pair-verify becomes `Error::PairingRefused`.
 3. The device link. The result is a `Device` with `tunnel` set and no usbmuxd connection. `Device::link()` gives a `DeviceLink` (`crates/sidelight_utils/src/link.rs`), which opens misagent, installation_proxy and AFC through usbmuxd as before (on Linux, straight to a phone Sidelight found on Wi-Fi) or, with a tunnel, through the tunnel's service list with idevice's `connect_rsd`. `install_profile()`, `installed_version()`, `installed_keychain()` and the update install all take the link, so a renewal runs the same code by either route. The tunnel lasts one refresh pass, as its adapter runs on the checker's runtime.
 
@@ -281,7 +281,7 @@ In testing, 1,100 lines of log held no login link, and a set-up from scratch lef
 - The " · away" mark isn't cleared when the phone comes home with nothing due.
 - idevice logs "Body length is 24676, but received bytes is 16374" on every tunnel: the service list's reply arrives in more than one piece. All 84 services are read, so it is harmless.
 - Sidelight makes its changes to `accounts.json` one at a time (`AccountStore::change`) and replaces the file whole, but `sidelight-cli` is another program: a change of its own at the very same moment can still undo one of Sidelight's.
-- Not tested: a free Apple ID's profile through the tunnel (the tests used a paid developer team), a service that has moved off 49152 (it stayed there across a restart of the iPad), and another VPN on the phone.
+- Not tested: a free Apple ID's profile through the tunnel (the tests used a paid developer team), and another VPN on the phone.
 
 ## How it was tested
 

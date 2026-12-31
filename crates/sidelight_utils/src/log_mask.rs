@@ -225,6 +225,15 @@ mod tests {
         }
     }
 
+    /// Known here as `pairing_host`, it still logs under its own name.
+    #[test]
+    fn the_newer_librarys_keys_stay_out_too() {
+        let its_own = std::any::type_name::<pairing_host::remote_pairing::PairableHostInfo>();
+        assert!(holds_a_pairing(log::Level::Debug, its_own), "{its_own}");
+        let answering = "idevice::remote_pairing::responder";
+        assert!(holds_a_pairing(log::Level::Debug, answering));
+    }
+
     /// Tailscale's addresses (100.64.0.0/10 and fd7a:115c:a1e0::/48) never reach the log; others are left alone.
     #[test]
     fn mask_hides_tailnet_addresses() {

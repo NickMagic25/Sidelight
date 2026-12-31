@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use anyhow::{Result, anyhow};
 use clap::{Args, Subcommand};
 use dialoguer::Select;
-use sidelight_utils::apple_tv::{self, SEARCH};
+use sidelight_utils::apple_tv;
+use sidelight_utils::by_code::{self, SEARCH};
 
 use super::data_folder;
 
@@ -115,8 +116,8 @@ pub async fn execute(args: AppleTvArgs) -> Result<()> {
         }
         AppleTvCommand::List => {
             let dir = data_folder();
-            let here = apple_tv::present(&dir, SEARCH).await?;
-            for tv in apple_tv::paired(&dir) {
+            let here = by_code::present(&dir, SEARCH).await?;
+            for tv in by_code::tvs(&dir) {
                 let state = match here.contains(&tv.udid) {
                     true => "on this network",
                     false => "not found on this network",
@@ -127,7 +128,7 @@ pub async fn execute(args: AppleTvArgs) -> Result<()> {
         }
         AppleTvCommand::Forget { udid } => {
             let dir = data_folder();
-            apple_tv::forget(&dir, &udid, |path| Ok(std::fs::remove_file(path)?))?;
+            by_code::forget(&dir, &udid, |path| Ok(std::fs::remove_file(path)?))?;
             log::info!(
                 "Forgotten. Remove Sidelight on the TV too: Remote App and Devices lists it."
             );

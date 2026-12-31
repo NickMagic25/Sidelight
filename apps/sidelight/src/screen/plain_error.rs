@@ -118,6 +118,9 @@ pub fn device_error(raw: &str, apple_tv: bool) -> PlainError {
     if apple_tv && not_trusted(raw) {
         failure.body = t!("remote_phone_needs_code").to_string();
     }
+    if failure.body == t!("device_view_no_answer") {
+        failure.body = crate::tray::sentence(&failure.body); // elsewhere it follows a name
+    }
     failure
 }
 
@@ -415,6 +418,17 @@ mod tests {
     }
 
     /// Both ways the device says it.
+    /// The words follow a name in a notice; on a page of their own they begin a sentence.
+    #[test]
+    fn a_phone_that_didnt_answer_is_a_whole_sentence_on_its_own() {
+        let words = t!("device_view_no_answer");
+        assert!(notice_error(&words).starts_with("it didn't answer."));
+        for raw in [words.to_string(), format!("Error: {words}")] {
+            let body = device_error(&raw, false).body;
+            assert!(body.starts_with("It didn't answer. Unlock it"), "{body}");
+        }
+    }
+
     #[test]
     fn a_locked_device_says_to_unlock_it() {
         for raw in [

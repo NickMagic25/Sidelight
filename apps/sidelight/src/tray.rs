@@ -566,7 +566,11 @@ pub(crate) fn update_line(app: &FollowedApp, line: &Line) -> String {
 pub(crate) fn update_words(app: &FollowedApp, line: &Line) -> String {
     let whole = update_line(app, line);
     let words = whole.strip_prefix(app.name.as_str()).unwrap_or(&whole);
-    let words = words.trim_start_matches([':', '：', ' ', '\u{a0}', '\u{202f}']);
+    sentence(words.trim_start_matches([':', '：', ' ', '\u{a0}', '\u{202f}']))
+}
+
+/// `words` with their first letter a capital, to stand alone.
+pub(crate) fn sentence(words: &str) -> String {
     let mut letters = words.chars();
     let first = letters.next().map(|c| c.to_uppercase().to_string());
     first.unwrap_or_default() + letters.as_str()

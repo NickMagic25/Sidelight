@@ -240,7 +240,7 @@ pub async fn set_reminder(
 fn notes(phone: &RefreshDevice, away: bool) -> String {
     match away && !phone.apple_tv && !crate::remote::too_old(phone) {
         true => rust_i18n::t!("reminder_notes").into(),
-        false => crate::remote::reach::reach_advice(phone, true, away)
+        false => crate::remote::reach::reach_advice(phone, false, away)
             .trim()
             .into(),
     }

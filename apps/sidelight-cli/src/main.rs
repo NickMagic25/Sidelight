@@ -6,8 +6,25 @@ rust_i18n::i18n!("../../locales", fallback = "en");
 
 use clap::Parser;
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// Each thread's stack, as in the app.
+const ROOM: usize = 16 * 1024 * 1024;
+
+/// On a thread of its own: Windows gives a program's first one 1 MB, too little for an install.
+fn main() -> anyhow::Result<()> {
+    let work = || {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_stack_size(ROOM)
+            .build()?
+            .block_on(run())
+    };
+    let thread = std::thread::Builder::new().stack_size(ROOM).spawn(work)?;
+    thread
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+async fn run() -> anyhow::Result<()> {
     let cli = commands::Cli::parse();
     // RUST_LOG can turn on device library debug output containing a pairing key.
     // Never install a logger for a server pairing.

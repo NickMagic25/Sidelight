@@ -183,6 +183,7 @@ mod tests {
             apple_tv: false,
             system: None,
             wifi_pairing: None,
+            coded: false,
         }
     }
 

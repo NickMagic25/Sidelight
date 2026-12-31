@@ -462,7 +462,9 @@ impl Devices {
     pub async fn system_near(&self, app: &FollowedApp) -> Option<String> {
         let connected = crate::screen::connected_devices()?;
         let device = connected.lock().ok()?.get(&app.udid).cloned()?;
-        self.system(&self.ready(device).await.ok()?).await
+        let dir = crate::defaults::get_data_path();
+        let ready = sidelight_utils::by_code::ready(&dir, &device).await;
+        self.system(&ready.ok()?).await
     }
 }
 
@@ -525,18 +527,22 @@ impl Reach for Devices {
     }
 
     async fn ready(&self, device: Device) -> Result<Device, Why> {
-        sidelight_utils::apple_tv::ready(&crate::defaults::get_data_path(), &device)
-            .await
-            .map_err(|e| {
-                log::warn!("{} not reached: {e}", device.shown_name());
-                let paired = sidelight_utils::apple_tv::paired(&crate::defaults::get_data_path());
-                match e {
-                    sidelight_utils::Error::PairingRefused => Why::Pair,
-                    _ if device.silent() => Why::Reach,
-                    _ if !paired.iter().any(|tv| tv.udid == device.udid) => Why::Pair,
-                    _ => Why::Reach,
-                }
-            })
+        sidelight_utils::by_code::ready_once_awake(
+            &crate::defaults::get_data_path(),
+            &device,
+            || {},
+        )
+        .await
+        .map_err(|e| {
+            log::warn!("{} not reached: {e}", device.shown_name());
+            let paired = sidelight_utils::by_code::all(&crate::defaults::get_data_path());
+            match e {
+                sidelight_utils::Error::PairingRefused => Why::Pair,
+                _ if device.silent() => Why::Reach,
+                _ if !paired.iter().any(|one| one.udid == device.udid) => Why::Pair,
+                _ => Why::Reach,
+            }
+        })
     }
 
     async fn installed(

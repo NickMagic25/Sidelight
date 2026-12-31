@@ -52,6 +52,21 @@ where
     answered
 }
 
+/// `work` made and run with the room it has in the app, for a test waiting for it. Only made on a test's own thread, a
+/// job overflowed Windows' 2 MB.
+#[cfg(test)]
+pub(crate) fn wait<F: Future<Output: Send>>(work: impl FnOnce() -> F + Send) -> F::Output {
+    let runtime = || {
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        let runtime = runtime.enable_all().build().unwrap();
+        runtime.block_on(async { work().await })
+    };
+    std::thread::scope(|scope| {
+        let big = std::thread::Builder::new().stack_size(ROOM);
+        big.spawn_scoped(scope, runtime).unwrap().join().unwrap()
+    })
+}
+
 /// `run`, as a task for the window: `done` turns the answer into its message.
 pub(crate) fn task<T, M>(
     threads: Threads,

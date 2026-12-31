@@ -12,6 +12,7 @@ members = [
     "3rdparty/decompress",
     "3rdparty/omnisette",
 ]
+exclude = ["3rdparty/idevice-0.1.69"]
 default-members = ["apps/sidelight"]
 
 [workspace.package]
@@ -42,6 +43,13 @@ incremental = true
 idevice = { git = "https://github.com/jkcoxson/idevice", rev = "5171e34e3a236842af1160a84d955d037ddca3af", default-features = false, features = [
     "full",
     "ring",
+] }
+# The same library, newer (its revision b907d788), for the one thing the fixed revision can't do: a phone pairing with
+# this computer by a code. Carried with a change (patches/idevice-0.1.69).
+pairing_host = { package = "idevice", path = "3rdparty/idevice-0.1.69", default-features = false, features = [
+    "ring",
+    "remote_pairing",
+    "tcp",
 ] }
 tokio = { version = "1.43", features = ["rt-multi-thread"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }

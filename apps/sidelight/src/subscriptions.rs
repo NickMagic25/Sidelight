@@ -10,7 +10,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::{StreamExt as _, future, stream};
 use iced::advanced::subscription as recipe;
 use iced::{Subscription, window};
-use sidelight_utils::{Device, DeviceEvent, apple_tv, once_it_answers};
+use sidelight_utils::{Device, DeviceEvent, by_code, once_it_answers};
 #[cfg(not(target_os = "linux"))]
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
@@ -203,13 +203,21 @@ pub(crate) fn wifi_phones() -> Subscription<Message> {
     Subscription::none()
 }
 
-/// How often the paired Apple TVs are looked for on the network.
-const TV_LOOK: Duration = Duration::from_secs(15);
-/// Looks in a row a listed Apple TV may miss (an answer can come late) before it leaves the list.
-const TV_MISSES: u32 = 2;
+/// How often they're looked for.
+const LOOK: Duration = Duration::from_secs(15);
+/// Looks in a row one may miss (an answer can come late) before it leaves the list.
+const MISSES: u32 = 2;
 
-/// Paired Apple TVs, listed while they answer on this network (asleep too), each without its tunnel.
-pub(crate) fn apple_tvs() -> Subscription<Message> {
+/// Whether a device stays on the list after `misses` looks in a row without an answer.
+fn stays(device: &Device, misses: u32) -> bool {
+    match device.phone_by_code() {
+        true => (LOOK + by_code::SEARCH) * misses < by_code::DOZES, // locked, it dozes
+        false => misses < MISSES,
+    }
+}
+
+/// Devices paired by a code, listed while they answer on this network (asleep too), each without its tunnel.
+pub(crate) fn by_code() -> Subscription<Message> {
     Subscription::run(|| {
         let (send, received) = unbounded();
         let _ = background::run(Threads::One, move || async move {
@@ -217,24 +225,24 @@ pub(crate) fn apple_tvs() -> Subscription<Message> {
             // UDID to its number in the list and the looks missed in a row.
             let mut listed: HashMap<String, (u32, u32)> = HashMap::new();
             while !send.is_closed() {
-                let here = match apple_tv::present(&dir, apple_tv::SEARCH).await {
+                let here = match by_code::present(&dir, by_code::SEARCH).await {
                     Ok(here) => here,
                     Err(e) => {
-                        log::warn!("Apple TVs not looked for: {e}");
-                        tokio::time::sleep(TV_LOOK).await;
+                        log::warn!("Devices paired by a code not looked for: {e}");
+                        tokio::time::sleep(LOOK).await;
                         continue;
                     }
                 };
-                let paired = apple_tv::paired(&dir);
+                let paired = by_code::all(&dir);
                 let mut messages = Vec::new();
-                for tv in &paired {
-                    let device = tv.device();
+                for one in &paired {
+                    let device = one.device();
                     let number = device.device_id;
-                    match (here.contains(&tv.udid), listed.get_mut(&tv.udid)) {
+                    match (here.contains(&one.udid), listed.get_mut(&one.udid)) {
                         (true, Some(entry)) => entry.1 = 0,
                         (true, None) => {
-                            log::info!("Apple TV {} is on this network", tv.udid);
-                            listed.insert(tv.udid.clone(), (number, 0));
+                            log::info!("{} is on this network", one.udid);
+                            listed.insert(one.udid.clone(), (number, 0));
                             messages.push(Message::DeviceConnected(device));
                         }
                         (false, Some(entry)) => entry.1 += 1,
@@ -242,9 +250,10 @@ pub(crate) fn apple_tvs() -> Subscription<Message> {
                     }
                 }
                 listed.retain(|udid, (number, misses)| {
-                    let kept = *misses < TV_MISSES && paired.iter().any(|tv| &tv.udid == udid);
+                    let one = paired.iter().find(|one| &one.udid == udid);
+                    let kept = one.is_some_and(|one| stays(&one.device(), *misses));
                     if !kept {
-                        log::info!("Apple TV {udid} has left this network, or was forgotten");
+                        log::info!("{udid} has left this network, or was forgotten");
                         messages.push(Message::DeviceDisconnected(*number));
                     }
                     kept
@@ -255,7 +264,7 @@ pub(crate) fn apple_tvs() -> Subscription<Message> {
                 {
                     return;
                 }
-                tokio::time::sleep(TV_LOOK).await;
+                tokio::time::sleep(LOOK).await;
             }
         });
         received
@@ -634,6 +643,19 @@ mod tests {
 #[cfg(test)]
 mod settled_tests {
     use super::*;
+
+    /// Off the list while it dozes, a locked phone would be refreshed only if a look fell in one of its short wakes.
+    #[test]
+    fn a_dozing_phone_stays_listed_and_an_apple_tv_that_left_does_not() {
+        let paired = |model: &str| {
+            let (udid, name, model) = ("U1".into(), "Den".into(), model.into());
+            by_code::Paired { udid, name, model }.device()
+        };
+        let looks = |minutes: u32| minutes * 60 / (LOOK + by_code::SEARCH).as_secs() as u32;
+        assert!(stays(&paired("iPhone18,3"), looks(9)));
+        assert!(!stays(&paired("iPhone18,3"), looks(11)));
+        assert!(stays(&paired("AppleTV14,1"), 1) && !stays(&paired("AppleTV14,1"), 2));
+    }
 
     #[test]
     fn a_drag_is_told_of_at_its_start_and_once_settled() {

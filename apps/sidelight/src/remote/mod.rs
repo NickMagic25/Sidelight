@@ -42,8 +42,8 @@ pub enum PhoneState {
 }
 
 impl PhoneState {
-    pub fn unpaired(device: &RefreshDevice) -> Self {
-        match device.apple_tv {
+    pub fn unpaired(device: &RefreshDevice, by_code: bool) -> Self {
+        match device.apple_tv || by_code {
             true => PhoneState::NeedsCode,
             false if too_old(device) => PhoneState::TooOld,
             false => PhoneState::NeedsCable,
@@ -380,6 +380,8 @@ pub struct Snapshot {
     pub status: Result<TailnetStatus, String>,
     pub phones: HashMap<String, PhoneState>,
     pub paired: HashSet<String>,
+    /// The phones paired by a code, which are paired again that way.
+    pub by_code: HashSet<String>,
 }
 
 pub async fn snapshot(udids: Vec<String>) -> Snapshot {
@@ -403,6 +405,7 @@ pub async fn snapshot(udids: Vec<String>) -> Snapshot {
         status,
         phones,
         paired,
+        by_code: setup::phones_by_code(),
     }
 }
 
@@ -450,8 +453,9 @@ pub async fn sign_out() -> Result<(), String> {
     problem.map_or(Ok(()), Err)
 }
 
-/// How long "Check now" gives each phone.
-const CHECK_LIMIT: Duration = Duration::from_secs(30);
+/// How long "Check now" gives each phone: the search for its door, then 30 s for the tunnel.
+const CHECK_LIMIT: Duration =
+    sidelight_utils::remote::FIND_LIMIT.saturating_add(Duration::from_secs(30));
 
 /// "Check now": every iPhone, iPad and Apple TV in the Auto Refresh list reached through Tailscale at once,
 /// each within `CHECK_LIMIT`; where each was found is saved. Read from the file, not the screen's
@@ -647,6 +651,7 @@ fn preview_snapshot(kind: &str) -> Snapshot {
                 status: Err(t!("remote_helper_not_running").to_string()),
                 phones,
                 paired,
+                by_code: HashSet::new(),
             };
         }
         _ => {}
@@ -655,6 +660,7 @@ fn preview_snapshot(kind: &str) -> Snapshot {
         status: Ok(status),
         phones,
         paired,
+        by_code: HashSet::new(),
     }
 }
 
