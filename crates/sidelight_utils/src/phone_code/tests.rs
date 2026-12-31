@@ -115,11 +115,14 @@ async fn a_phone_that_vanishes_is_noticed() {
     let (stream, _) = visit.unwrap();
     let socket = socket2::SockRef::from(&stream);
     assert!(socket.keepalive().unwrap());
-    let (apart, probes) = (
-        socket.tcp_keepalive_interval().unwrap(),
-        socket.tcp_keepalive_retries().unwrap(),
-    );
-    assert!(socket.tcp_keepalive_time().unwrap() + apart * probes <= Duration::from_secs(5));
+    let probes = socket.tcp_keepalive_retries().unwrap();
+    assert_eq!(probes, 2);
+    // Windows doesn't say how long it waits.
+    #[cfg(unix)]
+    {
+        let apart = socket.tcp_keepalive_interval().unwrap();
+        assert!(socket.tcp_keepalive_time().unwrap() + apart * probes <= Duration::from_secs(5));
+    }
 }
 
 #[tokio::test]
