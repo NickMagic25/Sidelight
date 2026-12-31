@@ -516,7 +516,8 @@ Open **Sources** in the library and paste a public `https://` link to one of the
 
 - an `.ipa` or `.tipa` file
 - a GitHub repository, for its latest stable release by default. To include test versions, turn on **Include GitHub pre-releases** before previewing the repository. This also applies to future checks for that subscription.
-- an AltStore-style source. Apps it marks for Apple TV are listed with **tvOS**
+- an AltStore-style source. Apps it marks for Apple TV are listed with **tvOS**. If an app has a file for each kind of
+  device and the source marks them, or their names tell them apart, both are listed
 
 Choose the app and import it, then install it as usual. The link can't contain a password, a token or anything after a `?`.
 Private repositories and addresses on your own network don't work. Following compares version numbers inside the IPA.
@@ -580,12 +581,12 @@ A download or publication failure leaves previous versions intact. Allow tempora
 alongside existing copies, including up to two 1 GiB temporary files on `/data`.
 
 - **iPhone and Apple TV versions have separate per-app limits,** also when they appear as one app in the library. The
-  limits across all apps are shared. You can follow each bundle ID only once, so if both versions share one, only one of
-  them can be followed at a time.
+  limits across all apps are shared. You can follow both, even if they share a bundle ID.
 - If the server can't tell a copy's platform, it counts toward the limits of both and is never replaced automatically.
 - **Going back to a server from before this,** automatic imports of both versions count together again if they share a
   bundle ID. A new release can then replace the other version's copies. Before going back, stop following such an app or
-  raise its limits.
+  raise its limits. If you follow both versions of an app, stop following one of them first: a server that allows each
+  bundle ID only once can't read a list with both, and stops checking every app you follow.
 - Manual uploads, the initial import from a link and versions stored before automatic imports were tracked
   are exempt from both counting and cleanup.
 - Defaults and versions used by installations, pending updates or active jobs count if automatically imported,

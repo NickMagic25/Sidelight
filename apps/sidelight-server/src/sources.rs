@@ -8,7 +8,7 @@ mod retention;
 mod tests;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::Path,
     sync::Mutex as StdMutex,
     time::Duration,
@@ -33,7 +33,7 @@ use tokio::{
 
 use crate::{
     AppState, Shared,
-    catalog::{self, App, Full, Limits, MAX_IPA, Platform},
+    catalog::{self, App, Full, Limits, MAX_IPA, Platform, same_platform},
     ops, problem, valid_id as id,
 };
 use feed::Choice;
@@ -85,6 +85,7 @@ enum Error {
     InvalidIpa,
     TooLarge,
     BundleMismatch,
+    PlatformMismatch,
     VersionMismatch,
     DigestMismatch,
     VersionConflict,
@@ -114,7 +115,12 @@ impl Error {
         use Error::*;
         matches!(
             self,
-            AssetChanged | BundleMismatch | VersionMismatch | DigestMismatch | VersionConflict
+            AssetChanged
+                | BundleMismatch
+                | PlatformMismatch
+                | VersionMismatch
+                | DigestMismatch
+                | VersionConflict
         )
     }
 
@@ -162,6 +168,11 @@ impl Error {
                 422,
                 "bundle_mismatch",
                 "The downloaded app has a different bundle ID.",
+            ),
+            PlatformMismatch => (
+                422,
+                "platform_mismatch",
+                "The downloaded app is for another kind of device.",
             ),
             VersionMismatch => (
                 422,
@@ -407,7 +418,7 @@ impl Subscription {
 
 fn parse(bytes: &[u8]) -> Result<Vec<Subscription>> {
     let rows: Vec<Subscription> = serde_json::from_slice(bytes).map_err(|_| Error::Storage)?;
-    let (mut ids, mut bundles) = (BTreeSet::new(), BTreeSet::new());
+    let (mut ids, mut apps) = (BTreeSet::new(), HashSet::new());
     for row in &rows {
         let info = &row.info;
         if !id(&info.id)
@@ -421,7 +432,7 @@ fn parse(bytes: &[u8]) -> Result<Vec<Subscription>> {
             || info.include_prereleases && info.kind != "github"
             || info.prerelease && !info.include_prereleases
             || !ids.insert(&info.id)
-            || !bundles.insert(&info.bundle_id)
+            || !apps.insert((&info.bundle_id, info.platform))
             || row.held.as_ref().is_some_and(|h| !id(&h.key))
             || row.refused.as_ref().is_some_and(|r| !id(&r.key))
             || row.auto_update != (!row.bindings.is_empty() || !row.generation.is_empty())
@@ -454,7 +465,17 @@ async fn load(s: &AppState) -> Result<Vec<Subscription>> {
         return Err(Error::Storage);
     }
     let mut rows = parse(&data)?;
-    for row in &mut rows {
+    for i in 0..rows.len() {
+        // An app's versions for each platform are told apart by it. Older records have none, or a wrong one: 1.5.0 took
+        // an app for iPhone, iPad and Apple TV for a TV's. Two rows alike would make a list that can't be read.
+        let known = s.catalog.platform(&rows[i].info.app_id).await;
+        let taken = |r: &Subscription| {
+            r.info.bundle_id == rows[i].info.bundle_id && r.info.platform == known
+        };
+        if known.is_some() && !rows.iter().any(taken) {
+            rows[i].info.platform = known;
+        }
+        let row = &mut rows[i];
         if !row.generation.is_empty() {
             let previous = std::mem::take(&mut row.generation);
             if let Some(target) = ops::source_device(s, &previous, &row.info.app_id)
@@ -613,20 +634,11 @@ async fn list(State(s): State<Shared>) -> Result<Json<Value>> {
     Ok(Json(json!({"sources":sources})))
 }
 
-/// The one its limits are counted for. An older record's is the library's word
-/// on the copy it last imported.
-async fn platform(s: &AppState, info: &Info) -> Option<Platform> {
-    match info.platform {
-        None => s.catalog.platform(&info.app_id).await,
-        known => known,
-    }
-}
-
 /// The subscription as every response shows it, with its use of the limits.
 async fn view(s: &AppState, row: &Subscription) -> Value {
     let mut out = row.public();
-    let platform = platform(s, &row.info).await;
-    let used = s.catalog.usage(&row.info.bundle_id, platform).await;
+    let info = &row.info;
+    let used = s.catalog.usage(&info.bundle_id, info.platform).await;
     out["retention"] = retention::view(s.sources.limits, used);
     out
 }
@@ -691,11 +703,11 @@ async fn submit(State(s): State<Shared>, req: Request) -> Result<Response> {
                         url: url.trim().into(),
                         kind: kind.into(),
                         key,
-                        name: app.name,
-                        bundle_id: app.bundle_id,
-                        version: app.version,
-                        app_id: app.id,
-                        platform: app.platform,
+                        name: app.name.clone(),
+                        bundle_id: app.bundle_id.clone(),
+                        version: app.version.clone(),
+                        app_id: app.id.clone(),
+                        platform: candidate.app.platform,
                         checked_at: Utc::now(),
                         code: "imported".into(),
                         include_prereleases,
@@ -711,7 +723,7 @@ async fn submit(State(s): State<Shared>, req: Request) -> Result<Response> {
                 };
                 let _lock = s.sources.mutations.lock().await;
                 let mut rows = load(&s).await?;
-                can_follow(s.sources.max_apps, &rows, &row.info.bundle_id)?;
+                can_follow(s.sources.max_apps, &rows, &candidate.app)?;
                 if auto_update {
                     row.set_device(&s, device_id.as_deref(), true).await?
                 }
@@ -766,8 +778,10 @@ async fn change(s: &AppState, key: &str, setting: Option<(Option<&str>, bool)>) 
     Ok(result)
 }
 
-fn can_follow(max_apps: u64, rows: &[Subscription], bundle: &str) -> Result<()> {
-    if rows.iter().any(|r| r.info.bundle_id == bundle) {
+fn can_follow(max_apps: u64, rows: &[Subscription], app: &App) -> Result<()> {
+    let same =
+        |info: &Info| info.bundle_id == app.bundle_id && same_platform(info.platform, app.platform);
+    if rows.iter().any(|r| same(&r.info)) {
         return Err(Error::AlreadyFollowed);
     }
     if rows.len() as u64 >= max_apps {
@@ -789,6 +803,11 @@ fn validate(c: &Choice, app: &App, prior: Option<&Info>) -> Result<()> {
         || prior.is_some_and(|p| p.bundle_id != app.bundle_id)
     {
         return Err(Error::BundleMismatch);
+    }
+    if !same_platform(c.platform, app.platform)
+        || prior.is_some_and(|p| !same_platform(p.platform, app.platform))
+    {
+        return Err(Error::PlatformMismatch);
     }
     if !c.bundle_id.is_empty() && c.version != app.version {
         return Err(Error::VersionMismatch);
@@ -824,11 +843,7 @@ async fn publish(
 ) -> Result<(App, bool)> {
     if follow {
         let _lock = s.sources.mutations.lock().await;
-        can_follow(
-            s.sources.max_apps,
-            &load(s).await?,
-            &candidate.app.bundle_id,
-        )?;
+        can_follow(s.sources.max_apps, &load(s).await?, &candidate.app)?;
     }
     if let Ok(existing) = s.catalog.get(&candidate.app.id).await {
         return Ok((existing, true));
@@ -884,8 +899,9 @@ async fn plan(s: &AppState, old: &Subscription, choice: &Choice) -> Result<Plan>
         return Err(Error::Storage);
     }
     if id(&choice.digest)
-        && let Ok(app) = s.catalog.get(&choice.digest).await
+        && let Ok(mut app) = s.catalog.get(&choice.digest).await
     {
+        app.platform = s.catalog.platform(&app.id).await;
         validate(choice, &app, Some(&old.info))?;
         return Ok(Plan::Stored(app));
     }
@@ -907,7 +923,7 @@ async fn allowance(
     need: u64,
 ) -> std::result::Result<u64, Full> {
     let pins = ops::pinned_apps(s).ok();
-    let app = (old.info.bundle_id.as_str(), platform(s, &old.info).await);
+    let app = (old.info.bundle_id.as_str(), old.info.platform);
     s.catalog.allowance(app, limits, need, pins.as_ref()).await
 }
 
@@ -942,8 +958,7 @@ async fn latest(s: &Shared, old: &Subscription, scheduled: bool) -> Result<Lates
     if kind != prior.kind {
         return Err(Error::NoApps);
     }
-    let tv = platform(s, prior).await == Some(Platform::Tvos);
-    let choice = feed::followed(choices, &old.selector, tv)?;
+    let choice = feed::followed(choices, &old.selector, prior.platform, &prior.version)?;
     // A manual library deletion must not cause a scheduled re-download.
     if choice.key == prior.key {
         return Ok(Latest::Current(choice));
@@ -1016,7 +1031,7 @@ fn automatic_block(choice: &Choice, app: &App, apps: &[App]) -> Option<&'static 
     }
     if apps.iter().any(|item| {
         item.bundle_id == app.bundle_id
-            && catalog::same_platform(item.platform, app.platform)
+            && same_platform(item.platform, app.platform)
             && item.id != app.id
             && !feed::higher(&app.version, &item.version)
     }) {

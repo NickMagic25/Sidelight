@@ -42,7 +42,8 @@ otherwise test versions are left out.
 Most sources don't say, not even those made for Apple TV. When yours doesn't, Sidelight goes by the file's name and
 address, the app's name and ID, and the source's own name. So with an Apple TV picked, an app is greyed out as "Only for
 iPhone and iPad" if nothing there mentions Apple TV. You can still download its file and drop it on the window. Now and
-then an iPhone app with TV in its name is offered.
+then an iPhone app with TV in its name is offered. If an app has several files and none is marked, an iPhone or iPad gets
+the one that sounds least like an Apple TV's.
 
 The app itself has the last word. When you press **Install**, Sidelight looks inside the file, wherever it came from,
 and refuses one made for another kind of device before anything is sent to Apple.
