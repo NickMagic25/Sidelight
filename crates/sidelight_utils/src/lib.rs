@@ -6,6 +6,7 @@ pub mod apple_tv;
 mod blocked;
 mod bundle;
 mod bundle_id;
+pub mod by_code;
 mod cgbi;
 pub mod contents;
 mod device;
@@ -18,10 +19,12 @@ mod in_use;
 pub mod installs;
 pub mod link;
 pub mod log_mask;
+mod networks;
 mod options;
 mod ours;
 pub mod own_certificate;
 mod package;
+pub mod phone_code;
 mod program_name;
 pub mod remote;
 mod saving;
@@ -48,7 +51,7 @@ pub use device::{
 };
 pub use device_watch::{
     DeviceEvent, choice_after_leaving, choose_again, follow_devices, left_out, on_cable,
-    once_it_answers,
+    once_it_answers, way,
 };
 pub use options::{
     SignerApp, SignerAppReal, SignerEmbedding, SignerFeatures, SignerInstallMode, SignerMode,

@@ -54,6 +54,23 @@ VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductVersion" "${APPVERSION}"
 VIAddVersionKey /LANG=${LANG_ENGLISH} "FileVersion" "${APPVERSION}"
 VIAddVersionKey /LANG=${LANG_ENGLISH} "FileDescription" "${NAME} installer"
 
+; Windows' firewall: a phone added with a code connects in (phone_code.rs has the port), and devices answer a search.
+; From the home network only. The names are the installer's own, so a rule made by Windows' question, or by hand, is never
+; touched; and a rule that can't be made stops nothing.
+!macro ClearFirewall
+    nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${NAME}: add an iPhone or iPad"'
+    Pop $1
+    nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${NAME}: find devices"'
+    Pop $1
+!macroend
+!macro AllowIn what ports
+    nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="${NAME}: ${what}" dir=in action=allow program="$INSTDIR\${NAME}.exe" ${ports} remoteip=localsubnet profile=any'
+    Pop $1
+    ${If} $1 != 0
+        DetailPrint "Windows' firewall wasn't told about Sidelight ($1). It may ask."
+    ${EndIf}
+!macroend
+
 Function .onInit
     ${GetParameters} $0
     ClearErrors
@@ -196,6 +213,10 @@ Section "${NAME}"
     File "THIRD_PARTY_LICENSES.txt"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
 
+    !insertmacro ClearFirewall
+    !insertmacro AllowIn "add an iPhone or iPad" "protocol=TCP localport=27627"
+    !insertmacro AllowIn "find devices" "protocol=UDP localport=5353"
+
     CreateDirectory "${START_MENU}"
     CreateShortcut "${START_MENU}\${NAME}.lnk" "$INSTDIR\${NAME}.exe"
     CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\${NAME}.exe"
@@ -259,6 +280,7 @@ Section "Uninstall"
     !insertmacro RemoveProgram "sidelight-tailnet.exe"
     Delete "$INSTDIR\${NAME}.exe.old"
     Delete "$INSTDIR\sidelight-tailnet.exe.old"
+    !insertmacro ClearFirewall
     ; Its start at login, unless that starts another copy (the portable one).
     ReadRegStr $0 HKCU "${RUN_KEY}" "${NAME}"
     StrLen $1 '"$INSTDIR\${NAME}.exe"'

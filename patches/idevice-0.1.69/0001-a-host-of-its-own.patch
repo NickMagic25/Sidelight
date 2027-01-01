@@ -1,0 +1,49 @@
+Subject: [PATCH] A pairable host has a serial number and address of its own
+
+An iPhone takes the computers it's paired with for one when they give the
+same serial number and network address: it lists one entry, under the first
+one's name, and unpairing it unpairs them all. The library gave every host
+AAAAAAAAAAAA and 11:22:33:44:55:66; both can now be set.
+
+Only what pairing by a code uses is carried: from src/ are left out tss.rs,
+tunneld.rs, mdns.rs and every service but lockdown and rsd.
+---
+--- a/src/remote_pairing/responder.rs
++++ b/src/remote_pairing/responder.rs
+@@ -54,6 +54,10 @@
+     pub udid: String,
+     /// Identifier reported in `peerDeviceInfo`. May be left empty.
+     pub identifier: String,
++    /// Serial number and network address the device keeps. It takes computers that
++    /// share them for one, listed and unpaired together.
++    pub serial_number: String,
++    pub mac: [u8; 6],
+     /// Wire protocol version reported during the handshake. Recent iOS uses 26.
+     pub wire_protocol_version: u8,
+     /// Our 16-byte mDNS identity key. It is sent to the device during pairing
+@@ -115,6 +119,8 @@
+             model: "Mac17,7".to_string(),
+             udid: String::new(),
+             identifier: String::new(),
++            serial_number: "AAAAAAAAAAAA".to_string(),
++            mac: [0x11, 0x22, 0x33, 0x44, 0x55, 0x66],
+             wire_protocol_version: 26,
+             alt_irk: [0u8; 16],
+             allows_pinless_pairing: false,
+@@ -435,11 +441,13 @@
+         signbuf.extend_from_slice(&ltpk);
+         let signature = pairing_file.e_private_key.sign(&signbuf);
+ 
++        let mac = self.host_info.mac;
++        let bt_addr = mac.map(|byte| format!("{byte:02x}")).join(":");
+         let info = opack::plist_to_opack(&plist!({
+             "altIRK": self.host_info.alt_irk.to_vec(),
+-            "btAddr": "11:22:33:44:55:66",
+-            "mac": vec![0x11u8, 0x22, 0x33, 0x44, 0x55, 0x66],
+-            "remotepairing_serial_number": "AAAAAAAAAAAA",
++            "btAddr": bt_addr,
++            "mac": mac.to_vec(),
++            "remotepairing_serial_number": self.host_info.serial_number.as_str(),
+             "accountID": pairing_file.identifier.as_str(),
+             "remotepairing_udid": self.host_info.udid.as_str(),
+             "model": self.host_info.model.as_str(),

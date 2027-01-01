@@ -200,7 +200,12 @@ impl ProgressScreen {
         match ask {
             Some(device) => crate::background::task(
                 crate::background::Threads::Many,
-                move || async move { device.app_names().await.unwrap_or_default() },
+                move || async move {
+                    match crate::install::reach_by_code(&device).await {
+                        Ok(device) => device.app_names().await.unwrap_or_default(),
+                        Err(_) => Default::default(),
+                    }
+                },
                 Message::AppNames,
             ),
             None => Task::none(),
@@ -325,12 +330,18 @@ impl ProgressScreen {
         ]
     }
 
-    fn installing(&self, look: Look, device: &str) -> Column<'_, Message> {
-        let step = match percent_text(self.progress) {
+    /// The step under the bar, with how far it has got; a whole sentence (`progress_waking`) stands alone.
+    fn step(&self) -> String {
+        match percent_text(self.progress) {
+            _ if self.status.ends_with(['.', '。']) => self.status.clone(),
             Some(percent) if !self.status.is_empty() => format!("{} · {percent}", self.status),
             Some(percent) => percent,
             None => self.status.clone(),
-        };
+        }
+    }
+
+    fn installing(&self, look: Look, device: &str) -> Column<'_, Message> {
+        let step = balance(&self.step(), BAR_W, 12.5, INTER);
         let bar =
             super::parts::progress(look, self.progress.clamp(0, 100) as f32 / 100.0, BAR_W, 6.0);
         let (doing, about) = self.doing(device);
@@ -344,7 +355,7 @@ impl ProgressScreen {
         ]
         .push(on.map(|on| words(on, 12.5, look.dim)))
         .push(container(bar).padding(padding::top(14).bottom(4)))
-        .push(words(step, 12.5, look.dim))
+        .push(centred(step, 12.5, 1.3, look.dim, INTER))
         .push(keep.map(|keep| {
             container(centred(keep, appearance::TEXT_HELP, 1.4, look.dim, INTER))
                 .padding(padding::top(10))
@@ -438,6 +449,25 @@ mod tests {
         assert_eq!(screen.device_name(), "This Mac");
         screen.device = Some(device("Fern's iPad", false));
         assert_eq!(screen.device_name(), "Fern's iPad");
+    }
+
+    /// Waiting on a sleeping phone isn't getting further, and says what to do instead.
+    #[test]
+    fn a_wait_shows_no_percentage() {
+        let step = |status: &str| {
+            let (status, progress) = (status.into(), 10);
+            ProgressScreen {
+                status,
+                progress,
+                ..Default::default()
+            }
+            .step()
+        };
+        assert!(step("Preparing package…").ends_with("10%"));
+        for language in rust_i18n::available_locales!() {
+            let waiting = t!("progress_waking", locale = language, phone = "iPhone");
+            assert_eq!(step(&waiting), waiting);
+        }
     }
 
     /// What reaches the page once an install that sent `sent` has ended.

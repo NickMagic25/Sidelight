@@ -12,6 +12,7 @@ sidelight_core = { path = "../sidelight_core", features = ["tweaks"] }
 sidelight_store = { path = "../sidelight_store" }
 decompress = { path = "../../3rdparty/decompress" }
 idevice.workspace = true
+pairing_host.workspace = true
 tokio = { workspace = true, features = ["time", "sync", "io-util"] }
 futures.workspace = true
 reqwest.workspace = true
@@ -79,6 +80,12 @@ tokio = { workspace = true, features = ["macros", "rt", "test-util", "io-util", 
 tar = "0.4" # fake tweaks in the tests
 zstd = "0.13" # one packed the newer way
 sidelight_core = { path = "../sidelight_core", features = ["tweaks", "test-helpers"] }
+# A stand-in phone that types a code, with the same crates the library answers it with.
+base64.workspace = true
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+idevice-srp = "0.6"
+sha2_for_srp = { package = "sha2", version = "0.10" }
 
 # A stand-in phone on Wi-Fi in the tests, with certificates and TLS of its own as a real one has.
 [target.'cfg(any(windows, target_os = "linux"))'.dev-dependencies]

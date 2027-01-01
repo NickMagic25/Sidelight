@@ -562,6 +562,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&state);
     }
 
+    /// A search for a phone's door is refused thousands of times: one left waiting by each would use up the
+    /// computer's ports.
+    #[tokio::test]
+    async fn a_refused_connection_leaves_nothing_waiting() {
+        use std::io::ErrorKind;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let handle = TailnetHandle::new(proxy.local_addr().unwrap(), "p".into(), "a".into());
+        let refusing = async {
+            let mut buf = [0u8; 64];
+            let mut stream = proxy.accept().await.unwrap().0;
+            for answer in [&[5, 2][..], &[1, 0], &[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]] {
+                assert!(stream.read(&mut buf).await.unwrap() > 0);
+                stream.write_all(answer).await.unwrap();
+            }
+            stream.shutdown().await.unwrap(); // the helper closes first
+            stream.read(&mut buf).await
+        };
+        let phone = "100.64.0.1".parse().unwrap();
+        let (refused, ended) = tokio::join!(handle.connect(phone, 49152), refusing);
+        assert!(refused.is_err());
+        let ended = ended.unwrap_err().kind(); // `Ok(0)` is a close that waits
+        assert!(matches!(
+            ended,
+            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+        ));
+    }
+
     #[test]
     fn debug_print_hides_secrets() {
         let handle = TailnetHandle::new(

@@ -260,8 +260,6 @@ mod tests {
     #[tokio::test]
     async fn tv_tunnel_gives_signing_a_tv_device() {
         use idevice::{rsd::RsdHandshake, tcp::adapter::Adapter};
-        use std::sync::Arc;
-        use tokio::sync::Mutex;
         // Isolate the server's environment from the other tests.
         const CHILD: &str = "SIDELIGHT_TV_TUNNEL_TEST";
         if std::env::var_os(CHILD).is_none() {
@@ -298,7 +296,7 @@ mod tests {
             .into(),
             uuid: String::new(),
         };
-        let tunnel = remote::TunnelLink(Arc::new(Mutex::new((handle, rsd))));
+        let tunnel = remote::TunnelLink::new(handle, rsd);
         let tv = device(ID, tunnel.clone()).await.unwrap();
         assert!(tv.apple_tv && !tv.tablet && tv.tunnel.is_some());
         assert_eq!(tv.platform(), Platform::Tvos);

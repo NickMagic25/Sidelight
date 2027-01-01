@@ -31,7 +31,7 @@ use sidelight_utils::PlistInfoTrait;
 use sidelight_utils::own_certificate::{self, DeviceKind, Target};
 
 /// The chosen device kept awake from the moment the link box or install page shows, so the 12.6 s wait has mostly
-/// passed when Install is pressed; the install's own hold shares it (`awake::Keeper`).
+/// passed when Install is pressed; the install's own hold shares it (`awake::Keeper`, `awake::through`).
 /// Held on a thread of its own for 10 minutes at most, so a page left open doesn't keep the phone up all night.
 pub(super) struct KeptForInstall {
     device_id: u32,
@@ -73,6 +73,14 @@ impl Sidelight {
         });
         let keeping = move || async move {
             let held = async {
+                // One paired by a code is asked through its tunnel.
+                let device = match device.phone_by_code() {
+                    true => match crate::install::reach_by_code(&device).await {
+                        Ok(reached) => reached,
+                        Err(_) => return,
+                    },
+                    false => device,
+                };
                 if let Ok(_kept) = device.kept_awake().await {
                     tokio::time::sleep(PAGE_HOLD).await;
                 }

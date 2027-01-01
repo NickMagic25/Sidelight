@@ -1,6 +1,7 @@
 //! Settings: the Apple IDs, General, Refresh from anywhere, Home server, This device, Pairing files
 //! and Troubleshooting, in one page that scrolls.
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::enrollment;
 use super::guide::Guide;
@@ -80,7 +81,7 @@ pub enum Message {
     /// Apps and Profiles, for this device.
     OpenApps,
     /// Forget This Apple TV.
-    ForgetTv,
+    Forget,
     ResetAnisetteData,
     // Refresh from anywhere (screen/remote.rs)
     ToggleRemote(bool),
@@ -201,6 +202,8 @@ pub struct SettingsScreen {
     pub(super) enrollment: Option<Box<enrollment::Setup>>,
     pub(super) tv_sync: Option<Box<tv_sync::Sync>>,
     pub(super) sign_in_copy: Option<Box<sign_in_copy::Copying>>,
+    /// The phones paired by a code, by UDID.
+    pub(super) coded: HashSet<String>,
     /// What came of Reset Anisette Data, shown in its row until Settings is left.
     reset: Option<Result<(), String>>,
 }
@@ -223,8 +226,15 @@ impl SettingsScreen {
             enrollment: None,
             tv_sync: None,
             sign_in_copy: None,
+            coded: crate::remote::setup::phones_by_code(),
             reset: None,
         }
+    }
+
+    /// The chosen device, if a code paired it: one plugged in too can still be forgotten.
+    pub(super) fn to_forget(&self) -> Option<&Device> {
+        let coded = |d: &&Device| d.by_code() || self.coded.contains(&d.udid);
+        self.device.device.as_ref().filter(coded)
     }
 
     /// Lists the device's apps, when there is a device whose apps can be read.
@@ -241,6 +251,7 @@ impl SettingsScreen {
 
     /// The chosen device changed: its name, UDID and apps instead.
     pub fn device_changed(&mut self, device: Option<Device>) -> Task<Message> {
+        self.coded = crate::remote::setup::phones_by_code();
         let known = |device: &Option<Device>| device.as_ref().map(|d| (d.device_id, d.silent()));
         if known(&self.device.device) == known(&device) {
             return Task::none();
@@ -687,7 +698,7 @@ impl SettingsScreen {
         Some(card.into())
     }
 
-    /// The chosen device's name, UDID (pressed, it is copied) and, for a phone, its Wi-Fi; for an Apple TV, Forget.
+    /// The chosen device's name, UDID (pressed, it is copied) and, for a phone, its Wi-Fi; for one paired by a code, Forget.
     fn this_device(&self, look: Look, wifi: &BTreeMap<String, Wifi>) -> Element<'_, Message> {
         let utilities = &self.device;
         let Some(device) = &utilities.device else {
@@ -709,18 +720,21 @@ impl SettingsScreen {
             line(look),
             setting(look, t!("settings_udid"), None, udid),
         ];
-        if device.paired_tv() {
+        if self.to_forget().is_some() {
+            let (forget_it, help) = forget_words(device);
+            // Plugged in too, Sidelight goes on installing to it.
+            let help = device.by_code().then(|| help.into());
             let forget = small(
                 look,
                 t!("settings_forget").into(),
                 Some(Symbol::Minus),
-                Some(Message::ForgetTv),
+                Some(Message::Forget),
             );
-            let help = Some(t!("settings_forget_tv_help").into());
-            body =
-                body.push(line(look))
-                    .push(setting(look, t!("settings_forget_tv"), help, forget));
-        } else if device.asks_trust() {
+            body = body
+                .push(line(look))
+                .push(setting(look, forget_it, help, forget));
+        }
+        if device.asks_trust() {
             let state = wifi.get(&device.udid);
             body = body
                 .push(line(look))
@@ -768,19 +782,19 @@ impl SettingsScreen {
                 text(id).size(11.5).font(HACK).color(look.dim),
             ]
             .spacing(2);
-            if let Some(status) = utilities.app_status(app) {
-                names = names.push(words(
-                    status.text.clone(),
-                    appearance::TEXT_HELP,
-                    status.color(look),
-                ));
-            }
+            let sending = utilities.is_sending(app);
+            let under = match utilities.app_status(app) {
+                _ if sending => Some((t!("progress_sending").to_string(), look.dim)),
+                status => status.map(|s| (s.text.clone(), s.color(look))),
+            };
+            names =
+                names.push(under.map(|(said, color)| words(said, appearance::TEXT_HELP, color)));
             let install = Message::Device(utilities::Message::InstallPairingFile(app.clone()));
             let install = small(
                 look,
                 t!("utilities_install_pairing").into(),
                 None,
-                Some(install),
+                (!sending).then_some(install),
             );
             let row = row![names.width(Fill), install].spacing(12).align_y(Center);
             body = body.push(container(row).padding([9, 12]));
@@ -793,6 +807,16 @@ impl SettingsScreen {
             body,
         )
     }
+}
+
+/// Forget's name and help, for a device paired by a code.
+fn forget_words(device: &Device) -> (Cow<'static, str>, Cow<'static, str>) {
+    let name = match device.tablet {
+        _ if device.apple_tv => return (t!("settings_forget_tv"), t!("settings_forget_tv_help")),
+        true => t!("settings_forget_tablet"),
+        false => t!("settings_forget_phone"),
+    };
+    (name, t!("settings_forget_phone_help"))
 }
 
 /// A line of words in a group: what a step answered, or that there is nothing to show.
@@ -824,6 +848,19 @@ mod tests {
             name: name.into(),
             id: id.into(),
         }
+    }
+
+    #[test]
+    fn forget_names_the_kind_of_device() {
+        rust_i18n::set_locale("en");
+        let said = |model: &str| {
+            let (udid, name, model) = ("U1".into(), "Den".into(), model.into());
+            let device = sidelight_utils::by_code::Paired { udid, name, model }.device();
+            forget_words(&device).0.to_string()
+        };
+        assert_eq!(said("iPhone18,3"), "Forget This iPhone");
+        assert_eq!(said("iPad14,8"), "Forget This iPad");
+        assert_eq!(said("AppleTV14,1"), "Forget This Apple TV");
     }
 
     #[test]

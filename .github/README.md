@@ -167,6 +167,9 @@ trusted, Sidelight switches on the phone's own setting for being
 [found over Wi-Fi](../docs/without-the-cable.md), so from then on the cable's optional. Settings shows whether each
 phone's ready to go without it.
 
+No cable? On iOS 27 or later you can add your phone over Wi-Fi instead: pick **Add an iPhone or iPad…** from the device
+menu and type the code it shows into your phone.
+
 <a href="../docs/trust.md"><img src="images/button-how-it-works.svg" height="28" alt="How it works"></a>
 
 <div align="center">

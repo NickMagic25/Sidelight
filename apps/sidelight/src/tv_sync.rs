@@ -9,7 +9,8 @@ use bytes::Bytes;
 use reqwest::{Client, Method, RequestBuilder, StatusCode, Url, header};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
-use sidelight_utils::apple_tv::{PairedTv, saved_package};
+use sidelight_utils::apple_tv::saved_package;
+use sidelight_utils::by_code::Paired;
 use zeroize::Zeroizing;
 
 use crate::enrollment::{self, Private};
@@ -264,7 +265,7 @@ struct Receipt {
     status: String,
 }
 
-pub async fn send(details: Details, dir: PathBuf, tv: PairedTv, target: Target) -> Result<()> {
+pub async fn send(details: Details, dir: PathBuf, tv: Paired, target: Target) -> Result<()> {
     transfer(details, target, move || saved_package(&dir, &tv)).await
 }
 

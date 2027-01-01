@@ -23,13 +23,13 @@ pub fn already_renewed(on_device: Option<DateTime<Utc>>, ours: DateTime<Utc>) ->
 
 /// The end of the "running out" notice: how the phone or the Apple TV can be reached (no space before it in
 /// Chinese and Japanese).
-pub fn reach_advice(device: &RefreshDevice, paired: bool, remote_on: bool) -> String {
+pub fn reach_advice(device: &RefreshDevice, needs_code: bool, remote_on: bool) -> String {
     if device.is_mac {
         return String::new();
     }
     let name = device.shown_name();
     let advice = match (device.apple_tv, remote_on && !super::too_old(device)) {
-        (true, _) if !paired => rust_i18n::t!("remote_needs_code_notice", phone = name),
+        _ if needs_code => needs_code_notice(device).into(),
         (true, true) => rust_i18n::t!("notice_reach_apple_tv_tailscale", phone = name),
         (true, false) => rust_i18n::t!("notice_reach_apple_tv", phone = name),
         (false, true) => rust_i18n::t!("notice_reach_tailscale"),
@@ -40,6 +40,16 @@ pub fn reach_advice(device: &RefreshDevice, paired: bool, remote_on: bool) -> St
         _ => " ",
     };
     format!("{gap}{advice}")
+}
+
+/// The notice for a device to be paired again by its code.
+pub fn needs_code_notice(device: &RefreshDevice) -> String {
+    let name = device.shown_name();
+    match device.apple_tv {
+        true => rust_i18n::t!("remote_needs_code_notice", phone = name),
+        false => rust_i18n::t!("remote_needs_code_notice_phone", phone = name),
+    }
+    .into()
 }
 
 /// The notice for an app too big to send to `device` through Tailscale.
@@ -53,7 +63,7 @@ pub fn full_install_notice(app: &str, device: &str, tv: bool) -> String {
 
 /// Reaches a phone or an Apple TV through Tailscale: finds it, opens the tunnel and gives a `Device` that uses it,
 /// the phone's new `RemoteLink`, and whether the connection is direct. A pairing the phone refuses
-/// goes to the Bin (`NeedsCable`: it needs the cable once more); an Apple TV's is kept (`NeedsCode`), as the home
+/// goes to the Bin (`NeedsCable`: it needs the cable once more); one made by a code is kept (`NeedsCode`), as the home
 /// Wi-Fi uses it too. The state is kept in `Hub.phones`.
 pub async fn reach(device: &RefreshDevice) -> Result<(Device, RemoteLink, bool), PhoneState> {
     let result = reach_inner(device).await;
@@ -222,7 +232,7 @@ mod tests {
         };
         let ipad = device("My iPad", false, false);
         assert_eq!(
-            reach_advice(&ipad, true, true),
+            reach_advice(&ipad, false, true),
             " Join any Wi-Fi with Tailscale on, or plug it in."
         );
         assert_eq!(
@@ -244,16 +254,21 @@ mod tests {
         );
         let tv = device("Living Room", true, false);
         assert_eq!(
-            reach_advice(&tv, true, false),
+            reach_advice(&tv, false, false),
             " Keep Living Room plugged in and on the same Wi-Fi as this computer (asleep is fine), so Sidelight can refresh it."
         );
         assert_eq!(
-            reach_advice(&tv, true, true),
+            reach_advice(&tv, false, true),
             " Keep Living Room plugged in, with Tailscale on or on your computer's Wi-Fi (asleep is fine), so Sidelight can refresh it."
         );
         assert_eq!(
-            reach_advice(&tv, false, true),
+            reach_advice(&tv, true, true),
             " Pair Living Room again (device menu, Add an Apple TV…), so Sidelight can refresh it."
+        );
+        // A phone paired by a code goes back to its own line in the menu, not the Apple TV's.
+        assert_eq!(
+            reach_advice(&ipad, true, true),
+            " Add My iPad again (device menu, Add an iPhone or iPad…), so Sidelight can reach it."
         );
         assert_eq!(reach_advice(&device("My Mac", false, true), true, true), "");
     }

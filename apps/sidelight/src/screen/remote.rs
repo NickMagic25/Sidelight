@@ -300,6 +300,7 @@ impl RemoteSection {
             store.refreshes(),
             &snapshot.phones,
             |u| snapshot.paired.contains(u),
+            |u| snapshot.by_code.contains(u),
             status,
             now,
         );
@@ -665,6 +666,7 @@ pub fn phone_rows(
     devices: &HashMap<String, RefreshDevice>,
     states: &HashMap<String, PhoneState>,
     has_pairing: impl Fn(&str) -> bool,
+    by_code: impl Fn(&str) -> bool,
     status: Option<&TailnetStatus>,
     now: DateTime<Utc>,
 ) -> Vec<PhoneRow> {
@@ -674,11 +676,12 @@ pub fn phone_rows(
     phones
         .into_iter()
         .map(|d| {
+            let unpaired = || PhoneState::unpaired(d, by_code(&d.udid));
             let state = match states.get(&d.udid) {
                 // The last check may have come before it said its system, or before that was updated.
-                Some(PhoneState::NeedsCable | PhoneState::TooOld) => Some(PhoneState::unpaired(d)),
+                Some(PhoneState::NeedsCable | PhoneState::TooOld) => Some(unpaired()),
                 Some(state) => Some(state.clone()),
-                None if !has_pairing(&d.udid) => Some(PhoneState::unpaired(d)),
+                None if !has_pairing(&d.udid) => Some(unpaired()),
                 None => d.remote.last_reached.map(PhoneState::Ready),
             };
             let key_line = status
@@ -1123,7 +1126,7 @@ mod tests {
             )],
         );
         let paired = |udid: &str| udid != "new";
-        let rows = phone_rows(&devices, &states, paired, Some(&s), now());
+        let rows = phone_rows(&devices, &states, paired, |_| false, Some(&s), now());
 
         // The Mac isn't listed; phones are in name order.
         let names: Vec<_> = rows.iter().map(|r| r.name.as_str()).collect();
@@ -1156,7 +1159,7 @@ mod tests {
             };
             let devices = HashMap::from([("u".into(), device("u", "My iPhone", false, remote))]);
             let states = last.map(|state| ("u".into(), state)).into_iter().collect();
-            phone_rows(&devices, &states, |_| false, None, now()).remove(0)
+            phone_rows(&devices, &states, |_| false, |_| false, None, now()).remove(0)
         };
         // The last check may have come before it said its system.
         for last in [None, Some(PhoneState::NeedsCable), Some(PhoneState::TooOld)] {
@@ -1177,7 +1180,7 @@ mod tests {
             "ipad".into(),
             device("ipad", "My iPad Air", false, RemoteLink::default()),
         );
-        let rows = phone_rows(&devices, &HashMap::new(), |_| true, None, now());
+        let rows = phone_rows(&devices, &HashMap::new(), |_| true, |_| false, None, now());
         assert_eq!(rows[0].line, "Not reached yet");
         assert_eq!(rows[0].tone, Tone::Quiet);
         assert_eq!(rows[0].key_line, None);
@@ -1194,13 +1197,24 @@ mod tests {
                 device("ipad", "My iPad Air", false, RemoteLink::default()),
             ),
         ]);
-        let rows = phone_rows(&devices, &HashMap::new(), |_| false, None, now());
+        let rows =
+            |coded: bool| phone_rows(&devices, &HashMap::new(), |_| false, |_| coded, None, now());
+        // A phone paired by a code goes back to the menu too.
+        assert_eq!(rows(true)[1].line, "Pair it again from the device menu");
+        let rows = rows(false);
         assert_eq!(rows[0].name, "Living Room");
         assert_eq!(rows[0].line, "Pair it again from the device menu");
         assert_eq!(rows[0].tone, Tone::Action);
         assert_eq!(rows[1].line, "Plug it in once to set it up");
         let states = ["tv", "ipad"].map(|u| (u.to_string(), PhoneState::NoTailscale));
-        let rows = phone_rows(&devices, &HashMap::from(states), |_| true, None, now());
+        let rows = phone_rows(
+            &devices,
+            &HashMap::from(states),
+            |_| true,
+            |_| false,
+            None,
+            now(),
+        );
         assert_eq!(rows[0].line, "Not found on your Tailscale");
         assert_eq!([rows[0].name_box, rows[1].name_box], [false, true]);
     }

@@ -7,6 +7,12 @@ use crate::appearance::{INTER_SEMIBOLD, Look, left_to_right};
 
 pub const DIGITS: usize = 6;
 
+/// A number for a pairing box's next try, never given twice: a closed box's late answer isn't the next box's.
+pub fn next_attempt() -> u32 {
+    static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
 /// The code: six digits, each over its own short line, a dash after the third, no box. The line under the next one
 /// to fill in is the accent, with the caret over it. A field with every colour see-through lies over them, so
 /// typing, pasting and deleting work as in any field. Return sends `submit` once six digits are in.
@@ -66,6 +72,19 @@ pub fn view<'a, M: Clone + 'a>(
     ]))
     .center_x(Fill)
     .into()
+}
+
+/// A code to be typed on a phone.
+pub fn shown<'a, M: 'a>(code: &str) -> Element<'a, M> {
+    let mut digits = row![].spacing(10);
+    for (i, digit) in code.chars().enumerate() {
+        if i == 3 {
+            digits = digits.push(Space::new().width(12));
+        }
+        let digit = text(digit.to_string()).size(34).font(INTER_SEMIBOLD);
+        digits = digits.push(digit.line_height(1.0).width(28).align_x(Center));
+    }
+    container(left_to_right(digits)).center_x(Fill).into()
 }
 
 /// The see-through field over the slots.

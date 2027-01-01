@@ -1,4 +1,4 @@
-//! Keeping a phone found on Wi-Fi awake while Sidelight works on it. A locked phone left alone dozes between short
+//! Keeping a phone reached over the network awake while Sidelight works on it. A locked phone left alone dozes between short
 //! wakes and closes every connection as it falls asleep, an install's too. Apple's Wi-Fi-sync power assertion, asked
 //! of the phone's assertion agent, keeps it awake while that connection stays open, up to the time asked for. One
 //! asked for in the first seconds of a wake can be ended about 11 s into it (it was, wherever Apple's own device
@@ -7,18 +7,22 @@
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
-use idevice::{Idevice, IdeviceError, IdeviceService};
+use idevice::{Idevice, IdeviceError, IdeviceService, ReadWrite, RsdService};
 use plist::{Dictionary, Value};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::OnWifi;
 use crate::Error;
+use crate::link::DeviceLink;
 
 /// How long a phone may take to wake and take a connection before Sidelight gives up on it: a locked iPad dozed up to
 /// 9 minutes at a time.
 pub(crate) const WAKE_WAIT: Duration = Duration::from_secs(600);
+/// The same through a tunnel, which has already reached it: one that ends doesn't come back.
+pub(crate) const TUNNEL_WAIT: Duration = Duration::from_secs(5);
+/// How long one that took a request goes on being asked: just woken, it may drop the first.
+const TOOK_ONE: Duration = Duration::from_secs(30);
 pub(crate) const STAYED_ASLEEP: &str =
     "Device stayed asleep on Wi-Fi for 10 minutes: unlock it, or use a cable";
 
@@ -46,7 +50,8 @@ pub(crate) const PACE: Pace = Pace {
 };
 
 /// The phone's assertion agent.
-struct Agent(Idevice);
+#[derive(Debug)]
+pub struct Agent(Idevice);
 
 impl IdeviceService for Agent {
     fn service_name() -> std::borrow::Cow<'static, str> {
@@ -54,6 +59,18 @@ impl IdeviceService for Agent {
     }
 
     async fn from_stream(idevice: Idevice) -> Result<Self, IdeviceError> {
+        Ok(Self(idevice))
+    }
+}
+
+impl RsdService for Agent {
+    fn rsd_service_name() -> std::borrow::Cow<'static, str> {
+        "com.apple.mobile.assertion_agent.shim.remote".into()
+    }
+
+    async fn from_stream(stream: Box<dyn ReadWrite>) -> Result<Self, IdeviceError> {
+        let mut idevice = Idevice::new(stream, "Sidelight");
+        idevice.rsd_checkin().await?;
         Ok(Self(idevice))
     }
 }
@@ -78,9 +95,9 @@ impl Drop for Held {
 }
 
 /// Asks the phone at `way` for Apple's Wi-Fi-sync assertion, lasting `pace.lasts` unless its connection closes sooner.
-async fn assert(way: &OnWifi, pace: &Pace) -> Result<Held, IdeviceError> {
+async fn assert(way: &DeviceLink, pace: &Pace) -> Result<Held, Error> {
     let asking = async {
-        let Agent(mut agent) = Agent::connect(way).await?;
+        let Agent(mut agent) = way.assertion_agent().await?;
         let asked = Dictionary::from_iter([
             (
                 "CommandKey".to_owned(),
@@ -104,13 +121,13 @@ async fn assert(way: &OnWifi, pace: &Pace) -> Result<Held, IdeviceError> {
         let length = agent.read_raw(4).await?;
         let length = u32::from_be_bytes([length[0], length[1], length[2], length[3]]) as usize;
         if length > 1 << 16 {
-            return Err(IdeviceError::UnexpectedResponse(format!(
+            return Err(Error::Other(format!(
                 "the assertion agent answered with {length} bytes"
             )));
         }
         let answer: Dictionary = plist::from_bytes(&agent.read_raw(length).await?)?;
         if let Some(error) = answer.get("Error") {
-            return Err(IdeviceError::UnexpectedResponse(format!(
+            return Err(Error::Other(format!(
                 "the assertion agent refused: {error:?}"
             )));
         }
@@ -118,7 +135,7 @@ async fn assert(way: &OnWifi, pace: &Pace) -> Result<Held, IdeviceError> {
     };
     let mut agent = tokio::time::timeout(pace.ask, asking)
         .await
-        .map_err(|_| IdeviceError::Socket(std::io::ErrorKind::TimedOut.into()))??;
+        .map_err(|_| Error::Other("the assertion agent didn't answer in time".into()))??;
     // Held until the phone closes the connection, or this is dropped.
     let open = tokio::spawn(async move {
         while agent.read_any(64).await.is_ok_and(|read| !read.is_empty()) {}
@@ -147,17 +164,24 @@ impl Drop for Awake {
 
 /// Waits up to `within` for the phone `id` at `way` to take a connection, then keeps it awake until the result is
 /// dropped.
-async fn keep_awake(id: u32, way: OnWifi, pace: Pace, within: Duration) -> Result<Awake, Error> {
+async fn keep_awake(
+    id: u32,
+    way: DeviceLink,
+    pace: Pace,
+    within: Duration,
+) -> Result<Awake, Error> {
     let started = Instant::now();
+    let mut within = within;
     let held = loop {
         if started.elapsed() >= within {
-            log::debug!("Device {id} on this Wi-Fi: stayed asleep, so not kept awake");
+            log::debug!("Device {id} on this Wi-Fi: not kept awake");
             return Err(Error::Other(STAYED_ASLEEP.into()));
         }
         let Ok(first) = assert(&way, &pace).await else {
             tokio::time::sleep(pace.again).await;
             continue;
         };
+        within = within.max(TOOK_ONE);
         tokio::time::sleep(pace.second).await;
         // Closed this soon, it fell asleep: the next wake is waited for.
         if first.closed() {
@@ -178,7 +202,7 @@ async fn keep_awake(id: u32, way: OnWifi, pace: Pace, within: Duration) -> Resul
 
 /// Takes a new assertion every `pace.renew` and lets the one it replaces go, so the phone is never without; ends once
 /// the phone closes the one held.
-async fn renew(id: u32, way: OnWifi, pace: Pace, mut held: Held) {
+async fn renew(id: u32, way: DeviceLink, pace: Pace, mut held: Held) {
     let mut next = held.at + pace.renew;
     loop {
         tokio::select! {
@@ -247,7 +271,7 @@ impl Keeper {
     pub(crate) async fn hold(
         &self,
         id: u32,
-        way: OnWifi,
+        way: DeviceLink,
         pace: Pace,
         within: Duration,
     ) -> Result<Arc<Awake>, Error> {
@@ -269,7 +293,54 @@ impl Keeper {
     }
 }
 
+/// The phones kept awake through a tunnel, by device number, whichever job asked.
+static TUNNELLED: std::sync::Mutex<Vec<(u32, Weak<Awake>)>> = std::sync::Mutex::new(Vec::new());
+
+/// What keeps a phone awake for one job: its own asking, which goes on in the background while another's hold does.
+pub(crate) struct Through {
+    _theirs: Option<Arc<Awake>>,
+    own: JoinHandle<Result<Arc<Awake>, Error>>,
+}
+
+impl Drop for Through {
+    fn drop(&mut self) {
+        self.own.abort();
+    }
+}
+
+/// Keeps the phone `id` awake through this job's own `tunnel`. Ready at once if another job's tunnel already does.
+pub(crate) async fn through(id: u32, tunnel: crate::remote::TunnelLink) -> Through {
+    let own = spawn(async move {
+        let way = DeviceLink::Tunnel(tunnel.clone());
+        let awake = tunnel.1.hold(id, way, PACE, TUNNEL_WAIT).await?;
+        let mut all = TUNNELLED.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|(_, awake)| awake.strong_count() > 0);
+        all.push((id, Arc::downgrade(&awake)));
+        Ok(awake)
+    });
+    let mut through = Through { _theirs: None, own };
+    loop {
+        let theirs = {
+            let all = TUNNELLED.lock().unwrap_or_else(|e| e.into_inner());
+            let mut its = all.iter().filter(|(of, _)| *of == id);
+            its.find_map(|(_, awake)| awake.upgrade().filter(|awake| !awake.lost()))
+        };
+        if theirs.is_some() {
+            through._theirs = theirs;
+            return through;
+        }
+        if through.own.is_finished() {
+            log::info!("The device wasn't kept awake: locked, it may close a long install");
+            return through;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 #[cfg(test)]
+mod tunnelled;
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests {
     use super::*;
     use crate::Device;
@@ -286,8 +357,9 @@ mod tests {
     };
     const PHONE: (&str, &str, &str) = ("Test iPhone", "iPhone18,1", UDID);
 
-    fn way(address: &str, keys: &crate::wifi::reach::tests::Keys) -> OnWifi {
-        OnWifi::new(address.parse().unwrap(), pairing(keys, "HOST-ID"), "test")
+    fn way(address: &str, keys: &crate::wifi::reach::tests::Keys) -> DeviceLink {
+        let (address, pairing) = (address.parse().unwrap(), pairing(keys, "HOST-ID"));
+        DeviceLink::Lockdown(Box::new(crate::wifi::OnWifi::new(address, pairing, "test")))
     }
 
     #[tokio::test]

@@ -25,6 +25,7 @@
 # Desktop-only patches declare their lib targets in their manifests.
 !3rdparty/*/Cargo.toml
 !3rdparty/decompress/src/**/*.rs
+!3rdparty/idevice-*/src/**/*.rs
 !3rdparty/omnisette/src/**/*.rs
 !3rdparty/apple-codesign-*/src/**/*.rs
 !3rdparty/apple-codesign-*/src/apple-certs/*.cer

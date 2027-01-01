@@ -1,7 +1,11 @@
 //! Discovery and fresh server pairing without any terminal or desktop data.
 //! The caller receives opaque choices, never a way to supply a destination.
 use super::{PairAs, Result, SEARCH, Waiting, matches_product, package, pair_fresh};
-use crate::apple_tv::{PAIRING_PAGE, browse, text};
+use crate::apple_tv::PAIRING_PAGE;
+use crate::by_code::{browse, text};
+#[cfg(target_os = "linux")]
+use crate::networks::network;
+use crate::networks::{Network, local};
 use sidelight_core::developer::Platform;
 use std::cell::Cell;
 use std::net::{IpAddr, SocketAddr};
@@ -35,48 +39,19 @@ impl Choice {
     }
 }
 
-type Network = (IpAddr, IpAddr);
-
 #[cfg(target_os = "linux")]
 fn networks() -> Result<Vec<Network>> {
-    use if_addrs::IfAddr;
     let interfaces = if_addrs::get_if_addrs().map_err(|_| "cannot identify local networks")?;
     Ok(interfaces
         .into_iter()
         .filter(|i| !i.is_loopback() && !i.is_p2p())
-        .map(|i| match i.addr {
-            IfAddr::V4(a) => (a.ip.into(), a.netmask.into()),
-            IfAddr::V6(a) => (a.ip.into(), a.netmask.into()),
-        })
+        .map(|i| network(&i))
         .collect())
 }
 
 #[cfg(not(target_os = "linux"))]
 fn networks() -> Result<Vec<Network>> {
     Err("web pairing requires the Linux server")
-}
-
-fn local(ip: IpAddr, networks: &[Network]) -> bool {
-    if networks.iter().any(|(own, _)| *own == ip) {
-        return false;
-    }
-    networks.iter().any(|&(own, mask)| match (ip, own, mask) {
-        (IpAddr::V4(ip), IpAddr::V4(own), IpAddr::V4(mask)) => {
-            ip.is_private()
-                && !mask.is_unspecified()
-                && ip & mask == own & mask
-                && !(ip & !mask).is_unspecified()
-                && ip | mask != std::net::Ipv4Addr::BROADCAST
-        }
-        (IpAddr::V6(ip), IpAddr::V6(own), IpAddr::V6(mask)) => {
-            ip.is_unique_local()
-                && ip.segments()[..3] != [0xfd7a, 0x115c, 0xa1e0]
-                && !mask.is_unspecified()
-                && ip & mask == own & mask
-                && !(ip & !mask).is_unspecified()
-        }
-        _ => false,
-    })
 }
 
 fn name(raw: &str) -> String {
@@ -164,36 +139,6 @@ mod tests {
             (ip("192.168.10.1"), ip("255.255.255.0")),
             (ip("fd00:1234::1"), ip("ffff:ffff:ffff:ffff::")),
         ]
-    }
-
-    #[test]
-    fn choose_only_other_lan_unicast_hosts() {
-        for ok in ["192.168.10.2", "fd00:1234::2"] {
-            assert!(local(ip(ok), &lans()));
-        }
-        for refused in [
-            "192.168.10.0",
-            "192.168.10.1",
-            "192.168.10.255",
-            "192.168.11.2",
-            "127.0.0.1",
-            "0.0.0.0",
-            "169.254.169.254",
-            "100.64.1.2",
-            "224.0.0.251",
-            "192.0.2.1",
-            "::",
-            "::1",
-            "ff02::fb",
-            "fd00:1234::",
-            "fd00:1234::1",
-            "fd00:4321::2",
-            "fe80::2",
-            "fd7a:115c:a1e0::1",
-            "::ffff:192.168.10.2",
-        ] {
-            assert!(!local(ip(refused), &lans()), "{refused}");
-        }
     }
 
     #[test]

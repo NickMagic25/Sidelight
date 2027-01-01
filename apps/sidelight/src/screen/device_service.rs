@@ -36,7 +36,7 @@ pub enum Setup {
 
 impl Setup {
     /// Setting up is under way, so nothing else changes the line.
-    fn under_way(&self) -> bool {
+    pub fn under_way(&self) -> bool {
         matches!(
             self,
             Setup::Downloading { .. } | Setup::Allow | Setup::Installing

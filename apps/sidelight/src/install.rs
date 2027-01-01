@@ -63,13 +63,13 @@ fn why_not(error: String, alone: bool) -> String {
 
 /// The device kept awake (about 12.6 s on Wi-Fi) while Apple's part goes on; steps that reach the device wait for
 /// `ready`. Dropped unfinished, the asking ends.
-struct Waking {
+pub(crate) struct Waking {
     asking: Option<tokio::task::JoinHandle<Result<KeptAwake, sidelight_utils::Error>>>,
     _awake: Option<KeptAwake>,
 }
 
 impl Waking {
-    fn start(device: Option<&Device>) -> Self {
+    pub(crate) fn start(device: Option<&Device>) -> Self {
         let asking = device.map(Device::kept_awake_task);
         Self {
             asking,
@@ -78,7 +78,7 @@ impl Waking {
     }
 
     /// Once the device is kept awake.
-    async fn ready(&mut self) -> Result<(), String> {
+    pub(crate) async fn ready(&mut self) -> Result<(), String> {
         if let Some(asking) = self.asking.as_mut() {
             let kept = asking.await.map_err(|e| e.to_string())?;
             self._awake = Some(kept.map_err(|e| e.to_string())?);
@@ -154,12 +154,16 @@ pub(crate) async fn run_installation(
     ])
     .map_err(|e| package_error(&e))?;
 
-    // An Apple TV is reached now, so its tunnel is opened in this install's own runtime, where it lasts.
+    // A device paired by a code is reached now, so its tunnel is opened in this install's own runtime, where it lasts.
     let reached = match device {
         Some(device) if options.install_mode == SignerInstallMode::Install => {
-            let reached = reach_apple_tv(device).await;
+            let reached = reach_once_awake(device, || {
+                let waiting = t!("progress_waking", phone = device.shown_name());
+                let _ = steps.send((waiting.to_string(), 10));
+            })
+            .await;
             Some(reached.map_err(|e| {
-                match device.silent() {
+                match e == t!("device_view_no_answer") {
                     true => t!(
                         "device_view_unreadable",
                         device = device.shown_name(),
@@ -526,17 +530,34 @@ fn right_kind(device: &Device, package: &Package) -> Result<(), String> {
     }
 }
 
-/// `device` ready to install to: an Apple TV is reached over the network first (`apple_tv.rs`).
-pub(crate) async fn reach_apple_tv(device: &Device) -> Result<Device, String> {
-    sidelight_utils::apple_tv::ready(&get_data_path(), device)
-        .await
-        .map_err(|e| {
-            log::warn!("{} not reached: {e}", device.shown_name());
-            match device.silent() {
-                true => t!("device_view_no_answer").to_string(),
-                false => t!("error_apple_tv_away", tv = device.shown_name()).to_string(),
-            }
-        })
+/// `device` ready to install to: one paired by a code is reached over the network first (`by_code.rs`).
+pub(crate) async fn reach_by_code(device: &Device) -> Result<Device, String> {
+    let ready = sidelight_utils::by_code::ready(&get_data_path(), device).await;
+    ready.map_err(|e| why_not_reached(device, e))
+}
+
+/// The same for an install or a refresh, which waits for a locked phone to wake, telling `asleep` once if it must.
+pub(crate) async fn reach_once_awake(device: &Device, asleep: impl Fn()) -> Result<Device, String> {
+    let ready = sidelight_utils::by_code::ready_once_awake(&get_data_path(), device, asleep).await;
+    ready.map_err(|e| why_not_reached(device, e))
+}
+
+fn why_not_reached(device: &Device, e: sidelight_utils::Error) -> String {
+    log::warn!("{} not reached: {e}", device.shown_name());
+    let kept = crate::remote::setup::pairing_path(&device.udid).exists();
+    let refused = matches!(e, sidelight_utils::Error::PairingRefused);
+    not_reached(device, refused || !kept)
+}
+
+/// Why `device` wasn't reached, in the words for its kind.
+fn not_reached(device: &Device, needs_code: bool) -> String {
+    let name = device.shown_name();
+    match device.phone_by_code() {
+        true if needs_code => t!("remote_needs_code_notice_phone", phone = name),
+        false if !device.silent() => t!("error_apple_tv_away", tv = name),
+        _ => t!("device_view_no_answer"),
+    }
+    .into()
 }
 
 /// Signs with the Apple ID's certificate: the device registered with the team, the app's IDs and profiles made.
@@ -744,10 +765,9 @@ async fn install(
             // One already there was set up by hand (its settings can't be reached with some certificates).
             notes.extend(new.then(|| t!("sidestore_step_vpn").to_string()));
         }
-        if options.app.supports_pairing_file()
-            && !crate::remote::setup::send_pairing_file(device, id.clone(), options.app).await
-        {
-            notes.push(t!("progress_no_pairing", device = device.shown_name()).to_string());
+        if options.app.supports_pairing_file() {
+            let sent = crate::remote::setup::send_pairing_file(device, id.clone(), options.app);
+            notes.extend(sent.await);
         }
     }
     Ok(notes)
@@ -1015,6 +1035,22 @@ pub(crate) async fn fetch_teams(
 mod tests {
     use super::*;
     use sidelight_core::AtTheLimit;
+
+    #[test]
+    fn a_device_not_reached_is_said_in_its_own_words() {
+        let by_code = |model: &str| {
+            let (udid, name, model) = ("no-such".into(), "Den".into(), model.into());
+            sidelight_utils::by_code::Paired { udid, name, model }.device()
+        };
+        let (phone, tv) = (by_code("iPhone18,3"), by_code("AppleTV14,1"));
+        assert!(not_reached(&phone, false).starts_with("it didn't answer. Unlock it"));
+        let again =
+            "Add Den again (device menu, Add an iPhone or iPad…), so Sidelight can reach it.";
+        assert_eq!(not_reached(&phone, true), again);
+        for needs_code in [false, true] {
+            assert!(not_reached(&tv, needs_code).starts_with("Den isn't answering."));
+        }
+    }
 
     #[tokio::test]
     async fn a_stuck_install_is_given_up() {

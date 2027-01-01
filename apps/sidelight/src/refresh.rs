@@ -323,8 +323,8 @@ impl Refresher {
                 time = time
             )
         };
-        let paired = crate::remote::setup::paired(&phone.udid);
-        let reach = crate::remote::reach::reach_advice(phone, paired, remote_on);
+        let needs_code = crate::remote::setup::needs_code(phone);
+        let reach = crate::remote::reach::reach_advice(phone, needs_code, remote_on);
         self.notice(&app.path, &format!("{state}{reach}"));
     }
 
@@ -409,7 +409,7 @@ impl Refresher {
                     notice(&t!("remote_needs_cable_notice", phone = phone.shown_name()));
                 }
                 if state == PhoneState::NeedsCode && before != Some(PhoneState::NeedsCode) {
-                    notice(&t!("remote_needs_code_notice", phone = phone.shown_name()));
+                    notice(&crate::remote::reach::needs_code_notice(phone));
                 }
                 None
             }
@@ -477,7 +477,15 @@ impl Refresher {
         device: &Device,
         remote: Option<bool>,
     ) -> Result<(), String> {
-        let device = &crate::install::reach_apple_tv(device).await?;
+        let device = &crate::install::reach_once_awake(device, || {
+            // Someone is waiting for it, unlike Auto Refresh's own.
+            if self.who == Holder::RefreshNow {
+                notice(&t!("progress_waking", phone = phone.shown_name()));
+            }
+        })
+        .await?;
+        // Kept awake from here on: locked, a phone on Wi-Fi dozes within seconds, closing every connection.
+        let mut waking = crate::install::Waking::start(Some(device));
         log::info!("Refreshing {:?}", app.path);
         // A retry after a failure starts quietly; its outcome still shows.
         if !self.retry_at.lock().unwrap().contains_key(&app.path) {
@@ -524,8 +532,7 @@ impl Refresher {
         // Any copy signed with an old certificate must be signed again (`Asked::made_new`).
         let owed = identity.new || self.resign_owed(&phone.udid, &app.path).await;
 
-        // A phone on Wi-Fi is kept awake from here on: locked there, it dozes, closing every connection.
-        let _awake = device.kept_awake().await.map_err(|e| e.to_string())?;
+        waking.ready().await?;
         // The version on the device, None if the app isn't there. A Mac always installs again.
         let installed = match app.bundle_id.as_deref() {
             Some(bundle_id) if !device.is_mac => device
@@ -1137,8 +1144,12 @@ mod tests {
     }
 
     /// An app forgotten, replaced or renewed while a pass went through the others was renewed again from the old list.
-    #[tokio::test]
-    async fn an_app_is_renewed_by_the_list_as_it_is_now() {
+    #[test]
+    fn an_app_is_renewed_by_the_list_as_it_is_now() {
+        crate::background::wait(renewed_by_the_list_as_it_is_now);
+    }
+
+    async fn renewed_by_the_list_as_it_is_now() {
         let dir = std::env::temp_dir().join(format!("sidelight-list-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("accounts.json");
