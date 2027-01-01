@@ -44,11 +44,28 @@ fn written(error: &std::io::Error) -> Code {
 }
 
 /// Where the server keeps them, each folder named by its ID.
-pub struct Assets(pub PathBuf);
+pub struct Assets {
+    pub uploaded: PathBuf,
+    /// Certificates the deployment mounts, opened where no backup takes them.
+    pub mounted: Option<PathBuf>,
+}
+
+impl From<PathBuf> for Assets {
+    fn from(uploaded: PathBuf) -> Self {
+        Self {
+            uploaded,
+            mounted: None,
+        }
+    }
+}
 
 impl Assets {
     fn folder(&self, id: &str) -> Run<PathBuf> {
-        let folder = self.0.join(id);
+        Self::within(&self.uploaded, id)
+    }
+
+    fn within(root: &Path, id: &str) -> Run<PathBuf> {
+        let folder = root.join(id);
         match folder.symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Code::AssetMissing),
             _ => state::directory(&folder).map_err(|_| Code::AssetInvalid)?,
@@ -57,7 +74,11 @@ impl Assets {
     }
 
     pub fn certificate(&self, id: &str) -> Run<OwnCertificate> {
-        certificate(&self.folder(id)?).ok_or(Code::AssetInvalid)
+        let folder = match (self.folder(id), &self.mounted) {
+            (Err(Code::AssetMissing), Some(mounted)) => Self::within(mounted, id),
+            (found, _) => found,
+        }?;
+        certificate(&folder).ok_or(Code::AssetInvalid)
     }
 
     /// A private copy in the empty folder `into`, under the name it has in an app.
@@ -446,8 +467,20 @@ pub mod tests {
             .map(|f| f.unwrap().file_name())
             .collect();
         assert_eq!(left, [KEPT]);
-        let kept = Assets(dir.path().into()).certificate("a").unwrap();
+        let kept = Assets::from(dir.path().to_owned());
+        let kept = kept.certificate("a").unwrap();
         assert_eq!(kept.profiles.len(), 2);
+        // Mounted ones are looked for after the uploaded, and only certificates.
+        let mounted = Assets {
+            uploaded: dir.path().join("none"),
+            mounted: Some(dir.path().into()),
+        };
+        assert!(mounted.certificate("a").is_ok());
+        assert_eq!(mounted.certificate("b").err(), Some(Code::AssetMissing));
+        assert_eq!(
+            mounted.icon("a", dir.path()).err(),
+            Some(Code::AssetMissing)
+        );
         assert_eq!(answer(&folder), said, "checked again");
         // A run stopped between keeping it and removing the upload is finished by the next.
         fs::write(folder.join(PASSWORD), password).unwrap();
@@ -593,7 +626,7 @@ pub mod tests {
     #[test]
     fn only_private_files_of_the_servers_own_are_used() {
         let dir = scratch().unwrap();
-        let assets = Assets(dir.path().into());
+        let assets = Assets::from(dir.path().to_owned());
         let into = scratch().unwrap();
         let tweak = |id: &str| assets.tweak(id, into.path()).err();
         assert_eq!(tweak("gone"), Some(Code::AssetMissing));

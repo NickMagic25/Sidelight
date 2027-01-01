@@ -9,9 +9,11 @@ import base64
 import http.client
 import io
 import json
+import os
 import plistlib
 import re
 import runpy
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -420,18 +422,78 @@ def check_assets(request):
     upload("entitlements", "bad.plist", b"invalid", 422)
     refused = upload("certificate", "test.p12", p12, 422, b"wrong-fixture-password")
     check(refused["error"]["code"] == "password_wrong", "certificate password error")
-    check(request("GET", "assets") == {"assets": []}, "rejected asset was retained")
+    def uploaded():
+        return [a for a in request("GET", "assets")["assets"] if not a.get("mounted")]
+
+    check(not uploaded(), "rejected asset was retained")
     files = [
         upload("entitlements", "entitlements.plist", plistlib.dumps({"fixture": True})),
         upload("tweak", "Tweak.dylib", (SIGNING / "Tweak.dylib").read_bytes()),
         upload("icon", "icon.png", (store["ROOT"] / ".github/images/icon.png").read_bytes()),
         upload("certificate", "test.p12", p12, password=b"pw"),
     ]
-    check(request("GET", "assets")["assets"] == files, "missing asset")
+    check(uploaded() == files, "missing asset")
     check(all(set(f) <= {"id", "name", "kind", "teamId", "expiresAt"} for f in files), "private asset fields")
     check(files[-1]["teamId"] == "ABCDE12345", "test certificate profile mismatch")
     print("PASS  Real helper validated four signing file types, refused a wrong password and listed metadata")
     return {f["kind"]: f["id"] for f in files}
+
+
+def mount_certificate(folder):
+    """One certificate, each file behind a link as Kubernetes mounts a Secret, and one with the wrong password."""
+    for name, password in (("work", b"pw\n"), ("broken", b"wrong-fixture-password")):
+        version = folder / name / "..version"
+        version.mkdir(parents=True)
+        (folder / name / "..data").symlink_to("..version")
+        for key, content in (("certificate.p12", (SIGNING / "old-style.p12").read_bytes()), ("password", password),
+                             ("any.mobileprovision", (SIGNING / "profile.mobileprovision").read_bytes())):
+            (version / key).write_bytes(content)
+            (version / key).chmod(0o644)
+            (folder / name / key).symlink_to("..data/" + key)
+
+
+def mend_certificate(folder):
+    """Swaps in a new version whole, as Kubernetes does."""
+    shutil.copytree(folder / "..version", folder / "..mended")
+    (folder / "..mended/password").write_bytes(b"pw")
+    (folder / "..next").symlink_to("..mended")
+    os.replace(folder / "..next", folder / "..data")
+
+
+def check_mended(request, compose):
+    """Once a minute the server looks for changes."""
+    deadline = time.monotonic() + 90
+    while len([a for a in request("GET", "assets")["assets"] if a.get("mounted")]) != 2:
+        check(time.monotonic() < deadline, "changed certificate not picked up")
+        time.sleep(1)
+    check("certificate broken is ready" in compose("logs", "--no-color", "api"), "change not explained")
+    print("PASS  Mended mounted certificate picked up without a restart")
+
+
+def check_mounted(request, run, compose):
+    mounted, = request("GET", "assets")["assets"]
+    check(mounted["mounted"] and mounted["kind"] == "certificate" and mounted["teamId"] == "ABCDE12345",
+          "mounted certificate missing")
+    refused = request("DELETE", "assets/" + mounted["id"], 409, auth="browser")
+    check(refused["error"]["code"] == "asset_mounted", "mounted certificate could be deleted")
+    fixture = request("POST", "apps", 201, (SIGNING / "UpdateTest.ipa").read_bytes())["id"]
+    op = run("export", fixture, "exported", options={"certificateId": mounted["id"]})
+    with zipfile.ZipFile(io.BytesIO(request("GET", "operations/" + op["id"] + "/ipa"))) as packed:
+        check(packed.getinfo("Payload/UpdateTest.app/embedded.mobileprovision").file_size > 0, "unsigned export")
+    request("DELETE", "apps/" + fixture, 204)
+    check(not compose("exec", "-T", "api", "ls", "-A", "/state/assets"), "mounted key reached the state volume")
+    keys = compose("exec", "-T", "api", "find", "/state", "/data", "-name", "*.pem", "-o", "-name", "*.p12",
+                   "-o", "-name", "password", "-o", "-name", "opened-certificates")
+    check(not keys, "signing files left on a volume")
+    opened = "/run/certificates/opened-certificates"
+    kept = compose("exec", "-T", "api", "find", opened, "-mindepth", "1", "-maxdepth", "2").splitlines()
+    check(len(kept) == 2 and kept[1] == kept[0] + "/" + mounted["id"], "upload left behind")
+    left = compose("exec", "-T", "api", "find", opened, "-name", "*.p12", "-o", "-name", "password")
+    check(not left, "opened certificate kept its password")
+    logs = compose("logs", "--no-color", "api")
+    check("certificate work is ready" in logs and "certificate broken can't be used: password_wrong" in logs,
+          "mounted certificates not explained")
+    print("PASS  Real helper opened a mounted certificate in memory, signed with it and refused a broken one")
 
 
 def check_exports(request, run, compose, tv, assets):
@@ -520,6 +582,14 @@ def check_removal(request, compose, tablet, exports):
 def smoke(tmp, browser=None, setup_browser=None):
     override = tmp / "isolation.json"
     config = {"services": {"api": {}}, "networks": {"storage": {"internal": True}}}
+    mount_certificate(tmp / "certificates")
+    config["services"]["api"] = {
+        "environment": {"SIDELIGHT_CERTIFICATES_DIR": "/run/secrets/certificates",
+                        "SIDELIGHT_CERTIFICATES_WORK_DIR": "/run/certificates"},
+        # As Kubernetes gives an emptyDir to a Pod with an fsGroup.
+        "tmpfs": ["/run/certificates:size=4m,uid=0,gid=65532,mode=2777"],
+        "volumes": [{"type": "bind", "source": str(tmp / "certificates"),
+                     "target": "/run/secrets/certificates", "read_only": True}]}
     override.write_text(json.dumps(config))
 
     def compose(*args, stdin=None, binary=False):
@@ -630,9 +700,12 @@ def smoke(tmp, browser=None, setup_browser=None):
         if setup_browser is not None:
             setup_browser(port, basic)
         check_pairing(request, tv)
+        check_mounted(request, run, compose)
+        mend_certificate(tmp / "certificates/broken")
         assets = check_assets(request)
         asset = assets["entitlements"]
         check_exports(request, run, compose, tv, assets)
+        check_mended(request, compose)
         email = "fixture@example.invalid"
         account = {"email": email, "first_name": "Fixture", "team_id": "ABCDE12345",
                    "adsid": "synthetic-id", "xcode_gs_token": "synthetic-session"}

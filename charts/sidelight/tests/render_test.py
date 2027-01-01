@@ -73,7 +73,7 @@ def defaults():
     assert not any(k.startswith(("SIDELIGHT_S3", "SIDELIGHT_TAILSCALE", "SIDELIGHT_TEAM")) for k in env)
     assert {v["name"] for v in spec["volumes"]} == {"storage", "web-tmp"}
     assert not {"SIDELIGHT_NETWORK", "SIDELIGHT_STORAGE", "SIDELIGHT_TOKEN_FILE", "SIDELIGHT_STAGING_DIR",
-                "SIDELIGHT_SCRATCH_DIR", "TMPDIR"} & set(env)
+                "SIDELIGHT_SCRATCH_DIR", "TMPDIR", "SIDELIGHT_CERTIFICATES_DIR"} & set(env)
 
 
 def mock():
@@ -103,6 +103,14 @@ def mock():
         assert secret["defaultMode"] == 0o440 and ("ExternalSecret", secret["secretName"]) in found
         for item in secret["items"]:
             assert f"{mounts[name]}/{item['path']}" in env.values()
+    # A certificate's Secret is mounted whole, and its key is opened in memory.
+    secret = volumes["certificate-work"]["secret"]
+    assert secret == {"secretName": "sidelight-certificate", "defaultMode": 0o440}
+    assert ("ExternalSecret", secret["secretName"]) in found
+    assert mounts["certificate-work"] == env["SIDELIGHT_CERTIFICATES_DIR"] + "/work"
+    assert not any("subPath" in m for m in api["volumeMounts"] if m["name"] == "certificate-work")
+    assert mounts["opened-certificates"] == env["SIDELIGHT_CERTIFICATES_WORK_DIR"]
+    assert volumes["opened-certificates"]["emptyDir"]["medium"] == "Memory"
     route = found["HTTPRoute", "sidelight"]["spec"]
     assert route["rules"] == [{"backendRefs": [{"name": "sidelight", "port": 80}]}]
     redirect, = found["HTTPRoute", "sidelight-redirect"]["spec"]["rules"]
@@ -141,6 +149,10 @@ def options():
     assert volume == {"name": "scratch", "ephemeral": {"volumeClaimTemplate": {"spec": {
         "accessModes": ["ReadWriteOnce"], "storageClassName": "fast",
         "resources": {"requests": {"storage": "8Gi"}}}}}}
+
+    found = render({"certificates": [{"name": "1", "existingSecret": "123"}]})
+    volume, = (v for v in pod(found)["volumes"] if v["name"] == "certificate-1")
+    assert volume["secret"]["secretName"] == "123"
 
     found = render({"ingress": {"enabled": True, "hosts": ["store.example.com"]},
                     "tailscale": {"ingress": {"enabled": True}}})
@@ -186,6 +198,9 @@ def refusals():
     refuse("must start with a letter", egress(("tv", "100.90.0.10"), fullnameOverride="1sidelight"))
     refuse("endpoint", {"s3": {"enabled": True, "region": "r", "bucket": "apps", "existingSecret": "s"}})
     refuse("already set by the chart", {"api": {"env": [{"name": "SIDELIGHT_LISTEN", "value": "x"}]}})
+    refuse("listed twice", {"certificates": [{"name": "a", "existingSecret": "s"}] * 2})
+    refuse("/certificates/0/name", {"certificates": [{"name": "../a", "existingSecret": "s"}]})
+    refuse("existingSecret", {"certificates": [{"name": "a"}]})
     refuse("needs an HTTPRoute", {"backendTrafficPolicy": {"enabled": True}})
 
 

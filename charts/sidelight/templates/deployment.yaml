@@ -159,6 +159,16 @@ spec:
               mountPath: /run/secrets/auth
               readOnly: true
             {{- end }}
+            {{- range $.Values.certificates }}
+            # Whole, not by subPath, so a renewed Secret reaches the running server.
+            - name: certificate-{{ .name }}
+              mountPath: /run/secrets/certificates/{{ .name }}
+              readOnly: true
+            {{- end }}
+            {{- if $.Values.certificates }}
+            - name: opened-certificates
+              mountPath: /run/certificates
+            {{- end }}
             {{- with .extraVolumeMounts }}{{ toYaml . | nindent 12 }}{{- end }}
         {{- end }}
       volumes:
@@ -225,6 +235,24 @@ spec:
               - key: {{ .secretKey | quote }}
                 path: token
         {{- end }}
+        {{- end }}
+        {{- $names := list }}
+        {{- range .Values.certificates }}
+        {{- if has .name $names }}
+        {{- fail (printf "certificates: %s is listed twice" .name) }}
+        {{- end }}
+        {{- $names = append $names .name }}
+        - name: certificate-{{ .name }}
+          secret:
+            secretName: {{ .existingSecret | quote }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if .Values.certificates }}
+        # The opened keys, in memory only.
+        - name: opened-certificates
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
         {{- end }}
         {{- with .Values.extraVolumes }}{{ toYaml . | nindent 8 }}{{- end }}
       {{- with .Values.nodeSelector }}

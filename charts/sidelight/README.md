@@ -56,6 +56,46 @@ manages and the token, so losing it means setting up every device again.
 - Several releases can share one bucket and prefix, each with its own claim.
   [How that works](../../docs/server-store.md#several-servers-on-one-bucket).
 
+## Your own certificates
+
+To [sign with your own certificate](../../docs/server-worker.md#use-your-own-certificate) instead of an Apple ID, mount it from a Secret. Nothing
+has to be uploaded, and the key stays off the claim.
+
+```yaml
+certificates:
+  - name: work
+    existingSecret: sidelight-certificate
+```
+
+The Secret needs one key ending in `.p12`, at least one ending in `.mobileprovision`, and the `.p12`'s password in a key named `password`. Leave out
+`password` if it has none.
+
+With the External Secrets Operator, store the two files as base64, because most secret stores only hold text. `decodingStrategy: Base64` turns them
+back into files:
+
+```yaml
+externalSecrets:
+  enabled: true
+  items:
+    - name: sidelight-certificate
+      spec:
+        refreshInterval: 1h
+        secretStoreRef: {kind: ClusterSecretStore, name: my-store}
+        target: {name: sidelight-certificate, creationPolicy: Owner}
+        data:
+          - secretKey: certificate.p12
+            remoteRef: {key: apps/sidelight-certificate, property: p12, decodingStrategy: Base64}
+          - secretKey: password
+            remoteRef: {key: apps/sidelight-certificate, property: password}
+          - secretKey: any-app.mobileprovision
+            remoteRef: {key: apps/sidelight-certificate, property: profile, decodingStrategy: Base64}
+```
+
+- The Pod doesn't start until the Secret exists.
+- A changed Secret reaches the running server within a few minutes, without a restart. Keep the same `name` when you renew a certificate, so apps
+  that use it still find it.
+- If a certificate can't be used, the server still starts. Look for `The mounted certificate` in the `api` container's log.
+
 ## Choose access
 
 These are off by default and independent of each other.

@@ -104,6 +104,12 @@ HTTP off a second interface, but kubectl port-forward can't reach it. */}}
 - name: SIDELIGHT_TOKEN_FILE
   value: /run/secrets/auth/token
 {{- end }}
+{{- if .Values.certificates }}
+- name: SIDELIGHT_CERTIFICATES_DIR
+  value: /run/secrets/certificates
+- name: SIDELIGHT_CERTIFICATES_WORK_DIR
+  value: /run/certificates
+{{- end }}
 {{- if .Values.staging.enabled }}
 - name: SIDELIGHT_STAGING_DIR
   value: /staging

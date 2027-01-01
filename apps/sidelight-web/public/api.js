@@ -112,7 +112,7 @@ function readDevice(value) {
 const ASSETS = ['certificate', 'tweak', 'entitlements', 'icon'];
 function readAsset(value) {
   if (!value || typeof value.id !== 'string' || !value.id || !ASSETS.includes(value.kind)) throw unexpected();
-  return { id: value.id, name: words(value.name) || 'Unnamed file', kind: value.kind, teamId: words(value.teamId), expiresAt: words(value.expiresAt) };
+  return { id: value.id, name: words(value.name) || 'Unnamed file', kind: value.kind, teamId: words(value.teamId), expiresAt: words(value.expiresAt), mounted: value.mounted === true };
 }
 
 const list = (value, read) => {

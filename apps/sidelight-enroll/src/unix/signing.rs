@@ -423,7 +423,7 @@ mod tests {
             upload(&assets, &id(letter), &[("entitlements.plist", &plist)]);
             let options = json!({"singleProfile": true, "entitlementsId": id(letter)});
             let options: Options = serde_json::from_value(options).unwrap();
-            let kept = super::super::super::assets::Assets(assets.clone());
+            let kept = super::super::super::assets::Assets::from(assets.clone());
             let files = options.files(Some(&kept)).unwrap();
             let expected = match fits {
                 true => Ok(Some(app_id.to_owned())),
@@ -593,7 +593,7 @@ mod tests {
             &id("b"),
             &[profile(&[("Entitlements", Value::Dictionary(only))])],
         );
-        let assets = super::super::super::assets::Assets(assets);
+        let assets = super::super::super::assets::Assets::from(assets);
         let device = Device::saved("Phone", DEVICE, false, false);
         for (letter, options, expected) in [
             ("a", json!({}), natural.as_str()),

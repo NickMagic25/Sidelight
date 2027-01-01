@@ -296,6 +296,27 @@
         }
       }
     },
+    "certificates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?$"
+          },
+          "existingSecret": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "name",
+          "existingSecret"
+        ]
+      }
+    },
     "devices": {
       "type": "object",
       "additionalProperties": false,

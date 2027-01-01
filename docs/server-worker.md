@@ -488,7 +488,28 @@ You can sign with your own `.p12` instead of an Apple ID. Its profile must inclu
 - **The server can't refresh or renew these apps.** When the certificate or profile ends, the app stops opening. Before then, choose
   **Stop managing** and install it again with newer files.
 - The server uses the `.p12` password once, then deletes the password and the `.p12`. **It keeps the signing key** so that it can sign,
-  and so do your backups.
+  and so do your backups. A [mounted certificate](#mount-a-certificate-from-a-secret) avoids this.
+
+#### Mount a certificate from a Secret
+
+On Kubernetes the certificate can come from a Secret instead, for example one that the External Secrets Operator keeps up to date.
+The [chart's README](../charts/sidelight/README.md#your-own-certificates) shows how. Anywhere else, mount a folder and set
+`SIDELIGHT_CERTIFICATES_DIR` to its path in the container. Inside, make one folder for each certificate, holding its `.p12`, its profiles and a
+file named `password`. Leave out `password` if the `.p12` has none.
+
+- **On Kubernetes the key never goes in `/state`,** so it isn't in your backups. The server opens it in a folder in memory, which it clears at
+  each start. Anywhere else, set `SIDELIGHT_CERTIFICATES_WORK_DIR` to a folder in memory for the same. The server's user, UID and GID 65532, must
+  be able to write there. Without it, the opened key is in `SIDELIGHT_SCRATCH_DIR`, or in `/state` if that isn't set either.
+- The certificate is listed under **Signing files**, marked **From the server's setup**. It can't be deleted there.
+- **The server looks for changes every minute.** A job that is already running finishes with the certificate it started with. A renewed certificate takes over from the old one if the
+  folder's name and the team are the same. Apps already installed keep their old signature until you install them again.
+- If the new files can't be used, the certificate before them stays in use until the server restarts. The server's log says why, with the
+  [same codes as an upload](../apps/sidelight-server/openapi.json), or `p12_missing`, `p12_repeated`, `profile_missing` or `too_large`.
+- An expired certificate can't be opened again after a restart.
+- While a certificate can't be opened, automatic updates that need it are tried again every 30 minutes. Anything you start yourself is refused,
+  so start it again once the certificate is back.
+- To remove a certificate, take its folder away and restart the server.
+- A new line at the end of the `password` file is ignored.
 
 ### Choose which add-ons to keep
 

@@ -12,6 +12,8 @@ Newest first. Most entries link to the document that explains how the change wor
   ([server-store.md](docs/server-store.md))
 - **A Helm chart runs the server on Kubernetes.** With S3 it needs only a small claim for its own state.
   ([the chart's README](charts/sidelight/README.md))
+- **Your own certificate can come from a Kubernetes Secret,** including one from the External Secrets Operator. The key
+  stays in memory and a renewed certificate needs no restart. ([the chart's README](charts/sidelight/README.md#your-own-certificates))
 - **The server imports several files at once** from a GitHub release or a source. If one is refused, the rest still go on.
 
 ## [1.6.0] - 2026-12-31

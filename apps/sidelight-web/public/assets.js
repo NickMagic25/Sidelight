@@ -82,7 +82,8 @@ export function signingFiles({ $, el, icon, plain, when, confirmThen, toast, ses
             el('div', {}, el('bdi', {}, file.name)),
             file.teamId || file.expiresAt ? el('small', { class: file.expiresAt && isPast(file.expiresAt) ? 'late' : '' }, [file.teamId && `Team ${file.teamId}`,
               file.expiresAt && `${isPast(file.expiresAt) ? 'Expired' : 'Until'} ${when(file.expiresAt)}`].filter(Boolean).join(' · ')) : null,
-            el('button', { class: 'link bad', type: 'button', 'aria-label': `Delete ${plain(file.name)}`, on: { click: () => remove(file) } }, 'Delete')))) : el('p', { class: 'fine' }, words.about),
+            file.mounted ? el('small', {}, 'From the server’s setup')
+              : el('button', { class: 'link bad', type: 'button', 'aria-label': `Delete ${plain(file.name)}`, on: { click: () => remove(file) } }, 'Delete')))) : el('p', { class: 'fine' }, words.about),
           el('button', { class: 'btn', type: 'button', 'data-add': kind, on: { click: () => add(kind) } }, `Add ${words.one}`));
       }));
   }

@@ -351,9 +351,10 @@ impl Config {
             });
             let address = get("SIDELIGHT_DEVICE_ADDRESS").and_then(|at| at.parse().ok());
             let assets = get("SIDELIGHT_ASSETS_DIR").map(PathBuf::from);
+            let mounted = get("SIDELIGHT_MOUNTED_ASSETS_DIR").map(PathBuf::from);
             let ready = (address.is_some() || request.action == Action::Export)
                 && (team.is_some() || !request.options.by_apple_id())
-                && assets.as_ref().is_none_or(|dir| dir.is_absolute());
+                && assets.iter().chain(&mounted).all(|dir| dir.is_absolute());
             if !ready {
                 return None;
             }
@@ -362,7 +363,7 @@ impl Config {
                 team,
                 new_certificate: on("SIDELIGHT_ALLOW_NEW_CERTIFICATE"),
                 data: account::folder(&get)?,
-                assets: assets.map(Assets),
+                assets: assets.map(|uploaded| Assets { uploaded, mounted }),
             })
         };
         config().ok_or(Code::NotConfigured)
@@ -1574,8 +1575,10 @@ mod tests {
         ] {
             assert_eq!(read(Some((name, value))).err(), Some(Code::NotConfigured));
         }
-        let relative = read(Some(("SIDELIGHT_ASSETS_DIR", Some("assets"))));
-        assert_eq!(relative.err(), Some(Code::NotConfigured));
+        for name in ["SIDELIGHT_ASSETS_DIR", "SIDELIGHT_MOUNTED_ASSETS_DIR"] {
+            let relative = read(Some((name, Some("assets"))));
+            assert_eq!(relative.err(), Some(Code::NotConfigured));
+        }
         // Each is needed only by what uses it.
         let mut asked = request("export", None);
         let export = parse(&asked).unwrap();

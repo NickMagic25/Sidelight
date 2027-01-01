@@ -330,8 +330,14 @@ async fn execute(
             return Receipt::refused("target_changed");
         }
     }
+    // Kept to the end of the job, so a renewal meanwhile doesn't take it away.
+    let mounted = job.options["certificateId"].as_str();
+    let mounted = mounted.and_then(|id| s.mounted.hold(id));
     if !assets::present(s, &job.options) {
-        return Receipt::refused("asset_missing");
+        return match assets::awaited(s, &job.options) {
+            true => Receipt::retry("asset_missing"),
+            false => Receipt::refused("asset_missing"),
+        };
     }
     let Ok(app) = s.catalog.get(&job.app_id).await else {
         return Receipt::retry("archive_unavailable");
@@ -403,7 +409,11 @@ async fn execute(
     let Ok(scratch) = scratch.tempdir_in(staging) else {
         return Receipt::retry("no_space");
     };
-    let Ok(mut child) = crate::helper()
+    let mut helper = crate::helper();
+    if let Some(mounted) = &mounted {
+        helper.env("SIDELIGHT_MOUNTED_ASSETS_DIR", mounted.path());
+    }
+    let Ok(mut child) = helper
         .arg("execute")
         .arg(&d.dir)
         .arg(dir.join("request.json"))

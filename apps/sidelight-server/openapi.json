@@ -1893,7 +1893,7 @@
             }
           },
           "409": {
-            "description": "Used by an installation or active operation",
+            "description": "Used by an installation or active operation (asset_in_use), or from the server's own setup (asset_mounted)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3782,7 +3782,7 @@
       "AssetId": {
         "type": "string",
         "pattern": "^[0-9a-f]{64}$",
-        "description": "ID of an uploaded signing file"
+        "description": "ID of a signing file"
       },
       "Asset": {
         "type": "object",
@@ -3816,6 +3816,10 @@
             "type": "string",
             "format": "date-time",
             "description": "Certificates only. The earlier of the certificate's end and its last profile's end."
+          },
+          "mounted": {
+            "type": "boolean",
+            "description": "True for a certificate from the server's own setup, such as a Kubernetes Secret. It can't be deleted here. Left out otherwise."
           }
         }
       },

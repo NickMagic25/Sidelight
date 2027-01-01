@@ -83,6 +83,14 @@ auth:
   existingSecret: ""
   secretKey: token # 64 hexadecimal characters
 
+# Your own signing certificates, from Secrets. Each Secret holds one .p12, one or more
+# .mobileprovision profiles and, if the .p12 has one, its password under the key
+# "password". The keys' endings matter, not the rest of their names. A changed Secret
+# is picked up without a restart. They are kept in memory, never on the claim.
+certificates: []
+# - name: work # lowercase, up to 50 characters. Keep it when you renew the certificate
+#   existingSecret: sidelight-certificate
+
 # What the server may do to devices. The Apple team comes from the account chosen
 # on the web page. To pin one, set SIDELIGHT_TEAM_ID in api.env.
 devices:

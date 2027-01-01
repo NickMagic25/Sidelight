@@ -57,6 +57,7 @@ struct AppState {
     worker: Arc<Semaphore>,
     /// A finished job's result can't be saved yet.
     unsaved: std::sync::atomic::AtomicBool,
+    mounted: assets::mounted::Mounted,
     stop: tokio::sync::watch::Sender<bool>,
 }
 
@@ -283,17 +284,19 @@ fn prepare_accounts(state: &Path) -> Result<()> {
     private_dir(&parent.join("Sidelight"))
 }
 
-/// A disk for everything a restart may lose, so the other volumes can be small.
-fn scratch_root() -> Option<PathBuf> {
-    env::var_os("SIDELIGHT_SCRATCH_DIR")
+fn folder(key: &str) -> Option<PathBuf> {
+    env::var_os(key)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
 }
 
+/// A disk for everything a restart may lose, so the other volumes can be small.
+fn scratch_root() -> Option<PathBuf> {
+    folder("SIDELIGHT_SCRATCH_DIR")
+}
+
 fn staging_root() -> Option<PathBuf> {
-    env::var_os("SIDELIGHT_STAGING_DIR")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
+    folder("SIDELIGHT_STAGING_DIR")
 }
 
 // The optional working disk may outlive a server crash. Only sweep our own
@@ -551,6 +554,10 @@ async fn main() -> Result<()> {
     }
     devices::init(&state)?;
     assets::init(&state)?;
+    let certificates = folder("SIDELIGHT_CERTIFICATES_DIR");
+    let work = folder("SIDELIGHT_CERTIFICATES_WORK_DIR");
+    let mounted = assets::mounted::Mounted::prepare(certificates, work, &scratch)
+        .context("check SIDELIGHT_CERTIFICATES_DIR and SIDELIGHT_CERTIFICATES_WORK_DIR")?;
     ops::init(&data, &scratch)?;
     let listener = tokio::net::TcpListener::bind(address).await?;
     let catalog = catalog::Catalog::open(&data, catalog_scratch.as_deref()).await?;
@@ -565,6 +572,7 @@ async fn main() -> Result<()> {
         control: Default::default(),
         sources: Default::default(),
         unsaved: Default::default(),
+        mounted,
         stop: tokio::sync::watch::channel(false).0,
     });
     // A failed cleanup leaves the slot fenced off by the durable marker.
@@ -572,7 +580,10 @@ async fn main() -> Result<()> {
     if devices::recover(&s).is_err() {
         eprintln!("Device removal is incomplete. Check server storage, then retry Remove device.");
     }
+    // Before the first job, which may sign with one.
+    assets::mounted::load(&s).await;
     let app = routes(s.clone(), token);
+    let certificates = tokio::spawn(assets::mounted::follow(s.clone()));
     let sources = tokio::spawn(sources::run(s.clone()));
     let worker = tokio::spawn(ops::run(s.clone()));
     let library = s.catalog.clone();
@@ -585,7 +596,7 @@ async fn main() -> Result<()> {
         .await;
     s.stop.send_replace(true);
     s.control.shutdown().await;
-    for task in [sources, details, follow] {
+    for task in [sources, details, follow, certificates] {
         task.abort();
         let _ = task.await;
     }
@@ -625,6 +636,7 @@ async fn test_state(root: &Path) -> Shared {
         control: Default::default(),
         sources: Default::default(),
         unsaved: Default::default(),
+        mounted: Default::default(),
         stop: tokio::sync::watch::channel(false).0,
     })
 }

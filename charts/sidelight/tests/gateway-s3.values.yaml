@@ -23,6 +23,10 @@ auth:
   existingSecret: sidelight-auth
   secretKey: token
 
+certificates:
+  - name: work
+    existingSecret: sidelight-certificate
+
 devices:
   allowWebSetup: false
   allowWrites: true
@@ -86,7 +90,7 @@ gatewayRoutes:
 backendTrafficPolicy:
   enabled: true
 
-# Creates the two Secrets named above.
+# Creates the three Secrets named above.
 externalSecrets:
   enabled: true
   items:
@@ -106,3 +110,15 @@ externalSecrets:
             remoteRef: {key: apps/sidelight, property: s3-access-key}
           - secretKey: secret-key
             remoteRef: {key: apps/sidelight, property: s3-secret-key}
+    # The two files are stored as base64 and arrive as they were.
+    - name: sidelight-certificate
+      spec:
+        secretStoreRef: {kind: ClusterSecretStore, name: openbao}
+        target: {name: sidelight-certificate, creationPolicy: Owner}
+        data:
+          - secretKey: certificate.p12
+            remoteRef: {key: apps/sidelight-certificate, property: p12, decodingStrategy: Base64}
+          - secretKey: password
+            remoteRef: {key: apps/sidelight-certificate, property: password}
+          - secretKey: any-app.mobileprovision
+            remoteRef: {key: apps/sidelight-certificate, property: profile, decodingStrategy: Base64}

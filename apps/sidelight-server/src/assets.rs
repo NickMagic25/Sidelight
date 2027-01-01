@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use std::{fs, path::Path, process::Stdio, time::Duration};
 use tokio::io::AsyncWriteExt;
 
-#[derive(Debug, Serialize, Deserialize)]
+pub mod mounted;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Asset {
     id: String,
@@ -25,6 +27,9 @@ struct Asset {
     team_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     expires_at: Option<String>,
+    /// The deployment's own, which the page can't delete. Never in the saved list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mounted: bool,
 }
 
 fn load(root: &Path) -> anyhow::Result<Vec<Asset>> {
@@ -71,12 +76,14 @@ pub fn present(s: &AppState, options: &Value) -> bool {
     let Ok(items) = load(&s.state) else {
         return false;
     };
+    let mounted = |id: &Value| id.as_str().is_some_and(|id| s.mounted.has(id));
     let matches = |kind: &str, id: &Value| {
-        items.iter().any(|a| {
-            a.kind == kind
-                && id.as_str() == Some(a.id.as_str())
-                && s.state.join("assets").join(&a.id).is_dir()
-        })
+        kind == "certificate" && mounted(id)
+            || items.iter().any(|a| {
+                a.kind == kind
+                    && id.as_str() == Some(a.id.as_str())
+                    && s.state.join("assets").join(&a.id).is_dir()
+            })
     };
     [
         ("certificate", "certificateId"),
@@ -90,6 +97,14 @@ pub fn present(s: &AppState, options: &Value) -> bool {
             .is_none_or(|ids| ids.iter().all(|id| matches("tweak", id)))
 }
 
+/// Whether its certificate may be a mounted one that isn't open yet, such as after a restart with a bad Secret.
+/// Once all that are set up are open, a missing one is gone.
+pub fn awaited(s: &AppState, options: &Value) -> bool {
+    let uploaded = |id: &str| load(&s.state).is_ok_and(|items| items.iter().any(|a| a.id == id));
+    let id = options["certificateId"].as_str();
+    s.mounted.waiting() && id.is_some_and(|id| !s.mounted.has(id) && !uploaded(id))
+}
+
 pub fn routes() -> Router<Shared> {
     Router::new()
         .route(
@@ -99,15 +114,23 @@ pub fn routes() -> Router<Shared> {
         .route("/api/v1/assets/{id}", delete(remove))
 }
 async fn list(State(s): State<Shared>) -> Response {
-    let Ok(items) = load(&s.state) else {
+    let Ok(mut items) = load(&s.state) else {
         return storage_error();
     };
+    items.extend(s.mounted.list());
     Json(json!({"assets":items})).into_response()
 }
 
 async fn remove(State(s): State<Shared>, Param(id): Param<String>) -> Response {
     if !valid_id(&id) {
         return invalid();
+    }
+    if s.mounted.has(&id) {
+        return problem(
+            409,
+            "asset_mounted",
+            "This certificate comes from the server's own setup. Remove it there.",
+        );
     }
     let _lock = s.gate.lock().await;
     let Ok(mut items) = load(&s.state) else {
@@ -225,6 +248,17 @@ async fn stage(mut form: Multipart, folder: &Path) -> Result<Asset, Box<Response
     if format == "certificate" && !password {
         create(&folder.join("password")).await.map_err(unsaved)?;
     }
+    inspect(folder, format, &name).await.map_err(|code| {
+        Box::new(match code.as_str() {
+            "storage_unavailable" => storage_error(),
+            code => problem(422, code, "The server could not import this signing file."),
+        })
+    })
+}
+
+/// Has the helper check what is in `folder`, and open a certificate. Otherwise the code that says why not.
+async fn inspect(folder: &Path, format: &str, name: &str) -> Result<Asset, String> {
+    let storage = || "storage_unavailable".to_owned();
     let out = tokio::time::timeout(
         Duration::from_secs(90),
         helper()
@@ -237,8 +271,8 @@ async fn stage(mut form: Multipart, folder: &Path) -> Result<Asset, Box<Response
     .ok()
     .and_then(Result::ok)
     .filter(|o| o.status.success())
-    .ok_or_else(storage_error)?;
-    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| storage_error())?;
+    .ok_or_else(storage)?;
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| storage())?;
     if v["status"] != "ok" || v["kind"] != format {
         let code = v["code"]
             .as_str()
@@ -262,39 +296,44 @@ async fn stage(mut form: Multipart, folder: &Path) -> Result<Asset, Box<Response
                 )
             })
             .unwrap_or("asset_invalid");
-        return Err(problem(422, code, "The server could not import this signing file.").into());
+        return Err(code.to_owned());
     }
     if format == "certificate"
         && (folder.join("password").exists()
             || folder.join("certificate.p12").exists()
             || !folder.join("certificates").is_dir())
     {
-        return Err(storage_error().into());
+        return Err(storage());
     }
     Ok(Asset {
         id: random_id(),
         kind: format.to_owned(),
-        name: v["name"].as_str().unwrap_or(&name).to_owned(),
+        name: v["name"].as_str().unwrap_or(name).to_owned(),
         team_id: v["teamId"].as_str().map(str::to_owned),
         expires_at: v["expiresAt"].as_str().map(str::to_owned),
+        mounted: false,
     })
 }
-async fn add(State(s): State<Shared>, form: Multipart) -> Response {
-    let folder = s.state.join("assets");
-    let dir = match tempfile::Builder::new()
+
+/// A private folder for one upload, removed unless it is kept under another name.
+fn private_upload(within: &Path) -> std::io::Result<tempfile::TempDir> {
+    let dir = tempfile::Builder::new()
         .prefix(".upload-")
-        .tempdir_in(&folder)
-    {
-        Ok(dir) => dir,
-        Err(e) => return unsaved(e),
-    };
+        .tempdir_in(within)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).is_err() {
-            return storage_error();
-        }
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
     }
+    Ok(dir)
+}
+
+async fn add(State(s): State<Shared>, form: Multipart) -> Response {
+    let folder = s.state.join("assets");
+    let dir = match private_upload(&folder) {
+        Ok(dir) => dir,
+        Err(e) => return unsaved(e),
+    };
     let asset = match stage(form, dir.path()).await {
         Ok(asset) => asset,
         Err(r) => return *r,
@@ -319,6 +358,28 @@ async fn add(State(s): State<Shared>, form: Multipart) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_a_mounted_certificate_is_waited_for() {
+        let root = tempfile::tempdir().unwrap();
+        let s = crate::test_state(root.path()).await;
+        let options = json!({"certificateId": "a".repeat(64)});
+        assert!(!present(&s, &options) && !awaited(&s, &options));
+        let mut s = std::sync::Arc::into_inner(s).unwrap();
+        let source = root.path().join("source");
+        fs::create_dir(&source).unwrap();
+        s.mounted = mounted::Mounted::prepare(Some(source.clone()), None, root.path()).unwrap();
+        assert!(!awaited(&s, &options), "none is set up");
+        fs::create_dir(source.join("work")).unwrap();
+        assert!(!present(&s, &options) && awaited(&s, &options));
+        assert!(!awaited(&s, &json!({"iconId": "a".repeat(64)})));
+        let list = json!([{"id": "a".repeat(64), "name": "Demo", "kind": "certificate"}]);
+        write_json(&s.state.join("assets.json"), &list).unwrap();
+        assert!(
+            !awaited(&s, &options),
+            "an uploaded one that is gone stays gone"
+        );
+    }
 
     #[test]
     fn a_stored_file_nobody_can_see_goes_at_the_next_start() {
