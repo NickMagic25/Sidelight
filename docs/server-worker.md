@@ -525,7 +525,8 @@ Open **Sources** in the library and paste a public `https://` link to one of the
 - an AltStore-style source. Apps it marks for Apple TV are listed with **tvOS**. If an app has a file for each kind of
   device and the source marks them, or their names tell them apart, both are listed
 
-Choose the app and import it, then install it as usual. The link can't contain a password, a token or anything after a `?`.
+Tick one or more files and import them, then install the app as usual. They're imported one at a time, so keep the page
+open until they finish. The link can't contain a password, a token or anything after a `?`.
 Private repositories and addresses on your own network don't work. Following compares version numbers inside the IPA.
 If a second beta or a final release uses the same version number, import that build manually. Automatic GitHub device
 updates also require a numeric release tag matching that version, optionally starting with `v`.

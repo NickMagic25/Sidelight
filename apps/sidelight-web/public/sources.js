@@ -80,6 +80,7 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
   document.body.append(dialog);
   let cleared = false;
   let writing = '';
+  let several = false;
 
   /** The devices this source updates. */
   const updated = (source) => devices().filter(({ id }) => Array.isArray(source.autoUpdateDevices) && source.autoUpdateDevices.includes(id));
@@ -238,10 +239,15 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
   function choose(url, { kind, choices }, includePrereleases) {
     const single = choices.length === 1;
     const search = el('input', { type: 'search', autocomplete: 'off', spellcheck: 'false', placeholder: 'Name or bundle ID' });
-    const list = el('div', { class: 'source-list', role: 'radiogroup', 'aria-label': 'App to import' });
+    const picked = new Map(single ? [[choices[0].key, choices[0]]] : []); // survives a search that hides them
+    const list = el('div', { class: 'source-list', role: 'group', 'aria-label': 'Apps to import' });
     const count = el('p', { class: 'fine', role: 'status' });
     const follow = el('input', { type: 'checkbox', role: 'switch', 'aria-describedby': 'follow-help' });
-    const submit = el('button', { type: 'submit', class: 'btn primary wide' }, 'Import into library');
+    const submit = el('button', { type: 'submit', class: 'btn primary wide' });
+    const ready = () => {
+      submit.disabled = !picked.size;
+      submit.textContent = picked.size > 1 ? `Import ${picked.size} files into library` : 'Import into library';
+    };
     const filter = () => {
       const query = search.value.trim().toLocaleLowerCase();
       const found = query ? choices.filter((app) => [app.name, app.bundleId].some((field) =>
@@ -249,32 +255,41 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
       count.textContent = found.length > 100 ? `Showing the first 100 of ${found.length}. Narrow your search to see more.`
         : !found.length ? 'No matching apps.' : '';
       count.hidden = !count.textContent;
-      submit.disabled = !single;
       list.replaceChildren(...found.slice(0, 100).map((app) => {
         const { key, name, bundleId, version, prerelease } = app;
-        const radio = el('input', { type: 'radio', name: 'release', value: key, checked: single });
-        return el('label', { class: 'pick' }, radio, el('span', {},
+        const box = el('input', { type: 'checkbox', name: 'release', value: key });
+        box.checked = picked.has(key);
+        box.addEventListener('change', () => {
+          if (box.checked) picked.set(key, app);
+          else picked.delete(key);
+          ready();
+        });
+        return el('label', { class: 'pick' }, box, el('span', {},
           el('bdi', { class: 'whose' }, text(name) || 'IPA file'), ' ', el('bdi', {}, text(version)),
           prerelease ? el('span', { class: 'badge' }, 'Pre-release') : null,
           text(bundleId) ? el('small', {}, el('bdi', {}, madeFor(app))) : null));
       }));
       list.scrollTop = 0;
     };
-    list.addEventListener('change', () => { submit.disabled = false; });
     search.addEventListener('input', filter);
     filter();
+    ready();
     const form = el('form', {},
       choices.length > 5 ? el('label', { class: 'field' }, 'Find an app', search) : null,
       count, list,
       kind === 'ipa' ? null : el('div', {},
-        el('label', { class: 'toggle' }, 'Follow this app', follow),
+        el('label', { class: 'toggle' }, single ? 'Follow this app' : 'Follow what you import', follow),
         el('p', { class: 'fine', id: 'follow-help' },
-          'The server checks every six hours. At a limit, it replaces this app’s oldest eligible automatic imports. Manual imports, defaults and versions in use stay in your library. Device updates are separate.')),
+          `The server checks every six hours. At a limit, it replaces ${single ? 'this' : 'that'} app’s oldest eligible automatic imports. Manual imports, defaults and versions in use stay in your library. Device updates are separate.`)),
       submit, button('Back', () => home(null, null, url, includePrereleases), 'btn quiet wide'));
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      const checked = list.querySelector('input:checked');
-      if (checked) change({ action: 'import', url, key: checked.value, follow: kind !== 'ipa' && follow.checked, includePrereleases });
+      // In the order of the list, not of the ticks.
+      const files = choices.filter(({ key }) => picked.has(key));
+      const names = files.map(({ name, version }) => [text(name) || 'IPA file', text(version)].filter(Boolean).join(' '));
+      const requests = files.map(({ key }) => ({ action: 'import', url, key, follow: kind !== 'ipa' && follow.checked, includePrereleases }));
+      if (requests.length > 1) importAll(requests, names);
+      else if (requests.length) change(requests[0]);
     });
     show(kind === 'ipa' ? 'Import IPA' : kind === 'github' ? 'Latest GitHub release' : 'Choose an app', origin(url),
       includePrereleases ? el('p', { class: 'late' }, 'Pre-releases included. Following only imports a higher IPA version. Import another build of the same version manually.') : null,
@@ -282,18 +297,15 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
   }
 
   function waiting() {
-    show('Sources', busy(writing), el('p', { class: 'fine' },
-      'You can close this window and keep using the library. Closing it won’t cancel a request already sent.'));
+    show('Sources', busy(writing), el('p', { class: 'fine' }, several
+      ? 'You can close this window and keep using the library, but don’t reload or leave the page until every file is imported.'
+      : 'You can close this window and keep using the library. Closing it won’t cancel a request already sent.'));
   }
 
-  // A request can outlive the dialog. Keep one in flight, never retry it on a lost reply, and reread the library.
-  async function change(request) {
-    if (writing || cleared) return;
+  /** Sends one change. Never retries it: `lost` means that it may still have happened. */
+  async function send(request) {
     const { action } = request;
-    writing = { import: 'Importing into the library…', check: 'Checking for releases…',
-      autoUpdate: 'Saving device updates…', remove: 'Stopping checks…' }[action];
-    waiting();
-    let words, appId, warning = false;
+    let words, appId, warning = false, lost = false;
     try {
       const data = await session.sources(request);
       if (action === 'remove') {
@@ -317,12 +329,23 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
       }
     } catch (error) {
       warning = true;
-      const uncertain = mayHaveHappened(error) || !error.status || error.code === 'unexpected_reply';
-      words = uncertain && error.code !== 'storage_error' ? 'The server didn’t confirm the change. Check your library and followed apps before trying again.' : problem(error);
+      lost = mayHaveHappened(error) || !error.status || error.code === 'unexpected_reply';
+      words = lost && error.code !== 'storage_error' ? 'The server didn’t confirm the change. Check your library and followed apps before trying again.' : problem(error);
       if (request.follow && ['already_followed', 'limit'].includes(error.code)) {
         words += ' Check the library for the imported copy.';
       }
     }
+    return { words, appId, warning, lost };
+  }
+
+  // A request can outlive the dialog. Keep one in flight and reread the library.
+  async function change(request) {
+    if (writing || cleared) return;
+    const { action } = request;
+    writing = { import: 'Importing into the library…', check: 'Checking for releases…',
+      autoUpdate: 'Saving device updates…', remove: 'Stopping checks…' }[action];
+    waiting();
+    let { words, appId, warning } = await send(request);
     if (cleared) return;
     if (action === 'import' || action === 'check') {
       try { await refresh(); }
@@ -336,6 +359,36 @@ export function appSources({ $, el, icon, when, session, refresh, openApp, toast
     if (cleared) return;
     if (dialog.open) home(notice(words, warning), appId);
     else toast(words);
+  }
+
+  /** One file after another. A refused file doesn't stop the rest, but a lost reply does. */
+  async function importAll(requests, names) {
+    if (writing || cleared) return;
+    several = true;
+    const lines = [];
+    let failed = 0, lost = false;
+    for (const [i, request] of requests.entries()) {
+      let words = 'Not started.', warning = true;
+      if (!lost) {
+        writing = `Importing ${i + 1} of ${requests.length} into the library…`;
+        if (dialog.open) waiting();
+        ({ words, warning, lost } = await send(request));
+        if (cleared) return;
+      }
+      if (warning) failed += 1;
+      lines.push(el('p', { class: warning ? 'error' : 'fine' }, el('bdi', { class: 'whose' }, names[i]), `: ${words}`));
+    }
+    let summary = failed ? `${failed} of ${requests.length} files ${failed === 1 ? 'needs' : 'need'} your attention.` : `All ${requests.length} files are in your library.`;
+    try { await refresh(); }
+    catch {
+      summary += ' Reload the library to check for changes.';
+      failed ||= 1;
+    }
+    writing = '';
+    several = false;
+    if (cleared) return;
+    if (dialog.open) home(el('div', {}, notice(summary, failed > 0), ...lines));
+    else toast(failed ? `${summary} Check your library and followed apps.` : summary);
   }
 
   function open() {

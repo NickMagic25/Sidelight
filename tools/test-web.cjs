@@ -118,7 +118,73 @@ async function removeLast(page, id) {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
 }
 
+/** Several files of one release. The replies are stand-ins, so nothing is fetched or saved. */
+async function severalFiles(page) {
+  const key = digit => digit.repeat(64);
+  const files = ['ios', 'tvos', 'extra'].map((name, i) => ({ key: key(String(i + 1)), name: name + '.ipa', version: 'v2', bundleId: '', prerelease: false }));
+  const more = ['a', 'b', 'c'].map(name => ({ key: key(name), name: 'other-' + name + '.ipa', version: 'v2', bundleId: '', prerelease: false }));
+  let sent = [], replies = [];
+  const url = 'https://github.com/example/app';
+  const fake = async route => {
+    const request = route.request();
+    if (request.method() !== 'POST') return route.fulfill({ json: { sources: [] } });
+    const body = request.postDataJSON();
+    if (body.action === 'preview') return route.fulfill({ json: { kind: 'github', choices: [...files, ...more] } });
+    sent.push(body);
+    const reply = replies.shift();
+    return reply ? route.fulfill(reply) : route.abort();
+  };
+  const imported = file => ({ json: { app: { id: file.key }, duplicate: false,
+    source: { id: file.key, url, appId: file.key, bundleId: 'org.example.app' } } });
+  const refused = { status: 422, json: { error: { code: 'invalid_ipa', message: 'Invalid' } } };
+  const dialog = page.locator('dialog.sheet.extra[open]').filter({ has: page.locator('#sources-title') });
+  const box = name => dialog.getByRole('checkbox', { name: new RegExp('^' + name) });
+  const open = async () => {
+    await dialog.locator('input[type=url]').fill(url);
+    await dialog.getByRole('button', { name: 'Preview', exact: true }).click();
+    await box('ios').waitFor();
+  };
+  await page.route('**/api/v1/sources', fake);
+  try {
+    await page.locator('#sources-open').click();
+    await open();
+    const one = dialog.getByRole('button', { name: 'Import into library', exact: true });
+    assert(await one.isDisabled());
+    // Ticked out of order, and one of them hidden by a search.
+    await box('tvos').check();
+    assert(await one.isEnabled());
+    await dialog.locator('input[type=search]').fill('ios');
+    await box('ios').check();
+    await dialog.locator('input[type=search]').fill('other');
+    assert.equal(await dialog.locator('input[name=release]:checked').count(), 0);
+    await dialog.getByRole('switch', { name: /Follow/ }).check();
+    replies = [imported(files[0]), imported(files[1])];
+    await dialog.getByRole('button', { name: 'Import 2 files into library' }).click();
+    await dialog.getByText('All 2 files are in your library.').waitFor();
+    assert.deepEqual(sent, files.slice(0, 2).map(file => ({
+      action: 'import', url, key: file.key, follow: true, includePrereleases: false })));
+
+    // A refused file doesn't stop the next one. A lost reply stops the rest, and nothing is sent twice.
+    for (const [first, attention, count] of [[refused, '1 of 3 files needs', 3], [null, '3 of 3 files need', 1]]) {
+      sent = [];
+      replies = first ? [first, imported(files[1]), imported(files[2])] : [];
+      await open();
+      for (const name of ['ios', 'tvos', 'extra']) await box(name).check();
+      await dialog.getByRole('button', { name: 'Import 3 files into library' }).click();
+      await dialog.getByRole('alert').filter({ hasText: attention }).waitFor();
+      assert.equal(sent.length, count);
+      assert.equal(await dialog.getByText(/Not started/).count(), first ? 0 : 2);
+    }
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  } finally {
+    await page.unroute('**/api/v1/sources', fake);
+    await page.keyboard.press('Escape');
+  }
+  console.log('PASS  Mobile Chrome imported several files from one link, one at a time');
+}
+
 async function setup(page, upload) {
+  await severalFiles(page);
   await page.locator('#account-open').click();
   await page.locator('#account').getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.locator('#account-email').fill('fixture@example.invalid');
