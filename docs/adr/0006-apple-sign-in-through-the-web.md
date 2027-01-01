@@ -4,7 +4,8 @@
 - Date: 2026-12-24
 - Changes [0005](0005-headless-device-worker.md): signing in no longer needs a terminal
 - Changed by [0010](0010-one-rust-server.md), which puts the API and worker in one container, and
-  [0012](0012-full-signing-features.md), which allows revoking a certificate
+  [0012](0012-full-signing-features.md), which allows revoking a certificate. [0016](0016-copy-an-apple-sign-in-from-the-desktop.md)
+  lets the owner copy a sign-in from the desktop app
 
 ## Context
 
@@ -37,7 +38,8 @@ as a new device, as in 0005.
 **Looking is allowed, removing isn't.** The page can list teams, certificates, App IDs, and the device's apps and profiles. It
 can't revoke a certificate or remove an app or profile, because that can stop apps opening or delete their data.
 
-**The desktop app is separate.** Its Apple sign-ins are neither copied to the server nor changed by it.
+**The desktop app is separate.** The server never changes its Apple sign-ins, and gets a copy of one only when the owner sends it
+([0016](0016-copy-an-apple-sign-in-from-the-desktop.md)).
 
 ## Alternatives considered
 

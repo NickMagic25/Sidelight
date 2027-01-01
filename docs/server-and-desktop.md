@@ -144,6 +144,8 @@ You can add a server at any time. The desktop app carries on as before, and neit
   a pairing of its own.
 - **[Copy a saved Apple TV pairing to the server](server-worker.md#copy-the-pairing-from-the-desktop-app)** from the same place, with no code or terminal. The desktop
   app and the server then **share that pairing**.
+- **[Copy an Apple sign-in to the server](server-worker.md#copy-the-sign-in-from-the-desktop-app)** from the same place, without the password. The two then
+  **share that sign-in**, so if Apple ends it, both stop.
 - Use the desktop app for what the server can't do, such as this Mac, SideStore's pairing file or removing old profiles.
 - Once a device is set up, the server doesn't need the desktop app again.
 

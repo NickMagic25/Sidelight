@@ -20,7 +20,7 @@ use crate::tv_sync::{self, Details, Error, Target};
 
 const ADDRESS: &str = "tv-sync-address";
 /// Send can't be pressed until the confirmation has shown this long, so a double click on Continue never reaches it.
-const PAUSE: Duration = Duration::from_millis(800);
+pub(super) const PAUSE: Duration = Duration::from_millis(800);
 /// The server's page and settings are in English only, so they're named as they read there.
 const ADD: &str = "Add device";
 const CHECK: &str = "Check connection";
@@ -92,18 +92,18 @@ fn cancel_sending(dialog: &mut Option<Box<Sync>>) -> bool {
 }
 
 /// `work`, dropped once cancelled or its box is gone. An answer already there wins, so a saved pairing is said to be.
-async fn unless_cancelled<T>(
-    work: impl Future<Output = Result<T, Error>>,
+pub(super) async fn unless_cancelled<T, E: From<Error>>(
+    work: impl Future<Output = Result<T, E>>,
     cancelled: oneshot::Receiver<()>,
-) -> Result<T, Error> {
+) -> Result<T, E> {
     tokio::select! {
         biased;
         result = work => result,
-        _ = cancelled => Err(Error::Unknown),
+        _ = cancelled => Err(Error::Unknown.into()),
     }
 }
 
-fn new_attempt() -> u64 {
+pub(super) fn new_attempt() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }

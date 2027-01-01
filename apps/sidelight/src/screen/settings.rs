@@ -9,9 +9,9 @@ use super::parts::{
     select, setting, setting_with, small, words,
 };
 use super::remote::RemoteSection;
-use super::tv_sync;
 use super::utilities::{self, UtilitiesScreen};
 use super::wifi::Wifi;
+use super::{sign_in_copy, tv_sync};
 use crate::appearance::{
     self, Align, HACK, INTER_SEMIBOLD, Look, MENU_GAP_NEAR, Symbol, popover, radio, ringed, style,
     switch, switch_unavailable, symbol, symbol_stroke,
@@ -102,6 +102,7 @@ pub enum Message {
     OpenGuide(Guide),
     Enrollment(enrollment::Message),
     TvSync(tv_sync::Message),
+    SignInCopy(sign_in_copy::Message),
 }
 
 /// A home server is optional. Opening Settings never contacts it.
@@ -124,9 +125,15 @@ fn library(look: Look) -> Element<'static, Message> {
         Some(Symbol::Tv),
         Some(Message::TvSync(tv_sync::Message::Open)),
     );
+    let sign_in = small(
+        look,
+        t!("sign_in_copy_title").into(),
+        Some(Symbol::Copy),
+        Some(Message::SignInCopy(sign_in_copy::Message::Open)),
+    );
     let body = column![
         words(t!("library_help"), appearance::TEXT, look.text),
-        row![setup, sync, show].spacing(10).wrap(),
+        row![setup, sync, sign_in, show].spacing(10).wrap(),
     ]
     .spacing(8);
     group(
@@ -193,6 +200,7 @@ pub struct SettingsScreen {
     pub guide: Option<Guide>,
     pub(super) enrollment: Option<Box<enrollment::Setup>>,
     pub(super) tv_sync: Option<Box<tv_sync::Sync>>,
+    pub(super) sign_in_copy: Option<Box<sign_in_copy::Copying>>,
     /// What came of Reset Anisette Data, shown in its row until Settings is left.
     reset: Option<Result<(), String>>,
 }
@@ -214,6 +222,7 @@ impl SettingsScreen {
             guide: None,
             enrollment: None,
             tv_sync: None,
+            sign_in_copy: None,
             reset: None,
         }
     }
@@ -270,8 +279,16 @@ impl SettingsScreen {
         if let Some(setup) = &self.enrollment {
             return Some(setup.view(look, devices).map(Message::Enrollment));
         }
-        let sync = self.tv_sync.as_ref()?;
-        Some(sync.view(look).map(Message::TvSync))
+        if let Some(sync) = &self.tv_sync {
+            return Some(sync.view(look).map(Message::TvSync));
+        }
+        let copying = self.sign_in_copy.as_ref()?;
+        Some(copying.view(look).map(Message::SignInCopy))
+    }
+
+    /// Whether a box that asks for the server's address and token is open.
+    pub(super) fn server_box_open(&self) -> bool {
+        self.enrollment.is_some() || self.tv_sync.is_some() || self.sign_in_copy.is_some()
     }
 
     /// What the page does itself; the rest (sign-ins, saved settings, Apple) is done by screen/mod.rs.
@@ -282,6 +299,9 @@ impl SettingsScreen {
             }
             Message::TvSync(message) => {
                 tv_sync::update(&mut self.tv_sync, message).map(Message::TvSync)
+            }
+            Message::SignInCopy(message) => {
+                sign_in_copy::update(&mut self.sign_in_copy, message).map(Message::SignInCopy)
             }
             Message::Menu(menu) => {
                 self.menu = menu;
@@ -825,6 +845,10 @@ mod tests {
         assert!(screen.tv_sync.is_some() && screen.enrollment.is_none());
         let _ = screen.update(Message::TvSync(tv_sync::Message::Close));
         assert!(screen.tv_sync.is_none());
+        let _ = screen.update(Message::SignInCopy(sign_in_copy::Message::Open));
+        assert!(screen.sign_in_copy.is_some() && screen.server_box_open());
+        let _ = screen.update(Message::SignInCopy(sign_in_copy::Message::Close));
+        assert!(!screen.server_box_open());
         assert_eq!(
             before,
             (screen.auto_start, screen.any_updates, screen.teams.clone())

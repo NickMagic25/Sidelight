@@ -23,7 +23,7 @@
       "post": {
         "operationId": "manageAccounts",
         "summary": "Manage Apple IDs and certificates, and inspect a device",
-        "description": "Login may require a trusted-device code or SMS. Use the latest challengeId within three minutes for code, sms or cancel. An account expiry flag reflects last use. The inventory action reads installed apps and profiles from one device. Revoke is permanent. Apps signed with that certificate can stop opening on every device, including apps installed by the desktop app, and the server cannot list them all. After revoke_unconfirmed, list the certificates before retrying.",
+        "description": "Login may require a trusted-device code or SMS. Use the latest challengeId within three minutes for code, sms or cancel. An account expiry flag reflects last use. The inventory action reads installed apps and profiles from one device. Revoke is permanent. Apps signed with that certificate can stop opening on every device, including apps installed by the desktop app, and the server cannot list them all. After revoke_unconfirmed, list the certificates before retrying. Import saves a sign-in that the desktop app already has, which the two then share. The server asks Apple about it first and never replaces a sign-in that still works. After import_unconfirmed, list the accounts before retrying.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2166,6 +2166,66 @@
             "type": "object",
             "required": [
               "action",
+              "email",
+              "firstName",
+              "adsid",
+              "token",
+              "teamId",
+              "server",
+              "clientInfo",
+              "userAgent",
+              "anisette"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "import"
+                ]
+              },
+              "email": {
+                "type": "string",
+                "maxLength": 320
+              },
+              "firstName": {
+                "type": "string"
+              },
+              "adsid": {
+                "type": "string",
+                "writeOnly": true
+              },
+              "token": {
+                "type": "string",
+                "writeOnly": true,
+                "maxLength": 4096
+              },
+              "teamId": {
+                "type": "string",
+                "description": "May be empty. The server uses it only if Apple lists it for this account."
+              },
+              "server": {
+                "type": "string",
+                "description": "The Anisette server the sign-in was made through. Only the ones built into Sidelight are accepted."
+              },
+              "clientInfo": {
+                "type": "string"
+              },
+              "userAgent": {
+                "type": "string"
+              },
+              "anisette": {
+                "type": "string",
+                "writeOnly": true,
+                "maxLength": 8192,
+                "description": "The machine identity the sign-in was made with, as a property list."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "action",
               "challengeId",
               "phoneId"
             ],
@@ -3453,7 +3513,8 @@
           "refresh",
           "update",
           "reason",
-          "export"
+          "export",
+          "signInCopy"
         ],
         "properties": {
           "version": {
@@ -3477,6 +3538,10 @@
           },
           "export": {
             "type": "boolean"
+          },
+          "signInCopy": {
+            "type": "boolean",
+            "description": "Whether the accounts route takes the import action. Older servers leave it out."
           }
         }
       },

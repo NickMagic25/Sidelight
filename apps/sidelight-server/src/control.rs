@@ -1,6 +1,7 @@
 //! The authenticated control routes. Credentials travel only over the child's
 //! standard streams. Neither a raw helper response nor a parse error is logged.
 mod accounts;
+pub use accounts::clear_trials;
 mod enrollment;
 mod setup;
 mod tv;

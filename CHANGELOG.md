@@ -4,6 +4,11 @@ Newest first. Most entries link to the document that explains how the change wor
 
 ## [Unreleased]
 
+### Added
+- **Copy an Apple sign-in to your server.** Settings → Home server → Copy Apple sign-in gives the server the sign-in this
+  computer already has, without the password. The server checks it with Apple before it keeps it. The two then share one
+  sign-in, so if Apple ends it, both stop. ([server-worker.md](docs/server-worker.md#copy-the-sign-in-from-the-desktop-app))
+
 ### Fixed
 - **Apps from Apple TV sources can be chosen again.** Most sources don't mark which device an app is for, and Sidelight
   went by the file's name alone, so many Apple TV apps were greyed out as "Only for iPhone and iPad". It now looks at the

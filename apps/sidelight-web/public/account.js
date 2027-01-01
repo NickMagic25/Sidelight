@@ -40,6 +40,11 @@ const WORDS = {
   // Revoking
   certificate_not_found: 'Apple no longer lists that certificate.',
   revoke_unconfirmed: 'Apple didn’t confirm this, so the certificate may be revoked. Cancel, then open the account’s details again to check.',
+  // A sign-in copied from the desktop app
+  account_exists: 'The server is already signed in with this account.',
+  identity_in_use: 'Another account on the server would be signed out by this copy, so nothing was changed.',
+  sign_in_unsupported: 'The server can’t use this sign-in. Update the server and the desktop app, then try again.',
+  import_unconfirmed: 'The server didn’t confirm this, so the sign-in may be saved. Look at the list of accounts first.',
   // The server
   account_not_found: 'The server no longer has that account.',
   team_unavailable: 'This account has no team the server can sign with.',
@@ -364,6 +369,7 @@ export function appleAccounts({ $, el, icon, plain, when, confirmThen, toast, se
         el('button', { class: 'btn primary wide', type: 'submit', 'aria-disabled': busy && 'true' }, busy ? 'Signing in…' : 'Sign in')),
       other ? el('p', { class: 'fine' }, 'A new account becomes the one used for new installs. Apps already installed stay with theirs.') : null,
       el('p', { class: 'fine' }, 'Your password goes to your own server, which uses it once to sign in with Apple. Neither the server nor this page saves it. The server keeps the sign-in Apple gives back, so it can refresh apps with your computers off.'),
+      el('p', { class: 'fine' }, 'Already signed in with Sidelight on a computer? You can copy that sign-in instead. On that computer, open Settings → Home server → Copy Apple sign-in.'),
       el('p', { class: 'fine' }, 'Apple can limit any account used to sign apps. A separate one keeps your main account out of it.'),
       list?.length ? back() : null,
     ];

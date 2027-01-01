@@ -18,8 +18,8 @@ use crate::enrollment::{self, Private};
 #[path = "../../../tools/test-tv-sync.rs"]
 mod integration;
 
-const LIST_LIMIT: usize = 256 * 1024;
-const REPLY_LIMIT: usize = 16 * 1024;
+pub(crate) const LIST_LIMIT: usize = 256 * 1024;
+pub(crate) const REPLY_LIMIT: usize = 16 * 1024;
 const PACKAGE_LIMIT: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,7 +80,7 @@ impl Details {
     }
 
     #[cfg(test)]
-    fn loopback(port: u16, token: Private) -> Self {
+    pub(crate) fn loopback(port: u16, token: Private) -> Self {
         assert!(port > 0 && enrollment::valid_token(&token));
         Self {
             origin: Url::parse(&format!("http://127.0.0.1:{port}")).unwrap(),
@@ -88,7 +88,7 @@ impl Details {
         }
     }
 
-    fn client(&self) -> Result<Client> {
+    pub(crate) fn client(&self) -> Result<Client> {
         let builder = enrollment::client();
         #[cfg(test)]
         let builder = if self.origin.host_str() == Some("127.0.0.1") {
@@ -103,7 +103,7 @@ impl Details {
             .map_err(|_| Error::Server)
     }
 
-    fn request(&self, client: &Client, method: Method, path: &str) -> RequestBuilder {
+    pub(crate) fn request(&self, client: &Client, method: Method, path: &str) -> RequestBuilder {
         // Set only the path on the reviewed origin. Never follow a URL from
         // a device listing, a setup reply or a Location header.
         let mut url = self.origin.clone();
@@ -127,7 +127,7 @@ struct ProblemCode {
 
 // Only accept known refusals from the API. An intermediary, an unexpected
 // success page or a truncated reply cannot tell us whether a write stuck.
-async fn answer<T: DeserializeOwned>(
+pub(crate) async fn answer<T: DeserializeOwned>(
     request: RequestBuilder,
     limit: usize,
     uncertain: Error,

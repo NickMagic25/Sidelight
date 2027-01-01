@@ -235,7 +235,7 @@ All other requests, including the web assets, require authentication. A native c
 
 | Under `/api/v1` | Response |
 | --- | --- |
-| `GET /capabilities` | Read the upload limit and check `install`, `refresh`, `update` and `export` before offering each action. |
+| `GET /capabilities` | Read the upload limit and check `install`, `refresh`, `update` and `export` before offering each action. `signInCopy` says whether the server takes an Apple sign-in from the desktop app. |
 | `GET /apps` | An `apps` array with a row for each immutable archive, newest first. `platform` is `ios` or `tvos`, and is missing if the server can't tell. `hasIcon` says whether the next route has a picture. Older servers send neither. |
 | `GET /apps/{id}/icon` | The app's icon as a PNG, at most 1024 pixels wide. 404 `no_icon` if there is none. |
 | `POST /apps` | Send the raw IPA as `application/octet-stream`. Returns 201 with metadata. An identical upload returns 409. |
@@ -248,7 +248,7 @@ All other requests, including the web assets, require authentication. A native c
 | `GET /sources` | The apps this server follows. |
 | `POST /sources` | Preview, import, follow or check a [public link](server-worker.md#get-apps-from-a-link), stop following it, or turn its updates on or off for one device. Send JSON with an `action`. With several devices, include `deviceId` when changing device updates. |
 | `POST /setup` | Read or run the [setup steps](server-worker.md#2-set-up-a-device) for a device. Send its `deviceId`. Steps run only if the server allows web setup. When `network` is `external`, skip `link`. **The reply can hold a one-time code or sign-in link, so never log it.** |
-| `POST /accounts` | Manage the server's Apple sign-ins, look up teams, certificates, App IDs and what's on a device, or revoke a certificate, which needs `"confirm": true`. Send JSON with an `action`. Allow over 3 minutes for a reply. **The request can hold an Apple password or code, so never log it.** |
+| `POST /accounts` | Manage the server's Apple sign-ins, take one from the desktop app, look up teams, certificates, App IDs and what's on a device, or revoke a certificate, which needs `"confirm": true`. Send JSON with an `action`. Allow over 3 minutes for a reply. **The request can hold an Apple password, code or sign-in, so never log it.** |
 | `GET /devices` | A `devices` array, which can be empty, with `id`, `name`, `platform` (`ios` or `tvos`), `ready` and `reason`. |
 | `POST /devices` | Add a place for a device. Send JSON with `name` and `platform`. Returns 201. Pair it next. |
 | `DELETE /devices/{deviceId}` | [Remove a device](server-worker.md#remove-a-device) and everything the server keeps about it. Returns 204, 404 if it's already gone, or 409 while any work is queued or running. It can't be undone, so ask first. After a 503 or a lost reply, send the same request again. It finishes an interrupted removal, and 404 means the device is gone. |

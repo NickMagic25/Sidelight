@@ -509,11 +509,12 @@ mod tests {
     fn no_update_is_offered_over_a_device_being_set_up() {
         use crate::{
             appearance,
-            screen::{Screen, enrollment, settings, tv_sync},
+            screen::{Screen, enrollment, settings, sign_in_copy, tv_sync},
         };
         for open in [
             settings::Message::Enrollment(enrollment::Message::Open),
             settings::Message::TvSync(tv_sync::Message::Open),
+            settings::Message::SignInCopy(sign_in_copy::Message::Open),
         ] {
             let mut window = Sidelight::at_rest(Default::default());
             let mut page = settings::SettingsScreen::new(None);

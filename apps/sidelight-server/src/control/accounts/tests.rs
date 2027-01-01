@@ -124,6 +124,60 @@ async fn unexpected_helper_data_and_failures_stay_private() {
 }
 
 #[tokio::test]
+async fn a_copied_sign_in_is_passed_on_once_and_a_lost_answer_is_said() {
+    let sent = json!({"action":"import","email":"test@example.invalid","firstName":"Test","adsid":"fake-id",
+        "token":"fake-session","teamId":"","server":"fake","clientInfo":"fake","userAgent":"fake","anisette":"fake-identity"});
+    let c = Accounts::default();
+    let w = Arc::new(Semaphore::new(1));
+    let send = async |program| {
+        let ask: Ask = serde_json::from_value(sent.clone()).unwrap();
+        assert!(ask.valid());
+        let reply = c.run(&w, ask, |_| Ok(fixture(program))).await;
+        assert_eq!(w.available_permits(), 1);
+        reply
+    };
+    let saved = send(
+        r#"IFS= read -r request
+        [ "$request" = '{"action":"import","email":"test@example.invalid","firstName":"Test","adsid":"fake-id","token":"fake-session","teamId":"","server":"fake","clientInfo":"fake","userAgent":"fake","anisette":"fake-identity"}' ]
+        echo '{"status":"ok","accounts":[]}'"#,
+    );
+    assert_eq!(saved.await.unwrap()["accounts"], json!([]));
+    let refused = send(r#"read -r line; echo '{"status":"error","code":"identity_in_use"}'"#);
+    assert_eq!(refused.await.unwrap()["code"], "identity_in_use");
+    for lost in [r#"read -r line; echo "$line""#, "read -r line; exit 4"] {
+        assert_eq!(send(lost).await, Err("import_unconfirmed"));
+    }
+    for (key, value) in [
+        ("token", json!("")),
+        ("anisette", json!("x".repeat(8193))),
+        ("email", json!(" ")),
+    ] {
+        let mut wrong = sent.clone();
+        wrong[key] = value;
+        assert!(!serde_json::from_value::<Ask>(wrong).unwrap().valid());
+    }
+    let mut more = sent.clone();
+    more["password"] = json!("fake-password");
+    assert!(serde_json::from_value::<Ask>(more).is_err());
+}
+
+#[test]
+fn only_trial_folders_are_swept() {
+    let state = tempfile::tempdir().unwrap();
+    let folder = state.path().join("config/Sidelight");
+    for name in [".sign-in-abc", "anisette"] {
+        std::fs::create_dir_all(folder.join(name)).unwrap();
+        std::fs::write(folder.join(name).join("accounts.json"), "{}").unwrap();
+    }
+    std::fs::write(folder.join("sign-in-routes.json"), "{}").unwrap();
+    drop(Trial(folder.clone()));
+    assert!(!folder.join(".sign-in-abc").exists());
+    assert!(folder.join("anisette/accounts.json").exists());
+    assert!(folder.join("sign-in-routes.json").exists());
+    clear_trials(&state.path().join("missing"));
+}
+
+#[tokio::test]
 async fn strict_http_body_and_explicit_revoke_consent() {
     for (uri, content, body) in [
         ("/", "text/plain", login().to_string()),

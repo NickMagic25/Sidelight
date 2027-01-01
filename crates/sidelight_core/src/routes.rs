@@ -2,8 +2,10 @@
 //! `sign-in-routes.json` beside the data keeps the active route and the order of the rest: a sign-in whose first step
 //! Apple refuses moves on and keeps the route that got through, and a maintainer can reorder the rest once proved.
 
-use std::{fs, io, path::Path, time::SystemTime};
+use std::path::{Path, PathBuf};
+use std::{fs, io, time::SystemTime};
 
+use omnisette::remote_anisette_v3::AnisetteState;
 use omnisette::{CURRENT_MAC_CLIENT_INFO, CURRENT_MAC_USER_AGENT};
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +69,11 @@ impl Route {
     /// Through the first server, which no other can stand in for.
     pub fn on_first_server(&self) -> bool {
         host(&self.server) == host(SERVERS[0])
+    }
+
+    /// One of this version's own servers and Macs: a route from another computer is used only then.
+    pub fn built_in(&self) -> bool {
+        SERVERS.contains(&self.server.as_str()) && self.identity.built_in()
     }
 }
 
@@ -274,6 +281,49 @@ pub fn in_use(config: &AnisetteConfiguration, route: &Route, saved: &SavedAccoun
     let made = fs::metadata(state(route)).and_then(|m| m.modified());
     let theirs = saved.routes.iter().any(|r| state(r) == state(route));
     theirs && made.map_or(true, |made| made <= saved.at)
+}
+
+/// Where `route`'s machine identity is kept under the data folder `dir`.
+fn identity_file(dir: &Path, route: &Route) -> PathBuf {
+    let config = AnisetteConfiguration::default().set_configuration_path(dir.into());
+    apply(&config, route)
+        .configuration_path()
+        .join("state.plist")
+}
+
+/// A whole machine identity, written out the one way, so two can be compared; none if it isn't one Apple has set up.
+pub fn whole_identity(data: &[u8]) -> Option<String> {
+    let state: AnisetteState = plist::from_bytes(data).ok()?;
+    let mut text = Vec::new();
+    plist::to_writer_xml(&mut text, &state).ok()?;
+    state
+        .is_provisioned()
+        .then(|| String::from_utf8(text).ok())?
+}
+
+/// `route`'s machine identity under `dir`, if there's a whole one.
+pub fn read_identity(dir: &Path, route: &Route) -> io::Result<Option<String>> {
+    match fs::read(identity_file(dir, route)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        read => Ok(whole_identity(&read?)),
+    }
+}
+
+/// Whether both routes use the same machine identity.
+pub fn share_identity(a: &Route, b: &Route) -> bool {
+    let dir = Path::new("data");
+    identity_file(dir, a) == identity_file(dir, b)
+}
+
+/// Puts a machine identity made on another computer where `route`'s is kept. Any there before is gone, and with it the
+/// sign-ins made through it. The same one is left as it is: its age says whether the saved accounts use it (`in_use`).
+pub fn place_identity(dir: &Path, route: &Route, identity: &str) -> io::Result<()> {
+    if read_identity(dir, route)?.as_deref() == Some(identity) {
+        return Ok(());
+    }
+    let file = identity_file(dir, route);
+    fs::create_dir_all(file.parent().unwrap_or(dir))?;
+    replace_file(&file, identity.as_bytes())
 }
 
 /// `config` set up for `route`. Only the original route (the first server, a built-in Mac) keeps its

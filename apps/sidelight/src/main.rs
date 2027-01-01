@@ -32,6 +32,7 @@ mod reminders;
 mod remote;
 mod screen;
 mod self_update;
+mod sign_in_copy;
 mod sign_with;
 mod startup;
 mod subscriptions;

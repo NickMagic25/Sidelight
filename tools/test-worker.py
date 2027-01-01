@@ -197,6 +197,21 @@ def check_setup(request, compose, tablet):
         request("POST", path, 403, {"action": action}, "no-origin")
     accounts = request("POST", "accounts", 200, {"action": "accounts"}, "browser")
     check(accounts == {"status": "ok", "accounts": []}, "initial account list")
+    # A made-up sign-in from the desktop app. The real helper tries it, but this network has no way to Apple.
+    check(request("GET", "capabilities")["signInCopy"], "no sign-in copies")
+    machine = plistlib.dumps({"keychain_identifier": bytes(16), "adi_pb": b"synthetic"}).decode()
+    copied = {"action": "import", "email": "fixture@example.invalid", "firstName": "Fixture", "adsid": "synthetic-id",
+              "token": "synthetic-session", "teamId": "", "server": "https://ani.stikstore.app",
+              "clientInfo": "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
+              "userAgent": "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0", "anisette": machine}
+    request("POST", "accounts", 401, copied, auth=None)
+    for change, code in (({"server": "https://127.0.0.1"}, "sign_in_unsupported"),
+                         ({"anisette": "torn"}, "invalid_request"), ({}, "anisette_unavailable")):
+        refused = request("POST", "accounts", 200, {**copied, **change}, "browser")
+        check(refused == {"status": "error", "code": code}, "copied sign-in: " + json.dumps(refused))
+    check(request("POST", "accounts", 200, {"action": "accounts"}, "browser") == accounts, "unproved sign-in kept")
+    left = compose("exec", "-T", "api", "sh", "-c", "grep -rl synthetic-session /state /data || true")
+    check(not left.strip(), "unproved sign-in left on disk")
     initial = setup("status")
     check(initial["network"] == "embedded" and initial["enabled"] and not initial["enrolled"]
           and not initial["linked"], "unexpected setup state")

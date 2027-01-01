@@ -13,7 +13,7 @@ use sidelight_core::developer::DeveloperSession;
 use sidelight_core::developer::qh::certs::Cert;
 use sidelight_core::routes::Route;
 use sidelight_core::{AnisetteError, Error, Saved, asked_again};
-use sidelight_store::{AccountStore, GsaAccount};
+use sidelight_store::{AccountStore, GsaAccount, NotPlaced, SignInCopy};
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -63,6 +63,13 @@ pub enum Why {
     RevokeUnconfirmed,
     TeamUnavailable,
     TeamPinned,
+    // A sign-in copied from the desktop app
+    /// Still signed in here. Never replaced.
+    AccountExists,
+    /// Another account here would be signed out.
+    IdentityInUse,
+    /// Made through a server or Mac this version doesn't know.
+    SignInUnsupported,
     AccountsDamaged,
     SaveFailed,
     NoSpace,
@@ -85,6 +92,8 @@ enum Ask {
         email: String,
         password: String,
     },
+    /// A sign-in the desktop app already has.
+    Import(Box<SignInCopy>),
     Select {
         account_id: String,
     },
@@ -301,6 +310,8 @@ trait Apple {
         password: String,
         ask: impl Fn(TwoFactorRequest) -> std::result::Result<TwoFactorAction, String>,
     ) -> Run<(GsaAccount, Vec<String>, Route)>;
+    /// The teams Apple gives for the sign-in saved for `email` in `folder`, whatever this server has.
+    async fn proven(&self, folder: &Path, email: &str) -> Run<Vec<String>>;
     async fn teams(&self, account: &GsaAccount) -> Run<Vec<Named>>;
     async fn certificates(&self, account: &GsaAccount) -> Run<Vec<Value>>;
     async fn app_ids(&self, account: &GsaAccount) -> Run<Vec<Value>>;
@@ -348,6 +359,14 @@ impl Apple for Live {
         );
         let teams = teams.into_iter().map(|team| team.team_id).collect();
         Ok((account, teams, session.route().await))
+    }
+
+    async fn proven(&self, folder: &Path, email: &str) -> Run<Vec<String>> {
+        let session = account::session(folder, email).await;
+        let session = session.map_err(|e| fault(&e))?;
+        let teams = asked_again(async || session.qh_list_teams().await).await;
+        let teams = teams.map_err(|e| fault(&e))?.teams;
+        Ok(teams.into_iter().map(|team| team.team_id).collect())
     }
 
     async fn teams(&self, account: &GsaAccount) -> Run<Vec<Named>> {
@@ -421,6 +440,33 @@ fn team_for(teams: &[String], pin: Option<&str>, before: Option<&str>) -> Run<St
     Ok(team.or(teams.first().cloned()).unwrap_or_default())
 }
 
+/// Where a copied sign-in is tried before it's kept. It holds the sign-in, so one left by a stopped server goes too.
+const TRIAL: &str = ".sign-in-";
+
+/// The server sweeps them too, when it stops a request halfway (sidelight-server's `accounts.rs`).
+fn clear_trials(folder: &Path) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(folder) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(TRIAL) && entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn trial_folder(folder: &Path) -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+    clear_trials(folder)?;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .prefix(TRIAL)
+        .tempdir_in(folder)
+}
+
 struct Desk<'a, A> {
     apple: A,
     folder: &'a Path,
@@ -487,6 +533,49 @@ impl<A: Apple> Desk<'_, A> {
         Ok(json!({"status": "ok", "accounts": shown}))
     }
 
+    fn make_folder(&self) -> Run<()> {
+        std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700)
+            .create(self.folder)
+            .map_err(|e| unsaved(e.into()))
+    }
+
+    /// Saves a sign-in copied from the desktop app, once Apple has answered for it. Nothing here changes before that, and
+    /// no sign-in that still works is replaced.
+    async fn import(&self, copy: &SignInCopy) -> Run<()> {
+        if !copy.valid() {
+            return Err(Why::InvalidRequest);
+        }
+        if !copy.supported() {
+            return Err(Why::SignInUnsupported);
+        }
+        self.make_folder()?;
+        self.room_for(copy)?;
+        let trial = trial_folder(self.folder).map_err(|e| unsaved(e.into()))?;
+        let place = |folder: &Path, team| copy.place(folder, team).map_err(unsaved);
+        place(trial.path(), copy.team_id.clone())?;
+        let teams = self.apple.proven(trial.path(), &copy.email).await?;
+        // Looked at again: someone may have signed in from a terminal while Apple was asked.
+        let before = self.room_for(copy)?;
+        let chosen = before.as_ref().unwrap_or(&copy.team_id);
+        let team = team_for(&teams, self.pin.as_deref(), Some(chosen))?;
+        place(self.folder, team)
+    }
+
+    /// Whether `copy` can be saved without ending a sign-in that works, and the team of the ended one it would replace.
+    fn room_for(&self, copy: &SignInCopy) -> Run<Option<String>> {
+        let store = self.store()?;
+        let mut accounts = store.accounts().values();
+        let before = accounts.find(|a| a.email().eq_ignore_ascii_case(&copy.email));
+        if before.is_some_and(|account| !store.sign_in_ended(account.email())) {
+            return Err(Why::AccountExists);
+        }
+        copy.fits(self.folder, &store).map_err(|why| match why {
+            NotPlaced::IdentityInUse => Why::IdentityInUse,
+            NotPlaced::Io(_) => Why::InternalError,
+        })?;
+        Ok(before.map(|account| account.team_id().clone()))
+    }
+
     async fn login<R: BufRead, W: Write>(
         &self,
         talk: &Talk<R, W>,
@@ -503,9 +592,7 @@ impl<A: Apple> Desk<'_, A> {
             return Err(Why::InvalidRequest);
         }
         // A sign-in that couldn't be saved is found before Apple is asked. A damaged file is kept aside.
-        std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700)
-            .create(self.folder)
-            .map_err(|e| unsaved(e.into()))?;
+        self.make_folder()?;
         let store = match AccountStore::load_or_set_aside(&self.file()).map_err(unsaved)? {
             Saved::Good(store) => store,
             Saved::Missing => AccountStore::default(),
@@ -556,6 +643,7 @@ impl<A: Apple> Desk<'_, A> {
         match talk.hear()? {
             Ask::Accounts {} => (),
             Ask::Login { email, password } => self.login(talk, &email, password).await?,
+            Ask::Import(copy) => self.import(&copy).await?,
             Ask::Select { account_id } => {
                 if self.pinned_to_another(self.account(&account_id)?.team_id()) {
                     return Err(Why::TeamPinned);
@@ -625,6 +713,8 @@ pub async fn run(output: impl Write) -> Result<()> {
     let talk = Talk::new(input.lock(), output);
     let result = match account::folder(get) {
         Some(folder) => {
+            // The server runs one of these at a time beside a sign-in's, which has none.
+            let _ = clear_trials(&folder);
             let desk = Desk {
                 apple: Live(folder.clone()),
                 folder: &folder,
@@ -659,6 +749,8 @@ mod tests {
         prompts: Vec<(TwoFactorMethod, Option<Said>)>,
         end: Option<Why>,
         teams: Vec<&'static str>,
+        /// Signs in from a terminal, in this folder, while Apple is asked about a copy.
+        meanwhile: Option<PathBuf>,
         /// Everything it was given.
         given: RefCell<Vec<String>>,
     }
@@ -669,6 +761,7 @@ mod tests {
                 prompts: Vec::new(),
                 end: None,
                 teams: vec![ONE, TWO],
+                meanwhile: None,
                 given: RefCell::default(),
             }
         }
@@ -710,6 +803,20 @@ mod tests {
             };
             let teams = self.teams.iter().map(|t| t.to_string()).collect();
             Ok((saved(&email, ""), teams, route))
+        }
+        async fn proven(&self, folder: &Path, email: &str) -> Run<Vec<String>> {
+            // As the live one finds it: the account with its own route and machine identity.
+            let copy = SignInCopy::of(folder, email).expect("a whole sign-in to try");
+            self.given
+                .borrow_mut()
+                .push(format!("proven {}", copy.email));
+            if let Some(folder) = &self.meanwhile {
+                copy.place(folder, TWO.into()).unwrap();
+            }
+            if let Some(code) = self.end {
+                return Err(code);
+            }
+            Ok(self.teams.iter().map(|t| t.to_string()).collect())
         }
         async fn teams(&self, _: &GsaAccount) -> Run<Vec<Named>> {
             let named = |t: &&str| (t.to_string(), format!("{t} name"));
@@ -880,6 +987,122 @@ mod tests {
             let bytes = std::fs::read(file.unwrap().path()).unwrap();
             assert!(!String::from_utf8_lossy(&bytes).contains(PASSWORD));
         }
+    }
+
+    /// A sign-in as the desktop app sends it, its machine identity different for each `mark`.
+    fn copied(email: &str, team: &str, mark: u8) -> Value {
+        let mut identity = plist::Dictionary::new();
+        let data = |bytes: &[u8]| plist::Value::Data(bytes.to_vec());
+        identity.insert("keychain_identifier".into(), data(&[mark; 16]));
+        identity.insert("adi_pb".into(), data(b"made up"));
+        let mut text = Vec::new();
+        plist::to_writer_xml(&mut text, &identity).unwrap();
+        let known = sidelight_core::routes::Routes::default();
+        json!({
+            "action": "import", "email": email, "firstName": "Name", "adsid": "made-up-id", "token": SESSION,
+            "teamId": team, "server": known.servers[1], "clientInfo": known.identities[0].client_info,
+            "userAgent": known.identities[0].user_agent,
+            "anisette": sidelight_core::routes::whole_identity(&text).unwrap(),
+        })
+    }
+    const SESSION: &str = "made-up-session";
+
+    #[tokio::test]
+    async fn a_copied_sign_in_is_kept_only_once_apple_answers_for_it() {
+        let dir = scratch().unwrap();
+        let folder = dir.path().join("config/Sidelight");
+        let one = async |apple: &Fake, pin: Option<&str>, line: Value| {
+            let said = talk(&folder, apple, pin, &[line]).await;
+            assert!(!format!("{said:?}").contains(SESSION));
+            said.into_iter().next().unwrap()
+        };
+        let mut apple = Fake {
+            end: Some(Why::SignInRequired),
+            ..Fake::default()
+        };
+        let refused = one(&apple, None, copied(A, TWO, 1)).await;
+        assert_eq!(refused, error("sign_in_required"));
+        let pinned = Fake::default();
+        let other = one(&pinned, Some("TEAM000003"), copied(A, TWO, 1)).await;
+        assert_eq!(other, error("team_pinned"));
+        let left = || std::fs::read_dir(&folder).unwrap().count();
+        assert_eq!(left(), 0, "nothing stays of a refused one");
+
+        // One left by a server that stopped halfway
+        std::fs::create_dir(folder.join(format!("{TRIAL}old"))).unwrap();
+        apple.end = None;
+        let saved = one(&apple, None, copied(A, TWO, 1)).await;
+        assert_eq!(saved, ok(&[shown(A, TWO, true)]));
+        let trials = std::fs::read_dir(&folder).unwrap();
+        let trials = trials.filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with(TRIAL)
+        });
+        assert_eq!(trials.count(), 0);
+        assert!(SignInCopy::of(&folder, A).is_ok());
+
+        // Still signed in: left alone, and Apple isn't asked.
+        apple.given.borrow_mut().clear();
+        let again = one(&apple, None, copied("A@Example.com", ONE, 2)).await;
+        assert_eq!(again, error("account_exists"));
+        // Another account whose identity would take the first one's place
+        let clash = one(&apple, None, copied(B, ONE, 2)).await;
+        assert_eq!(clash, error("identity_in_use"));
+        assert!(apple.given.borrow().is_empty());
+        let beside = one(&apple, None, copied(B, ONE, 1)).await;
+        assert_eq!(beside, ok(&[shown(A, TWO, false), shown(B, ONE, true)]));
+
+        // Ended by Apple: a new copy takes its place, and its team is still the one chosen here.
+        one(&apple, None, json!({"action": "logout", "accountId": B})).await;
+        one(&apple, None, json!({"action": "select", "accountId": A})).await;
+        let end = |store: &mut AccountStore| store.set_sign_in_ended_sync(A, true).map(drop);
+        AccountStore::change(&account::file(&folder), end).unwrap();
+        let renewed = one(&apple, None, copied(A, ONE, 3)).await;
+        assert_eq!(renewed, ok(&[shown(A, TWO, true)]));
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_made_meanwhile_isnt_replaced() {
+        let dir = scratch().unwrap();
+        let apple = Fake {
+            meanwhile: Some(dir.path().into()),
+            ..Fake::default()
+        };
+        let said = talk(dir.path(), &apple, None, &[copied(A, ONE, 1)]).await;
+        assert_eq!(said, [error("account_exists")]);
+        let list = json!({"action": "accounts"});
+        let kept = talk(dir.path(), &apple, None, &[list]).await;
+        assert_eq!(kept, [ok(&[shown(A, TWO, true)])]);
+    }
+
+    #[tokio::test]
+    async fn a_copied_sign_in_that_isnt_one_never_reaches_apple() {
+        let dir = scratch().unwrap();
+        let apple = Fake::default();
+        for (key, value, code) in [
+            ("email", json!(""), "invalid_request"),
+            ("token", json!("a\nb"), "invalid_request"),
+            ("token", Value::Null, "invalid_request"),
+            ("anisette", json!("torn"), "invalid_request"),
+            ("password", json!("x"), "invalid_request"),
+            ("server", json!("https://127.0.0.1"), "sign_in_unsupported"),
+            ("clientInfo", json!("<Other>"), "sign_in_unsupported"),
+        ] {
+            let mut wrong = copied(A, ONE, 1);
+            wrong[key] = value;
+            let said = talk(dir.path(), &apple, None, &[wrong]).await;
+            assert_eq!(said, [error(code)], "{key}");
+        }
+        assert!(apple.given.borrow().is_empty());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        for code in [
+            Why::AccountExists,
+            Why::IdentityInUse,
+            Why::SignInUnsupported,
+        ] {
+            assert!(SERVER.contains(&json!(code).to_string()), "{code:?}");
+        }
+        assert!(SERVER.contains(&format!("{TRIAL:?}")));
     }
 
     #[tokio::test]

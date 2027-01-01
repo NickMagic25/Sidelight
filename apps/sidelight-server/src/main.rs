@@ -540,6 +540,7 @@ async fn main() -> Result<()> {
         .context("check SIDELIGHT_SCRATCH_DIR and its permissions")?;
     let token = auth::token(&data, true)?;
     prepare_accounts(&state)?;
+    control::clear_trials(&state);
     for child in ["enrollment", "devices", "assets"] {
         private_dir(&state.join(child))?;
     }

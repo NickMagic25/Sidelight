@@ -598,6 +598,16 @@ mod tests {
                 "tv_sync_occupied",
                 "tv_sync_busy",
                 "tv_sync_bad_pairing",
+                "sign_in_copy_ended",
+                "sign_in_copy_unread",
+                "sign_in_copy_route",
+                "sign_in_copy_old_server",
+                "sign_in_copy_exists",
+                "sign_in_copy_in_use",
+                "sign_in_copy_team",
+                "sign_in_copy_apple",
+                "sign_in_copy_storage",
+                "sign_in_copy_unknown",
             ] {
                 let title = super::box_title(super::Symbol::Link, look.accent, "Title".into());
                 let words = iced::widget::space().height(1000).into();

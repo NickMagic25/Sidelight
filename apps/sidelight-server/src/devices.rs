@@ -242,7 +242,7 @@ async fn capabilities() -> Json<Value> {
         "Enable device changes on the server after checking the wireless connection."
     };
     Json(
-        json!({"version":"v1","uploadLimitBytes":catalog::MAX_IPA,"install":on,"update":on,"refresh":on,"export":on,"reason":reason}),
+        json!({"version":"v1","uploadLimitBytes":catalog::MAX_IPA,"install":on,"update":on,"refresh":on,"export":on,"signInCopy":true,"reason":reason}),
     )
 }
 async fn list(State(s): State<Shared>) -> Response {

@@ -7,6 +7,7 @@ use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
@@ -29,6 +30,18 @@ enum Ask {
     Login {
         email: String,
         password: String,
+    },
+    /// A sign-in the desktop app already has. The helper checks the rest.
+    Import {
+        email: String,
+        first_name: String,
+        adsid: String,
+        token: String,
+        team_id: String,
+        server: String,
+        client_info: String,
+        user_agent: String,
+        anisette: String,
     },
     Code {
         #[serde(skip_serializing)]
@@ -94,6 +107,12 @@ impl Ask {
             Self::Login { email, password } => {
                 nonempty(email, 320) && !password.is_empty() && password.len() <= 4096
             }
+            Self::Import {
+                email,
+                token,
+                anisette,
+                ..
+            } => nonempty(email, 320) && nonempty(token, 4096) && nonempty(anisette, 8192),
             Self::Code { code, .. } => nonempty(code, 32),
             Self::Sms { phone_id, .. } => nonempty(phone_id, 64),
             Self::Team {
@@ -169,6 +188,9 @@ fn safe_code(code: &str) -> bool {
             | "interrupted"
             | "certificate_not_found"
             | "revoke_unconfirmed"
+            | "account_exists"
+            | "identity_in_use"
+            | "sign_in_unsupported"
     )
 }
 
@@ -340,6 +362,10 @@ impl Accounts {
                 if matches!(ask, Ask::Revoke { .. }) {
                     return Err("revoke_unconfirmed");
                 }
+                // Or whether the sign-in was saved.
+                if matches!(ask, Ask::Import { .. }) {
+                    return Err("import_unconfirmed");
+                }
                 return Err(if failed.is_err() {
                     "time_limit"
                 } else {
@@ -389,14 +415,48 @@ fn command(s: &Shared, ask: &Ask) -> Result<Command> {
     Ok(cmd)
 }
 
+/// The helper tries a copied sign-in in a folder of its own, and removes it. Killed halfway, by the time limit or because
+/// the desktop app hung up, it can't: dropped after the helper, this does.
+struct Trial(PathBuf);
+
+impl Trial {
+    fn sweep(folder: &Path) {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with(".sign-in-")
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
+impl Drop for Trial {
+    fn drop(&mut self) {
+        Self::sweep(&self.0);
+    }
+}
+
+/// Any left when the whole server was stopped.
+pub fn clear_trials(state: &Path) {
+    Trial::sweep(&state.join("config/Sidelight"));
+}
+
 pub(super) async fn handle(State(s): State<Shared>, req: Request) -> Response {
     let Some(ask) = request::<Ask>(req).await.filter(Ask::valid) else {
         return invalid();
     };
+    // Set only once this request has the worker, so one refused as busy leaves another's folder alone.
+    let mut _trial = None;
     let response = s
         .control
         .accounts
-        .run(&s.worker, ask, |ask| command(&s, ask))
+        .run(&s.worker, ask, |ask| {
+            if matches!(ask, Ask::Import { .. }) {
+                _trial = Some(Trial(s.state.join("config/Sidelight")));
+            }
+            command(&s, ask)
+        })
         .await;
     match response {
         Ok(answer) => Json(answer).into_response(),

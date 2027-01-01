@@ -4,6 +4,7 @@
 mod account;
 mod app_updates;
 mod refresh;
+mod sign_in_copy;
 mod store;
 
 pub use account::{GsaAccount, account_from_session};
@@ -11,4 +12,5 @@ pub use app_updates::{
     AppUpdates, AppVersion, FollowedApp, RefusedRelease, RefusedWhy, Signer, Waiting,
 };
 pub use refresh::{RefreshApp, RefreshDevice, RemoteLink};
+pub use sign_in_copy::{NotCopied, NotPlaced, SignInCopy};
 pub use store::{AccountStore, WindowPlace, damaged};

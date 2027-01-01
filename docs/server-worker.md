@@ -233,13 +233,37 @@ at `localhost`. If Apple asks for a code, type it within three minutes, or ask f
 sign in again the same way.
 
 **Your Apple password passes through Tailscale's container, or your own gateway, and both Sidelight containers.** They don't keep it. Sign in
-only on a server you control, over HTTPS. No sign-in is copied from Sidelight on a desktop, and its sign-ins don't change.
+only on a server you control, over HTTPS.
 
 To keep the password away from the web page and gateway, sign in from a terminal instead. It isn't shown as you type it.
 
 ```sh
 docker compose exec api sidelight-cli account login
 ```
+
+#### Copy the sign-in from the desktop app
+
+If Sidelight on a computer is already signed in, the server can use that sign-in. This also helps when Apple is turning new
+sign-ins away.
+
+1. On that computer, open **Settings → Home server → Copy Apple sign-in**.
+2. Choose the Apple ID, then **Continue**.
+3. Enter the server's HTTPS address and owner token, then **Continue**.
+4. Check both, then choose **Copy sign-in**. The server asks Apple about it first, which can take a minute.
+
+Your password isn't needed or sent. Both the server and the desktop app need a version that has this.
+
+**The two then share one sign-in, and Apple sees them as one computer:**
+
+- **If Apple ends it, both stop refreshing** until you sign in again on each. If you depend on the desktop app's refreshes and can sign in on
+  the server's page, do that instead.
+- Removing the account from one doesn't sign out the other.
+- The server never replaces a sign-in that still works. To copy a newer one, sign out on the server first.
+- On the server, a newly copied account becomes the one used for new installs.
+- Don't sign in from a terminal on the server while a copy is under way.
+- Signing certificates aren't copied. The server makes its own [when you allow it](#4-allow-device-changes).
+
+#### Several accounts or teams
 
 **If you use several accounts or teams,** the one you select is used for new installs. An app already installed keeps the team that
 signed it, so switching doesn't affect its refreshes. Stay signed in to every account that has apps on a device: signing out

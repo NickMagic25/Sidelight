@@ -45,6 +45,7 @@ mod settings_actions;
 pub(crate) mod sidestore;
 mod signed_out;
 pub(crate) use signed_out::{marked, wake_by, window_open};
+mod sign_in_copy;
 mod top_bar;
 mod trust;
 mod tv_pairing;
@@ -1143,7 +1144,8 @@ impl Sidelight {
             Message::HideWindow => {
                 if let Screen::Settings(page) = &mut self.screen
                     && (enrollment::hold_on_hide(&mut page.enrollment)
-                        || tv_sync::hold_on_hide(&mut page.tv_sync))
+                        || tv_sync::hold_on_hide(&mut page.tv_sync)
+                        || sign_in_copy::hold_on_hide(&mut page.sign_in_copy))
                 {
                     return Task::none();
                 }
@@ -1971,7 +1973,7 @@ impl Sidelight {
         let base = container(column(page).spacing(appearance::GAP)).padding(margins);
         // Tab and pastes stay out of the device-name fields behind the server's secrets.
         let secrets = matches!(&self.screen, Screen::Settings(page)
-            if page.enrollment.is_some() || page.tv_sync.is_some());
+            if page.server_box_open());
         match over {
             Some(over) if secrets => stack![appearance::standby(false, base), over].into(),
             Some(over) => stack![base, over].into(),
@@ -1985,7 +1987,7 @@ impl Sidelight {
         let installing = self.progress().is_some_and(|p| p.installing);
         // It waits for any other box (a pairing code half typed) to close.
         let settings_box = matches!(&self.screen, Screen::Settings(page)
-            if page.guide.is_some() || page.enrollment.is_some() || page.tv_sync.is_some());
+            if page.guide.is_some() || page.server_box_open());
         let other_box = self.add_certificate.is_some()
             || self.github_link.is_some()
             || self.sidestore.is_some()

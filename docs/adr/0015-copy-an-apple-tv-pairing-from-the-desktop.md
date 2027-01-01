@@ -3,6 +3,7 @@
 - Status: Accepted. Not yet proved with a real Apple TV
 - Date: 2026-12-25
 - Changes [0011](0011-several-devices.md), which ruled out giving the server the pairing the desktop app already uses
+- Changed by [0016](0016-copy-an-apple-sign-in-from-the-desktop.md), which lets Apple sign-ins be copied too
 
 ## Context
 

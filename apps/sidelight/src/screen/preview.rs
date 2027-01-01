@@ -498,6 +498,9 @@ impl Sidelight {
                                     Ok("tv") => settings(settings::Message::TvSync(
                                         super::tv_sync::Message::Open,
                                     )),
+                                    Ok("sign-in") => settings(settings::Message::SignInCopy(
+                                        super::sign_in_copy::Message::Open,
+                                    )),
                                     _ => Task::none(),
                                 })
                         }
